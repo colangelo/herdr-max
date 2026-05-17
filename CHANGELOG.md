@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## [0.5.10] - 2026-05-17
+
+### Added
+- Added `ui.prompt_new_tab_name = false` for creating new tabs immediately with generated names instead of opening the rename dialog.
+- Added optional `keys.edit_scrollback` to open the focused pane's retained scrollback in `$EDITOR` inside a temporary zoomed pane.
+
+### Changed
+- Renamed the focused pane fullscreen keybinding to `keys.zoom`; `keys.fullscreen` remains supported as a legacy alias.
+
+### Fixed
+- GitHub Copilot is now correctly detected when its process name is `copilot`.
+- Integration installs now respect `PI_CODING_AGENT_DIR`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME` when choosing Pi, Claude Code, and Codex config paths.
+- Split pane resize hit areas no longer overlap the first content column or row, making text selection work from the start of right and bottom panes.
+
 ## [0.5.9] - 2026-05-15
 
 ### Added
