@@ -1,0 +1,7 @@
+# Versions of Herdr Max before its source moved here
+
+Each line is a version that was published on that day through the public Homebrew tap,
+https://github.com/colangelo/homebrew-tap/commits/main. The source of these versions is not public, so their tags
+hold this note only. From 0.17.10 on, a tag is the full source.
+
+- 2026-07-08 0.7.3-ac-beta.20260708213825 (tap 1b321c5)
