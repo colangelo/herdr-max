@@ -23,7 +23,8 @@ mod widgets;
 
 use self::dialogs::{
     render_confirm_close_overlay, render_new_linked_worktree_overlay,
-    render_open_existing_worktree_overlay, render_remove_worktree_overlay, render_rename_overlay,
+    render_open_existing_worktree_overlay, render_pane_move_target_picker_overlay,
+    render_remove_worktree_overlay, render_rename_overlay,
 };
 use self::keybind_help::render_keybind_help_overlay;
 use self::menus::{
@@ -64,8 +65,9 @@ pub(crate) use self::{
         confirm_close_button_rects, confirm_close_popup_rect, new_linked_worktree_button_rects,
         new_linked_worktree_inner_rect, open_existing_worktree_button_rects,
         open_existing_worktree_inner_rect, open_existing_worktree_max_visible_rows,
-        open_existing_worktree_visible_start, remove_worktree_button_rects,
-        remove_worktree_popup_rect, rename_button_rects,
+        open_existing_worktree_visible_start, pane_move_target_button_rects,
+        pane_move_target_inner_rect, remove_worktree_button_rects, remove_worktree_popup_rect,
+        rename_button_rects,
     },
     settings::{
         settings_button_rects, settings_popup_height, settings_show_primary_action,
@@ -205,6 +207,53 @@ fn desktop_tab_bar_and_terminal_area(
     }
 }
 
+/// Keep the sidebar lists following focus: while a list's follow is engaged,
+/// every computed view scrolls just enough to keep the active workspace /
+/// focused agent entry visible (nearest edge, no recentering) — even when the
+/// entry moved because the list reordered (priority re-sorts, entries added
+/// or removed). Manual scrolling disengages a list's follow; the next focus
+/// change re-engages it, mirroring `tab_scroll_follow_active`. Runs in
+/// compute_view so it sees settled state regardless of which path changed
+/// focus or order (keybinding, picker, mouse, runtime API, agent state).
+fn follow_sidebar_focus(app: &mut AppState, sidebar_area: Rect) {
+    let active_ws_id = app
+        .active
+        .and_then(|idx| app.workspaces.get(idx))
+        .map(|ws| ws.id.clone());
+    if app.sidebar_followed_workspace != active_ws_id {
+        app.sidebar_followed_workspace = active_ws_id;
+        app.workspace_list_follow_active = true;
+    }
+    if app.workspace_list_follow_active {
+        if let Some(ws_idx) = app.active {
+            app.ensure_workspace_visible_in_rect(sidebar_area, ws_idx);
+        }
+    }
+
+    let focused_agent = app.active.and_then(|ws_idx| {
+        let ws = app.workspaces.get(ws_idx)?;
+        let pane_id = ws.focused_pane_id()?;
+        Some((ws.id.clone(), ws_idx, pane_id))
+    });
+    let focused_identity = focused_agent
+        .as_ref()
+        .map(|(ws_id, _, pane_id)| (ws_id.clone(), *pane_id));
+    if app.sidebar_followed_agent != focused_identity {
+        app.sidebar_followed_agent = focused_identity;
+        app.agent_panel_follow_active = true;
+    }
+    if app.agent_panel_follow_active {
+        if let Some((_, ws_idx, pane_id)) = focused_agent {
+            let entry_idx = agent_panel_entries(app)
+                .iter()
+                .position(|entry| entry.ws_idx == ws_idx && entry.pane_id == pane_id);
+            if let Some(idx) = entry_idx {
+                app.ensure_agent_panel_entry_visible_in_rect(sidebar_area, idx);
+            }
+        }
+    }
+}
+
 fn compute_view_internal(
     app: &mut AppState,
     terminal_runtimes: &TerminalRuntimeRegistry,
@@ -241,6 +290,7 @@ fn compute_view_internal(
         let (_, detail_area) = expanded_sidebar_sections(sidebar_area, app.sidebar_section_split);
         let max_agent_scroll = agent_panel_scroll_metrics(app, detail_area).max_offset_from_bottom;
         app.agent_panel_scroll = app.agent_panel_scroll.min(max_agent_scroll);
+        follow_sidebar_focus(app, sidebar_area);
     } else {
         app.workspace_scroll = app
             .workspace_scroll
@@ -299,9 +349,11 @@ fn compute_view_internal(
         .map(|toast| {
             toast_notification_rect(
                 area,
+                terminal_area,
                 toast,
                 app.config_diagnostic.is_some(),
                 toast.position.unwrap_or(app.toast_config.herdr.position),
+                app.toast_config.herdr.size,
             )
         })
         .unwrap_or_default();
@@ -454,6 +506,9 @@ pub fn render_with_runtime_registry(
         Mode::OpenExistingWorktree => {
             render_open_existing_worktree_overlay(app, frame, frame.area())
         }
+        Mode::PaneMoveTargetPicker => {
+            render_pane_move_target_picker_overlay(app, frame, frame.area())
+        }
         Mode::ConfirmRemoveWorktree => render_remove_worktree_overlay(app, frame, frame.area()),
         Mode::GlobalMenu => render_global_launcher_menu(app, frame),
         Mode::KeybindHelp => render_keybind_help_overlay(app, frame),
@@ -487,16 +542,20 @@ fn render_notifications(app: &AppState, frame: &mut Frame, terminal_area: Rect) 
             render_toast_notification(
                 frame,
                 frame.area(),
+                app.view.terminal_area,
                 toast,
                 has_config_diagnostic,
                 toast.position.unwrap_or(app.toast_config.herdr.position),
+                app.toast_config.herdr.size,
                 &app.palette,
             );
             toast_rect = Some(toast_notification_rect(
                 frame.area(),
+                app.view.terminal_area,
                 toast,
                 has_config_diagnostic,
                 toast.position.unwrap_or(app.toast_config.herdr.position),
+                app.toast_config.herdr.size,
             ));
         }
         if app.view.layout == ViewLayout::Mobile {
@@ -587,6 +646,180 @@ mod tests {
     use ratatui::style::Color;
     use ratatui::{backend::TestBackend, Terminal};
 
+    fn sidebar_focus_test_app(count: usize) -> crate::app::state::AppState {
+        let mut app = crate::app::state::AppState::test_new();
+        app.workspaces = (0..count)
+            .map(|i| Workspace::test_new(&format!("ws-{i}")))
+            .collect();
+        app.ensure_test_terminals();
+        for ws in &app.workspaces {
+            let pane_id = ws.tabs[0].root_pane;
+            let terminal_id = ws.tabs[0]
+                .panes
+                .get(&pane_id)
+                .expect("root pane")
+                .attached_terminal_id
+                .clone();
+            if let Some(terminal) = app.terminals.get_mut(&terminal_id) {
+                terminal.set_detected_state(
+                    Some(crate::detect::Agent::Pi),
+                    crate::detect::AgentState::Idle,
+                );
+            }
+        }
+        app.active = Some(0);
+        app.selected = 0;
+        app.mode = Mode::Terminal;
+        app
+    }
+
+    #[test]
+    fn compute_view_reveals_newly_active_workspace_in_sidebar() {
+        let mut app = sidebar_focus_test_app(30);
+        let area = Rect::new(0, 0, 80, 24);
+        compute_view(&mut app, area);
+        assert!(app
+            .view
+            .workspace_card_areas
+            .iter()
+            .any(|card| card.ws_idx == 0));
+        assert!(!app
+            .view
+            .workspace_card_areas
+            .iter()
+            .any(|card| card.ws_idx == 29));
+
+        app.active = Some(29);
+        app.selected = 29;
+        compute_view(&mut app, area);
+        assert!(app
+            .view
+            .workspace_card_areas
+            .iter()
+            .any(|card| card.ws_idx == 29));
+    }
+
+    #[test]
+    fn compute_view_leaves_sidebar_scroll_alone_after_manual_scroll() {
+        let mut app = sidebar_focus_test_app(30);
+        let area = Rect::new(0, 0, 80, 24);
+        app.active = Some(29);
+        app.selected = 29;
+        compute_view(&mut app, area);
+        assert!(app.workspace_scroll > 0);
+        assert!(app.agent_panel_scroll > 0);
+
+        // Manual scrolling disengages the follow (as the scroll input
+        // handlers do); the lists then stay where the user put them.
+        app.workspace_list_follow_active = false;
+        app.agent_panel_follow_active = false;
+        app.workspace_scroll = 0;
+        app.agent_panel_scroll = 0;
+        compute_view(&mut app, area);
+        assert_eq!(app.workspace_scroll, 0);
+        assert_eq!(app.agent_panel_scroll, 0);
+
+        // The next focus change re-engages the follow.
+        app.active = Some(28);
+        app.selected = 28;
+        compute_view(&mut app, area);
+        assert!(app.workspace_list_follow_active);
+        assert!(app.agent_panel_follow_active);
+        assert!(app.workspace_scroll > 0);
+        assert!(app.agent_panel_scroll > 0);
+    }
+
+    fn set_agent_state(
+        app: &mut crate::app::state::AppState,
+        ws_idx: usize,
+        state: crate::detect::AgentState,
+    ) {
+        let pane_id = app.workspaces[ws_idx].tabs[0].root_pane;
+        let terminal_id = app.workspaces[ws_idx].tabs[0]
+            .panes
+            .get(&pane_id)
+            .expect("root pane")
+            .attached_terminal_id
+            .clone();
+        app.terminals.get_mut(&terminal_id).expect("terminal").state = state;
+    }
+
+    fn focused_agent_entry_visible(app: &crate::app::state::AppState) -> bool {
+        let (_, detail_area) =
+            expanded_sidebar_sections(app.view.sidebar_rect, app.sidebar_section_split);
+        let metrics = agent_panel_scroll_metrics(app, detail_area);
+        let ws_idx = app.active.expect("active workspace");
+        let pane_id = app.workspaces[ws_idx].focused_pane_id().expect("focus");
+        let idx = agent_panel_entries(app)
+            .iter()
+            .position(|entry| entry.ws_idx == ws_idx && entry.pane_id == pane_id)
+            .expect("focused agent entry");
+        idx >= app.agent_panel_scroll && idx < app.agent_panel_scroll + metrics.viewport_rows
+    }
+
+    #[test]
+    fn compute_view_keeps_focused_agent_visible_when_priority_resort_moves_it() {
+        let mut app = sidebar_focus_test_app(30);
+        app.agent_panel_sort = crate::app::state::AgentPanelSort::Priority;
+        let area = Rect::new(0, 0, 80, 24);
+        app.active = Some(29);
+        app.selected = 29;
+        compute_view(&mut app, area);
+        assert!(app.agent_panel_scroll > 0);
+        assert!(focused_agent_entry_visible(&app));
+
+        // The focused agent starts working: priority sort bubbles its entry
+        // to the top without any focus change. The follow keeps it visible.
+        set_agent_state(&mut app, 29, crate::detect::AgentState::Working);
+        assert_eq!(agent_panel_entries(&app)[0].ws_idx, 29);
+        compute_view(&mut app, area);
+        assert!(focused_agent_entry_visible(&app));
+        assert_eq!(app.agent_panel_scroll, 0);
+    }
+
+    #[test]
+    fn compute_view_keeps_active_workspace_visible_when_priority_resort_moves_it() {
+        let mut app = sidebar_focus_test_app(30);
+        app.workspace_sort = crate::app::state::WorkspaceSort::Priority;
+        let area = Rect::new(0, 0, 80, 24);
+        app.active = Some(29);
+        app.selected = 29;
+        compute_view(&mut app, area);
+        assert!(app.workspace_scroll > 0);
+
+        // The active workspace's agent starts working: priority sort moves
+        // its row to the top without a focus change. The follow tracks it.
+        set_agent_state(&mut app, 29, crate::detect::AgentState::Working);
+        compute_view(&mut app, area);
+        assert!(app
+            .view
+            .workspace_card_areas
+            .iter()
+            .any(|card| card.ws_idx == 29));
+    }
+
+    #[test]
+    fn compute_view_reveals_newly_focused_agent_in_agent_panel() {
+        let mut app = sidebar_focus_test_app(30);
+        let area = Rect::new(0, 0, 80, 24);
+        compute_view(&mut app, area);
+        assert_eq!(app.agent_panel_scroll, 0);
+
+        app.active = Some(29);
+        app.selected = 29;
+        compute_view(&mut app, area);
+
+        let (_, detail_area) =
+            expanded_sidebar_sections(app.view.sidebar_rect, app.sidebar_section_split);
+        let metrics = agent_panel_scroll_metrics(&app, detail_area);
+        let idx = agent_panel_entries(&app)
+            .iter()
+            .position(|entry| entry.ws_idx == 29)
+            .expect("agent entry for focused workspace");
+        assert!(idx >= app.agent_panel_scroll);
+        assert!(idx < app.agent_panel_scroll + metrics.viewport_rows);
+    }
+
     #[test]
     fn copy_feedback_offset_only_increases_when_toast_rect_overlaps() {
         let area = Rect::new(0, 0, 80, 24);
@@ -603,9 +836,11 @@ mod tests {
 
         let bottom_right_toast = toast_notification_rect(
             area,
+            Rect::default(),
             &toast,
             false,
             crate::config::ToastHerdrPosition::BottomRight,
+            crate::config::ToastHerdrSize::Auto,
         );
         assert_eq!(
             copy_feedback_offset_for_toast(
@@ -1021,6 +1256,86 @@ mod tests {
         assert_eq!(line2, "   main");
 
         std::fs::remove_dir_all(repo).ok();
+    }
+
+    #[test]
+    fn expanded_sidebar_workspace_numbers_follow_priority_visible_order() {
+        let mut app = crate::app::state::AppState::test_new();
+        app.workspaces = vec![Workspace::test_new("one"), Workspace::test_new("two")];
+        // A branch gives each entry a second (branch) row, where the jump number
+        // renders under the dot.
+        app.workspaces[0].cached_git_branch = Some("main".into());
+        app.workspaces[1].cached_git_branch = Some("main".into());
+        app.ensure_test_terminals();
+        app.show_workspace_numbers = true;
+        app.workspace_sort = crate::app::state::WorkspaceSort::Priority;
+
+        // "two" (state index 1) is blocked, so it bubbles to visible position 0
+        // and must take jump number 1; "one" falls to position 1 (number 2).
+        let pane = app.workspaces[1].tabs[0].root_pane;
+        let terminal_id = app.workspaces[1].tabs[0].panes[&pane]
+            .attached_terminal_id
+            .clone();
+        let terminal = app.terminals.get_mut(&terminal_id).unwrap();
+        terminal.detected_agent = Some(crate::detect::Agent::Claude);
+        terminal.state = crate::detect::AgentState::Blocked;
+        app.active = Some(0);
+        app.selected = 0;
+        app.mode = Mode::Navigate;
+
+        compute_view(&mut app, Rect::new(0, 0, 80, 20));
+
+        let backend = TestBackend::new(80, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(&app, frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+
+        let top = app.view.workspace_card_areas[0].rect;
+        let second = app.view.workspace_card_areas[1].rect;
+
+        // Row 0 shows the name; the jump number sits under the dot on row 1
+        // (column x+1 for a plain space) and follows the priority-visible order.
+        assert!(
+            buffer_row_text(buffer, top, top.y).contains("two"),
+            "top row0: {:?}",
+            buffer_row_text(buffer, top, top.y)
+        );
+        assert_eq!(buffer[(top.x + 1, top.y + 1)].symbol(), "1");
+        assert_eq!(buffer[(second.x + 1, second.y + 1)].symbol(), "2");
+
+        // The number label is styled with the palette default when no override.
+        assert_eq!(
+            buffer[(top.x + 1, top.y + 1)].style().fg,
+            Some(app.palette.overlay0)
+        );
+    }
+
+    #[test]
+    fn expanded_sidebar_active_border_left_draws_bar_on_active_card_edge() {
+        let mut app = crate::app::state::AppState::test_new();
+        app.workspaces = vec![Workspace::test_new("one"), Workspace::test_new("two")];
+        app.ensure_test_terminals();
+        app.sidebar_active_border = crate::config::SidebarActiveBorderConfig::Left;
+        app.active = Some(1);
+        app.selected = 1;
+        app.mode = Mode::Terminal;
+
+        compute_view(&mut app, Rect::new(0, 0, 80, 20));
+
+        let backend = TestBackend::new(80, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(&app, frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+
+        let active_card = app.view.workspace_card_areas[1].rect;
+        let bar_symbol = buffer[(active_card.x, active_card.y)].symbol().to_string();
+        assert_eq!(bar_symbol, "│", "expected vertical bar on active card edge");
+
+        let inactive_card = app.view.workspace_card_areas[0].rect;
+        let inactive_symbol = buffer[(inactive_card.x, inactive_card.y)]
+            .symbol()
+            .to_string();
+        assert_ne!(inactive_symbol, "│", "inactive card must not have a bar");
     }
 
     #[test]
@@ -1469,5 +1784,32 @@ switch_workspace = "ctrl+1..9"
 
         assert_eq!(switch_tab_key, "prefix+1..9 / alt+1..9");
         assert_eq!(switch_workspace_key, "ctrl+1..9");
+    }
+
+    #[test]
+    fn keybind_help_compacts_letter_ranges() {
+        let config: crate::config::Config = toml::from_str(
+            r#"
+[keys]
+focus_agent = ["prefix+alt+1..9", "prefix+alt+a..z"]
+"#,
+        )
+        .expect("config parses");
+
+        let mut app = crate::app::state::AppState::test_new();
+        app.keybinds = config.keybinds();
+
+        let workspace_tab = keybind_help_groups(&app)
+            .into_iter()
+            .find(|(name, _)| *name == "workspaces / tabs")
+            .expect("workspace tab group")
+            .1;
+        let focus_agent_key = workspace_tab
+            .iter()
+            .find(|(_, label)| label.as_ref() == "focus agent 1-9")
+            .map(|(key, _)| key.as_str())
+            .expect("focus agent help entry");
+
+        assert_eq!(focus_agent_key, "prefix+alt+1..9 / prefix+alt+a..z");
     }
 }

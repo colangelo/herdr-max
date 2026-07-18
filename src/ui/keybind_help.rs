@@ -35,9 +35,12 @@ fn indexed_label(bindings: &[crate::config::IndexedKeybind]) -> String {
     let mut parts = Vec::new();
     let mut index = 0;
     while index < bindings.len() {
-        if let Some(prefix) = indexed_range_prefix(&bindings[index..]) {
+        if let Some(prefix) = indexed_range_prefix(&bindings[index..], b'1', 9) {
             parts.push(format!("{prefix}1..9"));
             index += 9;
+        } else if let Some(prefix) = indexed_range_prefix(&bindings[index..], b'a', 26) {
+            parts.push(format!("{prefix}a..z"));
+            index += 26;
         } else {
             parts.push(bindings[index].label.clone());
             index += 1;
@@ -47,12 +50,16 @@ fn indexed_label(bindings: &[crate::config::IndexedKeybind]) -> String {
     parts.join(" / ")
 }
 
-fn indexed_range_prefix(bindings: &[crate::config::IndexedKeybind]) -> Option<&str> {
-    let run = bindings.get(..9)?;
-    let prefix = run[0].label.strip_suffix('1')?;
+fn indexed_range_prefix(
+    bindings: &[crate::config::IndexedKeybind],
+    start: u8,
+    len: usize,
+) -> Option<&str> {
+    let run = bindings.get(..len)?;
+    let prefix = run[0].label.strip_suffix(char::from(start))?;
     for (offset, binding) in run.iter().enumerate() {
-        let digit = char::from(b'1' + offset as u8);
-        if binding.label.strip_suffix(digit) != Some(prefix) {
+        let symbol = char::from(start + offset as u8);
+        if binding.label.strip_suffix(symbol) != Some(prefix) {
             return None;
         }
     }
@@ -141,15 +148,32 @@ pub(super) fn keybind_help_groups(app: &AppState) -> Vec<HelpGroup> {
         help_entry(keybind_label(&kb.split_horizontal), "split horizontal"),
         help_entry(keybind_label(&kb.close_pane), "close pane"),
         help_entry(keybind_label(&kb.rename_pane), "rename pane"),
+        help_entry(keybind_label(&kb.break_pane), "break pane to new tab"),
+        help_entry(keybind_label(&kb.move_pane_to_tab), "move pane to tab"),
+        help_entry(
+            keybind_label(&kb.move_pane_next_tab),
+            "move pane to next tab",
+        ),
+        help_entry(
+            keybind_label(&kb.move_pane_prev_tab),
+            "move pane to previous tab",
+        ),
         help_entry(keybind_label(&kb.edit_scrollback), "edit scrollback"),
+        help_entry(keybind_label(&kb.clear_scrollback), "clear scrollback"),
         help_entry(keybind_label(&kb.copy_mode), "copy mode"),
         help_entry(keybind_label(&kb.zoom), "zoom pane"),
         help_entry(keybind_label(&kb.resize_mode), "resize mode"),
+        help_entry(keybind_label(&kb.balance_panes), "balance panes"),
+        help_entry(keybind_label(&kb.next_layout), "cycle layout"),
         help_entry(keybind_label(&kb.toggle_sidebar), "toggle sidebar"),
         help_entry(keybind_label(&kb.focus_pane_left), "focus pane left"),
         help_entry(keybind_label(&kb.focus_pane_down), "focus pane down"),
         help_entry(keybind_label(&kb.focus_pane_up), "focus pane up"),
         help_entry(keybind_label(&kb.focus_pane_right), "focus pane right"),
+        help_entry(keybind_label(&kb.swap_pane_left), "swap pane left"),
+        help_entry(keybind_label(&kb.swap_pane_down), "swap pane down"),
+        help_entry(keybind_label(&kb.swap_pane_up), "swap pane up"),
+        help_entry(keybind_label(&kb.swap_pane_right), "swap pane right"),
         help_entry(keybind_label(&kb.cycle_pane_next), "cycle pane next"),
         help_entry(
             keybind_label(&kb.cycle_pane_previous),

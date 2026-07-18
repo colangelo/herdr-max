@@ -803,6 +803,7 @@ pub enum Mode {
     RenamePane,
     NewLinkedWorktree,
     OpenExistingWorktree,
+    PaneMoveTargetPicker,
     ConfirmRemoveWorktree,
     Resize,
     ConfirmClose,
@@ -833,10 +834,23 @@ impl Mode {
                 | Mode::Resize
                 | Mode::ConfirmClose
                 | Mode::ConfirmRemoveWorktree
+                | Mode::PaneMoveTargetPicker
                 | Mode::ContextMenu
                 | Mode::GlobalMenu
                 | Mode::KeybindHelp
         )
+    }
+
+    /// Whether held escape-coded keys tagged `KeyEventKind::Repeat` (under the Kitty keyboard
+    /// protocol) should be re-dispatched in this mode. `Terminal` forwards the repeat to the child
+    /// pane; `Copy` drives repeatable viewport/cursor motions (page scroll, `Ctrl-K`/`Ctrl-J`).
+    ///
+    /// This is an explicit **allowlist**: every other mode ignores repeats so that a held modal
+    /// confirm/close key (e.g. `Enter` on a dialog) cannot fire multiple times or leak repeats into
+    /// a pane. Plain character keys are unaffected — they arrive as repeated `Press` events, never
+    /// as `Repeat`, so ordinary held keys still repeat regardless of this predicate.
+    pub(crate) fn honors_key_repeat(self) -> bool {
+        matches!(self, Mode::Terminal | Mode::Copy)
     }
 }
 
@@ -931,6 +945,13 @@ pub(crate) struct CopyModeSearchState {
 pub enum AgentPanelSort {
     #[default]
     Spaces,
+    Priority,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WorkspaceSort {
+    #[default]
+    Manual,
     Priority,
 }
 
@@ -1071,6 +1092,20 @@ impl SelectionListState {
     pub fn select(&mut self, idx: usize) {
         self.selected = idx;
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneMoveTargetEntry {
+    pub tab_id: String,
+    pub number: usize,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneMoveTargetPickerState {
+    pub source_pane_id: String,
+    pub entries: Vec<PaneMoveTargetEntry>,
+    pub list: SelectionListState,
 }
 
 #[derive(Debug, Clone)]
@@ -1397,6 +1432,7 @@ pub struct AppState {
     pub rename_pane_target: Option<PaneId>,
     pub worktree_create: Option<WorktreeCreateState>,
     pub worktree_open: Option<WorktreeOpenState>,
+    pub pane_move_target_picker: Option<PaneMoveTargetPickerState>,
     pub worktree_remove: Option<WorktreeRemoveState>,
     pub worktree_directory: std::path::PathBuf,
     pub collapsed_space_keys: std::collections::HashSet<String>,
@@ -1410,6 +1446,16 @@ pub struct AppState {
     pub copy_mode: Option<CopyModeState>,
     pub workspace_scroll: usize,
     pub agent_panel_scroll: usize,
+    /// Last workspace/agent identity the sidebar follow saw; a change
+    /// re-engages the follow after manual scrolling disengaged it.
+    pub sidebar_followed_workspace: Option<String>,
+    pub sidebar_followed_agent: Option<(String, PaneId)>,
+    /// While true, compute_view keeps the active workspace / focused agent
+    /// entry visible even as the lists reorder (priority re-sorts, entries
+    /// added or removed). Manual scrolling disengages; the next focus change
+    /// re-engages. Mirrors `tab_scroll_follow_active`.
+    pub workspace_list_follow_active: bool,
+    pub agent_panel_follow_active: bool,
     pub tab_scroll: usize,
     pub tab_scroll_follow_active: bool,
     pub mobile_switcher_scroll: usize,
@@ -1445,11 +1491,14 @@ pub struct AppState {
     pub sidebar_width_auto: bool,
     pub sidebar_collapsed: bool,
     pub sidebar_collapsed_mode: crate::config::SidebarCollapsedModeConfig,
+    /// Ephemeral cursor for the "next layout" cycle action (not persisted).
+    pub layout_cycle_index: usize,
     /// Ratio of sidebar height allocated to the workspaces section.
     pub sidebar_section_split: f32,
     pub agent_panel_sort: AgentPanelSort,
     pub sidebar_agents: crate::config::AgentsSidebarConfig,
     pub sidebar_spaces: crate::config::SpacesSidebarConfig,
+    pub workspace_sort: WorkspaceSort,
     pub next_agent_state_change_seq: u64,
     /// Capture mouse input for Herdr's own mouse UI. When false, Herdr only
     /// captures mouse while the focused pane app requests mouse reporting.
@@ -1465,6 +1514,8 @@ pub struct AppState {
     pub pane_gaps: bool,
     pub show_agent_labels_on_pane_borders: bool,
     pub hide_tab_bar_when_single_tab: bool,
+    pub show_workspace_numbers: bool,
+    pub show_agent_numbers: bool,
     pub pane_history_persistence: bool,
     /// Expose the focused pane's cursor anchor to the outer terminal even when
     /// the pane requested `?25l`. See `[experimental] reveal_hidden_cursor_for_cjk_ime`.
@@ -1487,6 +1538,36 @@ pub struct AppState {
     pub pane_scrollback_limit_bytes: usize,
     #[allow(dead_code)] // kept for backward compat; palette.accent is the source of truth
     pub accent: Color,
+    /// Override color for `show_workspace_numbers` labels; None uses the palette default.
+    pub workspace_number_color: Option<Color>,
+    /// Override color for `show_agent_numbers` labels; None uses the palette default.
+    pub agent_number_color: Option<Color>,
+    /// Override color for the focused (active) pane border; None uses the palette accent.
+    pub pane_border_active_color: Option<Color>,
+    /// Override color for unfocused (inactive) pane borders; None uses the palette default.
+    pub pane_border_inactive_color: Option<Color>,
+    /// Box-drawing weight for the focused pane border.
+    pub pane_border_active_style: crate::config::PaneBorderActiveStyleConfig,
+    /// Override color for the focused pane's border title; None follows
+    /// `pane_border_active_color`, then the palette accent.
+    pub pane_title_active_color: Option<Color>,
+    /// Override color for unfocused panes' border titles; None follows
+    /// `pane_border_inactive_color`, then the palette default.
+    pub pane_title_inactive_color: Option<Color>,
+    /// Highlight pattern for the active space and agent in the sidebar,
+    /// styled like the active pane border.
+    pub sidebar_active_border: crate::config::SidebarActiveBorderConfig,
+    /// Background of the active space and agent rows in the sidebar; None
+    /// uses the theme's subtle highlight.
+    pub sidebar_active_bg: Option<Color>,
+    /// Default background for the focused pane's cells; None keeps the
+    /// terminal default. Only default-background cells are tinted.
+    pub pane_active_bg: Option<Color>,
+    /// Default background for unfocused panes' cells; None keeps the
+    /// terminal default. Only default-background cells are tinted.
+    pub pane_inactive_bg: Option<Color>,
+    /// Dim unfocused pane content in all modes, not only in prefix/navigate.
+    pub dim_inactive_panes: bool,
     pub sound: SoundConfig,
     pub local_sound_playback: bool,
     pub toast_config: ToastConfig,
@@ -1561,6 +1642,34 @@ impl AppState {
 
     pub fn agent_border_labels_enabled(&self) -> bool {
         self.show_agent_labels_on_pane_borders
+    }
+
+    /// Border line color for a pane; falls back to the theme accent (focused)
+    /// or the theme's muted border color (unfocused) when unset.
+    pub fn pane_border_color(&self, focused: bool) -> Color {
+        if focused {
+            self.pane_border_active_color.unwrap_or(self.palette.accent)
+        } else {
+            self.pane_border_inactive_color
+                .unwrap_or(self.palette.overlay0)
+        }
+    }
+
+    /// Border title color for a pane; falls back to the matching border color
+    /// (which itself falls back to the theme) when unset.
+    pub fn pane_title_color(&self, focused: bool) -> Color {
+        let explicit = if focused {
+            self.pane_title_active_color
+        } else {
+            self.pane_title_inactive_color
+        };
+        explicit.unwrap_or_else(|| self.pane_border_color(focused))
+    }
+
+    /// Background of the active space/agent band in the sidebar; falls back
+    /// to the theme's subtle highlight when unset.
+    pub fn sidebar_active_band_bg(&self) -> Color {
+        self.sidebar_active_bg.unwrap_or(self.palette.surface_dim)
     }
 
     pub fn pane_history_persistence_enabled(&self) -> bool {
@@ -1763,6 +1872,7 @@ impl AppState {
             rename_pane_target: None,
             worktree_create: None,
             worktree_open: None,
+            pane_move_target_picker: None,
             worktree_remove: None,
             worktree_directory: std::path::PathBuf::from("/tmp/herdr-worktrees"),
             collapsed_space_keys: std::collections::HashSet::new(),
@@ -1776,6 +1886,10 @@ impl AppState {
             copy_mode: None,
             workspace_scroll: 0,
             agent_panel_scroll: 0,
+            sidebar_followed_workspace: None,
+            sidebar_followed_agent: None,
+            workspace_list_follow_active: true,
+            agent_panel_follow_active: true,
             tab_scroll: 0,
             tab_scroll_follow_active: true,
             mobile_switcher_scroll: 0,
@@ -1821,10 +1935,12 @@ impl AppState {
             sidebar_width_auto: false,
             sidebar_collapsed: false,
             sidebar_collapsed_mode: crate::config::SidebarCollapsedModeConfig::Compact,
+            layout_cycle_index: 0,
             sidebar_section_split: 0.5,
             agent_panel_sort: AgentPanelSort::Spaces,
             sidebar_agents: crate::config::AgentsSidebarConfig::default(),
             sidebar_spaces: crate::config::SpacesSidebarConfig::default(),
+            workspace_sort: WorkspaceSort::Manual,
             next_agent_state_change_seq: 0,
             mouse_capture: true,
             copy_on_select: true,
@@ -1838,6 +1954,8 @@ impl AppState {
             pane_gaps: false,
             show_agent_labels_on_pane_borders: false,
             hide_tab_bar_when_single_tab: false,
+            show_workspace_numbers: false,
+            show_agent_numbers: false,
             pane_history_persistence: false,
             reveal_hidden_cursor_for_cjk_ime: false,
             cjk_ime_agent_filter_configured: false,
@@ -1850,6 +1968,18 @@ impl AppState {
             new_terminal_cwd: NewTerminalCwdConfig::Follow,
             pane_scrollback_limit_bytes: crate::config::DEFAULT_SCROLLBACK_LIMIT_BYTES,
             accent: Color::Cyan,
+            workspace_number_color: None,
+            agent_number_color: None,
+            pane_border_active_color: None,
+            pane_border_inactive_color: None,
+            pane_border_active_style: crate::config::PaneBorderActiveStyleConfig::Light,
+            pane_title_active_color: None,
+            pane_title_inactive_color: None,
+            sidebar_active_border: crate::config::SidebarActiveBorderConfig::Off,
+            sidebar_active_bg: None,
+            pane_active_bg: None,
+            pane_inactive_bg: None,
+            dim_inactive_panes: false,
             sound: SoundConfig {
                 enabled: false,
                 ..SoundConfig::default()
@@ -2247,6 +2377,38 @@ impl AppState {
 mod tests {
     use super::*;
     use crossterm::event::KeyEvent;
+
+    #[test]
+    fn honors_key_repeat_allowlists_terminal_and_copy() {
+        assert!(Mode::Terminal.honors_key_repeat());
+        assert!(Mode::Copy.honors_key_repeat());
+        for mode in [
+            Mode::Onboarding,
+            Mode::ReleaseNotes,
+            Mode::ProductAnnouncement,
+            Mode::Navigate,
+            Mode::Prefix,
+            Mode::RenameWorkspace,
+            Mode::RenameTab,
+            Mode::RenamePane,
+            Mode::NewLinkedWorktree,
+            Mode::OpenExistingWorktree,
+            Mode::PaneMoveTargetPicker,
+            Mode::ConfirmRemoveWorktree,
+            Mode::Resize,
+            Mode::ConfirmClose,
+            Mode::ContextMenu,
+            Mode::Settings,
+            Mode::GlobalMenu,
+            Mode::KeybindHelp,
+            Mode::Navigator,
+        ] {
+            assert!(
+                !mode.honors_key_repeat(),
+                "{mode:?} must not honor key repeat"
+            );
+        }
+    }
 
     #[test]
     fn agent_terminal_keeps_final_child_cursor_exposed() {

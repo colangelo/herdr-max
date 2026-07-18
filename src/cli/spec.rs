@@ -259,6 +259,7 @@ fn notification_command() -> Command {
                     "top-right",
                     "bottom-left",
                     "bottom-right",
+                    "center",
                 ]))
                 .arg(option("sound", "SOUND").value_parser(["none", "done", "request"])),
         )
@@ -443,6 +444,12 @@ fn pane_command() -> Command {
                 .arg(option("tab-label", "TEXT"))
                 .arg(flag("focus"))
                 .arg(flag("no-focus")),
+        )
+        .subcommand(
+            Command::new("clear")
+                .about("Clear a pane's saved scrollback")
+                .arg(Arg::new("pane_id").value_name("PANE_ID"))
+                .args(current_pane_args()),
         )
         .subcommand(id_command("close", "pane_id", "Close a pane"))
         .subcommand(

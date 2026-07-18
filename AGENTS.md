@@ -32,6 +32,7 @@ These instructions are layered.
 - **Detection is decoupled.** The detector reads a screen snapshot, never touches the parser or viewport state.
 - **Screen detection is evidence-based.** When changing `src/detect/manifests/`, first capture the relevant bottom-buffer state with `herdr agent read <pane> --source detection --format text` and, when styling or alternate screen behavior matters, `--format ansi`. Decide which visible controls are invariant, which are alternatives, and encode them as explicit AND/OR gates. Do not match whole-pane incidental text, and do not use the user-visible viewport for agent status because users can scroll it.
 - **UI patterns should be reused.** Herdr is a mouse-first TUI. New dialogs, onboarding, settings, and post-update flows should follow the existing UI/UX language and interaction patterns instead of inventing one-off screens. Prefer reusing existing modal/screen structure, affordances, and close actions so the app feels consistent.
+- **New keybindings must be discoverable in the help panel.** Whenever you add a keybinding/`KeysConfig` action, add a matching `help_entry` in `src/ui/keybind_help.rs` (usually the `panes` or `workspaces / tabs` group) so it shows in the `prefix+?` help. This applies even when the action is unbound by default — the panel renders `unset` until the user binds it, which is how they discover it exists. Not exempt: a shortcut that works but is absent from the help panel is treated as incomplete.
 
 ### Runtime/client boundary guardrail
 
@@ -163,6 +164,8 @@ Put local PRDs, planning notes, and exploratory specs under `.local/prd/`; `.loc
 ## Commit Style
 
 Use lowercase conventional commits, no emojis, and no AI co-author lines. Commit subjects feed preview release notes, so keep them descriptive.
+
+Prefer granular commits that each cover one coherent concern. When practical, separate implementation, documentation, planning artifacts, and workflow or instruction updates instead of bundling them into one commit.
 
 Before committing, propose the commit message and get alignment.
 

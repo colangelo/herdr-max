@@ -1,11 +1,11 @@
 use crate::api::schema::{
-    Method, PaneCurrentParams, PaneDirection, PaneEdgesParams, PaneFocusDirectionParams,
-    PaneLayoutParams, PaneListParams, PaneMoveDestination, PaneMoveParams, PaneNeighborParams,
-    PaneProcessInfoParams, PaneReadParams, PaneReleaseAgentParams, PaneRenameParams,
-    PaneReportAgentParams, PaneReportAgentSessionParams, PaneReportMetadataParams,
-    PaneResizeParams, PaneSendInputParams, PaneSendKeysParams, PaneSendTextParams, PaneSplitParams,
-    PaneSwapParams, PaneTarget, PaneZoomMode, PaneZoomParams, ReadFormat, ReadSource, Request,
-    SplitDirection,
+    LayoutBalanceParams, LayoutPreset, LayoutSetPresetParams, Method, PaneCurrentParams,
+    PaneDirection, PaneEdgesParams, PaneFocusDirectionParams, PaneLayoutParams, PaneListParams,
+    PaneMoveDestination, PaneMoveParams, PaneNeighborParams, PaneProcessInfoParams, PaneReadParams,
+    PaneReleaseAgentParams, PaneRenameParams, PaneReportAgentParams, PaneReportAgentSessionParams,
+    PaneReportMetadataParams, PaneResizeParams, PaneSendInputParams, PaneSendKeysParams,
+    PaneSendTextParams, PaneSplitParams, PaneSwapParams, PaneTarget, PaneZoomMode, PaneZoomParams,
+    ReadFormat, ReadSource, Request, SplitDirection,
 };
 
 pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
@@ -19,6 +19,7 @@ pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
         "current" => pane_current(&args[1..]),
         "get" => pane_get(&args[1..]),
         "layout" => pane_layout(&args[1..]),
+        "balance" => pane_balance(&args[1..]),
         "process-info" => pane_process_info(&args[1..]),
         "neighbor" => pane_neighbor(&args[1..]),
         "edges" => pane_edges(&args[1..]),
@@ -30,6 +31,7 @@ pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
         "split" => pane_split(&args[1..]),
         "swap" => pane_swap(&args[1..]),
         "move" => pane_move(&args[1..]),
+        "clear" => pane_clear(&args[1..]),
         "close" => pane_close(&args[1..]),
         "send-text" => pane_send_text(&args[1..]),
         "send-keys" => pane_send_keys(&args[1..]),
@@ -138,6 +140,63 @@ fn parse_pane_current_args(
 }
 
 fn pane_layout(args: &[String]) -> std::io::Result<i32> {
+    // `--set <preset>` rebuilds the layout into a preset; without it this is the
+    // read-only layout query. Remaining args select the target (--pane/--current).
+    let mut preset: Option<LayoutPreset> = None;
+    let mut rest: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--set" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("missing value for --set (even-h|even-v|tiled)");
+                    return Ok(2);
+                };
+                let Some(parsed) = parse_layout_preset(value) else {
+                    eprintln!("unknown layout preset: {value} (even-h|even-v|tiled)");
+                    return Ok(2);
+                };
+                preset = Some(parsed);
+                index += 2;
+            }
+            other => {
+                rest.push(other.to_string());
+                index += 1;
+            }
+        }
+    }
+
+    let pane_id = match parse_optional_current_pane_args(&rest) {
+        Ok(pane_id) => pane_id,
+        Err(message) => {
+            eprintln!("{message}");
+            return Ok(2);
+        }
+    };
+
+    match preset {
+        Some(preset) => super::runtime::pane_layout_set_preset(LayoutSetPresetParams {
+            tab_id: None,
+            pane_id,
+            preset,
+        }),
+        None => super::print_response(&super::send_request(&Request {
+            id: "cli:pane:layout".into(),
+            method: Method::PaneLayout(PaneLayoutParams { pane_id }),
+        })?),
+    }
+}
+
+fn parse_layout_preset(value: &str) -> Option<LayoutPreset> {
+    match value {
+        "even-h" | "even-horizontal" => Some(LayoutPreset::EvenHorizontal),
+        "even-v" | "even-vertical" => Some(LayoutPreset::EvenVertical),
+        "tiled" => Some(LayoutPreset::Tiled),
+        _ => None,
+    }
+}
+
+fn pane_balance(args: &[String]) -> std::io::Result<i32> {
     let pane_id = match parse_optional_current_pane_args(args) {
         Ok(pane_id) => pane_id,
         Err(message) => {
@@ -146,10 +205,10 @@ fn pane_layout(args: &[String]) -> std::io::Result<i32> {
         }
     };
 
-    super::print_response(&super::send_request(&Request {
-        id: "cli:pane:layout".into(),
-        method: Method::PaneLayout(PaneLayoutParams { pane_id }),
-    })?)
+    super::runtime::pane_balance(LayoutBalanceParams {
+        tab_id: None,
+        pane_id,
+    })
 }
 
 fn pane_process_info(args: &[String]) -> std::io::Result<i32> {
@@ -891,6 +950,62 @@ fn parse_pane_direction(value: &str) -> Result<PaneDirection, String> {
     }
 }
 
+fn pane_clear(args: &[String]) -> std::io::Result<i32> {
+    let pane_id = match parse_pane_clear_args(args) {
+        Ok(pane_id) => pane_id,
+        Err(message) => {
+            eprintln!("{message}");
+            return Ok(2);
+        }
+    };
+
+    super::send_ok_request(Method::PaneClearScrollback(PaneTarget { pane_id }))
+}
+
+fn parse_pane_clear_args(args: &[String]) -> Result<String, String> {
+    let mut pane_id = None;
+    let mut index = 0;
+    if args
+        .first()
+        .is_some_and(|arg| !arg.as_str().starts_with("--"))
+    {
+        pane_id = args.first().map(|arg| super::normalize_pane_id(arg));
+        index = 1;
+    }
+    while index < args.len() {
+        match args[index].as_str() {
+            "--pane" => {
+                let Some(value) = args.get(index + 1) else {
+                    return Err("missing value for --pane".into());
+                };
+                pane_id = Some(super::normalize_pane_id(value));
+                index += 2;
+            }
+            "--current" => {
+                pane_id = None;
+                index += 1;
+            }
+            other => {
+                return Err(format!(
+                "unknown option: {other}\nusage: herdr pane clear [<pane_id>|--pane ID|--current]"
+            ))
+            }
+        }
+    }
+    match pane_id {
+        Some(pane_id) => Ok(pane_id),
+        // `--current` (or no target): resolve from the pane environment.
+        None => std::env::var("HERDR_PANE_ID")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| super::normalize_pane_id(&value))
+            .ok_or_else(|| {
+                "no pane specified: pass <pane_id>, or use --current inside a herdr pane"
+                    .to_string()
+            }),
+    }
+}
+
 fn pane_close(args: &[String]) -> std::io::Result<i32> {
     let Some(raw_pane_id) = args.first() else {
         eprintln!("usage: herdr pane close <pane_id>");
@@ -1408,7 +1523,8 @@ fn print_pane_help() {
     eprintln!("  herdr pane list [--workspace <workspace_id>]");
     eprintln!("  herdr pane current [--pane ID|--current]");
     eprintln!("  herdr pane get <pane_id>");
-    eprintln!("  herdr pane layout [--pane ID|--current]");
+    eprintln!("  herdr pane layout [--set even-h|even-v|tiled] [--pane ID|--current]");
+    eprintln!("  herdr pane balance [--pane ID|--current]");
     eprintln!("  herdr pane process-info [--pane ID|--current]");
     eprintln!("  herdr pane neighbor --direction left|right|up|down [--pane ID|--current]");
     eprintln!("  herdr pane edges [--pane ID|--current]");
@@ -1427,6 +1543,7 @@ fn print_pane_help() {
     eprintln!("  herdr pane move <pane_id> --tab <tab_id> --split right|down [--target-pane ID] [--ratio FLOAT] [--focus|--no-focus]");
     eprintln!("  herdr pane move <pane_id> --new-tab [--workspace ID] [--label TEXT] [--focus|--no-focus]");
     eprintln!("  herdr pane move <pane_id> --new-workspace [--label TEXT] [--tab-label TEXT] [--focus|--no-focus]");
+    eprintln!("  herdr pane clear [<pane_id>|--pane ID|--current]");
     eprintln!("  herdr pane close <pane_id>");
     eprintln!("  herdr pane send-text <pane_id> <text>");
     eprintln!("  herdr pane send-keys <pane_id> <key> [key ...]");

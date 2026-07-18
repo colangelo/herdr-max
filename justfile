@@ -1,5 +1,9 @@
 # herdr task runner
 
+# List available recipes (default)
+default:
+    @just --list
+
 # Run tests
 test:
     cargo nextest run --locked --status-level fail --final-status-level fail --failure-output final --success-output never
@@ -193,3 +197,68 @@ release version:
 # Print default config
 default-config:
     cargo run --release --locked -- --default-config
+
+# Fork: release an -ac suffixed build on the upstream base version (usage: just release-ac 0.7.1-ac or 0.7.1-ac.2).
+# Cargo.toml keeps the base X.Y.Z (Version::parse requires it); binaries get the
+# -ac suffix via HERDR_BUILD_CHANNEL=ac in the release workflow.
+release-ac version:
+    @printf '%s\n' '{{version}}' | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-ac(\.[0-9]+)?$' || { \
+        echo "error: version must look like 0.7.1-ac or 0.7.1-ac.2"; \
+        exit 1; \
+    }
+    @if [ -n "$(git status --porcelain)" ]; then \
+        echo "error: commit your changes first"; \
+        exit 1; \
+    fi
+    @git fetch origin master --tags
+    @if git rev-parse "v{{version}}" >/dev/null 2>&1; then \
+        echo "error: tag v{{version}} already exists"; \
+        exit 1; \
+    fi
+    just release-docs-check
+    python3 scripts/changelog.py prepare --version {{version}}
+    cp CHANGELOG.md docs/next/CHANGELOG.md
+    @base="$(printf '%s' '{{version}}' | sed 's/-ac.*//')"; \
+    sed -i.bak "s/^version = \".*\"/version = \"$base\"/" Cargo.toml && rm -f Cargo.toml.bak; \
+    cargo update -p herdr --offline || cargo update -p herdr
+    just check
+    git add CHANGELOG.md docs/next/CHANGELOG.md Cargo.toml Cargo.lock
+    git diff --cached --quiet || git commit -m "release: v{{version}}"
+    git tag -a v{{version}} -m "v{{version}}"
+    git push origin HEAD:master
+    git push origin v{{version}}
+    @echo "v{{version}} released — CI builds -ac binaries and updates colangelo/homebrew-tap"
+
+# Fork: trigger a rolling -ac-beta build from a branch (default master).
+# Runs .github/workflows/beta.yml: builds macOS binaries, replaces the rolling
+# `beta` prerelease, and updates the colangelo/homebrew-tap herdr-beta formula.
+# Install/upgrade the result with `brew install colangelo/tap/herdr-beta`.
+beta ref="master":
+    command gh workflow run beta.yml --repo colangelo/herdr --ref {{ref}} -f ref={{ref}}
+    @echo "beta build dispatched from {{ref}} — watch: gh run watch --repo colangelo/herdr"
+
+# Upgrade a Homebrew-installed herdr and live-hand-off the running server onto the
+# new binary so panes survive — replicates `herdr update --handoff` for brew installs
+# (self-update is disabled for brew, but `server live-handoff` is source-agnostic).
+# Usage: just brew-upgrade            # stable formula/binary `herdr`
+#        just brew-upgrade herdr-beta # beta formula/binary `herdr-beta`
+brew-upgrade formula="herdr":
+    brew update
+    brew upgrade {{formula}}
+    {{formula}} server live-handoff --import-exe "$(brew --prefix)/bin/{{formula}}"
+    @echo "{{formula}} upgraded; running server handed off onto the new binary, panes preserved"
+
+# Hands the current (stable) server off to the herdr-beta binary via live handoff
+# (source-agnostic); they share one session socket, so it takes over in place.
+# Live-switch the running server to the BETA channel, panes preserved (reattach: herdr-beta)
+switch-beta:
+    @command -v herdr-beta >/dev/null || { echo "herdr-beta not installed — run: brew install colangelo/tap/herdr-beta"; exit 1; }
+    herdr server live-handoff --import-exe "$(command -v herdr-beta)"
+    @echo "server is now herdr-beta — reattach with: herdr-beta"
+
+# Hands the current (beta) server off to the herdr binary via live handoff.
+# Live-switch the running server to the STABLE channel, panes preserved (reattach: herdr)
+switch-stable:
+    @command -v herdr >/dev/null || { echo "herdr not installed — run: brew install colangelo/tap/herdr"; exit 1; }
+    herdr-beta server live-handoff --import-exe "$(command -v herdr)"
+    @echo "server is now herdr — reattach with: herdr"

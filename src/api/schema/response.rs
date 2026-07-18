@@ -137,6 +137,12 @@ pub enum ResponseResult {
     LayoutSplitRatioSet {
         layout: LayoutDescription,
     },
+    LayoutBalanced {
+        layout: LayoutDescription,
+    },
+    LayoutPresetApplied {
+        layout: LayoutDescription,
+    },
     PaneNeighbor {
         neighbor: PaneNeighborResult,
     },

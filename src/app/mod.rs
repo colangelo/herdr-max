@@ -233,6 +233,13 @@ fn agent_panel_sort_from_config(
     }
 }
 
+fn workspace_sort_from_config(sort: crate::config::WorkspaceSortConfig) -> state::WorkspaceSort {
+    match sort {
+        crate::config::WorkspaceSortConfig::Manual => state::WorkspaceSort::Manual,
+        crate::config::WorkspaceSortConfig::Priority => state::WorkspaceSort::Priority,
+    }
+}
+
 /// Parse the configured agent name list into a deduplicated set of `Agent`
 /// values. Unknown agent names are silently dropped so a typo cannot disable
 /// other valid entries.
@@ -453,6 +460,7 @@ impl App {
         };
 
         let agent_panel_sort = agent_panel_sort_from_config(config.ui.agent_panel_sort);
+        let workspace_sort = workspace_sort_from_config(config.ui.workspace_sort);
 
         // Validate sidebar bounds before they reach any `u16::clamp(min, max)`
         // call: `clamp` panics when `min > max`. On bad config, fall back to
@@ -537,6 +545,7 @@ impl App {
             rename_pane_target: None,
             worktree_create: None,
             worktree_open: None,
+            pane_move_target_picker: None,
             worktree_remove: None,
             worktree_directory,
             collapsed_space_keys,
@@ -559,6 +568,10 @@ impl App {
             copy_mode: None,
             workspace_scroll: 0,
             agent_panel_scroll: 0,
+            sidebar_followed_workspace: None,
+            sidebar_followed_agent: None,
+            workspace_list_follow_active: true,
+            agent_panel_follow_active: true,
             tab_scroll: 0,
             tab_scroll_follow_active: true,
             mobile_switcher_scroll: 0,
@@ -604,10 +617,12 @@ impl App {
             sidebar_width_auto: false,
             sidebar_collapsed: false,
             sidebar_collapsed_mode: config.ui.sidebar_collapsed_mode,
+            layout_cycle_index: 0,
             sidebar_section_split,
             agent_panel_sort,
             sidebar_agents: config.ui.sidebar.agents.clone(),
             sidebar_spaces: config.ui.sidebar.spaces.clone(),
+            workspace_sort,
             next_agent_state_change_seq: 0,
             mouse_capture: config.ui.mouse_capture,
             copy_on_select: config.ui.copy_on_select,
@@ -621,6 +636,8 @@ impl App {
             pane_gaps: config.ui.pane_gaps,
             show_agent_labels_on_pane_borders: config.ui.show_agent_labels_on_pane_borders,
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
+            show_workspace_numbers: config.ui.show_workspace_numbers,
+            show_agent_numbers: config.ui.show_agent_numbers,
             pane_history_persistence: config.experimental.pane_history,
             reveal_hidden_cursor_for_cjk_ime: config.experimental.reveal_hidden_cursor_for_cjk_ime,
             cjk_ime_agent_filter_configured: !config.experimental.cjk_ime_agents.is_empty(),
@@ -635,6 +652,54 @@ impl App {
             new_terminal_cwd: config.terminal.new_cwd.clone(),
             pane_scrollback_limit_bytes: config.advanced.scrollback_limit_bytes,
             accent: crate::config::parse_color(&config.ui.accent),
+            workspace_number_color: config
+                .ui
+                .workspace_number_color
+                .as_deref()
+                .map(crate::config::parse_color),
+            agent_number_color: config
+                .ui
+                .agent_number_color
+                .as_deref()
+                .map(crate::config::parse_color),
+            pane_border_active_color: config
+                .ui
+                .pane_border_active_color
+                .as_deref()
+                .map(crate::config::parse_color),
+            pane_border_inactive_color: config
+                .ui
+                .pane_border_inactive_color
+                .as_deref()
+                .map(crate::config::parse_color),
+            pane_border_active_style: config.ui.pane_border_active_style,
+            pane_title_active_color: config
+                .ui
+                .pane_title_active_color
+                .as_deref()
+                .map(crate::config::parse_color),
+            pane_title_inactive_color: config
+                .ui
+                .pane_title_inactive_color
+                .as_deref()
+                .map(crate::config::parse_color),
+            sidebar_active_border: config.ui.sidebar_active_border,
+            sidebar_active_bg: config
+                .ui
+                .sidebar_active_bg
+                .as_deref()
+                .map(crate::config::parse_color),
+            pane_active_bg: config
+                .ui
+                .pane_active_bg
+                .as_deref()
+                .map(crate::config::parse_color),
+            pane_inactive_bg: config
+                .ui
+                .pane_inactive_bg
+                .as_deref()
+                .map(crate::config::parse_color),
+            dim_inactive_panes: config.ui.dim_inactive_panes,
             sound: config.ui.sound.clone(),
             local_sound_playback: true,
             toast_config: config.ui.toast.clone(),
@@ -1419,12 +1484,63 @@ impl App {
                 self.state.show_agent_labels_on_pane_borders =
                     config.ui.show_agent_labels_on_pane_borders;
                 self.state.hide_tab_bar_when_single_tab = config.ui.hide_tab_bar_when_single_tab;
+                self.state.show_workspace_numbers = config.ui.show_workspace_numbers;
+                self.state.show_agent_numbers = config.ui.show_agent_numbers;
                 self.state.agent_panel_sort =
                     agent_panel_sort_from_config(config.ui.agent_panel_sort);
                 self.state.sidebar_agents = config.ui.sidebar.agents.clone();
                 self.state.sidebar_spaces = config.ui.sidebar.spaces.clone();
                 self.state.agent_panel_scroll = 0;
+                self.state.workspace_sort = workspace_sort_from_config(config.ui.workspace_sort);
                 self.state.accent = crate::config::parse_color(&config.ui.accent);
+                self.state.workspace_number_color = config
+                    .ui
+                    .workspace_number_color
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.state.agent_number_color = config
+                    .ui
+                    .agent_number_color
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.state.pane_border_active_color = config
+                    .ui
+                    .pane_border_active_color
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.state.pane_border_inactive_color = config
+                    .ui
+                    .pane_border_inactive_color
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.state.pane_border_active_style = config.ui.pane_border_active_style;
+                self.state.pane_title_active_color = config
+                    .ui
+                    .pane_title_active_color
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.state.pane_title_inactive_color = config
+                    .ui
+                    .pane_title_inactive_color
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.state.sidebar_active_border = config.ui.sidebar_active_border;
+                self.state.sidebar_active_bg = config
+                    .ui
+                    .sidebar_active_bg
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.state.pane_active_bg = config
+                    .ui
+                    .pane_active_bg
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.state.pane_inactive_bg = config
+                    .ui
+                    .pane_inactive_bg
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.state.dim_inactive_panes = config.ui.dim_inactive_panes;
                 if !self.state.local_sound_playback && self.state.sound != config.ui.sound {
                     self.state.request_client_config_reload = true;
                 }
@@ -1579,24 +1695,40 @@ impl App {
                     let key_id = repeat_key_identity(&key);
                     match key.kind {
                         crossterm::event::KeyEventKind::Press => {
-                            if self.state.popup_pane.is_some() || self.state.mode == Mode::Terminal
+                            let route_to_terminal = self.state.popup_pane.is_some()
+                                || self.state.mode == Mode::Terminal;
+                            if self.state.popup_pane.is_some()
+                                || self.state.mode.honors_key_repeat()
                             {
                                 self.suppressed_repeat_keys.remove(&key_id);
-                                self.handle_terminal_key_headless(key);
                             } else {
                                 self.suppressed_repeat_keys.insert(key_id);
+                            }
+                            if route_to_terminal {
+                                self.handle_terminal_key_headless(key);
+                            } else {
                                 self.handle_non_terminal_key_headless(key);
                             }
                         }
                         crossterm::event::KeyEventKind::Repeat => {
                             if (self.state.popup_pane.is_some()
-                                || self.state.mode == Mode::Terminal)
+                                || self.state.mode.honors_key_repeat())
                                 && !self.suppressed_repeat_keys.contains(&key_id)
                             {
-                                self.handle_terminal_key_headless(key);
+                                // Route the repeat to the same handler the mode's
+                                // presses use: copy mode drives non-terminal
+                                // motions, terminal mode forwards to the child.
+                                if self.state.popup_pane.is_some()
+                                    || self.state.mode == Mode::Terminal
+                                {
+                                    self.handle_terminal_key_headless(key);
+                                } else {
+                                    self.handle_non_terminal_key_headless(key);
+                                }
                             }
-                            // Repeats in non-terminal modes are ignored
-                            // (same as monolithic behavior).
+                            // Repeats in modes that don't honor key repeat are
+                            // ignored, so held modal confirm/close keys can't
+                            // fire multiple times.
                         }
                         crossterm::event::KeyEventKind::Release => {
                             self.suppressed_repeat_keys.remove(&key_id);
@@ -1686,6 +1818,9 @@ impl App {
             }
             Mode::OpenExistingWorktree => {
                 self.handle_worktree_open_key(key_event);
+            }
+            Mode::PaneMoveTargetPicker => {
+                self.handle_pane_move_target_picker_key(key_event);
             }
             Mode::ConfirmRemoveWorktree => {
                 self.handle_worktree_remove_key(key_event);
@@ -2373,6 +2508,17 @@ mod tests {
     }
 
     #[test]
+    fn startup_uses_configured_workspace_sort() {
+        let mut config = Config::default();
+        config.ui.workspace_sort = crate::config::WorkspaceSortConfig::Priority;
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let app = App::new(&config, true, None, api_rx, crate::api::EventHub::default());
+
+        assert_eq!(app.state.workspace_sort, state::WorkspaceSort::Priority);
+    }
+
+    #[test]
     fn startup_uses_redraw_on_focus_gained_config() {
         let mut config = Config::default();
         config.ui.redraw_on_focus_gained = false;
@@ -2569,7 +2715,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            "[terminal]\ndefault_shell = \"nu\"\nshell_mode = \"non_login\"\nnew_cwd = \"home\"\n[keys]\nnew_workspace = \"prefix+m\"\nprefix = \"ctrl+a\"\n[update]\nversion_check = false\nmanifest_check = false\n[ui]\nagent_panel_scope = \"current\"\nagent_panel_sort = \"priority\"\nredraw_on_focus_gained = false\ncopy_on_select = false\nright_click_passthrough_modifier = \"ctrl\"\n[ui.toast]\ndelivery = \"herdr\"\n[experimental]\nswitch_ascii_input_source_in_prefix = true\n",
+            "[terminal]\ndefault_shell = \"nu\"\nshell_mode = \"non_login\"\nnew_cwd = \"home\"\n[keys]\nnew_workspace = \"prefix+m\"\nprefix = \"ctrl+a\"\n[update]\nversion_check = false\nmanifest_check = false\n[ui]\nagent_panel_scope = \"current\"\nagent_panel_sort = \"priority\"\nworkspace_sort = \"priority\"\nredraw_on_focus_gained = false\ncopy_on_select = false\nright_click_passthrough_modifier = \"ctrl\"\n[ui.toast]\ndelivery = \"herdr\"\n[experimental]\nswitch_ascii_input_source_in_prefix = true\n",
         )
         .unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
@@ -2615,6 +2761,7 @@ mod tests {
             crate::config::ToastDelivery::Herdr
         );
         assert_eq!(app.state.agent_panel_sort, state::AgentPanelSort::Priority);
+        assert_eq!(app.state.workspace_sort, state::WorkspaceSort::Priority);
         assert!(!app.state.redraw_on_focus_gained);
         assert!(!app.state.copy_on_select);
         assert!(app.state.selection.is_none());
@@ -3411,6 +3558,36 @@ mod tests {
         assert!(!handled);
         assert_eq!(app.state.mode, Mode::ReleaseNotes);
         assert!(app.state.release_notes.is_some());
+    }
+
+    #[tokio::test]
+    async fn copy_mode_honors_repeat_without_suppressing() {
+        let mut app = test_app();
+        app.state.workspaces = vec![Workspace::test_new("test")];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Copy;
+
+        // A press in copy mode must not add the key to the repeat-suppression set...
+        let press_handled = app
+            .handle_raw_input_event(raw_key(
+                KeyCode::Char('u'),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Press,
+            ))
+            .await;
+        assert!(press_handled);
+        assert!(app.suppressed_repeat_keys.is_empty());
+
+        // ...so the following held repeat is dispatched instead of dropped.
+        let repeat_handled = app
+            .handle_raw_input_event(raw_key(
+                KeyCode::Char('u'),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Repeat,
+            ))
+            .await;
+        assert!(repeat_handled);
     }
 
     #[tokio::test]

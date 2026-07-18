@@ -74,6 +74,19 @@ pub enum ToastHerdrPosition {
     BottomLeft,
     #[default]
     BottomRight,
+    Center,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ToastHerdrSize {
+    /// Size the toast to its text content.
+    #[default]
+    Auto,
+    /// At least 40% of the anchor area width, with inner padding.
+    Medium,
+    /// At least 60% of the anchor area width, with inner padding.
+    Large,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
@@ -103,6 +116,99 @@ impl AgentPanelSortConfig {
             Self::Spaces => "spaces",
             Self::Priority => "priority",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceSortConfig {
+    #[default]
+    Manual,
+    Priority,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaneBorderActiveStyleConfig {
+    #[default]
+    Light,
+    Heavy,
+    Double,
+}
+
+/// Highlight pattern for the active space/agent in the sidebar. Accepts a
+/// string mode or, for backward compatibility, a bool (true = both).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarActiveBorderConfig {
+    #[default]
+    Off,
+    Above,
+    Below,
+    Both,
+    Left,
+    Right,
+}
+
+impl SidebarActiveBorderConfig {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Above => "above",
+            Self::Below => "below",
+            Self::Both => "both",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+impl Serialize for SidebarActiveBorderConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SidebarActiveBorderConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ModeVisitor;
+
+        impl serde::de::Visitor<'_> for ModeVisitor {
+            type Value = SidebarActiveBorderConfig;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str(
+                    "a bool or one of \"off\", \"above\", \"below\", \"both\", \"left\", \"right\"",
+                )
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(if value {
+                    SidebarActiveBorderConfig::Both
+                } else {
+                    SidebarActiveBorderConfig::Off
+                })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "off" => Ok(SidebarActiveBorderConfig::Off),
+                    "above" => Ok(SidebarActiveBorderConfig::Above),
+                    "below" => Ok(SidebarActiveBorderConfig::Below),
+                    "both" => Ok(SidebarActiveBorderConfig::Both),
+                    "left" => Ok(SidebarActiveBorderConfig::Left),
+                    "right" => Ok(SidebarActiveBorderConfig::Right),
+                    _ => Err(E::unknown_variant(
+                        value,
+                        &["off", "above", "below", "both", "left", "right"],
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(ModeVisitor)
     }
 }
 
@@ -188,6 +294,18 @@ pub struct ToastConfig {
 #[serde(default)]
 pub struct HerdrToastConfig {
     pub position: ToastHerdrPosition,
+    /// Toast box size preset: "auto" hugs the text, "medium" and "large"
+    /// widen the box relative to the anchor area. Default: auto.
+    pub size: ToastHerdrSize,
+    /// How long a needs-attention toast stays visible, in seconds. 0 keeps it
+    /// visible until clicked or replaced. Default: 8.
+    pub needs_attention_seconds: u64,
+    /// How long a finished toast stays visible, in seconds. 0 keeps it
+    /// visible until clicked or replaced. Default: 5.
+    pub finished_seconds: u64,
+    /// How long an update-installed toast stays visible, in seconds. 0 keeps
+    /// it visible until clicked or replaced. Default: 3.
+    pub update_seconds: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -377,8 +495,19 @@ pub struct KeysConfig {
     pub close_tab: BindingConfig,
     /// Rename the focused pane. Default: "prefix+shift+p".
     pub rename_pane: BindingConfig,
+    /// Break the focused pane into a new tab. Default: "prefix+!".
+    pub break_pane: BindingConfig,
+    /// Move the focused pane to another tab via a picker. Default: "prefix+m".
+    pub move_pane_to_tab: BindingConfig,
+    /// Move the focused pane to the next tab without wrapping. Default: "prefix+>".
+    pub move_pane_next_tab: BindingConfig,
+    /// Move the focused pane to the previous tab without wrapping. Default: "prefix+<".
+    pub move_pane_prev_tab: BindingConfig,
     /// Open the focused pane scrollback in $EDITOR. Default: "prefix+e".
     pub edit_scrollback: BindingConfig,
+    /// Purge the focused pane's saved scrollback (tmux `clear-history`).
+    /// Unbound by default.
+    pub clear_scrollback: BindingConfig,
     /// Enter keyboard copy mode for the focused pane. Default: "prefix+[".
     pub copy_mode: BindingConfig,
     /// Focus the pane to the left. Default: "prefix+h".
@@ -414,6 +543,10 @@ pub struct KeysConfig {
     pub zoom: BindingConfig,
     /// Enter resize mode. Default: "prefix+r"
     pub resize_mode: BindingConfig,
+    /// Balance all panes in the current tab to equal sizes. Default: "prefix+="
+    pub balance_panes: BindingConfig,
+    /// Cycle the tab through layout presets (even-h -> even-v -> tiled). Default: "prefix+space"
+    pub next_layout: BindingConfig,
     /// Toggle sidebar collapse. Default: "prefix+b"
     pub toggle_sidebar: BindingConfig,
     /// Optional indexed shortcuts expanded over number keys 1-9.
@@ -497,7 +630,17 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     rename_pane: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    break_pane: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    move_pane_to_tab: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    move_pane_next_tab: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    move_pane_prev_tab: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     edit_scrollback: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clear_scrollback: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     copy_mode: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -591,7 +734,12 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(switch_workspace);
         apply_field!(close_tab);
         apply_field!(rename_pane);
+        apply_field!(break_pane);
+        apply_field!(move_pane_to_tab);
+        apply_field!(move_pane_next_tab);
+        apply_field!(move_pane_prev_tab);
         apply_field!(edit_scrollback);
+        apply_field!(clear_scrollback);
         apply_field!(copy_mode);
         apply_field!(focus_pane_left);
         apply_field!(focus_pane_down);
@@ -689,7 +837,12 @@ impl KeysConfig {
         copy_effective_indexed_field!(switch_workspace, keybinds.switch_workspace);
         copy_effective_action_field!(close_tab, keybinds.close_tab);
         copy_effective_action_field!(rename_pane, keybinds.rename_pane);
+        copy_effective_action_field!(break_pane, keybinds.break_pane);
+        copy_effective_action_field!(move_pane_to_tab, keybinds.move_pane_to_tab);
+        copy_effective_action_field!(move_pane_next_tab, keybinds.move_pane_next_tab);
+        copy_effective_action_field!(move_pane_prev_tab, keybinds.move_pane_prev_tab);
         copy_effective_action_field!(edit_scrollback, keybinds.edit_scrollback);
+        copy_effective_action_field!(clear_scrollback, keybinds.clear_scrollback);
         copy_effective_action_field!(copy_mode, keybinds.copy_mode);
         copy_effective_action_field!(focus_pane_left, keybinds.focus_pane_left);
         copy_effective_action_field!(focus_pane_down, keybinds.focus_pane_down);
@@ -808,13 +961,71 @@ pub struct UiConfig {
     pub show_agent_labels_on_pane_borders: bool,
     /// Hide the tab row when the workspace has one tab. Default: false.
     pub hide_tab_bar_when_single_tab: bool,
+    /// Show the workspace jump symbol (1-9, then a-z; the `switch_workspace`
+    /// target) on the sidebar branch line. Default: false.
+    pub show_workspace_numbers: bool,
+    /// Show each agent's jump symbol (1-9, then a-z; the `focus_agent`
+    /// target) on the agent panel status line. Default: false.
+    pub show_agent_numbers: bool,
     /// Agent sidebar ordering. Saved values are "spaces" or "priority". Default: "spaces".
     pub agent_panel_sort: AgentPanelSortConfig,
     /// Expanded sidebar row composition.
     pub sidebar: SidebarConfig,
+    /// Sidebar workspace list ordering. "manual" keeps the user's drag order,
+    /// "priority" bubbles attention-needing workspaces to the top. Default: "manual".
+    pub workspace_sort: WorkspaceSortConfig,
     /// Accent color for highlights, borders, and navigation UI.
     /// Accepts hex (#89b4fa), named colors (cyan, blue), or RGB (rgb(137,180,250)).
     pub accent: String,
+    /// Color for `show_workspace_numbers` labels. Same syntax as `accent`.
+    /// Unset uses the theme's muted number color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_number_color: Option<String>,
+    /// Color for `show_agent_numbers` labels. Same syntax as `accent`.
+    /// Unset uses the theme's muted number color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_number_color: Option<String>,
+    /// Override color for the focused (active) pane border. Same syntax as `accent`.
+    /// Unset uses the theme accent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_border_active_color: Option<String>,
+    /// Override color for unfocused (inactive) pane borders. Same syntax as `accent`.
+    /// Unset uses the theme's muted border color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_border_inactive_color: Option<String>,
+    /// Box-drawing weight for the focused pane border: "light", "heavy", or
+    /// "double". Default: "light".
+    pub pane_border_active_style: PaneBorderActiveStyleConfig,
+    /// Override color for the focused pane's border title. Same syntax as `accent`.
+    /// Unset follows `pane_border_active_color`, then the theme accent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_title_active_color: Option<String>,
+    /// Override color for unfocused panes' border titles. Same syntax as `accent`.
+    /// Unset follows `pane_border_inactive_color`, then the theme's muted color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_title_inactive_color: Option<String>,
+    /// Highlight pattern for the active space and agent in the sidebar, using
+    /// `pane_border_active_color` and `pane_border_active_style`. Accepts
+    /// "off", "above", "below", "both", "left", "right" — or a bool for
+    /// backward compatibility (true = "both"). Default: off.
+    pub sidebar_active_border: SidebarActiveBorderConfig,
+    /// Background of the active space and agent rows in the sidebar. Same
+    /// syntax as `accent`. Unset uses the theme's subtle highlight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_active_bg: Option<String>,
+    /// Default background for the focused pane's cells (tmux
+    /// `window-active-style` bg). Same syntax as `accent`. Only cells without
+    /// an explicit app-painted background are tinted. Unset keeps the
+    /// terminal default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_active_bg: Option<String>,
+    /// Default background for unfocused panes' cells (tmux `window-style`
+    /// bg). Same syntax and semantics as `pane_active_bg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_inactive_bg: Option<String>,
+    /// Dim unfocused pane content in all modes, not only while a herdr mode
+    /// (prefix/navigate) is active. Default: false.
+    pub dim_inactive_panes: bool,
     /// Optional visual toast notifications for background workspace events.
     pub toast: ToastConfig,
     /// Play sounds when agents change state in background workspaces.
@@ -950,7 +1161,12 @@ impl Default for KeysConfig {
             switch_workspace: BindingConfig::empty(),
             close_tab: BindingConfig::one("prefix+shift+x"),
             rename_pane: BindingConfig::one("prefix+shift+p"),
+            break_pane: BindingConfig::one("prefix+!"),
+            move_pane_to_tab: BindingConfig::one("prefix+m"),
+            move_pane_next_tab: BindingConfig::one("prefix+>"),
+            move_pane_prev_tab: BindingConfig::one("prefix+<"),
             edit_scrollback: BindingConfig::one("prefix+e"),
+            clear_scrollback: BindingConfig::empty(),
             copy_mode: BindingConfig::one("prefix+["),
             focus_pane_left: BindingConfig::one("prefix+h"),
             focus_pane_down: BindingConfig::one("prefix+j"),
@@ -968,6 +1184,8 @@ impl Default for KeysConfig {
             close_pane: BindingConfig::one("prefix+x"),
             zoom: BindingConfig::one("prefix+z"),
             resize_mode: BindingConfig::one("prefix+r"),
+            balance_panes: BindingConfig::one("prefix+="),
+            next_layout: BindingConfig::one("prefix+space"),
             toggle_sidebar: BindingConfig::one("prefix+b"),
             indexed: IndexedKeysConfig::default(),
             command: Vec::new(),
@@ -1004,9 +1222,24 @@ impl Default for UiConfig {
             pane_gaps: true,
             show_agent_labels_on_pane_borders: false,
             hide_tab_bar_when_single_tab: false,
+            show_workspace_numbers: false,
+            show_agent_numbers: false,
             agent_panel_sort: AgentPanelSortConfig::Spaces,
             sidebar: SidebarConfig::default(),
+            workspace_sort: WorkspaceSortConfig::Manual,
             accent: "cyan".into(),
+            workspace_number_color: None,
+            agent_number_color: None,
+            pane_border_active_color: None,
+            pane_border_inactive_color: None,
+            pane_border_active_style: PaneBorderActiveStyleConfig::Light,
+            pane_title_active_color: None,
+            pane_title_inactive_color: None,
+            sidebar_active_border: SidebarActiveBorderConfig::Off,
+            sidebar_active_bg: None,
+            pane_active_bg: None,
+            pane_inactive_bg: None,
+            dim_inactive_panes: false,
             toast: ToastConfig::default(),
             sound: SoundConfig::default(),
         }
@@ -1040,6 +1273,10 @@ impl Default for HerdrToastConfig {
     fn default() -> Self {
         Self {
             position: ToastHerdrPosition::BottomRight,
+            size: ToastHerdrSize::Auto,
+            needs_attention_seconds: 8,
+            finished_seconds: 5,
+            update_seconds: 3,
         }
     }
 }
@@ -1226,6 +1463,151 @@ agent_panel_scope = "current"
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.ui.agent_panel_sort, AgentPanelSortConfig::Spaces);
+    }
+
+    #[test]
+    fn pane_border_and_title_config_parses_and_defaults() {
+        let defaults = Config::default();
+        assert_eq!(
+            defaults.ui.pane_border_active_style,
+            PaneBorderActiveStyleConfig::Light
+        );
+        assert_eq!(defaults.ui.pane_border_active_color, None);
+        assert_eq!(defaults.ui.pane_border_inactive_color, None);
+        assert_eq!(defaults.ui.pane_title_active_color, None);
+        assert_eq!(defaults.ui.pane_title_inactive_color, None);
+        assert_eq!(
+            defaults.ui.sidebar_active_border,
+            SidebarActiveBorderConfig::Off
+        );
+        assert_eq!(defaults.ui.sidebar_active_bg, None);
+        assert_eq!(defaults.ui.pane_active_bg, None);
+        assert_eq!(defaults.ui.pane_inactive_bg, None);
+        assert!(!defaults.ui.dim_inactive_panes);
+
+        let toml = r##"
+[ui]
+pane_border_active_style = "heavy"
+pane_border_active_color = "#d78700"
+pane_border_inactive_color = "#4a4a4a"
+pane_title_active_color = "#ffd700"
+pane_title_inactive_color = "#7a7a7a"
+sidebar_active_border = true
+sidebar_active_bg = "#000000"
+pane_active_bg = "#000000"
+pane_inactive_bg = "#0c0c0c"
+dim_inactive_panes = true
+"##;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(
+            config.ui.pane_border_active_style,
+            PaneBorderActiveStyleConfig::Heavy
+        );
+        assert_eq!(
+            config.ui.pane_border_active_color.as_deref(),
+            Some("#d78700")
+        );
+        assert_eq!(
+            config.ui.pane_border_inactive_color.as_deref(),
+            Some("#4a4a4a")
+        );
+        assert_eq!(
+            config.ui.pane_title_active_color.as_deref(),
+            Some("#ffd700")
+        );
+        assert_eq!(
+            config.ui.pane_title_inactive_color.as_deref(),
+            Some("#7a7a7a")
+        );
+        // legacy bool maps to both/off
+        assert_eq!(
+            config.ui.sidebar_active_border,
+            SidebarActiveBorderConfig::Both
+        );
+        assert_eq!(config.ui.sidebar_active_bg.as_deref(), Some("#000000"));
+        assert_eq!(config.ui.pane_active_bg.as_deref(), Some("#000000"));
+        assert_eq!(config.ui.pane_inactive_bg.as_deref(), Some("#0c0c0c"));
+        assert!(config.ui.dim_inactive_panes);
+        let config: Config = toml::from_str("[ui]\nsidebar_active_border = false").unwrap();
+        assert_eq!(
+            config.ui.sidebar_active_border,
+            SidebarActiveBorderConfig::Off
+        );
+
+        for (value, expected) in [
+            ("off", SidebarActiveBorderConfig::Off),
+            ("above", SidebarActiveBorderConfig::Above),
+            ("below", SidebarActiveBorderConfig::Below),
+            ("both", SidebarActiveBorderConfig::Both),
+            ("left", SidebarActiveBorderConfig::Left),
+            ("right", SidebarActiveBorderConfig::Right),
+        ] {
+            let toml = format!("[ui]\nsidebar_active_border = \"{value}\"");
+            let config: Config = toml::from_str(&toml).unwrap();
+            assert_eq!(config.ui.sidebar_active_border, expected, "{value}");
+        }
+        assert!(toml::from_str::<Config>("[ui]\nsidebar_active_border = \"under\"").is_err());
+
+        let toml = r#"
+[ui]
+pane_border_active_style = "double"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(
+            config.ui.pane_border_active_style,
+            PaneBorderActiveStyleConfig::Double
+        );
+
+        let toml = r#"
+[ui]
+pane_border_active_style = "thick"
+"#;
+        assert!(toml::from_str::<Config>(toml).is_err());
+    }
+
+    #[test]
+    fn workspace_sort_config_parses_and_defaults() {
+        assert_eq!(
+            Config::default().ui.workspace_sort,
+            WorkspaceSortConfig::Manual
+        );
+
+        let toml = r#"
+[ui]
+workspace_sort = "priority"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.ui.workspace_sort, WorkspaceSortConfig::Priority);
+
+        let toml = r#"
+[ui]
+workspace_sort = "manual"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.ui.workspace_sort, WorkspaceSortConfig::Manual);
+
+        let toml = r#"
+[ui]
+agent_panel_scope = "current"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.ui.workspace_sort, WorkspaceSortConfig::Manual);
+    }
+
+    #[test]
+    fn agent_numbers_config_defaults_and_parse() {
+        let default_config = Config::default();
+        assert!(!default_config.ui.show_agent_numbers);
+        assert!(default_config.ui.agent_number_color.is_none());
+
+        let toml = r##"
+[ui]
+show_agent_numbers = true
+agent_number_color = "#a54242"
+"##;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert!(config.ui.show_agent_numbers);
+        assert_eq!(config.ui.agent_number_color.as_deref(), Some("#a54242"));
     }
 
     #[test]
@@ -1561,11 +1943,33 @@ position = "top-center"
             config.ui.toast.herdr.position,
             ToastHerdrPosition::BottomRight
         );
+        assert_eq!(config.ui.toast.herdr.needs_attention_seconds, 8);
+        assert_eq!(config.ui.toast.herdr.finished_seconds, 5);
+        assert_eq!(config.ui.toast.herdr.update_seconds, 3);
         assert!(config.ui.toast.clipboard.enabled);
         assert_eq!(
             config.ui.toast.clipboard.position,
             ToastClipboardPosition::BottomCenter
         );
+    }
+
+    #[test]
+    fn toast_config_parses_center_position_and_durations() {
+        let toml = r#"
+[ui.toast.herdr]
+position = "center"
+size = "large"
+needs_attention_seconds = 4
+finished_seconds = 4
+update_seconds = 0
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.ui.toast.herdr.position, ToastHerdrPosition::Center);
+        assert_eq!(config.ui.toast.herdr.size, ToastHerdrSize::Large);
+        assert_eq!(config.ui.toast.herdr.needs_attention_seconds, 4);
+        assert_eq!(config.ui.toast.herdr.finished_seconds, 4);
+        assert_eq!(config.ui.toast.herdr.update_seconds, 0);
+        assert_eq!(Config::default().ui.toast.herdr.size, ToastHerdrSize::Auto);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "protocol": 16,
+  "protocol": 18,
   "schema_version": 1,
   "schemas": {
     "error_response": {
@@ -1793,6 +1793,24 @@
           ],
           "type": "object"
         },
+        "LayoutBalanceParams": {
+          "description": "Rebalance every split in a layout so all panes become equally sized. Targets\na layout by `tab_id` or `pane_id`; with neither, the active tab is used.",
+          "properties": {
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tab_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "LayoutExportParams": {
           "properties": {
             "pane_id": {
@@ -1887,6 +1905,50 @@
               "type": "object"
             }
           ]
+        },
+        "LayoutPreset": {
+          "description": "A tmux-style layout preset that rebuilds the pane tree.",
+          "oneOf": [
+            {
+              "const": "even_horizontal",
+              "description": "One equal-width row of panes.",
+              "type": "string"
+            },
+            {
+              "const": "even_vertical",
+              "description": "One equal-height column of panes.",
+              "type": "string"
+            },
+            {
+              "const": "tiled",
+              "description": "A near-square grid.",
+              "type": "string"
+            }
+          ]
+        },
+        "LayoutSetPresetParams": {
+          "description": "Rebuild a layout into a preset (`even_horizontal` / `even_vertical` /\n`tiled`). Targets a layout by `tab_id` or `pane_id`; with neither, the\nactive tab is used.",
+          "properties": {
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "preset": {
+              "$ref": "#/schemas/request/$defs/LayoutPreset"
+            },
+            "tab_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "preset"
+          ],
+          "type": "object"
         },
         "LayoutSetSplitRatioParams": {
           "properties": {
@@ -3709,7 +3771,8 @@
             "top-left",
             "top-right",
             "bottom-left",
-            "bottom-right"
+            "bottom-right",
+            "center"
           ],
           "type": "string"
         },
@@ -4714,6 +4777,38 @@
         {
           "properties": {
             "method": {
+              "const": "layout.balance",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/LayoutBalanceParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "layout.set_preset",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/LayoutSetPresetParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "pane.neighbor",
               "type": "string"
             },
@@ -5039,6 +5134,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PaneReleaseAgentParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.clear",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneTarget"
             }
           },
           "required": [
@@ -8483,6 +8594,38 @@
                 },
                 "type": {
                   "const": "layout_split_ratio_set",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "layout"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "layout": {
+                  "$ref": "#/schemas/success_response/$defs/LayoutDescription"
+                },
+                "type": {
+                  "const": "layout_balanced",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "layout"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "layout": {
+                  "$ref": "#/schemas/success_response/$defs/LayoutDescription"
+                },
+                "type": {
+                  "const": "layout_preset_applied",
                   "type": "string"
                 }
               },

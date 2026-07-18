@@ -109,6 +109,8 @@ pub(super) fn render_copy_mode_overlay(app: &AppState, frame: &mut Frame, area: 
             Span::raw(" "),
             Span::styled("h/j/k/l w/b/e { }", key),
             Span::styled(" move  ", dim),
+            Span::styled("^k/^j", key),
+            Span::styled(" scroll  ", dim),
             Span::styled("/ ?", key),
             Span::styled(" search  ", dim),
             Span::styled("n/N", key),
@@ -145,6 +147,8 @@ pub(super) fn render_navigate_overlay(app: &AppState, frame: &mut Frame, area: R
     let close_pane = prefix_rhs_label(&kb.close_pane);
     let zoom = prefix_rhs_label(&kb.zoom);
     let resize = prefix_rhs_label(&kb.resize_mode);
+    let balance = prefix_rhs_label(&kb.balance_panes);
+    let next_layout = prefix_rhs_label(&kb.next_layout);
     let help = prefix_rhs_label(&kb.help);
     let settings = prefix_rhs_label(&kb.settings);
     let goto = prefix_rhs_label(&kb.goto);
@@ -177,6 +181,10 @@ pub(super) fn render_navigate_overlay(app: &AppState, frame: &mut Frame, area: R
         Span::styled(" zoom  ", dim),
         Span::styled(resize, key),
         Span::styled(" resize  ", dim),
+        Span::styled(balance, key),
+        Span::styled(" balance  ", dim),
+        Span::styled(next_layout, key),
+        Span::styled(" layout  ", dim),
         Span::styled(help, key),
         Span::styled(" keybinds  ", dim),
         Span::styled(settings, key),

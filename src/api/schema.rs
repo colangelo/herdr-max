@@ -135,6 +135,10 @@ pub enum Method {
     LayoutApply(LayoutApplyParams),
     #[serde(rename = "layout.set_split_ratio")]
     LayoutSetSplitRatio(LayoutSetSplitRatioParams),
+    #[serde(rename = "layout.balance")]
+    LayoutBalance(LayoutBalanceParams),
+    #[serde(rename = "layout.set_preset")]
+    LayoutSetPreset(LayoutSetPresetParams),
     #[serde(rename = "pane.neighbor")]
     PaneNeighbor(PaneNeighborParams),
     #[serde(rename = "pane.edges")]
@@ -189,6 +193,8 @@ pub enum Method {
     PaneClearAgentAuthority(PaneClearAgentAuthorityParams),
     #[serde(rename = "pane.release_agent")]
     PaneReleaseAgent(PaneReleaseAgentParams),
+    #[serde(rename = "pane.clear")]
+    PaneClearScrollback(PaneTarget),
     #[serde(rename = "pane.close")]
     PaneClose(PaneTarget),
     #[serde(rename = "popup.close")]

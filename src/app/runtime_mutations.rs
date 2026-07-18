@@ -1,9 +1,9 @@
 use crate::api::schema::{
-    EmptyParams, LayoutSetSplitRatioParams, Method, PaneFocusDirectionParams, PaneRenameParams,
-    PaneResizeParams, PaneSplitParams, PaneSwapParams, PaneTarget, PaneZoomParams, TabCreateParams,
-    TabMoveParams, TabRenameParams, TabTarget, WorkspaceCreateParams, WorkspaceMoveParams,
-    WorkspaceRenameParams, WorkspaceTarget, WorktreeCreateParams, WorktreeOpenParams,
-    WorktreeRemoveParams,
+    EmptyParams, LayoutBalanceParams, LayoutSetPresetParams, LayoutSetSplitRatioParams, Method,
+    PaneFocusDirectionParams, PaneMoveParams, PaneRenameParams, PaneResizeParams, PaneSplitParams,
+    PaneSwapParams, PaneTarget, PaneZoomParams, TabCreateParams, TabMoveParams, TabRenameParams,
+    TabTarget, WorkspaceCreateParams, WorkspaceMoveParams, WorkspaceRenameParams, WorkspaceTarget,
+    WorktreeCreateParams, WorktreeOpenParams, WorktreeRemoveParams,
 };
 
 use super::App;
@@ -129,6 +129,18 @@ impl App {
         self.dispatch_runtime_mutation(id, Method::PaneSwap(params))
     }
 
+    pub(crate) fn runtime_pane_move(&mut self, id: &'static str, params: PaneMoveParams) -> String {
+        self.dispatch_runtime_mutation(id, Method::PaneMove(params))
+    }
+
+    pub(crate) fn runtime_pane_clear_scrollback(
+        &mut self,
+        id: &'static str,
+        target: PaneTarget,
+    ) -> String {
+        self.dispatch_runtime_mutation(id, Method::PaneClearScrollback(target))
+    }
+
     pub(crate) fn runtime_pane_split(
         &mut self,
         id: &'static str,
@@ -147,6 +159,22 @@ impl App {
         params: LayoutSetSplitRatioParams,
     ) -> String {
         self.dispatch_runtime_mutation(id, Method::LayoutSetSplitRatio(params))
+    }
+
+    pub(crate) fn runtime_layout_balance(
+        &mut self,
+        id: &'static str,
+        params: LayoutBalanceParams,
+    ) -> String {
+        self.dispatch_runtime_mutation(id, Method::LayoutBalance(params))
+    }
+
+    pub(crate) fn runtime_layout_set_preset(
+        &mut self,
+        id: &'static str,
+        params: LayoutSetPresetParams,
+    ) -> String {
+        self.dispatch_runtime_mutation(id, Method::LayoutSetPreset(params))
     }
 
     pub(crate) fn runtime_worktree_create_deferred(

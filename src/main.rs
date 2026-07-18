@@ -186,7 +186,9 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # next_workspace = ""     # optional, unset by default
 # previous_agent = ""     # optional, unset by default
 # next_agent = ""         # optional, unset by default
-# focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9"
+# focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9";
+#                          # add an "a..z" range for entries 10-35, e.g.
+#                          # ["prefix+alt+1..9", "prefix+alt+a..z"]
 # remote_image_paste = "ctrl+v" # only active in herdr --remote; empty disables raw-key image paste
 # new_tab = "prefix+c"
 # rename_tab = "prefix+shift+t"
@@ -196,7 +198,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # switch_workspace = ""   # optional indexed binding, e.g. "prefix+shift+1..9"
 # close_tab = "prefix+shift+x"
 # rename_pane = "prefix+shift+p"
+# break_pane = "prefix+!"
+# move_pane_to_tab = "prefix+m"
+# move_pane_next_tab = "prefix+>"
+# move_pane_prev_tab = "prefix+<"
 # edit_scrollback = "prefix+e"
+# clear_scrollback = ""   # optional, unset by default; purge saved scrollback (tmux clear-history)
 # focus_pane_left = "prefix+h"
 # focus_pane_down = "prefix+j"
 # focus_pane_up = "prefix+k"
@@ -328,9 +335,65 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # row_gap = 0
 # rows = [["state_icon", "workspace"], ["branch", "git_status"]]
 
+# Workspace list ordering: "manual" (your drag order) or "priority"
+# (attention-needing workspaces bubble to the top, like agent_panel_sort).
+# workspace_sort = "manual"
+
+# Show each workspace's jump symbol (1-9, then a-z; the switch_workspace
+# target) on the sidebar branch line.
+# show_workspace_numbers = false
+
+# Show each agent's jump symbol (1-9, then a-z; the focus_agent target) on
+# the agent panel status line.
+# show_agent_numbers = false
+
 # Accent color for highlights, borders, and navigation UI.
 # Accepts: hex (#89b4fa), named colors (cyan, blue, magenta), or rgb(r,g,b)
 # accent = "cyan"
+
+# Color for show_workspace_numbers labels (same syntax as accent).
+# Unset uses the theme's muted number color.
+# workspace_number_color = "#89b4fa"
+
+# Color for show_agent_numbers labels (same syntax as accent).
+# Unset uses the theme's muted number color.
+# agent_number_color = "#89b4fa"
+
+# Color for the focused (active) pane border (same syntax as accent).
+# Unset uses the theme accent.
+# pane_border_active_color = "#d78700"
+
+# Color for unfocused (inactive) pane borders (same syntax as accent).
+# Unset uses the theme's muted border color.
+# pane_border_inactive_color = "#4a4a4a"
+
+# Box-drawing weight for the focused pane border: "light", "heavy", or "double".
+# pane_border_active_style = "light"
+
+# Colors for pane border titles (same syntax as accent). Unset follows the
+# matching border color.
+# pane_title_active_color = "#ffd700"
+# pane_title_inactive_color = "#7a7a7a"
+
+# Highlight the active space and agent in the sidebar, using
+# pane_border_active_color and pane_border_active_style. Modes: "off",
+# "above", "below", "both" (lines in the spacer rows), "left", "right"
+# (a vertical bar on that edge). Booleans still work: true = "both".
+# sidebar_active_border = "off"
+
+# Background of the active space and agent rows in the sidebar (same syntax
+# as accent). Unset uses the theme's subtle highlight.
+# sidebar_active_bg = "#000000"
+
+# Default backgrounds for focused/unfocused pane cells (same syntax as accent),
+# like tmux window-active-style / window-style. Only cells without an
+# app-painted background are tinted. Unset keeps the terminal default.
+# pane_active_bg = "#000000"
+# pane_inactive_bg = "#0c0c0c"
+
+# Dim unfocused pane content in all modes, not only while a herdr mode
+# (prefix/navigate) is active.
+# dim_inactive_panes = false
 
 # Background notification popup delivery
 [ui.toast]
@@ -342,7 +405,17 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # delay_seconds = 1
 
 [ui.toast.herdr]
+# In-app toast position: top-left, top-right, bottom-left, bottom-right, or center.
+# "center" floats the toast over the pane area, between the panes.
 # position = "bottom-right"
+# Toast box size: auto (hug the text), medium (>= 40% of the area width),
+# or large (>= 60%). medium/large add inner padding.
+# size = "auto"
+# How long each toast kind stays visible, in seconds. 0 keeps the toast
+# visible until clicked or replaced.
+# needs_attention_seconds = 8
+# finished_seconds = 5
+# update_seconds = 3
 
 [ui.toast.clipboard]
 # enabled = true

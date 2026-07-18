@@ -672,13 +672,15 @@ impl App {
         previous_toast: Option<crate::app::state::ToastNotification>,
     ) {
         if self.state.toast != previous_toast {
-            self.toast_deadline = self.state.toast.as_ref().map(|toast| {
-                let duration = match toast.kind {
-                    ToastKind::NeedsAttention => Duration::from_secs(8),
-                    ToastKind::Finished => Duration::from_secs(5),
-                    ToastKind::UpdateInstalled => Duration::from_secs(3),
+            let durations = self.state.toast_config.herdr;
+            self.toast_deadline = self.state.toast.as_ref().and_then(|toast| {
+                let seconds = match toast.kind {
+                    ToastKind::NeedsAttention => durations.needs_attention_seconds,
+                    ToastKind::Finished => durations.finished_seconds,
+                    ToastKind::UpdateInstalled => durations.update_seconds,
                 };
-                Instant::now() + duration
+                // 0 keeps the toast visible until clicked or replaced.
+                (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds))
             });
         }
     }
@@ -1011,6 +1013,12 @@ impl App {
             Method::LayoutSetSplitRatio(params) => {
                 return self.handle_layout_set_split_ratio(request.id, params);
             }
+            Method::LayoutBalance(params) => {
+                return self.handle_layout_balance(request.id, params);
+            }
+            Method::LayoutSetPreset(params) => {
+                return self.handle_layout_set_preset(request.id, params);
+            }
             Method::PaneNeighbor(params) => return self.handle_pane_neighbor(request.id, params),
             Method::PaneEdges(params) => return self.handle_pane_edges(request.id, params),
             Method::PaneFocusDirection(params) => {
@@ -1066,6 +1074,9 @@ impl App {
             Method::PaneSendText(params) => return self.handle_pane_send_text(request.id, params),
             Method::PaneSendInput(params) => {
                 return self.handle_pane_send_input(request.id, params)
+            }
+            Method::PaneClearScrollback(target) => {
+                return self.handle_pane_clear_scrollback(request.id, target)
             }
             Method::PaneClose(target) => return self.handle_pane_close(request.id, target),
             Method::PopupClose(_) => {
