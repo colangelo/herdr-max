@@ -24,3 +24,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-07-14 0.7.3-ac-beta.20260714205254 (tap 90c23f2)
 - 2026-07-15 0.7.4-ac-beta.20260715205627 (tap 2b9d9d4)
 - 2026-07-15 0.7.4-ac-beta.20260715212458 (tap 8269411)
+- 2026-07-18 0.7.4-ac-beta.20260718103510 (tap 120aa3c)
