@@ -45,3 +45,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-07-21 0.7.4-ac-beta.20260721223531 (tap 91f7a08)
 - 2026-07-21 0.7.4-ac-beta.20260721225546 (tap 169b71b)
 - 2026-07-22 0.7.5-ac-beta.20260722000020 (tap a94b272)
+- 2026-07-22 0.7.5-ac-beta.45-zakaria (tap 23a36ab)
