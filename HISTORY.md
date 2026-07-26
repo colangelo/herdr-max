@@ -49,3 +49,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-07-22 0.7.5-ac-beta.46-gatti (tap 722af9b)
 - 2026-07-25 0.7.5-ac-beta.47-bremer (tap 56f2553)
 - 2026-07-25 0.7.5-ac-beta.48-paredes (tap 629a4d6)
+- 2026-07-26 0.7.5-ac-beta.49-kostic (tap 82fc122)
