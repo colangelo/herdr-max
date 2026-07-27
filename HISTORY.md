@@ -51,3 +51,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-07-25 0.7.5-ac-beta.48-paredes (tap 629a4d6)
 - 2026-07-26 0.7.5-ac-beta.49-kostic (tap 82fc122)
 - 2026-07-27 0.7.5-ac-beta.50-milik (tap d7db360)
+- 2026-07-27 0.7.5-ac-beta.51-fagioli (tap 0364c8a)
