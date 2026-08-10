@@ -54,3 +54,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-07-27 0.7.5-ac-beta.51-fagioli (tap 0364c8a)
 - 2026-07-27 0.7.5-ac-beta.52-miretti (tap a9eac32)
 - 2026-07-27 0.7.5-ac-beta.53-perin (tap 386377a)
+- 2026-08-10 0.8.0-ac-beta.54-thuram (tap e0873e6)
