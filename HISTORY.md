@@ -61,3 +61,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-08-15 0.8.0-ac-beta.59-conceicao (tap 94acdd2)
 - 2026-08-15 0.8.0-ac-beta.60-kalulu (tap 87c1740)
 - 2026-08-15 0.8.0-ac-beta.61-kelly (tap cdd2b93)
+- 2026-08-15 0.8.0-ac-beta.62-digregorio (tap a8ad8d7)
