@@ -59,3 +59,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-08-13 0.8.0-ac-beta.56-cambiaso (tap 371a8b9)
 - 2026-08-15 0.8.0-ac-beta.58-weah (tap 2e5f1cb)
 - 2026-08-15 0.8.0-ac-beta.59-conceicao (tap 94acdd2)
+- 2026-08-15 0.8.0-ac-beta.60-kalulu (tap 87c1740)
