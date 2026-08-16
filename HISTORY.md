@@ -68,3 +68,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-08-16 0.8.0-ac-beta.66-pirlo (tap 7e73e58)
 - 2026-08-16 0.8.0-ac-beta.67-pirlo (tap d0f0b19)
 - 2026-08-16 0.8.0-ac-beta.68-pirlo (tap 0e76b3a)
+- 2026-08-16 0.8.0-ac-beta.69-tevez (tap b53a6b5)
