@@ -66,3 +66,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-08-16 0.8.0-ac-beta.64-mbangula (tap a319e4d)
 - 2026-08-16 0.8.0-ac-beta.65-pirlo (tap 7875f96)
 - 2026-08-16 0.8.0-ac-beta.66-pirlo (tap 7e73e58)
+- 2026-08-16 0.8.0-ac-beta.67-pirlo (tap d0f0b19)
