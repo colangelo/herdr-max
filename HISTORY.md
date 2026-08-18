@@ -74,3 +74,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-08-17 0.8.0-ac-beta.72-tevez (tap f2ebfab)
 - 2026-08-17 0.8.0-ac-beta.73-barzagli (tap 8f36751)
 - 2026-08-17 0.8.0-ac-beta.74-lichtsteiner (tap e2a53b8)
+- 2026-08-18 0.8.0-ac-beta.75-asamoah (tap 5932a8a)
