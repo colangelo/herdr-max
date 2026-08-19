@@ -79,3 +79,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-08-19 0.8.0-ac-beta.77-vucinic (tap 520dc23)
 - 2026-08-19 0.8.0-ac-beta.78-buffon (tap 1568b75)
 - 2026-08-19 0.8.0-ac-beta.79-evra (tap 1bcebfb)
+- 2026-08-19 0.8.0-ac-beta.80-dybala (tap 9b95205)
