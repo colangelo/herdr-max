@@ -81,3 +81,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-08-19 0.8.0-ac-beta.79-evra (tap 1bcebfb)
 - 2026-08-19 0.8.0-ac-beta.80-dybala (tap 9b95205)
 - 2026-08-20 0.8.0-ac-beta.81-higuain (tap 349b80c)
+- 2026-08-20 0.8.0-ac-beta.82-mandzukic (tap c255528)
