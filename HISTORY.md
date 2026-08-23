@@ -86,3 +86,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-08-21 0.8.0-ac-beta.84-pjanic (tap c3623fd)
 - 2026-08-21 0.8.0-ac-beta.85-cuadrado (tap 02685da)
 - 2026-08-23 0.8.0-ac-beta.86-benatia (tap 78b6624)
+- 2026-08-23 0.8.0-ac-beta.87-rugani (tap c93658a)
