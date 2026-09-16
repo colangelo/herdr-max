@@ -89,3 +89,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-08-23 0.8.0-ac-beta.87-rugani (tap c93658a)
 - 2026-08-23 0.8.0-ac-beta.88-sturaro (tap 2d271d3)
 - 2026-08-23 0.8.0-ac-beta.89-alves (tap ba26c3b)
+- 2026-09-16 0.8.2-ac-beta.90-douglascosta (tap d197d85)
