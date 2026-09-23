@@ -92,3 +92,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-09-16 0.8.2-ac-beta.90-douglascosta (tap d197d85)
 - 2026-09-17 0.8.2-ac-beta.91-bernardeschi (tap 6dc009e)
 - 2026-09-23 0.8.2-ac-beta.93-szczesny (tap fbb85f5)
+- 2026-09-23 0.8.2-ac-beta.94-ronaldo (tap 16cf382)
