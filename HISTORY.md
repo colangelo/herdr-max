@@ -96,3 +96,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-09-27 0.8.2-ac-beta.95-ramsey (tap f07bfda)
 - 2026-09-27 0.8.2-ac-beta.96-rabiot (tap 96e3ebe)
 - 2026-09-27 0.8.2-ac-beta.97-deligt (tap ca9805b)
+- 2026-09-27 0.8.2-ac-beta.98-demiral (tap 550e7e3)
