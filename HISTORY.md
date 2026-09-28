@@ -105,3 +105,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-09-28 0.8.2-ac-beta.104-chiesa (tap 2a1c78e)
 - 2026-09-28 0.8.2-ac-beta.105-bentancur (tap 1aff117)
 - 2026-09-28 0.8.2-ac-beta.106-arthur (tap 356cebd)
+- 2026-09-28 0.8.2-ac-beta.107-vlahovic (tap 23e2b6d)
