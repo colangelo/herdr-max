@@ -102,3 +102,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-09-28 0.8.2-ac-beta.101-kulusevski (tap aaf5753)
 - 2026-09-28 0.8.2-ac-beta.102-mckennie (tap f2d8514)
 - 2026-09-28 0.8.2-ac-beta.103-morata (tap c57c8e6)
+- 2026-09-28 0.8.2-ac-beta.104-chiesa (tap 2a1c78e)
