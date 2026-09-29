@@ -111,3 +111,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-09-29 0.8.2-ac-beta.111-gatti (tap 5f7112c)
 - 2026-09-29 0.8.2-ac-beta.112-bremer (tap 9ea8e90)
 - 2026-09-29 0.8.2-ac-beta.113-paredes (tap c15528f)
+- 2026-09-29 0.8.2-ac-beta.115-milik (tap 62c9050)
