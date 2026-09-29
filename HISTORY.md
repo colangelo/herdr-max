@@ -109,3 +109,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-09-28 0.8.2-ac-beta.108-locatelli (tap 95c52c9)
 - 2026-09-29 0.8.2-ac-beta.110-zakaria (tap fdaf7e4)
 - 2026-09-29 0.8.2-ac-beta.111-gatti (tap 5f7112c)
+- 2026-09-29 0.8.2-ac-beta.112-bremer (tap 9ea8e90)
