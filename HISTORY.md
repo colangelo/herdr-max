@@ -119,3 +119,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-09-30 0.8.2-ac-beta.120-koopmeiners (tap cd78c76)
 - 2026-09-30 0.8.2-ac-beta.121-cambiaso (tap a7ea8e6)
 - 2026-10-01 0.8.2-ac-beta.122-yildiz (tap 2774b55)
+- 2026-10-01 0.8.2-ac-beta.123-weah (tap 5b77f67)
