@@ -121,3 +121,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-01 0.8.2-ac-beta.122-yildiz (tap 2774b55)
 - 2026-10-01 0.8.2-ac-beta.123-weah (tap 5b77f67)
 - 2026-10-01 0.8.2-ac-beta.124-conceicao (tap 5fcc1b2)
+- 2026-10-02 0.8.2-ac-beta.125-kalulu (tap 30a32d2)
