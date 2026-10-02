@@ -124,3 +124,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-02 0.8.2-ac-beta.125-kalulu (tap 30a32d2)
 - 2026-10-02 0.8.2-ac-beta.126-kelly (tap 3817549)
 - 2026-10-02 0.8.2-ac-beta.127-digregorio (tap 226d49d)
+- 2026-10-02 0.8.2-ac-beta.128-douglasluiz (tap 6a0f792)
