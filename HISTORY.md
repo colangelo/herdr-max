@@ -128,3 +128,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-02 0.8.2-ac-beta.129-mbangula (tap 8a55584)
 - 2026-10-02 0.8.2-ac-beta.130-pirlo (tap 5558d48)
 - 2026-10-03 0.8.2-ac-beta.131-vidal (tap dd5dccd)
+- 2026-10-03 0.8.2-ac-beta.132-pogba (tap ea81866)
