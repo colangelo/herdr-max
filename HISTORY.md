@@ -136,3 +136,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-04 0.8.2-ac-beta.137-bonucci (tap 6cfd9f1)
 - 2026-10-04 0.8.2-ac-beta.138-barzagli (tap 00be703)
 - 2026-10-04 0.8.2-ac-beta.139-lichtsteiner (tap 9f8c6a0)
+- 2026-10-04 0.8.2-ac-beta.140-asamoah (tap fc582a5)
