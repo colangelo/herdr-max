@@ -143,3 +143,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-05 0.8.2-ac-beta.144-evra (tap 703b76a)
 - 2026-10-05 0.8.2-ac-beta.145-dybala (tap 32ad9f0)
 - 2026-10-08 0.8.2-ac-beta.146-higuain (tap 2145c45)
+- 2026-10-09 0.9.3-ac-beta.147-mandzukic (tap 4d1d799)
