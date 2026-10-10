@@ -145,3 +145,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-08 0.8.2-ac-beta.146-higuain (tap 2145c45)
 - 2026-10-09 0.9.3-ac-beta.147-mandzukic (tap 4d1d799)
 - 2026-10-09 0.9.3-ac-beta.148-khedira (tap 16e298a)
+- 2026-10-10 0.9.3-ac-beta.149-pjanic (tap c89824f)
