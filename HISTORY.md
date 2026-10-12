@@ -154,3 +154,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-10 0.9.3-ac-beta.155-douglascosta (tap c125d0c)
 - 2026-10-10 0.9.3-ac-beta.156-bernardeschi (tap a2e8cc0)
 - 2026-10-10 0.9.3-ac-beta.157-matuidi (tap 40c0df5)
+- 2026-10-12 0.9.3-ac-beta.158-szczesny (tap 8bb55a0)
