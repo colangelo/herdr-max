@@ -162,3 +162,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-16 0.9.3-ac-beta.163-demiral (tap 915eece)
 - 2026-10-17 0.9.3-ac-beta.164-danilo (tap 1f94089)
 - 2026-10-17 0.9.5-ac-beta.165-alexsandro (tap 6306ccb)
+- 2026-10-18 0.9.5-ac-beta.166-kulusevski (tap 64e20fc)
