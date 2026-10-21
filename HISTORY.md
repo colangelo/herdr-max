@@ -167,3 +167,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-19 0.9.5-ac-beta.168-morata (tap b2d7ec5)
 - 2026-10-19 0.9.5-ac-beta.169-chiesa (tap 7ead8f9)
 - 2026-10-21 0.9.5-ac-beta.170-bentancur (tap 7fb0d31)
+- 2026-10-21 0.9.5-ac-beta.171-arthur (tap ae38591)
