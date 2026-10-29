@@ -171,3 +171,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-22 0.9.5-ac-beta.172-vlahovic (tap 2df5fa6)
 - 2026-10-22 0.9.5-ac-beta.173-locatelli (tap 2307e92)
 - 2026-10-27 0.9.5-ac-beta.174-kean (tap 08e3a73)
+- 2026-10-29 0.9.5-ac-beta.175-zakaria (tap 9160447)
