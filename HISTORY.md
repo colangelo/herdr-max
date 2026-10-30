@@ -174,3 +174,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-29 0.9.5-ac-beta.175-zakaria (tap 9160447)
 - 2026-10-29 0.9.5-ac-beta.176-gatti (tap 3ae9dbe)
 - 2026-10-30 0.9.5-ac-beta.177-bremer (tap 6c6ccd3)
+- 2026-10-30 0.9.5-ac-beta.178-paredes (tap 520b085)
