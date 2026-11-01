@@ -178,3 +178,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-10-31 0.9.5-ac-beta.179-kostic (tap 819addb)
 - 2026-11-01 0.9.5-ac-beta.180-milik (tap c3b70b2)
 - 2026-11-01 0.9.5-ac-beta.181-fagioli (tap 0faf99b)
+- 2026-11-01 0.9.5-ac-beta.182-miretti (tap e36c599)
