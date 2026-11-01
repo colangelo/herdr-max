@@ -182,3 +182,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-01 0.9.5-ac-beta.183-perin (tap e7fc6eb)
 - 2026-11-01 0.9.5-ac-beta.184-thuram (tap 07bee31)
 - 2026-11-01 0.9.5-ac-beta.185-koopmeiners (tap 0a68bfb)
+- 2026-11-01 0.9.5-ac-beta.186-cambiaso (tap 38f0615)
