@@ -187,3 +187,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-02 0.9.5-ac-beta.188-weah (tap fd67c7d)
 - 2026-11-02 0.9.5-ac-beta.189-conceicao (tap d4f3789)
 - 2026-11-03 0.9.5-ac-beta.190-kalulu (tap 8b25b81)
+- 2026-11-03 0.9.5-ac-beta.191-kelly (tap ea2edbe)
