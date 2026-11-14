@@ -190,3 +190,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-03 0.9.5-ac-beta.191-kelly (tap ea2edbe)
 - 2026-11-14 0.9.5-ac-beta.192-digregorio (tap a53d457)
 - 2026-11-14 0.9.5-ac-beta.193-douglasluiz (tap eb9aa9e)
+- 2026-11-14 0.9.5-ac-beta.194-mbangula (tap cc3a319)
