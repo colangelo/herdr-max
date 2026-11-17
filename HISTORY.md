@@ -196,3 +196,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-15 0.9.5-ac-beta.197-pogba (tap d722f29)
 - 2026-11-17 0.9.5-ac-beta.198-marchisio (tap 2701f74)
 - 2026-11-17 0.9.5-ac-beta.199-tevez (tap 3a92ae4)
+- 2026-11-17 0.9.5-ac-beta.200-llorente (tap e8005ef)
