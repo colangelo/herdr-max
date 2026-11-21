@@ -199,3 +199,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-17 0.9.5-ac-beta.200-llorente (tap e8005ef)
 - 2026-11-20 0.9.5-ac-beta.201-chiellini (tap 0e38064)
 - 2026-11-21 0.9.5-ac-beta.202-bonucci (tap 83ecd96)
+- 2026-11-21 0.9.5-ac-beta.203-barzagli (tap 33e2881)
