@@ -202,3 +202,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-21 0.9.5-ac-beta.203-barzagli (tap 33e2881)
 - 2026-11-21 0.9.5-ac-beta.204-lichtsteiner (tap 3d91842)
 - 2026-11-22 0.9.5-ac-beta.205-asamoah (tap 1f80161)
+- 2026-11-22 0.9.5-ac-beta.206-giovinco (tap 165c2f1)
