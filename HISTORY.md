@@ -204,3 +204,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-22 0.9.5-ac-beta.205-asamoah (tap 1f80161)
 - 2026-11-22 0.9.5-ac-beta.206-giovinco (tap 165c2f1)
 - 2026-11-22 0.9.5-ac-beta.207-vucinic (tap 55410e3)
+- 2026-11-22 0.9.5-ac-beta.208-buffon (tap ce42f25)
