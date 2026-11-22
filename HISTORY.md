@@ -207,3 +207,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-22 0.9.5-ac-beta.208-buffon (tap ce42f25)
 - 2026-11-22 0.9.5-ac-beta.209-evra (tap 0312d7b)
 - 2026-11-22 0.9.5-ac-beta.210-dybala (tap 95c9079)
+- 2026-11-22 0.9.5-ac-beta.211-higuain (tap bead5d4)
