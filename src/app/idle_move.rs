@@ -856,6 +856,7 @@ mod tests {
                 address: "t7".into(),
                 program: ProgramIdentity::of(program.id(), crate::platform::process_start),
                 launch: None,
+                far_pid: None,
                 machine_cwd: None,
             },
             Some("w1-p1".into()),

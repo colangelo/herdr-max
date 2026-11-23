@@ -358,7 +358,9 @@ pub(crate) fn machine_wait_reason(
         }),
         // `NotOurs` is this Mac's answer for a live terminal of another
         // pane; on a machine that is `Missing`, and neither is final.
-        CoreAttachFailure::Missing | CoreAttachFailure::NotOurs => {
+        // `Replaced` is the pane's labels on another program there (fork
+        // issue 320): not the pane's, so it waits too.
+        CoreAttachFailure::Missing | CoreAttachFailure::NotOurs | CoreAttachFailure::Replaced => {
             Some(CoreWaitReason::MachineMissing {
                 machine: machine.to_string(),
             })

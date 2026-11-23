@@ -291,6 +291,7 @@ mod tests {
             address: address.into(),
             program: None,
             launch: Some(LAUNCH.into()),
+            far_pid: None,
             machine_cwd: None,
         }
     }

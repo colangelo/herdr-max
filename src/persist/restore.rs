@@ -1199,14 +1199,33 @@ pub(crate) fn after_failed_attach(
     failure: crate::pane::CoreAttachFailure,
     program: crate::platform::ProgramLiveness,
 ) -> AfterFailedAttach {
-    use crate::pane::CoreAttachFailure::{Gone, Missing, NotOurs, Unreachable};
+    use crate::pane::CoreAttachFailure::{Gone, Missing, NotOurs, Replaced, Unreachable};
     use crate::platform::ProgramLiveness::{Runs, Unknown};
     match (failure, program) {
         // Only a pane on a machine is told `Missing`, and it never searches
         // or starts here (core-phase5 D5): it waits.
         (_, Runs) | (Unreachable, Unknown) | (Missing, _) => AfterFailedAttach::Wait,
-        (Gone | NotOurs, _) | (Unreachable, _) => AfterFailedAttach::Search,
+        (Gone | NotOurs | Replaced, _) | (Unreachable, _) => AfterFailedAttach::Search,
     }
+}
+
+/// The known-session search for a pane whose saved terminal `link` did not
+/// attach (core-phase3 D1b). After `Replaced` that terminal is left out of
+/// what it finds: it carries the pane's labels, but runs another program
+/// than the pane's, which the pane never showed (fork issue 320).
+#[cfg(unix)]
+pub(crate) fn search_after_failed_attach(
+    failure: crate::pane::CoreAttachFailure,
+    link: &crate::pane::CoreTerminalLink,
+    public_pane_id: Option<&str>,
+) -> SearchOutcome {
+    let mut search = crate::pane::find_pane_core_terminals(&link.session, public_pane_id);
+    if failure == crate::pane::CoreAttachFailure::Replaced {
+        search
+            .found
+            .retain(|found| (&found.session, &found.address) != (&link.session, &link.address));
+    }
+    search_outcome(search)
 }
 
 /// What the known-session search decides for a pane whose saved terminal
@@ -1307,10 +1326,7 @@ fn restore_core_pane(
         );
         return waiting(link, CoreWaitReason::Unreachable);
     }
-    match search_outcome(crate::pane::find_pane_core_terminals(
-        &link.session,
-        public_pane_id,
-    )) {
+    match search_after_failed_attach(failure, link, public_pane_id) {
         SearchOutcome::Fresh => {
             tracing::info!(
                 pane_id = pane_id.raw(),
@@ -4087,6 +4103,7 @@ mod core_restore_tests {
             address: "t7".into(),
             program: own_program(),
             launch: None,
+            far_pid: None,
             machine_cwd: None,
         };
         match restore(&link, "w1-p2") {
@@ -4111,6 +4128,7 @@ mod core_restore_tests {
             address: "loop/t7".into(),
             program: None,
             launch: None,
+            far_pid: None,
             machine_cwd: None,
         };
         match restore(&link, "w1-p2") {
@@ -4154,6 +4172,7 @@ mod core_restore_tests {
             address: "loop/t7".into(),
             program: None,
             launch: Some("L1".into()),
+            far_pid: None,
             machine_cwd: None,
         };
         let CoreRestore::Waiting(missing) = restore(&link, "w1-p2") else {
@@ -4191,6 +4210,57 @@ mod core_restore_tests {
         assert!(!started_anything(&core), "{:?}", core.methods());
     }
 
+    // Fork issue 320: a core that came back with its state wiped, or a
+    // terminal someone set `keep` on, can show another program at the saved
+    // address, with the pane's own labels. A restore (and so a live handoff,
+    // which restores the same way) never attaches it, and the search that
+    // follows does not find it again: the pane starts fresh and the other
+    // program runs on, never killed. A saved run that matches attaches.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_saved_terminal_running_another_program_is_never_attached() {
+        use crate::platform::ProcessStart;
+        let core = FakeCore::start();
+        let mut record = labelled("t7", "w1-p2");
+        record["labels"]["herdr.launch"] = serde_json::json!("L-now");
+        core.add_terminal(record);
+        std::env::set_var("HC_SOCKET", &core.socket);
+        let saved = |pid: u32, launch: Option<&str>| crate::pane::CoreTerminalLink {
+            session: crate::pane::core_session_name(),
+            address: "t7".into(),
+            program: Some(ProgramIdentity { pid, started: 1 }),
+            launch: launch.map(str::to_string),
+            ..Default::default()
+        };
+        for (case, link) in [
+            ("another pid", saved(4100, None)),
+            ("another launch", saved(4242, Some("L-then"))),
+        ] {
+            assert!(
+                matches!(
+                    restore_with(&link, "w1-p2", |_| ProcessStart::NoSuchProcess),
+                    CoreRestore::Fresh
+                ),
+                "{case}"
+            );
+            assert!(
+                !core
+                    .methods()
+                    .iter()
+                    .any(|method| { method == "terminal.attach" || method == "terminal.kill" }),
+                "{case}: {:?}",
+                core.methods()
+            );
+        }
+        let CoreRestore::Attached(runtime) =
+            restore_with(&saved(4242, Some("L-now")), "w1-p2", |_| {
+                ProcessStart::NoSuchProcess
+            })
+        else {
+            panic!("its own run attaches");
+        };
+        drop(runtime);
+    }
+
     // V30, spec "A link from phase 2": no pid, and the core does not answer.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_phase_2_link_with_an_unreachable_core_waits() {
@@ -4204,6 +4274,7 @@ mod core_restore_tests {
             address: "t7".into(),
             program: None,
             launch: None,
+            far_pid: None,
             machine_cwd: None,
         };
         assert!(matches!(restore(&link, "w1-p2"), CoreRestore::Waiting(_)));
@@ -4228,6 +4299,7 @@ mod core_restore_tests {
             address: "t7".into(),
             program: None,
             launch: None,
+            far_pid: None,
             machine_cwd: None,
         };
 
@@ -4283,6 +4355,7 @@ mod core_restore_tests {
             program: Some(WRAPPER),
             agent: Some(AGENT),
             launch: None,
+            far_pid: None,
             machine_cwd: None,
         };
         std::env::set_var(
@@ -4339,6 +4412,7 @@ mod core_restore_tests {
             program: None,
             agent: None,
             launch: None,
+            far_pid: None,
             machine_cwd: None,
         };
 
@@ -4401,6 +4475,7 @@ mod core_restore_tests {
                 program: Some(WRAPPER),
                 agent: Some(AGENT),
                 launch: None,
+                far_pid: None,
                 machine_cwd: None,
             },
         );
@@ -4458,6 +4533,7 @@ mod core_restore_tests {
             address: "t7".into(),
             program: None,
             launch: None,
+            far_pid: None,
             machine_cwd: None,
         };
         match restore(&link, "w1-p2").waiting() {

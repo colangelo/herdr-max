@@ -853,8 +853,11 @@ mod tests {
     // and the loop's longest turn stays under 50 ms for 1 and for 16 panes.
     #[tokio::test(flavor = "multi_thread")]
     async fn suspended_panes_resume_off_the_loop_in_batches_of_eight() {
+        // Each run gets its own address, as core gives them: a pane takes
+        // only the program its run started (fork issue 320).
         let core = crate::pane::FakeCore::start_with(|config| {
             config.run_delay = Duration::from_secs(2);
+            config.distinct_addresses = true;
         });
         std::env::set_var("HC_SOCKET", &core.socket);
         let mut turns = Vec::new();
@@ -1013,6 +1016,7 @@ mod tests {
             program: Some(GONE),
             agent: None,
             launch: None,
+            far_pid: None,
             machine_cwd: None,
         });
         let ask = |app: &mut App| {

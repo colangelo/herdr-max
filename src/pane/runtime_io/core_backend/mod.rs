@@ -456,6 +456,17 @@ fn end_program(
         }
         return outcome;
     }
+    // Another program at the address than the pane attached to (fork issue
+    // 320): neither killed nor swept, and the pane's pid, which was its
+    // own program's, names nothing to sweep.
+    if core.replaced() {
+        warn!(
+            pane = pane_id.raw(),
+            pid = child_pid,
+            "the pane's terminal runs another program now; not killing or sweeping it"
+        );
+        return KillOutcome::Replaced;
+    }
     // List the session before the kill: once core ends the session leader,
     // its session can no longer be looked up, and detached jobs would escape.
     // Without core's pids the guard cannot tell core's session from the
@@ -489,6 +500,9 @@ fn end_program(
         }
         return outcome;
     }
+    // The kill's own read found another program there: the listed session
+    // is not that program's to sweep (fork issue 320).
+    let sweep_unconfirmed = sweep_unconfirmed && !matches!(outcome, KillOutcome::Replaced);
     if !pids.is_empty() && (sweep_unconfirmed || outcome.ended()) {
         super::pty::signal_session(pane_id, child_pid, &pids, child_wait_completed);
     }

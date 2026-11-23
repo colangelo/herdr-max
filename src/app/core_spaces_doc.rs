@@ -647,6 +647,7 @@ mod tests {
             address: address.into(),
             program: None,
             launch: None,
+            far_pid: None,
             machine_cwd: None,
         }
     }

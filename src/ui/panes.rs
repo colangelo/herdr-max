@@ -516,6 +516,10 @@ pub(crate) const SUSPENDED_PANE_NOTICE: &str = "Suspended: macOS ended this pane
 /// What a suspended core pane shows until it starts again (core-phase3 D1).
 const CORE_SUSPENDED_PANE_NOTICE: &str =
     "Suspended: Herdr Core ended this pane's program. It starts again here, and its agent resumes.";
+/// What a core pane shows when core runs another program at its terminal
+/// (fork issue 320).
+const CORE_REPLACED_PANE_NOTICE: &str =
+    "Suspended: Herdr Core runs another program at this pane's terminal now. The pane did not attach to it, sends it nothing and leaves it running; it starts again here, and its agent resumes, once its own program has ended.";
 /// What a core pane shows after a person stopped Herdr Core (core-phase3 D3b).
 const CORE_STOPPED_PANE_NOTICE: &str =
     "Suspended: Herdr Core was stopped. This pane starts again here, and its agent resumes, once Herdr Core runs again (`hc server start`, or a herdr restart).";
@@ -561,6 +565,9 @@ fn held_pane_notice_text(
             }
             None if suspension.cause == crate::platform::SuspendCause::CoreStopped => {
                 CORE_STOPPED_PANE_NOTICE.into()
+            }
+            None if suspension.cause == crate::platform::SuspendCause::TerminalReplaced => {
+                CORE_REPLACED_PANE_NOTICE.into()
             }
             None => CORE_SUSPENDED_PANE_NOTICE.into(),
         },
@@ -1239,6 +1246,19 @@ mod tests {
                 "{notice}"
             );
         }
+    }
+
+    // Fork issue 320: a pane suspended because core runs another program at
+    // its terminal says so, and that the pane leaves that program alone.
+    #[test]
+    fn a_replaced_terminal_suspension_says_the_other_program_runs_on() {
+        use crate::terminal::state::{PaneHold, Suspension};
+        let hold = PaneHold::Suspended(Suspension::new(
+            crate::platform::SuspendCause::TerminalReplaced,
+        ));
+        let notice = held_pane_notice(&hold);
+        assert!(notice.contains("another program"), "{notice}");
+        assert!(notice.contains("leaves it running"), "{notice}");
     }
 
     fn render_view_pane_borders(

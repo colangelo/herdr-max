@@ -432,31 +432,43 @@ mod tests {
         assert_eq!(far.panes_of(0), 2);
     }
 
-    // Fork issue 317, M1: after Herdr Core reconnects, the pane's address
-    // can hold another program (a core that came back with its state wiped
-    // gives `t1` again), and the pane attaches to it as its own: the pid and
-    // launch label it cached at the first attach still match the request.
-    // The far herdr reads the live program on the connection its kill would
-    // use, so a guarded action is refused there, nothing renamed, split,
-    // closed or killed; a pane whose program core still shows acts.
+    // Fork issue 317, M1, and fork issue 320: after Herdr Core reconnects,
+    // the pane's address can hold another program (a core that came back
+    // with its state wiped gives `t1` again). The pane does not attach to it
+    // (#320), and a guarded action is refused, nothing renamed, split,
+    // closed or killed (#317); the pane is suspended, and its suspension
+    // kills nothing either. A pane whose program core still shows acts.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_reused_address_after_a_core_reconnect_is_refused() {
         let mut far = far();
         let (first, second) = (far.id(0), far.id(1));
         let aimed = far.expect(0);
-        let attaches = |core: &FakeCore| {
-            core.methods()
+        let attaches_to = |core: &FakeCore, address: Option<&str>| {
+            core.requests()
                 .iter()
-                .filter(|method| *method == "terminal.attach")
+                .filter(|request| request["method"] == "terminal.attach")
+                .filter(|request| address.is_none_or(|a| request["params"]["terminal"] == a))
                 .count()
         };
-        let before = attaches(&far.core);
+        let before = attaches_to(&far.core, None);
+        let to_t1 = attaches_to(&far.core, Some("t1"));
+        let read_t1 = |core: &FakeCore| {
+            core.requests()
+                .iter()
+                .filter(|request| {
+                    request["method"] == "terminal.get" && request["params"]["terminal"] == "t1"
+                })
+                .count()
+        };
+        let reads_before = read_t1(&far.core);
         far.core
             .add_terminal(json!({"address": "t1", "pid": 5151, "state": "live",
                                      "labels": {"herdr.launch": "another-run"}}));
         far.core.hang_up();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while attaches(&far.core) < before + far.panes.len() {
+        while attaches_to(&far.core, None) < before + far.panes.len() - 1
+            || read_t1(&far.core) == reads_before
+        {
             assert!(
                 std::time::Instant::now() < until,
                 "not reattached: {:?}",
@@ -464,12 +476,12 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let run = far.app.state.workspaces[0]
-            .terminal_id(far.panes[0])
-            .and_then(|terminal| far.app.terminal_runtimes.get(terminal))
-            .and_then(crate::terminal::TerminalRuntime::core_run)
-            .expect("a core run");
-        assert_eq!(run.pid, 4242, "the pane still names the old program");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(
+            attaches_to(&far.core, Some("t1")),
+            to_t1,
+            "the other program at t1 is never attached"
+        );
 
         for (method, params) in [
             ("pane.rename_if_terminal", json!({"label": "server"})),
@@ -492,6 +504,31 @@ mod tests {
         );
         assert_eq!(far.panes_of(0), 2, "nothing split or closed");
         assert_eq!(far.label(0), None, "not renamed");
+
+        far.app.drain_internal_events();
+        let cause = far
+            .app
+            .state
+            .pane_terminal(far.panes[0])
+            .and_then(|terminal| match terminal.hold.as_ref() {
+                Some(crate::terminal::state::PaneHold::Suspended(suspension)) => {
+                    Some(suspension.cause)
+                }
+                _ => None,
+            });
+        assert_eq!(
+            cause,
+            Some(crate::platform::SuspendCause::TerminalReplaced),
+            "the pane is suspended for the other program at its address"
+        );
+        assert!(
+            !far.core
+                .methods()
+                .iter()
+                .any(|method| method == "terminal.kill"),
+            "the suspension killed nothing: {:?}",
+            far.core.methods()
+        );
 
         let closed = far.call(
             "pane.close_if_terminal",

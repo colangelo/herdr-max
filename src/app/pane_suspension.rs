@@ -52,6 +52,8 @@ pub(crate) enum CoreNotice {
     HostShutdown,
     CoreStopped,
     ProgramsLost,
+    /// Core runs another program at the panes' terminals (fork issue 320).
+    Replaced,
     Unreachable,
 }
 
@@ -63,6 +65,7 @@ impl CoreNotice {
             SuspendCause::HostShutdown => Some(Self::HostShutdown),
             SuspendCause::CoreStopped => Some(Self::CoreStopped),
             SuspendCause::StoppedByRestart | SuspendCause::TerminalGone => Some(Self::ProgramsLost),
+            SuspendCause::TerminalReplaced => Some(Self::Replaced),
             SuspendCause::PaneJobEnded => None,
         }
     }
@@ -94,6 +97,12 @@ impl CoreNotice {
             Self::ProgramsLost => {
                 format!("Herdr Core lost {count} panes' programs; they resume in place")
             }
+            Self::Replaced if one => {
+                "Herdr Core runs another program at 1 pane's terminal; the pane left it alone and resumes in place".into()
+            }
+            Self::Replaced => format!(
+                "Herdr Core runs other programs at {count} panes' terminals; the panes left them alone and resume in place"
+            ),
             Self::Unreachable if one => {
                 "Herdr Core is not answering; 1 program keeps running and reattaches when it answers".into()
             }
@@ -917,6 +926,7 @@ mod tests {
                 address: "t7".into(),
                 program: Some(PROGRAM),
                 launch: None,
+                far_pid: None,
                 machine_cwd: None,
             },
             public_pane_id: Some("w1-p2".into()),
@@ -1084,7 +1094,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_holder_loss_suspends_core_panes_in_place_and_they_resume() {
         let mut program = program_in_its_own_session();
-        let core = crate::pane::FakeCore::start_with(|config| config.pid = program.id());
+        // Each run gets its own address, as core gives them: a pane takes
+        // only the program its run started (fork issue 320).
+        let core = crate::pane::FakeCore::start_with(|config| {
+            config.pid = program.id();
+            config.distinct_addresses = true;
+        });
         std::env::set_var("HC_SOCKET", &core.socket);
 
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();

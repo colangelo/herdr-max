@@ -666,8 +666,9 @@ pub struct PaneInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core_address: Option<String>,
     /// Why the pane is suspended: `holder_lost`, `host_shutdown`,
-    /// `core_stopped`, `stopped_by_restart`, `terminal_gone` or
-    /// `pane_job_ended`; a newer server may add others. Absent while the pane
+    /// `core_stopped`, `stopped_by_restart`, `terminal_gone`,
+    /// `terminal_replaced` (core runs another program at the pane's terminal)
+    /// or `pane_job_ended`; a newer server may add others. Absent while the pane
     /// is not suspended and on an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspend_cause: Option<String>,

@@ -1101,7 +1101,7 @@
               "type": "object"
             },
             "suspend_cause": {
-              "description": "Why the pane is suspended: `holder_lost`, `host_shutdown`,\n`core_stopped`, `stopped_by_restart`, `terminal_gone` or\n`pane_job_ended`; a newer server may add others. Absent while the pane\nis not suspended and on an older server.",
+              "description": "Why the pane is suspended: `holder_lost`, `host_shutdown`,\n`core_stopped`, `stopped_by_restart`, `terminal_gone`,\n`terminal_replaced` (core runs another program at the pane's terminal)\nor `pane_job_ended`; a newer server may add others. Absent while the pane\nis not suspended and on an older server.",
               "type": [
                 "string",
                 "null"
@@ -11468,7 +11468,7 @@
               "type": "object"
             },
             "suspend_cause": {
-              "description": "Why the pane is suspended: `holder_lost`, `host_shutdown`,\n`core_stopped`, `stopped_by_restart`, `terminal_gone` or\n`pane_job_ended`; a newer server may add others. Absent while the pane\nis not suspended and on an older server.",
+              "description": "Why the pane is suspended: `holder_lost`, `host_shutdown`,\n`core_stopped`, `stopped_by_restart`, `terminal_gone`,\n`terminal_replaced` (core runs another program at the pane's terminal)\nor `pane_job_ended`; a newer server may add others. Absent while the pane\nis not suspended and on an older server.",
               "type": [
                 "string",
                 "null"

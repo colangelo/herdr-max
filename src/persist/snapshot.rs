@@ -230,11 +230,19 @@ pub struct PaneCoreTerminalSnapshot {
     /// this Mac and in older files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_cwd: Option<PathBuf>,
-    /// The `herdr.launch` label of a pane on a core machine, which its
-    /// terminal must show before a restore attaches it (core-phase5
-    /// security review M2). Absent for a pane on this Mac and in older files.
+    /// The `herdr.launch` label of the pane's run, which its terminal must
+    /// show before a restore attaches it: on a core machine (core-phase5
+    /// security review M2), and on this Mac since fork issue 320, where an
+    /// older build ignores it. Absent in older files and when core showed
+    /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<String>,
+    /// The pid core reported for a pane on a core machine, the machine's
+    /// own, saved in `core_machine_terminal`: a restore attaches only a
+    /// terminal there that shows it (fork issue 320). Never a pid of this
+    /// Mac. Absent for a pane on this Mac and in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far_pid: Option<u32>,
 }
 
 /// The saved `cwd` of a pane on a core machine: below `/dev/null`, a
@@ -256,11 +264,12 @@ impl PaneCoreTerminalSnapshot {
             agent_pid_started: link.agent.map(|agent| agent.started),
             machine_cwd: None,
             launch: link.launch,
+            far_pid: None,
         }
     }
 
-    /// The saved link of a pane on a core machine: no pids, which are the
-    /// machine's and name nothing on this Mac, its folder there when known
+    /// The saved link of a pane on a core machine: no pids of this Mac (the
+    /// machine's pid goes in `far_pid` only), its folder there when known
     /// (never the `cwd` no host has, third read finding 3) and its launch.
     pub(crate) fn on_machine(link: crate::pane::CoreTerminalLink) -> Self {
         Self {
@@ -272,6 +281,7 @@ impl PaneCoreTerminalSnapshot {
             agent_pid_started: None,
             machine_cwd: link.machine_cwd.filter(|cwd| !is_machine_pane_cwd(cwd)),
             launch: link.launch,
+            far_pid: link.far_pid,
         }
     }
 
@@ -287,6 +297,7 @@ impl PaneCoreTerminalSnapshot {
             program: identity(self.pid, self.pid_started),
             agent: identity(self.agent_pid, self.agent_pid_started),
             launch: self.launch.clone(),
+            far_pid: self.far_pid,
             machine_cwd: self
                 .machine_cwd
                 .clone()
@@ -1711,6 +1722,7 @@ mod tests {
                 address: "t7".into(),
                 program: None,
                 launch: None,
+                far_pid: None,
                 machine_cwd: None,
             },
             Some("w1-p1".into()),
@@ -2138,6 +2150,7 @@ mod tests {
                 agent_pid_started: None,
                 machine_cwd: None,
                 launch: None,
+                far_pid: None,
             })
         );
         let back = serde_json::to_value(&pane).unwrap();
@@ -2149,6 +2162,50 @@ mod tests {
         assert_eq!(old.core_terminal, None);
         let written = serde_json::to_value(&old).unwrap();
         assert!(written.get("core_terminal").is_none(), "{written}");
+    }
+
+    // Fork issue 320: a save keeps the run a pane attached to, so a restore
+    // attaches only to it: this Mac's pane its launch label (beside its pid),
+    // a machine's pane its launch and the machine's pid, which goes nowhere
+    // a pid of this Mac is read. A save from before has neither.
+    #[test]
+    fn a_core_link_keeps_the_run_it_attached_to() {
+        let local = crate::pane::CoreTerminalLink {
+            session: "herdr".into(),
+            address: "t7".into(),
+            program: Some(crate::platform::ProgramIdentity {
+                pid: 4242,
+                started: 99,
+            }),
+            launch: Some("L1".into()),
+            ..Default::default()
+        };
+        let saved =
+            serde_json::to_value(PaneCoreTerminalSnapshot::from_link(local.clone())).unwrap();
+        assert_eq!(saved["launch"], "L1");
+        assert!(saved.get("far_pid").is_none(), "{saved}");
+        let back: PaneCoreTerminalSnapshot = serde_json::from_value(saved).unwrap();
+        assert_eq!(back.link(), local);
+
+        let far = crate::pane::CoreTerminalLink {
+            session: "herdr".into(),
+            address: "loop/t3".into(),
+            launch: Some("L2".into()),
+            far_pid: Some(777),
+            ..Default::default()
+        };
+        let saved =
+            serde_json::to_value(PaneCoreTerminalSnapshot::on_machine(far.clone())).unwrap();
+        assert_eq!(saved["far_pid"], 777);
+        assert!(saved.get("pid").is_none(), "no pid of this Mac: {saved}");
+        let back: PaneCoreTerminalSnapshot = serde_json::from_value(saved).unwrap();
+        assert_eq!(back.link(), far);
+        assert_eq!(back.link().program, None);
+
+        let older: PaneCoreTerminalSnapshot =
+            serde_json::from_str(r#"{"session":"herdr","address":"loop/t3","launch":"L2"}"#)
+                .unwrap();
+        assert_eq!(older.link().far_pid, None);
     }
 
     // V31 (core-phase3 D1b): the link's pid fields are optional both ways.
@@ -2175,6 +2232,7 @@ mod tests {
                 started: 98,
             }),
             launch: None,
+            far_pid: None,
             machine_cwd: None,
         };
         let saved = PaneCoreTerminalSnapshot::from_link(link.clone());

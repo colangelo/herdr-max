@@ -145,8 +145,14 @@ pub(crate) struct CoreReattach {
     pub labels: serde_json::Map<String, Value>,
     /// The `herdr.launch` label of the run that started it, saved with the
     /// link: a pane on a machine attaches only to a terminal carrying it
-    /// (security review M2).
+    /// (security review M2). On this Mac too, where the link saved one: a
+    /// terminal that shows another launch is another program (fork issue
+    /// 320).
     pub launch: Option<String>,
+    /// The program's pid the link saved (on a machine, the machine's),
+    /// 0 when unknown: a terminal that shows another pid is another
+    /// program (fork issue 320).
+    pub pid: u32,
     pub rows: u16,
     pub cols: u16,
 }
@@ -221,6 +227,33 @@ fn machine_identity(
 /// or no identity is asked for (a pane on this Mac).
 fn shows_identity(record: &Value, identity: Option<&serde_json::Map<String, Value>>) -> bool {
     identity.is_none_or(|identity| label_refusal(record, identity).is_none())
+}
+
+/// Why `record` shows another program than `attached`, the one the pane
+/// attached to (fork issue 320), or `None` when it may be that one: a pid
+/// both sides know that differs, or a `herdr.launch` label other than the
+/// one the pane knows. Within one core server an address is never given to
+/// another terminal, but a terminal someone set `keep` on gets a new
+/// program there, with its labels and a new pid, and a core whose holders
+/// are gone and whose state was wiped numbers from `t1` again (hc 0.1.21,
+/// measured in fork issue 317). A pid core does not report is not compared:
+/// it says nothing either way.
+fn run_replaced(attached: &CoreProgramRun, record: &Value) -> Option<String> {
+    let pid = core_pid(&record["pid"]);
+    if attached.pid != 0 && pid != 0 && pid != attached.pid {
+        return Some(format!(
+            "runs pid {pid}, not the pane's program (pid {})",
+            attached.pid
+        ));
+    }
+    let launch = record["labels"][LAUNCH_LABEL].as_str();
+    match &attached.launch {
+        Some(want) if launch != Some(want.as_str()) => Some(format!(
+            "has launch label {}, not the pane's {want}",
+            launch.unwrap_or("none")
+        )),
+        _ => None,
+    }
 }
 
 /// Whether core reports the record's program as ended: only a `finished`
@@ -334,10 +367,18 @@ struct Shared {
     machine: Option<Arc<MachineLink>>,
     /// The run's `herdr.launch` label, saved with a machine pane's link.
     launch: Option<String>,
-    /// The `herdr.launch` label the program's terminal carries (this
-    /// Mac's panes too), `None` when core showed none: a guarded pane
-    /// action is checked against it (core-phase5 D7, #316).
-    run_launch: Option<String>,
+    /// The program the pane attached to, as core showed it: the
+    /// `herdr.launch` label its terminal carries (this Mac's panes too,
+    /// `None` when core showed none), which a guarded pane action is
+    /// checked against (core-phase5 D7, #316), and core's pid for it (on a
+    /// machine the machine's, used for nothing but this comparison). A
+    /// reattach and a plain close take only a terminal that still shows
+    /// this program (fork issue 320).
+    attached: CoreProgramRun,
+    /// Set when core showed another program at the pane's address than
+    /// `attached` (fork issue 320): the pane does not attach to it, sends
+    /// it no input and never kills or sweeps it.
+    replaced: AtomicBool,
     /// For a pane on a machine, the labels a terminal must show before it
     /// is attached, taken as ended or killed (security review M2).
     identity: Option<serde_json::Map<String, Value>>,
@@ -413,6 +454,26 @@ impl Shared {
 
     fn shows_identity(&self, record: &Value) -> bool {
         shows_identity(record, self.identity.as_ref())
+    }
+
+    /// Whether `record` shows another program than the pane attached to;
+    /// if so, marks the pane replaced (fork issue 320).
+    fn replaced_by(&self, record: &Value) -> bool {
+        let Some(why) = run_replaced(&self.attached, record) else {
+            return false;
+        };
+        warn!(
+            pane = self.pane_id.raw(),
+            terminal = %self.address,
+            why = %why,
+            "the terminal at the pane's address runs another program now; not attached, sent nothing and never killed"
+        );
+        self.replaced.store(true, Ordering::Release);
+        true
+    }
+
+    fn is_replaced(&self) -> bool {
+        self.replaced.load(Ordering::Acquire)
     }
 
     fn send(&self, frame_kind: u8, payload: Vec<u8>) -> Result<(), CoreError> {
@@ -500,6 +561,10 @@ pub(crate) enum KillOutcome {
     NotFound,
     /// Core answered, and the terminal still runs.
     Live,
+    /// Core shows another program at the pane's address than the one the
+    /// pane attached to: nothing was killed, and nothing may be swept by
+    /// the pane's pid (fork issue 320).
+    Replaced,
     /// No answer, or an error: core may still run the program.
     Failed(CoreError),
 }
@@ -532,6 +597,10 @@ impl std::fmt::Display for KillOutcome {
             Self::Finished => write!(f, "herdr-core ended the terminal"),
             Self::NotFound => write!(f, "herdr-core no longer knows the terminal"),
             Self::Live => write!(f, "herdr-core says the terminal still runs"),
+            Self::Replaced => write!(
+                f,
+                "herdr-core runs another program at the terminal now; it was not killed"
+            ),
             Self::Failed(err) => write!(f, "{err}"),
         }
     }
@@ -766,6 +835,18 @@ impl StartedCore {
                 Err(err) => return Err(ReattachError::Unreachable(err)),
             },
         };
+        // The address may hold another program than the link saved, even
+        // one with the pane's labels (fork issue 320): it is not attached.
+        let saved = CoreProgramRun {
+            launch: target.launch.clone(),
+            pid: target.pid,
+        };
+        if let Some(why) = run_replaced(&saved, &record) {
+            return Err(ReattachError::Replaced(format!(
+                "terminal {} {why}",
+                target.address
+            )));
+        }
         let pid = core_pid(&record["pid"]);
         Self::attach(
             client,
@@ -816,6 +897,10 @@ impl StartedCore {
                 }))
             }
         };
+        let attached = CoreProgramRun {
+            launch: run_launch,
+            pid,
+        };
         // A machine's pid is a process of another host: no local fact, sweep
         // or status write may use it (core-phase5 D5, F1).
         let pid = match &host {
@@ -842,14 +927,20 @@ impl StartedCore {
         ) {
             // The stream is to the terminal the answer names: on a machine,
             // it must show the pane's launch, or it is detached unused
-            // (security review M2).
-            Ok(attach) if !shows_identity(&attach["terminal"], identity.as_ref()) => {
+            // (security review M2); on any host, the program the pane
+            // asked for (fork issue 320).
+            Ok(attach)
+                if !shows_identity(&attach["terminal"], identity.as_ref())
+                    || run_replaced(&attached, &attach["terminal"]).is_some() =>
+            {
                 let channel = attach["channel"].as_u64().unwrap_or(0) as u32;
                 let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
                 client.forget_stream(channel);
                 return Err(StartFailure::Unknown(CoreError::Rpc {
                     kind: "protocol".into(),
-                    message: format!("terminal {address} is not labelled for this pane's launch"),
+                    message: format!(
+                        "terminal {address} does not show the program this pane asked for"
+                    ),
                 }));
             }
             Ok(attach) => (
@@ -894,7 +985,8 @@ impl StartedCore {
                 host,
                 machine,
                 launch,
-                run_launch,
+                attached,
+                replaced: AtomicBool::new(false),
                 identity,
                 program: ProgramIdentity::of(pid, policy.start_token),
                 policy,
@@ -988,7 +1080,8 @@ impl StartedCore {
                 machine: Some(link),
                 // The far herdr labelled the terminal; the view checks none.
                 launch: None,
-                run_launch: None,
+                attached: CoreProgramRun::default(),
+                replaced: AtomicBool::new(false),
                 identity: None,
                 program: None,
                 policy: ReattachPolicy::default(),
@@ -1128,6 +1221,20 @@ impl CorePaneIo {
         self.shared.view.is_some()
     }
 
+    /// Whether core showed another program at this pane's address than the
+    /// one it attached to (fork issue 320): nothing is sent to it, and
+    /// neither a kill nor a sweep reaches it.
+    pub(crate) fn replaced(&self) -> bool {
+        self.shared.is_replaced()
+    }
+
+    fn replaced_input_error(&self) -> String {
+        format!(
+            "terminal {} runs another program now than this pane's; the input was not sent",
+            self.shared.address
+        )
+    }
+
     pub(crate) fn try_send_bytes(
         &self,
         bytes: Bytes,
@@ -1135,7 +1242,7 @@ impl CorePaneIo {
         if self.view_read_only() {
             return Err(mpsc::error::TrySendError::Closed(bytes));
         }
-        if self.machine_away() {
+        if self.machine_away() || self.replaced() {
             return Err(mpsc::error::TrySendError::Closed(bytes));
         }
         self.queue(WriteCmd::User(bytes)).map_err(|err| match err {
@@ -1169,6 +1276,9 @@ impl CorePaneIo {
                 "{} is not connected; the input was not sent",
                 self.machine().map_or("the machine", MachineName::as_str)
             )));
+        }
+        if self.replaced() {
+            return Err(std::io::Error::other(self.replaced_input_error()));
         }
         let (reply, reply_rx) = std_mpsc::channel();
         self.queue(WriteCmd::Submit {
@@ -1250,7 +1360,17 @@ impl CorePaneIo {
             session: self.shared.session.clone(),
             address: self.shared.address.clone(),
             program: self.shared.program,
-            launch: self.shared.launch.clone(),
+            // This Mac's panes save their run's label too, so a restore
+            // attaches only to that run (fork issue 320).
+            launch: self
+                .shared
+                .launch
+                .clone()
+                .or_else(|| self.shared.attached.launch.clone()),
+            far_pid: match self.shared.host {
+                Host::Local => None,
+                Host::Machine(_) => Some(self.shared.attached.pid).filter(|pid| *pid > 0),
+            },
             machine_cwd: None,
         }
     }
@@ -1259,7 +1379,7 @@ impl CorePaneIo {
     /// `herdr.launch` label and its pid (core-phase5 D7, #316).
     pub(crate) fn run(&self) -> CoreProgramRun {
         CoreProgramRun {
-            launch: self.shared.run_launch.clone(),
+            launch: self.shared.attached.launch.clone(),
             pid: self.shared.pid,
         }
     }
@@ -1287,8 +1407,10 @@ impl CorePaneIo {
     /// `terminate_session`) and says what core observed. On a machine, only
     /// a terminal core shows live with the pane's launch label is killed: a
     /// far core whose state was wiped can have given the address to another
-    /// (security review M2). Core has no kill bound to a label (hc 0.1.21),
-    /// so the check and the kill are two calls.
+    /// (security review M2). On any host, only one that still shows the
+    /// program the pane attached to (fork issue 320). Core has no kill bound
+    /// to a label or pid (hc 0.1.21), so the check and the kill are two
+    /// calls.
     pub(crate) fn kill(&self) -> KillOutcome {
         // A view's close is a detach: the far herdr owns the program (D6).
         if self.is_view() {
@@ -1300,25 +1422,31 @@ impl CorePaneIo {
         if let Some(pin) = lock(&self.shared.kill_pin).take() {
             return self.kill_pinned(&pin);
         }
+        // Another program at the address is never killed (fork issue 320):
+        // the pane never showed it, so no person closed it.
+        if self.replaced() {
+            return KillOutcome::Replaced;
+        }
         let client = self.shared.client();
-        if self.shared.identity.is_some() {
-            let record = match client.call(
-                "terminal.get",
-                json!({"terminal": self.shared.address}),
-                CALL_TIMEOUT,
-            ) {
-                Ok(record) => record,
-                Err(err) => return KillOutcome::Failed(err),
-            };
-            if !self.shared.shows_identity(&record) {
-                return KillOutcome::Failed(CoreError::Unavailable(format!(
-                    "terminal {} is not shown to carry this pane's launch label; not killed",
-                    self.shared.address
-                )));
-            }
-            if finished(&record) {
-                return KillOutcome::Finished;
-            }
+        let record = match client.call(
+            "terminal.get",
+            json!({"terminal": self.shared.address}),
+            CALL_TIMEOUT,
+        ) {
+            Ok(record) => record,
+            Err(err) => return KillOutcome::from_answer(Err(err)),
+        };
+        if !self.shared.shows_identity(&record) {
+            return KillOutcome::Failed(CoreError::Unavailable(format!(
+                "terminal {} is not shown to carry this pane's launch label; not killed",
+                self.shared.address
+            )));
+        }
+        if finished(&record) {
+            return KillOutcome::Finished;
+        }
+        if self.shared.replaced_by(&record) {
+            return KillOutcome::Replaced;
         }
         kill_terminal(&client, &self.shared.address)
     }
@@ -1477,12 +1605,22 @@ fn spawn_writer(
                 return view_writer(&shared, view, rx);
             }
             while let Some(cmd) = rx.blocking_recv() {
+                // Input meant for the pane's program reaches no other one at
+                // its address (fork issue 320).
+                let replaced = shared.is_replaced();
                 match cmd {
+                    WriteCmd::User(_) | WriteCmd::Reply(_) if replaced => {}
                     WriteCmd::User(bytes) => {
                         let _ = shared.send(kind::DATA, bytes.to_vec());
                     }
                     WriteCmd::Reply(bytes) => {
                         let _ = shared.send(reply_kind, bytes.to_vec());
+                    }
+                    WriteCmd::Submit { reply, .. } if replaced => {
+                        let _ = reply.send(Err(std::io::Error::other(format!(
+                            "terminal {} runs another program now than this pane's; the input was not sent",
+                            shared.address
+                        ))));
                     }
                     WriteCmd::Submit {
                         text,
@@ -1787,6 +1925,10 @@ pub(crate) enum ReattachError {
     Gone(String),
     /// The address is live but labelled for another pane.
     NotOurs(String),
+    /// The address is live with the pane's labels but shows another
+    /// program than the link saved: another pid or launch label (fork
+    /// issue 320). It is never attached, ended or killed.
+    Replaced(String),
     /// A pane on a machine (core-phase5 D5): core, with the machine
     /// connected, does not list its terminal, or lists it for another pane
     /// or in no known state. Never final: the pane waits and asks again.
@@ -1798,9 +1940,10 @@ pub(crate) enum ReattachError {
 impl std::fmt::Display for ReattachError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Gone(message) | Self::NotOurs(message) | Self::Missing(message) => {
-                f.write_str(message)
-            }
+            Self::Gone(message)
+            | Self::NotOurs(message)
+            | Self::Replaced(message)
+            | Self::Missing(message) => f.write_str(message),
             Self::Unreachable(err) => write!(f, "{err}"),
         }
     }
@@ -1906,6 +2049,15 @@ fn try_reattach(shared: &Shared) -> ReattachOutcome {
         json!({"terminal": shared.address}),
         CALL_TIMEOUT,
     ) {
+        // Another program at the pane's address (fork issue 320): the
+        // pane's own is not there and cannot come back to it, so the pane
+        // is suspended without attaching it, and leaves it running. Its
+        // resume still checks that the old program ended (core-phase3 D2).
+        Ok(record) if record["state"] == "live" && shared.replaced_by(&record) => {
+            return ReattachOutcome::Gone(ChildExitReason::Suspended(
+                SuspendCause::TerminalReplaced,
+            ))
+        }
         Ok(record) if record["state"] == "live" => None,
         Ok(record) => Some(
             exit_reason(&record).unwrap_or(ChildExitReason::Suspended(SuspendCause::TerminalGone)),
@@ -1967,6 +2119,12 @@ fn machine_reattach_check(
             );
             Some(ReattachOutcome::Unreachable)
         }
+        // Its launch with another pid (a far terminal someone set `keep`
+        // on, fork issue 320): never attached, waited out as any other
+        // record that is not the pane's program (D5).
+        Ok(record) if record["state"] == "live" && shared.replaced_by(&record) => {
+            Some(ReattachOutcome::Unreachable)
+        }
         Ok(record) if record["state"] == "live" => None,
         Ok(record) if finished(&record) => Some(ReattachOutcome::Gone(finished_exit(&record))),
         answer => {
@@ -2024,8 +2182,22 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
             client.forget_stream(channel);
             ReattachOutcome::Gone(ChildExitReason::Suspended(SuspendCause::TerminalGone))
         }
+        // Another program took the address between the read and the
+        // attach (fork issue 320): detached unread, as after the read.
+        Ok(attach) if attach["terminal"].is_object() && shared.replaced_by(&attach["terminal"]) => {
+            let channel = attach["channel"].as_u64().unwrap_or(0) as u32;
+            let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
+            client.forget_stream(channel);
+            match shared.host {
+                Host::Local => ReattachOutcome::Gone(ChildExitReason::Suspended(
+                    SuspendCause::TerminalReplaced,
+                )),
+                Host::Machine(_) => ReattachOutcome::Unreachable,
+            }
+        }
         Ok(attach) => {
             let channel = attach["channel"].as_u64().unwrap_or(0) as u32;
+            shared.replaced.store(false, Ordering::Release);
             shared.channel.store(channel, Ordering::Release);
             if let Some(view) = &shared.view {
                 *lock(&view.sent) = (rows, cols);
@@ -2119,6 +2291,7 @@ mod tests {
             address: address.into(),
             labels: labels(pane),
             launch: None,
+            pid: 0,
             rows: 24,
             cols: 80,
         }
@@ -3559,5 +3732,250 @@ mod tests {
             stream_frames(&core)
         );
         pane.shutdown();
+    }
+
+    /// A `sleep` in a session of its own, standing in for a program core
+    /// runs, so a close-path sweep by its pid reaches it and nothing else.
+    fn program_in_its_own_session() -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("sleep");
+        command.arg("60");
+        // SAFETY: setsid is async-signal-safe and touches no parent state.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        command.spawn().expect("spawn sleep")
+    }
+
+    fn still_runs(program: &mut std::process::Child) -> bool {
+        program.try_wait().expect("wait").is_none()
+    }
+
+    fn end(mut program: std::process::Child) {
+        let _ = program.kill();
+        let _ = program.wait();
+    }
+
+    /// The labels core put on the pane's run, launch label included.
+    fn run_labels(core: &FakeCore) -> Value {
+        core.requests()
+            .into_iter()
+            .find(|request| request["method"] == "terminal.run")
+            .expect("a run")["params"]["labels"]
+            .clone()
+    }
+
+    fn kills(core: &FakeCore) -> usize {
+        core.methods()
+            .iter()
+            .filter(|method| *method == "terminal.kill")
+            .count()
+    }
+
+    // Fork issue 320: after core's connection drops, the address holds
+    // another program with the pane's labels (a terminal someone set `keep`
+    // on gets a new pid there; a wiped core gives `t1` again). The pane does
+    // not attach to it: none of its output reaches the pane (so detection
+    // never reads it as the pane's agent), none of the pane's input reaches
+    // it, and the pane ends suspended for the server to resume in place. A
+    // plain close afterwards kills nothing, and the pane's pid, its own
+    // program's, is not swept.
+    #[test]
+    fn a_reattach_takes_no_other_program_at_the_panes_address() {
+        let mut own = program_in_its_own_session();
+        let mut other = program_in_its_own_session();
+        let own_pid = own.id();
+        let core = FakeCore::start_with(|config| {
+            config.pid = own_pid;
+            config.first_paint = b"own screen".to_vec();
+        });
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&read);
+        let (exit_tx, exits) = std_mpsc::channel();
+        let pid = AtomicU32::new(0);
+        let pane = StartedCore::start_with(
+            spawn_for("w1-p6"),
+            &pid,
+            reconnecting(&core),
+            short_policy(crate::platform::process_start),
+        )
+        .expect("start")
+        .into_pane(
+            Box::new(move |bytes: &[u8]| {
+                lock(&seen).extend_from_slice(bytes);
+                PtyReadResult {
+                    terminal_responses: Vec::new(),
+                }
+            }),
+            Box::new(move |reason| {
+                let _ = exit_tx.send(reason);
+            }),
+            Box::new(|_| {}),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .expect("pane");
+        wait_for("the first paint", || lock(&read).len() == 10);
+        core.add_terminal(json!({"address": "t1", "pid": other.id(), "state": "live",
+                                  "labels": run_labels(&core)}));
+        core.hang_up();
+        assert_eq!(
+            exits.recv_timeout(Duration::from_secs(5)).ok(),
+            Some(ChildExitReason::Suspended(SuspendCause::TerminalReplaced)),
+            "{:?}",
+            core.methods()
+        );
+        assert_eq!(attaches(&core), 1, "never attached: {:?}", core.methods());
+        assert_eq!(lock(&read).as_slice(), b"own screen", "none of its output");
+        assert!(pane.replaced());
+        assert!(pane.try_send_bytes(Bytes::from_static(b"x")).is_err());
+        assert!(pane
+            .queue_user_input_submission(
+                Bytes::from_static(b"ls"),
+                Bytes::from_static(b"\r"),
+                Duration::ZERO
+            )
+            .is_err());
+        assert!(
+            core.received()
+                .iter()
+                .all(|frame| frame.channel == 0 || frame.kind != kind::DATA),
+            "no input sent: {:?}",
+            core.received()
+        );
+
+        pane.shutdown();
+        super::super::terminate_session(&pane, PaneId::from_raw(6), own_pid, None);
+        assert_eq!(kills(&core), 0, "{:?}", core.methods());
+        assert!(still_runs(&mut own), "the pane's stale pid was not swept");
+        assert!(still_runs(&mut other), "the other program runs on");
+        end(own);
+        end(other);
+    }
+
+    // Fork issue 320: a plain close (`pane.close`, `prefix x`) reads the
+    // pane's terminal first. Another program there than the pane attached
+    // to (here a `keep` terminal's new program, its stream never ended) is
+    // not killed, and the pane's own pid is not swept; the pane's own
+    // program is killed and swept as before.
+    #[test]
+    fn a_plain_close_kills_and_sweeps_only_the_panes_own_program() {
+        for replaced in [true, false] {
+            let mut own = program_in_its_own_session();
+            let mut other = program_in_its_own_session();
+            let own_pid = own.id();
+            let core = FakeCore::start_with(|config| config.pid = own_pid);
+            let pid = AtomicU32::new(0);
+            let pane = ignore_pane(
+                StartedCore::start(spawn_for("w1-p6"), &pid, connector_to(&core)).expect("start"),
+            );
+            assert_eq!(
+                pane.link().launch.as_deref(),
+                run_labels(&core)[LAUNCH_LABEL].as_str(),
+                "this Mac's pane saves its run's label for a restore"
+            );
+            if replaced {
+                core.add_terminal(json!({"address": "t1", "pid": other.id(), "state": "live",
+                                          "labels": run_labels(&core)}));
+            }
+            pane.shutdown();
+            super::super::terminate_session(&pane, PaneId::from_raw(6), own_pid, None);
+            if replaced {
+                assert_eq!(kills(&core), 0, "{:?}", core.methods());
+                assert!(pane.replaced());
+                assert!(still_runs(&mut own), "the stale pid was not swept");
+                assert!(still_runs(&mut other), "the other program runs on");
+            } else {
+                assert_eq!(kills(&core), 1, "{:?}", core.methods());
+                let until = Instant::now() + Duration::from_secs(10);
+                while still_runs(&mut own) {
+                    assert!(Instant::now() < until, "the sweep never reached it");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            end(own);
+            end(other);
+        }
+    }
+
+    // Fork issue 320, core-phase5 D5: a pane on a machine whose address
+    // shows its own launch label with another pid (a far terminal someone
+    // set `keep` on) does not attach to it and waits, as for any record
+    // that is not its program; input is not sent and a close kills nothing.
+    // Its own program there again attaches.
+    #[test]
+    fn a_machine_pane_never_takes_another_pid_with_its_launch() {
+        let core = FakeCore::start();
+        core.set_machine("loop", "connected");
+        let (pane, exits) = machine_pane_on(&core, "loop");
+        let link = pane.link();
+        let launch = link.launch.expect("launch");
+        assert_eq!(link.far_pid, Some(4242), "the machine's pid, saved apart");
+        assert_eq!(link.program, None, "no local program identity");
+        core.add_terminal(json!({"address": "loop/t1", "pid": 999, "state": "live",
+                                  "labels": owned("w1-p6", &launch)}));
+        drop_stream(&core);
+        assert_eq!(exits.recv_timeout(NO_EXIT).ok(), None, "waits (D5)");
+        assert_eq!(attaches(&core), 1, "not attached: {:?}", core.methods());
+        assert!(pane.replaced());
+        assert!(pane.try_send_bytes(Bytes::from_static(b"x")).is_err());
+        assert!(matches!(pane.kill(), KillOutcome::Replaced));
+        assert_eq!(kills(&core), 0, "{:?}", core.methods());
+
+        core.add_terminal(json!({"address": "loop/t1", "pid": 4242, "state": "live",
+                                  "labels": owned("w1-p6", &launch)}));
+        wait_for("its own program to attach", || attaches(&core) == 2);
+        wait_for("the mark to clear", || !pane.replaced());
+        pane.shutdown();
+    }
+
+    // Fork issue 320: a restore (a server restart or a live handoff) takes
+    // only the run its link saved: on this Mac its pid and launch label, on
+    // a machine its launch and the machine's pid. Another program at the
+    // address is `Replaced`, never attached or killed; a link saved before
+    // the fields (no pid, no launch) compares nothing.
+    #[test]
+    fn a_restore_attaches_only_the_run_its_link_saved() {
+        let core = FakeCore::start();
+        core.set_machine("loop", "connected");
+        let mut own = labels("w1-p2");
+        own.insert(LAUNCH_LABEL.into(), json!("L1"));
+        core.add_terminal(json!({"address": "t7", "pid": 777, "state": "live", "labels": own}));
+        core.add_terminal(json!({"address": "loop/t3", "pid": 888, "state": "live",
+                                  "labels": owned("w1-p2", "L2")}));
+        let local = |pid: u32, launch: Option<&str>| CoreReattach {
+            pid,
+            launch: launch.map(str::to_string),
+            ..target("t7", "w1-p2")
+        };
+        let far = |pid: u32| CoreReattach {
+            pid,
+            ..machine_target("loop/t3", "w1-p2", "L2")
+        };
+        let pid = AtomicU32::new(0);
+        for (case, target) in [
+            ("another pid here", local(700, Some("L1"))),
+            ("another launch here", local(777, Some("L0"))),
+            ("another pid on the machine", far(800)),
+        ] {
+            let refused = StartedCore::reattach(target, &pid, connector_to(&core));
+            assert!(
+                matches!(refused, Err(ReattachError::Replaced(_))),
+                "{case}: {:?}",
+                refused.err()
+            );
+        }
+        assert_eq!(attaches(&core), 0, "{:?}", core.methods());
+        assert_eq!(kills(&core), 0, "{:?}", core.methods());
+        for target in [local(777, Some("L1")), local(0, None), far(888), far(0)] {
+            let pane = ignore_pane(
+                StartedCore::reattach(target, &pid, connector_to(&core)).expect("its run"),
+            );
+            pane.set_keep_on_drop(true);
+            pane.shutdown();
+        }
+        assert_eq!(attaches(&core), 4);
     }
 }

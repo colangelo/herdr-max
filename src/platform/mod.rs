@@ -239,6 +239,9 @@ pub enum SuspendCause {
     StoppedByRestart,
     /// Core no longer has the terminal and its program is gone.
     TerminalGone,
+    /// Core shows another program at the pane's terminal than the one the
+    /// pane attached to (fork issue 320): the pane left it alone.
+    TerminalReplaced,
     /// The session ended the pane's macOS pane job (fork issue 288).
     PaneJobEnded,
 }
@@ -252,6 +255,7 @@ impl SuspendCause {
             Self::CoreStopped => "core_stopped",
             Self::StoppedByRestart => "stopped_by_restart",
             Self::TerminalGone => "terminal_gone",
+            Self::TerminalReplaced => "terminal_replaced",
             Self::PaneJobEnded => "pane_job_ended",
         }
     }

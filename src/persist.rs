@@ -15,7 +15,7 @@ pub use self::io::{clear_history, load, load_history};
 pub(crate) use self::restore::restored_worktree_space_membership;
 #[cfg(unix)]
 pub(crate) use self::restore::{
-    after_failed_attach, search_outcome, AfterFailedAttach, SearchOutcome,
+    after_failed_attach, search_after_failed_attach, AfterFailedAttach, SearchOutcome,
 };
 #[cfg(unix)]
 pub use self::restore::{handoff_pane_aliases, restore_handoff};

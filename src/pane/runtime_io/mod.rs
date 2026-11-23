@@ -69,11 +69,18 @@ pub struct CoreTerminalLink {
     /// started with a pid of its own and which can outlive it (security
     /// review M3, Sol H6). `None` when detection saw none.
     pub agent: Option<crate::platform::ProgramIdentity>,
-    /// The `herdr.launch` label core was asked to put on the terminal, for
-    /// a pane on a core machine: it attaches to, ends with and kills only a
-    /// terminal shown to carry it (core-phase5 security review M2). `None`
-    /// on this Mac and in links saved before it.
+    /// The `herdr.launch` label of the program's run: for a pane on a core
+    /// machine, it attaches to, ends with and kills only a terminal shown to
+    /// carry it (core-phase5 security review M2); on this Mac, a restore
+    /// attaches only to a terminal that shows it (fork issue 320). `None`
+    /// in links saved before it, and when core showed none.
     pub launch: Option<String>,
+    /// The pid core reported for a pane on a core machine: the machine's,
+    /// never a process of this Mac, compared only with that machine's
+    /// record of the terminal, so a restore does not attach another
+    /// program at the address (fork issue 320). `None` on this Mac (its
+    /// pid is in `program`) and in links saved before it.
+    pub far_pid: Option<u32>,
     /// The folder of a pane on a core machine, there: far metadata the save
     /// keeps, never a folder of this Mac (security review M1). `None` when
     /// unknown and on this Mac.
@@ -227,6 +234,10 @@ pub(crate) enum CoreAttachFailure {
     Gone,
     /// The address is live but labelled for another pane.
     NotOurs,
+    /// The address is live with the pane's labels but shows another
+    /// program than the link saved (fork issue 320): never attached, and
+    /// never found again by the pane's search.
+    Replaced,
     /// A machine's terminal core does not show as the pane's live or
     /// finished program while it has the machine connected (core-phase5
     /// D5). Never final: the pane waits and asks again.
@@ -245,6 +256,7 @@ pub(crate) fn core_attach_failure(err: &std::io::Error) -> CoreAttachFailure {
     {
         Some(core_backend::ReattachError::Gone(_)) => CoreAttachFailure::Gone,
         Some(core_backend::ReattachError::NotOurs(_)) => CoreAttachFailure::NotOurs,
+        Some(core_backend::ReattachError::Replaced(_)) => CoreAttachFailure::Replaced,
         Some(core_backend::ReattachError::Missing(_)) => CoreAttachFailure::Missing,
         Some(core_backend::ReattachError::Unreachable(_)) | None => CoreAttachFailure::Unreachable,
     }
@@ -296,6 +308,7 @@ pub(crate) fn find_pane_core_terminals(
                 program: None,
                 agent: None,
                 launch: None,
+                far_pid: None,
                 machine_cwd: None,
             })
             .collect(),
@@ -650,6 +663,11 @@ impl PaneIo {
             address: link.address.clone(),
             labels: core_backend::pane_labels(public_pane_id),
             launch: link.launch.clone(),
+            // A machine's pid is compared with the machine's record only.
+            pid: match link.machine() {
+                None => link.program.map_or(0, |program| program.pid),
+                Some(_) => link.far_pid.unwrap_or(0),
+            },
             rows,
             cols,
         };
@@ -1037,6 +1055,7 @@ mod tests {
                 address: address.into(),
                 program: None,
                 launch: None,
+                far_pid: None,
                 machine_cwd: None,
             }
             .machine()

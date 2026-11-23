@@ -271,10 +271,11 @@ impl App {
                 {
                     return false;
                 }
-                crate::persist::search_outcome(crate::pane::find_pane_core_terminals(
-                    &waiting.link.session,
+                crate::persist::search_after_failed_attach(
+                    failure,
+                    &waiting.link,
                     waiting.public_pane_id.as_deref(),
-                ))
+                )
             }
         };
         let Some(terminal) = self.state.pane_terminal_mut(pane_id) else {
