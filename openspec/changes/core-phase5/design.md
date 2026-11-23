@@ -352,6 +352,23 @@ host-dependent call matches on it.
   workspace's identity or a local split's folder.
 - **Launch label (M2).** The link saves the run's `herdr.launch`; attach, the live reattach loop, an end and a
   kill take only a terminal shown to carry the owner value and that launch. Anything else waits.
+- **A reattach takes only the program the pane attached to (fork issue 320).** Every core pane, this Mac's and a
+  machine's, keeps the program its attach showed: core's pid (a machine's pid is used for this comparison only,
+  never for a local fact) and the `herdr.launch` label. The live reattach loop, the attach answer, a restore (and
+  so a live handoff) and a plain close compare core's live record of the address with it; another pid (both
+  known) or another label (the pane knows one) is a replaced terminal: a `keep` terminal's new program, or a core
+  whose holders went and whose state was wiped. The pane never attaches to it, holds input (dropped, not queued:
+  it was typed for the pane's program), never reads its output, and a plain close (`pane.close`, `prefix x`)
+  closes the pane and leaves that program running: no `terminal.kill`, and no sweep by the pane's pid, which was
+  its own program's. The program was never shown to the person, so no person's close reaches it (this D5's rule);
+  asking would show a choice about a program they never saw. On this Mac the pane is suspended
+  (`terminal_replaced`, its own notice) and resumes in place by its plan once core-phase3 D2's check says its own
+  program ended; on a machine it waits as for any record that is not its program (above). A save keeps the run
+  (`launch` for this Mac's panes too, which an older build ignores; `far_pid` beside a machine link), and a
+  restore that finds another program at the saved address leaves that terminal out of the known-session search.
+  Limits: hc 0.1.21 has no kill bound to a pid or label, so the close's read and kill are two calls (E.3c); a
+  `keep` terminal whose stream survives the program's replacement is seen only at the next read (a close, a
+  reattach), not while it streams; a record without a pid is compared by its label only.
 - **In-band notices.** Core's `[line to <m> lost; reconnecting...]` and the CAN-led repaint (P8) go through the
   parser like any output. The CAN repaint resets the screen; no filtering.
 - **Input while not connected** is not sent. The first key posts a wake to the dialer (D3, D3a) and the pane shows

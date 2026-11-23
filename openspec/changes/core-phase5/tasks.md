@@ -1203,6 +1203,32 @@ Order: A0 (alone, first), A, B, C, D, E, then rollout R. C and D are independent
   address closed the pane (`{"type":"closed"}`). Two failed runs before were a copy made over a binary macOS had
   run, killed on start for its stale signature (each run's binary now gets a fresh path). Not run: CI (not pushed),
   so Windows clippy is unchecked; new whole items are `cfg(unix)`, or two cfg variants of one item, except `CoreRunCheck`, built on every OS but read in full only by the Unix core backend, so it carries `cfg_attr(not(unix), allow(dead_code))` (PR 102 CI: Windows clippy red before that).
+- [x] E.3d A reattach, a restore and a plain close take only the program the pane attached to
+  (https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/320, from #317 and the internal review of PR 102,
+  M-a), D5 "A reattach takes only the program the pane attached to", delta spec `core-loss-recovery`
+  As built: `Shared.attached: CoreProgramRun` (pid from core, the machine's on a machine, and the launch label) and
+  `Shared.replaced`; `run_replaced` compares a record with it. `try_reattach` suspends a local pane on a replaced
+  record (`SuspendCause::TerminalReplaced`, `CoreNotice::Replaced`, the pane notice in `ui/panes.rs`);
+  `machine_reattach_check` and `attach_again` wait (machine) or suspend (local) on one; the first attach checks the
+  attach answer too. `kill` reads the record on every host and returns `KillOutcome::Replaced` for another
+  program; `end_program` neither kills nor sweeps a replaced pane, and skips the sweep after a `Replaced` kill.
+  `try_send_bytes`, `queue_user_input_submission` and the writer drop input once replaced. `StartedCore::reattach`
+  takes `CoreReattach.pid` (the link's `program.pid`, or `far_pid` on a machine) and the link's launch, and answers
+  `ReattachError::Replaced` (`CoreAttachFailure::Replaced`: search on this Mac, `MachineMissing` on a machine);
+  `search_after_failed_attach` leaves the refused terminal out (restore and the waiting-pane retry).
+  `CoreTerminalLink.launch` is saved for this Mac's panes too and `far_pid` for a machine's
+  (`PaneCoreTerminalSnapshot.far_pid`, `core_machine_terminal` only). API: `suspend_cause` may be
+  `terminal_replaced`.
+  Tests (each fails with its fix reverted, checked): `a_reattach_takes_no_other_program_at_the_panes_address`
+  (local, after a reconnect: suspended, no attach, no output, input refused, a plain close kills and sweeps
+  nothing), `a_plain_close_kills_and_sweeps_only_the_panes_own_program` (a kept terminal's new pid, stream up; and
+  the control), `a_machine_pane_never_takes_another_pid_with_its_launch`,
+  `a_restore_attaches_only_the_run_its_link_saved`, `a_saved_terminal_running_another_program_is_never_attached`
+  (restore and search exclusion), `a_reused_address_after_a_core_reconnect_is_refused` (updated: the pane is now
+  suspended for the reused address, and nothing is killed), `a_core_link_keeps_the_run_it_attached_to`,
+  `a_replaced_terminal_suspension_says_the_other_program_runs_on`. Two resume tests now give each run its own
+  address in the fake core, as core does (`distinct_addresses`), since several panes at one fake `t1` are now
+  each other's replaced terminal.
 - [x] E.4 `docs/next`: core machines, dormancy, `machine status` gates, the announcement rule (S4a, S4b:
   `--dial` and `wake` are announced dials), that agents' own `hc --on` on a dormant machine fails, the fallback
   Done: `connecting-machines.mdx` § Herdr Core machines (add from a terminal, no install by herdr, every dial a
