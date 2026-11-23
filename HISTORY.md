@@ -213,3 +213,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-23 0.9.5-ac-beta.214-pjanic (tap 86b951e)
 - 2026-11-23 0.9.5-ac-beta.215-cuadrado (tap ad87436)
 - 2026-11-23 0.9.5-ac-beta.216-benatia (tap 8f9204b)
+- 2026-11-23 0.9.5-ac-beta.217-rugani (tap 0e75a25)
