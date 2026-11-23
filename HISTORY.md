@@ -217,3 +217,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-23 0.9.5-ac-beta.218-sturaro (tap 3f98ac1)
 - 2026-11-23 0.9.5-ac-beta.219-alves (tap 22ff240)
 - 2026-11-23 0.9.5-ac-beta.220-douglascosta (tap 59abd00)
+- 2026-11-23 0.9.5-ac-beta.221-bernardeschi (tap 5bd9d5d)
