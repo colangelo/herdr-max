@@ -18,8 +18,9 @@
 # respawned between the view's own check and the request is refused by the
 # far herdr (`terminal_mismatch`) and stays (fork issue 316, M1); last, a far
 # core that comes back without its state gives a pane's address to another
-# program, which the far herdr's pane attaches to, and a guarded close naming
-# the program it showed is refused (fork issue 317, M1).
+# program: the far herdr's pane does not attach to it and is suspended (fork
+# issue 320), a guarded close naming its program is refused (fork issue 317,
+# M1), and a plain close kills and sweeps nothing (#320).
 #
 # The far side is a scratch core on this Mac with its own herdr server,
 # reached through herdr's own link command and a fake `ssh` that runs the
@@ -612,12 +613,12 @@ code=0; fleet_cli --machine "$FT" --dial pane list >/dev/null 2>"$BASE/fl-gate.e
 rm -f "$FL_DIR/gate.json"
 echo "ok: --dial over auth_failed refuses, names machine login, writes nothing and dials nothing"
 
-# --- #317 M1 live: a far core that comes back without its state gives a
-# pane's address to another program, and the far herdr's pane, whose
-# connection to core was lost (no CLOSE), attaches to it as its own: the pid
-# and launch label it cached at the first attach still match what the view
-# saw. A guarded close naming that program is refused (`terminal_mismatch`):
-# the far herdr reads the live program on the connection the kill would use.
+# --- #317 M1 and #320 live: a far core that comes back without its state
+# gives a pane's address to another program. The far herdr's pane, whose
+# connection to core was lost (no CLOSE), does not attach to it (#320; before,
+# it did, with the pid and launch label it cached at the first attach). A
+# guarded close naming the pane's program is refused (`terminal_mismatch`),
+# and a plain close kills nothing.
 # Last of the part: the reset also ends the link, which nothing after needs.
 # The far API is called directly with the request a view would send: a
 # view's own request travels through the far core being reset (its
@@ -683,13 +684,23 @@ else:
 PY
 FL_REUSE_NEW="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$BASE/fl-reuse-new.json")"
 [[ "$FL_REUSE_NEW" != "$FL_REUSE_PID" ]] || fail "#317: the reused address kept its pid"
-# The far herdr's pane reattaches to the program now at its address: what
-# it types shows on that terminal's screen.
-fl_reattached() {
-  fl_far_api pane.send_input "{\"pane_id\":\"$FL_REUSE_PANE\",\"text\":\"R317\"}" >/dev/null 2>&1 || return 1
-  fl_far_rpc terminal.read "{\"terminal\":\"$FL_REUSE_ADDR\"}" 2>/dev/null | grep -q R317
+# Fork issue 320: the far herdr's pane finds another program at its address
+# and does not attach to it. What it is sent never reaches that terminal, and
+# the pane is suspended (`terminal_replaced`, which its notice names); its own
+# program ignores SIGHUP and still runs, so the pane stays suspended.
+fl_reuse_cause() {
+  fl_far_api pane.get "{\"pane_id\":\"$FL_REUSE_PANE\"}" 2>/dev/null \
+    | python3 -I -c 'import json,sys; r = json.load(sys.stdin).get("result") or {}; p = r.get("pane", r); print(p.get("suspend_cause") or "-")'
 }
-fl_wait "the far pane attached to the program at its reused address" 30 fl_reattached
+fl_replaced() { [[ "$(fl_reuse_cause)" == terminal_replaced ]]; }
+fl_wait "the far pane suspended for the other program at its reused address" 30 fl_replaced
+fl_far_api pane.send_input "{\"pane_id\":\"$FL_REUSE_PANE\",\"text\":\"R320\"}" >/dev/null 2>&1 || true
+sleep 1
+if fl_far_rpc terminal.read "{\"terminal\":\"$FL_REUSE_ADDR\"}" 2>/dev/null | grep -q R320; then
+  fail "#320: the far pane's input reached the other program at $FL_REUSE_ADDR"
+fi
+# #317 M1 still holds: a guarded close naming the program the pane showed is
+# refused, and nothing is killed.
 fl_far_api pane.close_if_terminal "{\"pane_id\":\"$FL_REUSE_PANE\",\"force\":true,\"expect\":{\"terminal\":\"$FL_REUSE_ADDR\",\"pid\":$FL_REUSE_PID,\"launch\":\"$FL_REUSE_LAUNCH\",\"tab\":\"$FL_REUSE_TAB\"}}" \
   >"$BASE/fl-reuse-close.json" || fail "#317: the guarded close got no reply"
 grep -q '"code": *"terminal_mismatch"' "$BASE/fl-reuse-close.json" \
@@ -697,8 +708,20 @@ grep -q '"code": *"terminal_mismatch"' "$BASE/fl-reuse-close.json" \
 [[ -n "$(fl_reuse_row)" ]] || fail "#317 M1: the far pane $FL_REUSE_PANE was closed"
 [[ "$(fl_term_pid "$FL_REUSE_ADDR")" == "$FL_REUSE_NEW" ]] \
   || fail "#317 M1: the program now at $FL_REUSE_ADDR ($FL_REUSE_NEW) did not stay"
+# #320: a plain close of that pane closes it and kills nothing: the other
+# program stays at the address, and the pane's own program, whose pid the
+# pane still has, is not swept.
+fl_far_api pane.close "{\"pane_id\":\"$FL_REUSE_PANE\",\"force\":true}" >"$BASE/fl-reuse-plain.json" \
+  || fail "#320: the plain close got no reply"
+fl_reuse_gone() { ! fl_reuse_panes | awk '{print $1}' | grep -qx "$FL_REUSE_PANE"; }
+fl_wait "the plain close to close the far pane" 10 fl_reuse_gone
+sleep 1
+[[ "$(fl_term_pid "$FL_REUSE_ADDR")" == "$FL_REUSE_NEW" ]] \
+  || fail "#320: the plain close ended the other program at $FL_REUSE_ADDR ($FL_REUSE_NEW): $(cat "$BASE/fl-reuse-plain.json")"
+ps -o pid= -p "$FL_REUSE_NEW" >/dev/null 2>&1 || fail "#320: the other program $FL_REUSE_NEW was killed"
+ps -o pid= -p "$FL_REUSE_PID" >/dev/null 2>&1 || fail "#320: the pane's own program $FL_REUSE_PID was swept by its pid"
 for pid in $FL_REUSE_OLD; do ps -o comm= -p "$pid" 2>/dev/null | grep -q sleep && kill -9 "$pid"; done
-echo "ok: #317 M1 a far core back without its state gave $FL_REUSE_ADDR to another program ($FL_REUSE_PID -> $FL_REUSE_NEW); the far pane attached to it, and a guarded close naming the program it showed was refused (terminal_mismatch), the new program kept"
+echo "ok: #317 M1, #320 a far core back without its state gave $FL_REUSE_ADDR to another program ($FL_REUSE_PID -> $FL_REUSE_NEW); the far pane did not attach to it (suspended, terminal_replaced, its input not sent), a guarded close was refused (terminal_mismatch), and a plain close closed the pane and killed and swept nothing"
 
 far_fl_herdr server stop >/dev/null 2>&1
 fleet_cli machine rm --core "$FT" >/dev/null 2>&1 || fail "machine rm --core $FT failed"
