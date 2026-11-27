@@ -221,3 +221,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-26 0.9.5-ac-beta.222-matuidi (tap e846105)
 - 2026-11-26 0.10.0 (tap 9ed0cf1)
 - 2026-11-26 0.11.0 (tap 790b8d2)
+- 2026-11-27 0.12.0 (tap 0869b7b)
