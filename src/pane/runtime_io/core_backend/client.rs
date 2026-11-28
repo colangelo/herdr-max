@@ -338,6 +338,14 @@ impl CoreClient {
         self.call_inner(method, params, left, None, MAX_PAYLOAD, Some(deadline))
     }
 
+    /// `call_by` for a reply that is one small record (a terminal's, core's
+    /// status, a kill's answer): one over `SMALL_REPLY` is refused unread
+    /// (fork issue 321).
+    pub(crate) fn call_small_by(&self, method: &str, params: Value, deadline: Instant) -> Reply {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.call_inner(method, params, left, None, SMALL_REPLY, Some(deadline))
+    }
+
     /// One call whose reply is refused, unread, when its message is over
     /// `max_reply` bytes: an untrusted document is bounded before it is
     /// parsed into a `Value` (core-phase5 review L5.1).

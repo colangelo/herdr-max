@@ -112,6 +112,9 @@ struct Shared {
     runs_pending_max: usize,
     /// The runs so far, for `distinct_addresses`.
     runs: u32,
+    /// These calls are answered this much later (`slow_down`), others on
+    /// the connection meanwhile.
+    slow: Option<(Vec<&'static str>, std::time::Duration)>,
 }
 
 pub(crate) struct FakeCore {
@@ -228,6 +231,12 @@ impl FakeCore {
 
     /// Adds a terminal as an earlier server would have left it; `terminal.get`
     /// answers with `record`.
+    /// From now on, answers `methods` only `by` after each call, as a core
+    /// that answers slowly; other calls are answered meanwhile.
+    pub(crate) fn slow_down(&self, methods: Vec<&'static str>, by: std::time::Duration) {
+        lock(&self.shared).slow = Some((methods, by));
+    }
+
     pub(crate) fn add_terminal(&self, record: Value) {
         let address = record["address"].as_str().unwrap_or("t1").to_string();
         let mut shared = lock(&self.shared);
@@ -534,6 +543,23 @@ fn answer(
     }
     if method == "terminal.run" && config.lose_run_reply {
         let _ = out.shutdown(std::net::Shutdown::Both);
+        return;
+    }
+    let slow_by = lock(shared)
+        .slow
+        .as_ref()
+        .filter(|(methods, _)| methods.contains(&method))
+        .map(|(_, by)| *by);
+    if let Some(by) = slow_by {
+        let Ok(mut out) = out.try_clone() else {
+            return;
+        };
+        let shared = Arc::clone(shared);
+        std::thread::spawn(move || {
+            std::thread::sleep(by);
+            let _guard = lock(&shared);
+            let _ = out.write_all(&bytes);
+        });
         return;
     }
     if method == "terminal.run" && !config.run_delay.is_zero() {

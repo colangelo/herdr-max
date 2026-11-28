@@ -598,17 +598,19 @@ impl std::fmt::Display for KillOutcome {
     }
 }
 
-/// Why core's record of `address`, read on `client` now, is not the live
-/// program with pid `pid` and launch label `launch`, or `Ok` when it is.
-/// A pid of 0 or a missing label vouches for no program.
+/// Why core's record of `address`, read on `client` by `deadline`, is not
+/// the live program with pid `pid` and launch label `launch`, or `Ok` when
+/// it is. A pid of 0 or a missing label vouches for no program, and a
+/// record over the small-reply bound is no answer (fork issue 321).
 fn live_run_refusal(
     client: &CoreClient,
     address: &str,
     pid: u32,
     launch: &str,
+    deadline: Instant,
 ) -> Result<(), String> {
     let record = client
-        .call("terminal.get", json!({"terminal": address}), CALL_TIMEOUT)
+        .call_small_by("terminal.get", json!({"terminal": address}), deadline)
         .map_err(|err| format!("could not be read from Herdr Core ({err})"))?;
     if record["state"] != "live" {
         return Err(format!(
@@ -621,6 +623,16 @@ fn live_run_refusal(
         return Err("runs another program in Herdr Core now than the one asked for".into());
     }
     Ok(())
+}
+
+/// A guarded close's `terminal.kill`, answered by `deadline` with a small
+/// reply (fork issue 321).
+fn kill_terminal_by(client: &CoreClient, address: &str, deadline: Instant) -> KillOutcome {
+    KillOutcome::from_answer(client.call_small_by(
+        "terminal.kill",
+        json!({"terminal": address}),
+        deadline,
+    ))
 }
 
 fn kill_terminal(client: &CoreClient, address: &str) -> KillOutcome {
@@ -1445,22 +1457,39 @@ impl CorePaneIo {
     /// can hold another program. `Err` says why not.
     pub(crate) fn check_live_run(&self, check: CoreRunCheck<'_>) -> Result<(), String> {
         let client = self.guarded_client(check)?;
-        live_run_refusal(&client, &self.shared.address, check.pid, check.launch)
+        live_run_refusal(
+            &client,
+            &self.shared.address,
+            check.pid,
+            check.launch,
+            Instant::now() + CALL_TIMEOUT,
+        )
     }
 
     /// A guarded close's kill (fork issues 317 M1 and 321): the check of
     /// `check_live_run`, then `terminal.kill`, both on one connection, one
-    /// call after the other. `Err` is the check's refusal, nothing killed;
-    /// `Ok` says what core observed of the kill. Core has no kill bound to
+    /// call after the other, both answered by `deadline`, the close's one
+    /// deadline (fork issue 321). `Err` is the check's refusal, nothing
+    /// killed; `Ok` says what core observed of the kill. Core has no kill bound to
     /// a pid or a label (hc 0.1.21), so the check and the kill are two
     /// calls: within one core server an address is never given to another
     /// terminal, but a terminal someone set `keep` on gets a new program at
     /// the same address (measured on hc 0.1.21), and one that does so
     /// between these two calls would be killed.
-    pub(crate) fn kill_checked(&self, check: CoreRunCheck<'_>) -> Result<KillOutcome, String> {
+    pub(crate) fn kill_checked(
+        &self,
+        check: CoreRunCheck<'_>,
+        deadline: Instant,
+    ) -> Result<KillOutcome, String> {
         let client = self.guarded_client(check)?;
-        live_run_refusal(&client, &self.shared.address, check.pid, check.launch)?;
-        Ok(kill_terminal(&client, &self.shared.address))
+        live_run_refusal(
+            &client,
+            &self.shared.address,
+            check.pid,
+            check.launch,
+            deadline,
+        )?;
+        Ok(kill_terminal_by(&client, &self.shared.address, deadline))
     }
 
     /// Whether `check` names this pane's own terminal in this Mac's core,
@@ -1502,19 +1531,34 @@ impl CorePaneIo {
         else {
             return Vec::new();
         };
-        let mut pids: Vec<u32> = status["holders"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|holder| core_pid(&holder["pid"]))
-            .filter(|pid| *pid != 0)
-            .collect();
-        let server = core_pid(&status["pid"]);
-        if server != 0 {
-            pids.push(server);
-        }
-        pids
+        status_pids(&status)
     }
+
+    /// `core_pids` for a guarded close: answered by its `deadline`, with a
+    /// small reply (fork issue 321). No answer is no pids: no sweep.
+    pub(crate) fn core_pids_by(&self, deadline: Instant) -> Vec<u32> {
+        self.shared
+            .client()
+            .call_small_by("server.status", json!({}), deadline)
+            .map(|status| status_pids(&status))
+            .unwrap_or_default()
+    }
+}
+
+/// The core server's and its holders' pids in a `server.status` answer.
+fn status_pids(status: &Value) -> Vec<u32> {
+    let mut pids: Vec<u32> = status["holders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|holder| core_pid(&holder["pid"]))
+        .filter(|pid| *pid != 0)
+        .collect();
+    let server = core_pid(&status["pid"]);
+    if server != 0 {
+        pids.push(server);
+    }
+    pids
 }
 
 /// A far terminal's size (rows, cols) for a view's pane, from
@@ -2802,11 +2846,17 @@ mod tests {
             launch: &launch,
         };
         let wrong = CoreRunCheck { pid: 4243, ..check };
-        assert!(pane.kill_checked(wrong).is_err(), "another pid");
+        assert!(
+            pane.kill_checked(wrong, Instant::now() + Duration::from_secs(5))
+                .is_err(),
+            "another pid"
+        );
         assert_eq!(kills(&core), 0, "{:?}", core.methods());
 
         let before = attaches(&core);
-        let outcome = pane.kill_checked(check).expect("the program core shows");
+        let outcome = pane
+            .kill_checked(check, Instant::now() + Duration::from_secs(5))
+            .expect("the program core shows");
         assert!(!outcome.ended(), "{outcome}");
         wait_for("the pane to reattach", || attaches(&core) > before);
         assert_eq!(kills(&core), 1, "not sent again: {:?}", core.methods());
@@ -2893,6 +2943,85 @@ mod tests {
             }
             end(own);
         }
+    }
+
+    // Fork issue 321 (security's read of PR 102, item 1; internal review
+    // M-c): a guarded close's status read, check and kill share one
+    // deadline, not 5 s each. Core here answers the status read and the
+    // check 3 s late each: with a timeout per call both would answer and
+    // the kill go after 6 s; with one deadline the check gets no answer in
+    // time, the close is refused within the deadline, and nothing is killed
+    // or swept.
+    #[test]
+    fn a_guarded_close_takes_one_deadline_for_all_its_calls() {
+        let mut own = program_in_its_own_session();
+        let own_pid = own.id();
+        let core = FakeCore::start_with(|config| config.pid = own_pid);
+        let pid = AtomicU32::new(0);
+        let pane = ignore_pane(
+            StartedCore::start(spawn_for("w1-p6"), &pid, connector_to(&core)).expect("start"),
+        );
+        let launch = pane.run().launch.expect("a launch label");
+        let check = CoreRunCheck {
+            terminal: "t1",
+            pid: own_pid,
+            launch: &launch,
+        };
+        core.slow_down(
+            vec!["server.status", "terminal.get"],
+            Duration::from_secs(3),
+        );
+        let started = Instant::now();
+        let ended =
+            super::super::end_checked_program(&pane, PaneId::from_raw(6), own_pid, None, check);
+        let took = started.elapsed();
+        assert!(
+            took < super::super::GUARDED_CLOSE_DEADLINE + Duration::from_millis(700),
+            "{took:?}"
+        );
+        assert!(
+            matches!(ended, Err(GuardedEndRefusal::Mismatch(_))),
+            "{ended:?}"
+        );
+        assert_eq!(kills(&core), 0, "{:?}", core.methods());
+        assert!(still_runs(&mut own), "not swept");
+        pane.shutdown();
+        end(own);
+    }
+
+    // Fork issue 321 (security's read of PR 102, item 1): a guarded close
+    // reads core's answers with the small-reply bound, not the general
+    // 16 MiB one. A terminal record over it is no answer: the check
+    // refuses, and nothing is killed or swept.
+    #[test]
+    fn a_guarded_close_reads_only_a_small_terminal_record() {
+        let mut own = program_in_its_own_session();
+        let own_pid = own.id();
+        let core = FakeCore::start_with(|config| config.pid = own_pid);
+        let pid = AtomicU32::new(0);
+        let pane = ignore_pane(
+            StartedCore::start(spawn_for("w1-p6"), &pid, connector_to(&core)).expect("start"),
+        );
+        let launch = pane.run().launch.expect("a launch label");
+        let mut labels = run_labels(&core);
+        labels["padding"] = json!("x".repeat(70 * 1024));
+        core.add_terminal(json!({"address": "t1", "pid": own_pid, "state": "live",
+                                  "labels": labels}));
+        let check = CoreRunCheck {
+            terminal: "t1",
+            pid: own_pid,
+            launch: &launch,
+        };
+        let ended =
+            super::super::end_checked_program(&pane, PaneId::from_raw(6), own_pid, None, check);
+        assert!(
+            matches!(&ended, Err(GuardedEndRefusal::Mismatch(why)) if why.contains("bytes")),
+            "{ended:?}"
+        );
+        assert_eq!(kills(&core), 0, "{:?}", core.methods());
+        assert!(still_runs(&mut own), "not swept");
+        pane.shutdown();
+        end(own);
     }
 
     // N2 (D5): a machine pane's program that exits closes its stream with

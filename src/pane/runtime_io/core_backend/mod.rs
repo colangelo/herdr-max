@@ -510,11 +510,18 @@ fn end_program(
     outcome
 }
 
+/// How long a guarded close's calls to core take together (fork issue 321):
+/// the status read, the check and the kill share this one deadline, not a
+/// timeout each, so a slow core holds the far herdr's loop this long at
+/// most, well inside a view's request run.
+pub(crate) const GUARDED_CLOSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A guarded close's end of the program (core-phase5 D7, fork issues 317 M1
 /// and 321), run before the pane leaves its layout: list the program's
 /// session, check that core shows the program `check` names and kill it
 /// through the same connection, then sweep the session, as a close does
-/// (D8). Only a kill core confirmed counts: a check that refuses kills
+/// (D8). Core's calls share `GUARDED_CLOSE_DEADLINE` and read small
+/// replies only. Only a kill core confirmed counts: a check that refuses kills
 /// nothing (`Mismatch`), and a kill that was refused, timed out or did not
 /// take (`NotEnded`) sweeps nothing and leaves the pane in its layout, so
 /// the close never answers success while the program may run on.
@@ -529,7 +536,8 @@ pub(crate) fn end_checked_program(
         .map_err(GuardedEndRefusal::Mismatch)?;
     // As in `end_program`: the session is listed before the kill, and not
     // at all when core's own processes cannot be told apart from it.
-    let core_pids = core.core_pids();
+    let deadline = std::time::Instant::now() + GUARDED_CLOSE_DEADLINE;
+    let core_pids = core.core_pids_by(deadline);
     let unknown = core_pids.is_empty();
     let guarded = unknown || sweep_would_reach_core(child_pid, &core_pids);
     let pids = if guarded {
@@ -538,7 +546,7 @@ pub(crate) fn end_checked_program(
         super::pty::session_pids(child_pid, child_wait_completed)
     };
     let outcome = core
-        .kill_checked(check)
+        .kill_checked(check, deadline)
         .map_err(GuardedEndRefusal::Mismatch)?;
     if !outcome.ended() {
         warn!(pane = pane_id.raw(), %outcome, "a guarded close did not end the program; the pane stays");
