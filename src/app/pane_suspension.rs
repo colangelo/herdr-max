@@ -831,12 +831,13 @@ mod tests {
         state.assert_invariants_for_test();
     }
 
-    const ALL_CAUSES: [SuspendCause; 6] = [
+    const ALL_CAUSES: [SuspendCause; 7] = [
         SuspendCause::HolderLost,
         SuspendCause::HostShutdown,
         SuspendCause::CoreStopped,
         SuspendCause::StoppedByRestart,
         SuspendCause::TerminalGone,
+        SuspendCause::TerminalReplaced,
         SuspendCause::PaneJobEnded,
     ];
 
