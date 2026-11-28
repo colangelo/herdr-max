@@ -419,6 +419,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # in milliseconds, clamped to 500..=60000.
 # display_panes_ms = 3000
 
+# After prefix+h/j/k/l (focus) or prefix+shift+h/j/k/l (swap), the same keys
+# keep moving without the prefix for this many milliseconds, like tmux
+# repeat-time. Each repeat restarts the window; any other key ends it and goes
+# to the pane. 0 is off; clamped to 0..=10000. Try 400.
+# repeat_time_ms = 0
+
 # Custom values reported through pane metadata use a $name token.
 # A token occurrence may be styled with { token = "workspace", fg = "#89b4fa", bold = true, dim = false, italic = true }.
 # keep = true gives a token its full width before the row's other tokens shrink or drop;

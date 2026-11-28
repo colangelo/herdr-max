@@ -195,6 +195,14 @@ pub const MIN_DISPLAY_PANES_MS: u64 = 500;
 pub const MAX_DISPLAY_PANES_MS: u64 = 60_000;
 pub const DEFAULT_DISPLAY_PANES_MS: u64 = 3000;
 
+/// Upper bound for `ui.repeat_time_ms`; 0 is off.
+pub const MAX_REPEAT_TIME_MS: u64 = 10_000;
+
+/// `ui.repeat_time_ms` held to its bound.
+pub fn clamp_repeat_time_ms(ms: u64) -> u64 {
+    ms.min(MAX_REPEAT_TIME_MS)
+}
+
 /// `ui.display_panes_ms` held to its bounds.
 pub fn clamp_display_panes_ms(ms: u64) -> u64 {
     ms.clamp(MIN_DISPLAY_PANES_MS, MAX_DISPLAY_PANES_MS)
@@ -1571,6 +1579,11 @@ pub struct UiConfig {
     /// Milliseconds the `prefix+i` labels and the resize labels stay up,
     /// clamped to 500..=60000. Default: 3000.
     pub display_panes_ms: u64,
+    /// Milliseconds after a prefix pane move (focus or swap, h/j/k/l) during
+    /// which the same move keys repeat without the prefix, like tmux
+    /// `repeat-time`; each repeat restarts the window. 0 turns it off.
+    /// Clamped to 0..=10000. Default: 0.
+    pub repeat_time_ms: u64,
     /// Notification center position. "top-right" puts the indicator in the
     /// tab bar with the dropdown under its right edge; "bottom-right" floats
     /// the indicator in the frame's bottom-right corner with the dropdown
@@ -2150,6 +2163,7 @@ impl Default for UiConfig {
             status_spinner: StatusSpinnerConfig::default(),
             status_spinner_ms: DEFAULT_STATUS_SPINNER_MS,
             display_panes_ms: DEFAULT_DISPLAY_PANES_MS,
+            repeat_time_ms: 0,
             notification_center_position: NotificationCenterPositionConfig::TopRight,
             accent: "cyan".into(),
             workspace_number_color: None,

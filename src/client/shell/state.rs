@@ -16,6 +16,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) show_host: bool,
     pub(super) notification_center_position: crate::config::NotificationCenterPositionConfig,
     pub(super) display_panes_duration: std::time::Duration,
+    /// `ui.repeat_time_ms`: how long a prefix pane move keeps its keys live. Zero is off.
+    pub(super) repeat_time: std::time::Duration,
     pub(super) show_pane_todos: bool,
     /// `ui.pane_todo_color`: one colour for every open todo's mark instead of
     /// the priority colours.
@@ -1085,6 +1087,8 @@ pub(crate) struct ClientShellState {
     pub(super) pending_application_scroll_cancellations: Vec<(ClientEndpointId, String)>,
     pub(super) endpoint_versions: HashMap<ClientEndpointId, String>,
     pub(super) pane_labels_until: Option<std::time::Instant>,
+    /// Deadline of the open repeat window after a prefix pane move; client-only.
+    pub(super) repeat_until: Option<std::time::Instant>,
     pub(super) pane_labels_explicit: bool,
     /// The pane a digit just focused in resize mode, until the server's snapshot shows the
     /// focus moved: the next resize key must act on it, not on the focus the snapshot still has.
@@ -1328,6 +1332,7 @@ impl ClientShellState {
             last_composed_at: None,
             endpoint_versions: HashMap::new(),
             pane_labels_until: None,
+            repeat_until: None,
             pane_labels_explicit: false,
             resize_focus: None,
             activity_deadline: None,
@@ -2186,6 +2191,7 @@ impl ClientShellState {
             .chain(self.activity_deadline)
             .chain(self.config.sort_motion.deadline)
             .chain(self.pane_labels_until)
+            .chain(self.repeat_until)
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)

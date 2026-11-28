@@ -9,6 +9,7 @@ mod display_panes;
 mod layout_controls;
 mod list_motion;
 mod machine_diagnostics;
+mod repeat_window;
 mod sync_chrome;
 mod tab_indicators;
 mod wheel_glide;
