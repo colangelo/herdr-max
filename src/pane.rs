@@ -32,6 +32,7 @@ pub(crate) use runtime_io::CoreRunCheck;
 pub(crate) use runtime_io::CoreTerminalLink;
 #[cfg(all(test, unix))]
 pub(crate) use runtime_io::FakeCore;
+pub(crate) use runtime_io::GuardedEndRefusal;
 use runtime_io::PaneIo;
 use runtime_io::PtyReadResult;
 pub(crate) use runtime_io::PtyReason;
@@ -3204,16 +3205,24 @@ impl PaneRuntime {
     }
 
     /// Whether core shows this pane's program live now as `check` names it,
-    /// read on the connection its kill would use (core-phase5 D7, fork
-    /// issue 317 M1).
+    /// read on its current connection (core-phase5 D7, fork issue 317 M1).
     pub(crate) fn check_core_run(&self, check: CoreRunCheck<'_>) -> Result<(), String> {
         self.io.check_core_run(check)
     }
 
-    /// Drops what a passed `check_core_run` kept for a close that did not
-    /// happen.
-    pub(crate) fn release_core_kill(&self) {
-        self.io.release_core_kill();
+    /// A guarded close's end of this pane's program, before the pane
+    /// leaves its layout (fork issues 317 M1 and 321): `Err` leaves the pane
+    /// and its program as they were, or says core did not confirm the end.
+    pub(crate) fn end_checked_core_program(
+        &self,
+        check: CoreRunCheck<'_>,
+    ) -> Result<(), GuardedEndRefusal> {
+        self.io.end_checked_core_program(
+            self.pane_id,
+            self.child_pid.load(Ordering::Acquire),
+            self.child_wait_completed.as_deref(),
+            check,
+        )
     }
 
     /// The core machine this pane's program runs on, `None` on this Mac

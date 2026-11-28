@@ -138,8 +138,8 @@ impl TerminalRuntime {
         self.0.core_run()
     }
 
-    /// Whether core shows the program live now as `check` names it, on the
-    /// connection its kill would use (fork issue 317 M1).
+    /// Whether core shows the program live now as `check` names it (fork
+    /// issue 317 M1).
     pub(crate) fn check_core_run(
         &self,
         check: crate::pane::CoreRunCheck<'_>,
@@ -147,10 +147,13 @@ impl TerminalRuntime {
         self.0.check_core_run(check)
     }
 
-    /// Drops what a passed `check_core_run` kept, for a close that did not
-    /// happen.
-    pub(crate) fn release_core_kill(&self) {
-        self.0.release_core_kill();
+    /// A guarded close's end of the program, before the pane leaves its
+    /// layout (fork issues 317 M1 and 321).
+    pub(crate) fn end_checked_core_program(
+        &self,
+        check: crate::pane::CoreRunCheck<'_>,
+    ) -> Result<(), crate::pane::GuardedEndRefusal> {
+        self.0.end_checked_core_program(check)
     }
 
     /// A view server's pane on the far terminal `address` (core-phase5 D6).

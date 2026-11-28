@@ -411,18 +411,10 @@ struct Shared {
     /// Set for a view server's pane (core-phase5 D6): it never becomes the
     /// terminal's active viewer, never ends its program.
     view: Option<ViewIo>,
-    /// The connection a guarded close checked the program on, and the pid
-    /// and launch label it showed: the kill goes through that connection
-    /// only, after the same check again (core-phase5 D7, fork issue 317 M1).
-    kill_pin: Mutex<Option<KillPin>>,
-}
-
-/// What a guarded close checked: the connection the program was read on
-/// and the program it showed there.
-struct KillPin {
-    client: CoreClient,
-    pid: u32,
-    launch: String,
+    /// Set when a guarded close ended the program and swept its session
+    /// before the pane left its layout (fork issue 321): dropping the pane
+    /// then kills and sweeps nothing again.
+    ended_by_close: AtomicBool,
 }
 
 /// How a view's pane talks to its far terminal (core-phase5 D6 Size): the
@@ -1005,7 +997,7 @@ impl StartedCore {
                 ),
                 mirror_slot: Mutex::new(None),
                 view: None,
-                kill_pin: Mutex::new(None),
+                ended_by_close: AtomicBool::new(false),
             }),
             events_rx,
             automatic_input,
@@ -1102,7 +1094,7 @@ impl StartedCore {
                     instance,
                     replaced: AtomicBool::new(false),
                 }),
-                kill_pin: Mutex::new(None),
+                ended_by_close: AtomicBool::new(false),
             }),
             events_rx,
             automatic_input: !read_only,
@@ -1416,12 +1408,6 @@ impl CorePaneIo {
         if self.is_view() {
             return KillOutcome::Live;
         }
-        // A guarded close: only through the connection its check read the
-        // program on, and only while core still shows that program there
-        // (fork issue 317 M1).
-        if let Some(pin) = lock(&self.shared.kill_pin).take() {
-            return self.kill_pinned(&pin);
-        }
         // Another program at the address is never killed (fork issue 320):
         // the pane never showed it, so no person closed it.
         if self.replaced() {
@@ -1456,63 +1442,55 @@ impl CorePaneIo {
     /// connection, shows the program `check` names (its address, a pid that
     /// is not 0 and its `herdr.launch` label). The pid and label herdr
     /// cached at attach are not enough: after core reconnects, the address
-    /// can hold another program, which this pane attaches to as its own.
-    /// With `kill_through_it`, the pane's next kill goes through this same
-    /// connection only (`kill_pinned`). `Err` says why not, nothing kept.
+    /// can hold another program. `Err` says why not.
     pub(crate) fn check_live_run(&self, check: CoreRunCheck<'_>) -> Result<(), String> {
+        let client = self.guarded_client(check)?;
+        live_run_refusal(&client, &self.shared.address, check.pid, check.launch)
+    }
+
+    /// A guarded close's kill (fork issues 317 M1 and 321): the check of
+    /// `check_live_run`, then `terminal.kill`, both on one connection, one
+    /// call after the other. `Err` is the check's refusal, nothing killed;
+    /// `Ok` says what core observed of the kill. Core has no kill bound to
+    /// a pid or a label (hc 0.1.21), so the check and the kill are two
+    /// calls: within one core server an address is never given to another
+    /// terminal, but a terminal someone set `keep` on gets a new program at
+    /// the same address (measured on hc 0.1.21), and one that does so
+    /// between these two calls would be killed.
+    pub(crate) fn kill_checked(&self, check: CoreRunCheck<'_>) -> Result<KillOutcome, String> {
+        let client = self.guarded_client(check)?;
+        live_run_refusal(&client, &self.shared.address, check.pid, check.launch)?;
+        Ok(kill_terminal(&client, &self.shared.address))
+    }
+
+    /// Whether `check` names this pane's own terminal in this Mac's core,
+    /// the only programs a guarded action acts on. `Err` says why not.
+    pub(crate) fn guarded_target(&self, check: CoreRunCheck<'_>) -> Result<(), String> {
         if self.is_view() || self.shared.machine.is_some() {
             return Err("is not a program of this Mac's Herdr Core".into());
         }
         if self.shared.address != check.terminal {
             return Err(format!("shows another terminal than {}", check.terminal));
         }
-        let client = self.shared.client();
-        live_run_refusal(&client, &self.shared.address, check.pid, check.launch)?;
-        if check.kill_through_it {
-            *lock(&self.shared.kill_pin) = Some(KillPin {
-                client,
-                pid: check.pid,
-                launch: check.launch.to_string(),
-            });
-        }
         Ok(())
     }
 
-    /// Forgets the connection a guarded close's check kept, when the close
-    /// did not happen.
-    pub(crate) fn release_kill(&self) {
-        lock(&self.shared.kill_pin).take();
+    /// The connection a guarded action reads the program on, once
+    /// `guarded_target` allows it.
+    fn guarded_client(&self, check: CoreRunCheck<'_>) -> Result<CoreClient, String> {
+        self.guarded_target(check)?;
+        Ok(self.shared.client())
     }
 
-    /// Whether the next kill is a guarded close's (`check_live_run`).
-    pub(crate) fn kill_is_pinned(&self) -> bool {
-        lock(&self.shared.kill_pin).is_some()
+    /// Records that a guarded close ended the program and swept its
+    /// session: the pane's drop does neither again (fork issue 321).
+    pub(crate) fn mark_ended_by_close(&self) {
+        self.shared.ended_by_close.store(true, Ordering::Release);
     }
 
-    /// A guarded close's kill: through the connection its check used, which
-    /// must still be open (a connection core closed may be followed by a
-    /// core that reused the address, fork issue 317 M1), after the check
-    /// again, just before the kill. Core has no kill bound to a pid or a
-    /// label (hc 0.1.21), so the check and the kill are two calls on one
-    /// connection: within one core server an address is never given to
-    /// another terminal, but a terminal someone set `keep` on gets a new
-    /// program at the same address (measured on hc 0.1.21), and one that
-    /// does so between these two calls would be killed.
-    fn kill_pinned(&self, pin: &KillPin) -> KillOutcome {
-        if pin.client.is_closed() {
-            return KillOutcome::Failed(CoreError::Unavailable(format!(
-                "the connection to Herdr Core that showed terminal {}'s program closed; not killed through another",
-                self.shared.address
-            )));
-        }
-        if let Err(why) = live_run_refusal(&pin.client, &self.shared.address, pin.pid, &pin.launch)
-        {
-            return KillOutcome::Failed(CoreError::Unavailable(format!(
-                "terminal {} {why}; not killed",
-                self.shared.address
-            )));
-        }
-        kill_terminal(&pin.client, &self.shared.address)
+    /// Whether a guarded close already ended the program.
+    pub(crate) fn ended_by_close(&self) -> bool {
+        self.shared.ended_by_close.load(Ordering::Acquire)
     }
 
     /// The core server's and its holders' pids, for the sweep guard (D8).
@@ -2215,6 +2193,7 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pane::runtime_io::GuardedEndRefusal;
 
     // V1 (core-phase3 D1): the program's own end and a person's kill end the
     // pane; a runtime that ended the program suspends it, by cause.
@@ -2806,45 +2785,114 @@ mod tests {
         }
     }
 
-    // Fork issue 317, M1: a guarded close's kill goes only through the
-    // connection its check read the program on, after the same check again.
-    // Here core drops that connection after the check and the pane
-    // reconnects (a core that came back may have given the address to
-    // another program): the kill is refused, and no `terminal.kill` reaches
-    // core through the new connection. A check on the new one, and a
-    // program core still shows there, let it through.
+    // Fork issue 317, M1: a guarded close's check and kill go on one
+    // connection, one call after the other. A check that names another
+    // program kills nothing. Here core drops the connection on the kill,
+    // before its answer (a core that came back may have given the address
+    // to another program): the kill is not confirmed, and it is not sent
+    // again through the connection the pane reconnects on.
     #[test]
     fn a_guarded_kill_goes_only_through_the_connection_it_checked_on() {
-        let core = FakeCore::start();
+        let core = FakeCore::start_with(|config| config.hang_up_on = vec!["terminal.kill"]);
         let (pane, _exits, _unreachable) = pane_on(reconnecting(&core), ReattachPolicy::default());
         let launch = pane.run().launch.expect("a launch label");
         let check = CoreRunCheck {
             terminal: "t1",
             pid: 4242,
             launch: &launch,
-            kill_through_it: true,
         };
-        pane.check_live_run(check).expect("the program core shows");
-        let before = attaches(&core);
-        core.hang_up();
-        wait_for("the pane to reattach", || attaches(&core) > before);
-        let outcome = pane.kill();
-        assert!(matches!(outcome, KillOutcome::Failed(_)), "{outcome}");
-        let killed = || {
-            core.methods()
-                .iter()
-                .any(|method| method == "terminal.kill")
-        };
-        assert!(!killed(), "{:?}", core.methods());
-
         let wrong = CoreRunCheck { pid: 4243, ..check };
-        assert!(pane.check_live_run(wrong).is_err(), "another pid");
-        assert!(!pane.kill_is_pinned(), "a refused check keeps nothing");
-        pane.check_live_run(check)
-            .expect("checked on the new connection");
-        assert!(pane.kill().ended());
-        assert!(killed());
+        assert!(pane.kill_checked(wrong).is_err(), "another pid");
+        assert_eq!(kills(&core), 0, "{:?}", core.methods());
+
+        let before = attaches(&core);
+        let outcome = pane.kill_checked(check).expect("the program core shows");
+        assert!(!outcome.ended(), "{outcome}");
+        wait_for("the pane to reattach", || attaches(&core) > before);
+        assert_eq!(kills(&core), 1, "not sent again: {:?}", core.methods());
         pane.shutdown();
+    }
+
+    // Fork issue 321 (internal review of PR 102, M-b): a guarded close ends
+    // the program before the pane leaves its layout, and only an end core
+    // confirms counts. A kill core confirms sweeps the program's session,
+    // and the pane's drop then sends core nothing more; a check that names
+    // another program, or a kill that does not take, kills and sweeps
+    // nothing, and a plain close of that pane afterwards still ends its
+    // program.
+    #[test]
+    fn a_guarded_close_ends_the_program_before_the_pane_goes() {
+        for case in ["ended", "another program", "kill did not take"] {
+            let mut own = program_in_its_own_session();
+            let own_pid = own.id();
+            let core = FakeCore::start_with(|config| {
+                config.pid = own_pid;
+                config.kill_leaves_live = case == "kill did not take";
+            });
+            let pid = AtomicU32::new(0);
+            let pane = ignore_pane(
+                StartedCore::start(spawn_for("w1-p6"), &pid, connector_to(&core)).expect("start"),
+            );
+            let launch = pane.run().launch.expect("a launch label");
+            let check = CoreRunCheck {
+                terminal: "t1",
+                pid: if case == "another program" {
+                    own_pid + 1
+                } else {
+                    own_pid
+                },
+                launch: &launch,
+            };
+            let ended =
+                super::super::end_checked_program(&pane, PaneId::from_raw(6), own_pid, None, check);
+            match case {
+                "ended" => {
+                    assert_eq!(ended, Ok(()));
+                    assert_eq!(kills(&core), 1, "{:?}", core.methods());
+                    let until = Instant::now() + Duration::from_secs(10);
+                    while still_runs(&mut own) {
+                        assert!(Instant::now() < until, "the sweep never reached it");
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    let calls = core.methods().len();
+                    pane.shutdown();
+                    super::super::terminate_session(&pane, PaneId::from_raw(6), own_pid, None);
+                    assert_eq!(
+                        core.methods().len(),
+                        calls,
+                        "the drop asks nothing again: {:?}",
+                        core.methods()
+                    );
+                }
+                "another program" => {
+                    assert!(
+                        matches!(ended, Err(GuardedEndRefusal::Mismatch(_))),
+                        "{ended:?}"
+                    );
+                    assert_eq!(kills(&core), 0, "{:?}", core.methods());
+                    assert!(still_runs(&mut own), "not swept");
+                }
+                _ => {
+                    assert!(
+                        matches!(ended, Err(GuardedEndRefusal::NotEnded(_))),
+                        "{ended:?}"
+                    );
+                    assert_eq!(kills(&core), 1, "{:?}", core.methods());
+                    assert!(still_runs(&mut own), "not swept");
+                }
+            }
+            if case != "ended" {
+                pane.shutdown();
+                super::super::terminate_session(&pane, PaneId::from_raw(6), own_pid, None);
+                assert_eq!(
+                    kills(&core),
+                    if case == "another program" { 1 } else { 2 },
+                    "a plain close still ends it: {:?}",
+                    core.methods()
+                );
+            }
+            end(own);
+        }
     }
 
     // N2 (D5): a machine pane's program that exits closes its stream with

@@ -99,15 +99,25 @@ pub struct CoreProgramRun {
 /// The program a guarded pane action names, checked against core's live
 /// record of the pane's terminal (core-phase5 D7, fork issue 317 M1): its
 /// address in the primary session (`t7`), its pid and its `herdr.launch`
-/// label. `kill_through_it` keeps the connection the check read it on for
-/// the pane's kill, so a close never kills through another connection.
+/// label.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(unix), allow(dead_code))] // only the Unix-only core backend reads pid, launch and kill_through_it
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix-only core backend reads pid and launch
 pub struct CoreRunCheck<'a> {
     pub terminal: &'a str,
     pub pid: u32,
     pub launch: &'a str,
-    pub kill_through_it: bool,
+}
+
+/// Why a guarded close did not end the pane's program (fork issue 321):
+/// the pane stays, so its close never answers success while the program
+/// runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuardedEndRefusal {
+    /// Core does not show the program the check names: nothing was killed.
+    Mismatch(String),
+    /// The program was the one named, but core did not confirm its end:
+    /// the kill was refused, timed out or did not take.
+    NotEnded(String),
 }
 
 impl CoreTerminalLink {
@@ -707,8 +717,8 @@ impl PaneIo {
     }
 
     /// Whether core shows this pane's terminal live now with the program
-    /// `check` names, read on the connection the pane's kill would use
-    /// (core-phase5 D7, fork issue 317 M1). `Err` says why not.
+    /// `check` names, read on the pane's current connection (core-phase5
+    /// D7, fork issue 317 M1). `Err` says why not.
     pub(super) fn check_core_run(&self, check: CoreRunCheck<'_>) -> Result<(), String> {
         match self {
             #[cfg(unix)]
@@ -720,13 +730,35 @@ impl PaneIo {
         }
     }
 
-    /// Drops the connection a passed `check_core_run` kept for the kill,
-    /// when the close it was for did not happen.
-    pub(super) fn release_core_kill(&self) {
+    /// A guarded close's end of the program (core-phase5 D7, fork issues
+    /// 317 M1 and 321): core's live record shows the program `check` names,
+    /// then it is killed through the same connection and its session swept,
+    /// all before the pane leaves its layout. `Err` leaves the pane as it
+    /// was; `Ok` means core confirmed the end, and the pane's drop kills and
+    /// sweeps nothing again.
+    pub(super) fn end_checked_core_program(
+        &self,
+        pane_id: crate::layout::PaneId,
+        child_pid: u32,
+        child_wait_completed: Option<&std::sync::atomic::AtomicBool>,
+        check: CoreRunCheck<'_>,
+    ) -> Result<(), GuardedEndRefusal> {
         match self {
             #[cfg(unix)]
-            PaneIo::Core(core) => core.release_kill(),
-            _ => {}
+            PaneIo::Core(core) => core_backend::end_checked_program(
+                core,
+                pane_id,
+                child_pid,
+                child_wait_completed,
+                check,
+            ),
+            _ => {
+                let _ = (pane_id, child_pid, child_wait_completed);
+                Err(GuardedEndRefusal::Mismatch(format!(
+                    "does not run in Herdr Core, so it shows no terminal {}",
+                    check.terminal
+                )))
+            }
         }
     }
 

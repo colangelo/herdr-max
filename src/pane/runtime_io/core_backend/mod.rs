@@ -35,7 +35,7 @@ pub(crate) use sessions::{
     known_sessions, note_stopped_by_person, release_secondary, server_connector, view_connector,
 };
 
-use super::UnclaimedCoreTerminal;
+use super::{CoreRunCheck, GuardedEndRefusal, UnclaimedCoreTerminal};
 use crate::layout::PaneId;
 
 /// `[experimental] runtime = "core"` (design D1), set at startup and on reload.
@@ -446,6 +446,11 @@ fn end_program(
     if core.is_view() {
         return KillOutcome::Live;
     }
+    // A guarded close ended the program and swept its session already,
+    // before the pane left its layout (fork issue 321).
+    if core.ended_by_close() {
+        return KillOutcome::Finished;
+    }
     // A pane on a machine: its pid is the far side's, so close is
     // `terminal.kill` only. Detached jobs of the program stay there, as
     // core's own kill leaves them (core-phase5 D5).
@@ -479,10 +484,6 @@ fn end_program(
     } else {
         super::pty::session_pids(child_pid, child_wait_completed)
     };
-    // A guarded close's kill refuses a program core no longer shows there
-    // (fork issue 317 M1): the sweep then runs only once core confirmed
-    // the end, never by the cached pid alone.
-    let sweep_unconfirmed = sweep_unconfirmed && !core.kill_is_pinned();
     let outcome = core.kill();
     if guarded {
         if unknown {
@@ -507,6 +508,53 @@ fn end_program(
         super::pty::signal_session(pane_id, child_pid, &pids, child_wait_completed);
     }
     outcome
+}
+
+/// A guarded close's end of the program (core-phase5 D7, fork issues 317 M1
+/// and 321), run before the pane leaves its layout: list the program's
+/// session, check that core shows the program `check` names and kill it
+/// through the same connection, then sweep the session, as a close does
+/// (D8). Only a kill core confirmed counts: a check that refuses kills
+/// nothing (`Mismatch`), and a kill that was refused, timed out or did not
+/// take (`NotEnded`) sweeps nothing and leaves the pane in its layout, so
+/// the close never answers success while the program may run on.
+pub(crate) fn end_checked_program(
+    core: &CorePaneIo,
+    pane_id: PaneId,
+    child_pid: u32,
+    child_wait_completed: Option<&AtomicBool>,
+    check: CoreRunCheck<'_>,
+) -> Result<(), GuardedEndRefusal> {
+    core.guarded_target(check)
+        .map_err(GuardedEndRefusal::Mismatch)?;
+    // As in `end_program`: the session is listed before the kill, and not
+    // at all when core's own processes cannot be told apart from it.
+    let core_pids = core.core_pids();
+    let unknown = core_pids.is_empty();
+    let guarded = unknown || sweep_would_reach_core(child_pid, &core_pids);
+    let pids = if guarded {
+        Vec::new()
+    } else {
+        super::pty::session_pids(child_pid, child_wait_completed)
+    };
+    let outcome = core
+        .kill_checked(check)
+        .map_err(GuardedEndRefusal::Mismatch)?;
+    if !outcome.ended() {
+        warn!(pane = pane_id.raw(), %outcome, "a guarded close did not end the program; the pane stays");
+        return Err(GuardedEndRefusal::NotEnded(outcome.to_string()));
+    }
+    core.mark_ended_by_close();
+    if guarded {
+        warn!(
+            pane = pane_id.raw(),
+            pid = child_pid,
+            "herdr-core did not say which processes are its own, or shares the program's session; not sweeping it"
+        );
+    } else if !pids.is_empty() {
+        super::pty::signal_session(pane_id, child_pid, &pids, child_wait_completed);
+    }
+    Ok(())
 }
 
 /// True when the program's session is the session of a core server or holder

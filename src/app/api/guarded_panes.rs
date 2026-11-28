@@ -30,12 +30,17 @@ pub(crate) const TERMINAL_MISMATCH: &str = "terminal_mismatch";
 /// The code of a guarded close refused because it would close the pane's
 /// workspace.
 pub(crate) const WOULD_CLOSE_WORKSPACE: &str = "would_close_workspace";
+/// The code of a guarded close whose program core did not confirm ended:
+/// the pane stays (fork issue 321).
+pub(crate) const PROGRAM_NOT_ENDED: &str = "program_not_ended";
 
 impl App {
-    /// `pane.close_if_terminal`. The program is read from core last of
-    /// all, before any layout change, on the connection the kill then goes
-    /// through (fork issue 317 M1): a mismatch refuses with nothing closed,
-    /// killed or swept.
+    /// `pane.close_if_terminal`. Every refusal comes first; then the
+    /// program is read from core and killed through that same connection,
+    /// and its session swept, before the pane leaves its layout (fork issues
+    /// 317 M1 and 321): a mismatch refuses with nothing closed, killed or
+    /// swept, and a kill core does not confirm leaves the pane in place and
+    /// answers `program_not_ended`, never a close.
     pub(super) fn handle_pane_close_if_terminal(
         &mut self,
         id: String,
@@ -55,32 +60,59 @@ impl App {
                 ),
             );
         }
-        let terminal_id = self.state.terminal_id_for_pane(ws_idx, pane_id);
-        if let Err(response) = self.program_live(
-            &id,
-            &params.pane_id,
-            terminal_id.as_ref(),
-            &params.expect,
-            true,
-        ) {
-            return response;
+        // The close's only other refusal, asked before the program ends.
+        if !params.force {
+            let open = self.open_todos_in([(ws_idx, pane_id)]);
+            if !open.is_empty() {
+                return super::panes::open_todos_refusal(id, "this pane", &open);
+            }
         }
-        let response = self.handle_pane_close(
+        let Some(runtime) = self
+            .state
+            .terminal_id_for_pane(ws_idx, pane_id)
+            .and_then(|terminal_id| self.terminal_runtimes.get(&terminal_id))
+        else {
+            return encode_error(
+                id,
+                TERMINAL_MISMATCH,
+                format!("pane {} runs no program; nothing was done", params.pane_id),
+            );
+        };
+        let ended = runtime.end_checked_core_program(crate::pane::CoreRunCheck {
+            terminal: &params.expect.terminal,
+            pid: params.expect.pid,
+            launch: &params.expect.launch,
+        });
+        match ended {
+            Ok(()) => {}
+            Err(crate::pane::GuardedEndRefusal::Mismatch(why)) => {
+                return encode_error(
+                    id,
+                    TERMINAL_MISMATCH,
+                    format!(
+                        "pane {}'s terminal {} {why}; nothing was done",
+                        params.pane_id, params.expect.terminal
+                    ),
+                )
+            }
+            Err(crate::pane::GuardedEndRefusal::NotEnded(why)) => {
+                return encode_error(
+                    id,
+                    PROGRAM_NOT_ENDED,
+                    format!(
+                        "pane {}'s terminal {}: Herdr Core did not confirm its program ended ({why}); the pane was not closed",
+                        params.pane_id, params.expect.terminal
+                    ),
+                )
+            }
+        }
+        self.handle_pane_close(
             id,
             PaneCloseParams {
                 pane_id: params.pane_id,
                 force: params.force,
             },
-        );
-        // A close refused after the check (open todos, a group not ready)
-        // leaves the runtime, and its next kill is no guarded one.
-        if let Some(runtime) = terminal_id
-            .as_ref()
-            .and_then(|terminal_id| self.terminal_runtimes.get(terminal_id))
-        {
-            runtime.release_core_kill();
-        }
-        response
+        )
     }
 
     /// `pane.split_if_terminal`: the new pane starts in the target's
@@ -198,22 +230,20 @@ impl App {
     ) -> Result<(usize, PaneId), String> {
         let (ws_idx, pane_id) = self.pane_showing(id, pane_ref, expect)?;
         let terminal_id = self.state.terminal_id_for_pane(ws_idx, pane_id);
-        self.program_live(id, pane_ref, terminal_id.as_ref(), expect, false)?;
+        self.program_live(id, pane_ref, terminal_id.as_ref(), expect)?;
         Ok((ws_idx, pane_id))
     }
 
     /// Whether core shows the program `expect` names live at the pane's
-    /// terminal now, read on the connection the pane's kill would use: what
-    /// herdr cached at attach can be stale after core reconnected, when the
-    /// address may hold another program (fork issue 317 M1). With
-    /// `for_close`, that connection is kept for the close's kill.
+    /// terminal now: what herdr cached at attach can be stale after core
+    /// reconnected, when the address may hold another program (fork issue
+    /// 317 M1).
     fn program_live(
         &self,
         id: &str,
         pane_ref: &str,
         terminal_id: Option<&crate::terminal::TerminalId>,
         expect: &PaneTerminalExpectation,
-        for_close: bool,
     ) -> Result<(), String> {
         let Some(runtime) =
             terminal_id.and_then(|terminal_id| self.terminal_runtimes.get(terminal_id))
@@ -229,7 +259,6 @@ impl App {
                 terminal: &expect.terminal,
                 pid: expect.pid,
                 launch: &expect.launch,
-                kill_through_it: for_close,
             })
             .map_err(|why| {
                 encode_error(
@@ -536,6 +565,49 @@ mod tests {
         );
         assert!(closed["result"].is_object(), "{closed}");
         assert_eq!(far.panes_of(0), 1);
+    }
+
+    // Fork issue 321 (internal review of PR 102, M-b): a guarded close
+    // whose kill core does not confirm (here core answers the terminal
+    // still live) answers `program_not_ended` and leaves the pane in its
+    // layout, never a close while the program runs on. Open todos are asked
+    // about before any kill: a refused close kills nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_guarded_close_that_does_not_end_its_program_keeps_the_pane() {
+        let core = FakeCore::start_with(|config| {
+            config.distinct_addresses = true;
+            config.kill_leaves_live = true;
+        });
+        let mut split = crate::workspace::Workspace::test_new("far");
+        let first = split.tabs[0].root_pane;
+        let second = split.test_split(ratatui::layout::Direction::Horizontal);
+        let panes = vec![first, second];
+        let app = super::test_app_on_fake_core(&core, vec![split], &panes);
+        let mut far = Far { app, core, panes };
+        let kills = |core: &FakeCore| {
+            core.methods()
+                .iter()
+                .filter(|method| *method == "terminal.kill")
+                .count()
+        };
+
+        let id = far.id(1);
+        let todo = far.raw("todo.add", json!({"pane_id": id, "text": "still open"}));
+        assert!(todo["result"].is_object(), "{todo}");
+        let asked = far.call(
+            "pane.close_if_terminal",
+            json!({"pane_id": id, "expect": far.expect(1)}),
+        );
+        assert_eq!(asked["error"]["code"], "confirmation_required", "{asked}");
+        assert_eq!(kills(&far.core), 0, "asked before any kill");
+
+        let refused = far.call(
+            "pane.close_if_terminal",
+            json!({"pane_id": id, "force": true, "expect": far.expect(1)}),
+        );
+        assert_eq!(refused["error"]["code"], "program_not_ended", "{refused}");
+        assert_eq!(kills(&far.core), 1, "{:?}", far.core.methods());
+        assert_eq!(far.panes_of(0), 2, "the pane stays");
     }
 
     // Fork issue 317 M4: the guard names the tab the view saw the pane in.
