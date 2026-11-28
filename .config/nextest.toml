@@ -1,9 +1,17 @@
-# Windows CI runners fail to start git with 0xc0000142 (a DLL init failure,
-# out of desktop heap) when many git-spawning tests run at once. Give those
-# tests more of the runner and one retry there; other platforms are unchanged.
+# Windows CI runners fail to start a process with 0xc0000142 (a DLL init
+# failure, out of desktop heap) when many processes start at once. Git-spawning
+# tests get more of the runner. On Windows every test gets retries that wait
+# first: an immediate retry starts into the same exhausted heap and aborts too
+# (PR 109: both tries aborted in 0.007 s). Other platforms are unchanged.
 # https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/298
+# https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/335
 [[profile.default.overrides]]
 platform = 'cfg(windows)'
 filter = 'test(/worktree|git/)'
 threads-required = 4
-retries = 1
+retries = { backoff = "exponential", count = 3, delay = "2s", jitter = true }
+
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'all()'
+retries = { backoff = "exponential", count = 3, delay = "2s", jitter = true }
