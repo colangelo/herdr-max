@@ -321,6 +321,16 @@ pub(crate) enum ProgramLiveness {
 }
 
 impl ProgramLiveness {
+    /// The liveness as a log line says it.
+    #[cfg(unix)]
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Runs => "running",
+            Self::Gone => "gone",
+            Self::Unknown => "unknown",
+        }
+    }
+
     /// Together, a pane's program and the agent detection saw in it: one
     /// that runs wins, then one that may run. An agent never recorded adds
     /// nothing; a program never recorded may run.

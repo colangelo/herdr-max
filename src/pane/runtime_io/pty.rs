@@ -79,17 +79,24 @@ impl PaneIo {
     /// Takes over a PTY whose master fd came from a live handoff. The reader
     /// starts quiesced, as the handoff protocol expects. There is no child
     /// handle, so the exit is reported when the reader ends: as the status the
-    /// pane's keeper job reports (`job_exit`), or else as `Handoff`.
+    /// pane's keeper job reports (`job_exit`), or else as `Handoff`, with a
+    /// warning that says what is known of `child_pid` (fork issue 323).
     #[cfg(unix)]
     pub(in crate::pane) fn adopt_handoff_fd(
         pane_id: PaneId,
         master_fd: std::os::fd::OwnedFd,
         sink: PaneIoSink,
         job_exit: Option<crate::platform::AdoptedPaneExit>,
+        child_pid: u32,
     ) -> std::io::Result<Self> {
         let PaneIoSink {
             on_read, on_exit, ..
         } = sink;
+        let adopted = AdoptedProgram::at_handoff(
+            child_pid,
+            crate::platform::process_start,
+            crate::platform::parent_pid,
+        );
         Ok(PaneIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
             pane_id: pane_id.raw(),
             master_fd,
@@ -102,11 +109,75 @@ impl PaneIo {
                         crate::logging::pane_exited(pane_id.raw(), &format!("{status:?}"));
                         crate::platform::classify_child_exit(&status)
                     }
-                    None => crate::platform::ChildExitReason::Handoff,
+                    None => {
+                        let (program, launcher) = adopted.now(crate::platform::process_start);
+                        crate::logging::pane_exit_unreported(
+                            pane_id.raw(),
+                            adopted.pid,
+                            program.as_str(),
+                            adopted.launcher_pid,
+                            launcher.as_str(),
+                        );
+                        crate::platform::ChildExitReason::Handoff
+                    }
                 };
                 on_exit(exit_reason)
             })),
         })?))
+    }
+}
+
+/// A handed-off pane's program as the replacement server found it, for the
+/// warning its unreported end raises (fork issue 323). Nothing reports how
+/// such a program ends: the macOS pane anchor that started it reports to the
+/// server it started it for. Whether the program and its launcher still run
+/// when the terminal closes tells the causes apart: a program that ended by
+/// itself leaves its launcher running, one killed with it does not, and a
+/// program that still runs means the reader failed, not the program.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AdoptedProgram {
+    pid: u32,
+    program: Option<crate::platform::ProgramIdentity>,
+    /// Its parent at the handoff: the pane anchor, or launchd (1) once that
+    /// is gone; 0 when unknown.
+    launcher_pid: u32,
+    launcher: Option<crate::platform::ProgramIdentity>,
+}
+
+#[cfg(unix)]
+impl AdoptedProgram {
+    fn at_handoff(
+        pid: u32,
+        lookup: crate::platform::StartTokenLookup,
+        parent_of: fn(u32) -> Option<u32>,
+    ) -> Self {
+        let program = crate::platform::ProgramIdentity::of(pid, lookup);
+        let launcher_pid = program.and_then(|_| parent_of(pid)).unwrap_or(0);
+        // launchd is no launcher of its own: the program was orphaned already.
+        let launcher = (launcher_pid > 1)
+            .then(|| crate::platform::ProgramIdentity::of(launcher_pid, lookup))
+            .flatten();
+        Self {
+            pid,
+            program,
+            launcher_pid,
+            launcher,
+        }
+    }
+
+    /// Whether the program and its launcher still run.
+    fn now(
+        &self,
+        lookup: crate::platform::StartTokenLookup,
+    ) -> (
+        crate::platform::ProgramLiveness,
+        crate::platform::ProgramLiveness,
+    ) {
+        (
+            crate::platform::ProgramIdentity::liveness(self.program, lookup),
+            crate::platform::ProgramIdentity::liveness(self.launcher, lookup),
+        )
     }
 }
 
@@ -271,6 +342,82 @@ pub(super) fn signal_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    mod adopted_program {
+        use super::super::AdoptedProgram;
+        use crate::platform::{ProcessStart, ProgramLiveness};
+
+        // A process table with a program (pid 500, started at 1) and its
+        // anchor (pid 400, started at 2).
+        fn both_run(pid: u32) -> ProcessStart {
+            match pid {
+                500 => ProcessStart::Started(1),
+                400 => ProcessStart::Started(2),
+                _ => ProcessStart::NoSuchProcess,
+            }
+        }
+        fn anchor_only(pid: u32) -> ProcessStart {
+            ProcessStart::table((pid == 400).then_some(2))
+        }
+        fn program_only(pid: u32) -> ProcessStart {
+            ProcessStart::table((pid == 500).then_some(1))
+        }
+        fn neither(_: u32) -> ProcessStart {
+            ProcessStart::NoSuchProcess
+        }
+        fn reused(pid: u32) -> ProcessStart {
+            ProcessStart::table([500, 400].contains(&pid).then_some(99))
+        }
+        fn anchored(_: u32) -> Option<u32> {
+            Some(400)
+        }
+        fn orphaned(_: u32) -> Option<u32> {
+            Some(1)
+        }
+
+        // Fork issue 323: the end of a handed-off anchored program says
+        // which of the two went first.
+        #[test]
+        fn an_unreported_end_tells_the_program_from_its_anchor() {
+            let adopted = AdoptedProgram::at_handoff(500, both_run, anchored);
+            assert_eq!(adopted.launcher_pid, 400);
+            assert_eq!(
+                adopted.now(anchor_only),
+                (ProgramLiveness::Gone, ProgramLiveness::Runs),
+                "the program ended by itself"
+            );
+            assert_eq!(
+                adopted.now(neither),
+                (ProgramLiveness::Gone, ProgramLiveness::Gone),
+                "the program ended with its anchor"
+            );
+            assert_eq!(
+                adopted.now(program_only),
+                (ProgramLiveness::Runs, ProgramLiveness::Gone),
+                "the reader failed, not the program"
+            );
+            assert_eq!(
+                adopted.now(reused),
+                (ProgramLiveness::Gone, ProgramLiveness::Gone),
+                "a reused pid is not the process"
+            );
+        }
+
+        #[test]
+        fn an_orphaned_or_unknown_program_has_no_launcher_to_ask() {
+            let adopted = AdoptedProgram::at_handoff(500, both_run, orphaned);
+            assert_eq!(adopted.launcher_pid, 1);
+            assert_eq!(adopted.now(both_run).1, ProgramLiveness::Unknown);
+
+            let unknown = AdoptedProgram::at_handoff(0, both_run, anchored);
+            assert_eq!(unknown.launcher_pid, 0);
+            assert_eq!(
+                unknown.now(both_run),
+                (ProgramLiveness::Unknown, ProgramLiveness::Unknown)
+            );
+        }
+    }
 
     // Security review M2: an exited program's pid may belong to a stranger.
     #[test]
