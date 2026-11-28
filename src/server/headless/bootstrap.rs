@@ -385,6 +385,11 @@ fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> 
             crate::server::handoff::wait_committed(&mut received.stream)?;
             crate::server::instance_lock::record_owner();
             server.app.assume_handoff_ownership();
+            // As a server that starts fresh does: connected, the anchor stays
+            // for the panes this server starts later instead of exiting idle
+            // once the last program it started ends, which took its privacy
+            // answers with it (fork issue 323).
+            crate::platform::start_pane_anchor_early();
             server.app.unpause_handoff_readers();
             server.begin_handoff_detection_sweep();
             if let Err(err) = crate::server::handoff::report_owned(&mut received.stream) {
