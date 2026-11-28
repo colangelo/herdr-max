@@ -120,6 +120,12 @@ impl EndpointSupervisors {
         !endpoint_id.is_local() || local_is_remote
     }
 
+    /// Whether connecting to `endpoint_id` sends packets to another machine:
+    /// a saved or core machine, or Local behind `herdr --remote`.
+    pub(crate) fn endpoint_reaches_remote(&self, endpoint_id: &ClientEndpointId) -> bool {
+        Self::reaches_remote(self.local_is_remote, endpoint_id)
+    }
+
     #[cfg(any(unix, test))]
     /// Hold remote reconnects while the client has no user; when the user comes
     /// back, retry every waiting remote now, from the bottom of its backoff.
@@ -261,12 +267,14 @@ impl EndpointSupervisors {
             if state.cancelled.load(Ordering::Acquire) && state.completed.load(Ordering::Acquire) {
                 state.in_flight = false;
             }
-            if (dormant && Self::reaches_remote(local_is_remote, endpoint_id))
-                || state.in_flight
-                || !state.completed.load(Ordering::Acquire)
-                || self.retired.contains_key(endpoint_id)
-                || state.next_attempt.is_none_or(|deadline| deadline > now)
-            {
+            if !Self::attempt_due(
+                dormant,
+                local_is_remote,
+                endpoint_id,
+                state,
+                self.retired.contains_key(endpoint_id),
+                now,
+            ) {
                 continue;
             }
             state.in_flight = true;
@@ -280,6 +288,8 @@ impl EndpointSupervisors {
             self.next_generation = self.next_generation.saturating_add(1);
             let endpoint_id = endpoint_id.clone();
             let target = state.target.clone();
+            // Local behind `herdr --remote` is a forwarded socket to another machine.
+            let local_transport = matches!(target, ConnectTarget::Local(_)) && !local_is_remote;
             let event_tx = event_tx.clone();
             let shutdown = self.shutdown.clone();
             tokio::spawn(async move {
@@ -292,6 +302,7 @@ impl EndpointSupervisors {
                     connect_once(
                         &target,
                         options,
+                        local_transport,
                         endpoint_id,
                         generation,
                         cancelled,
@@ -323,6 +334,21 @@ impl EndpointSupervisors {
                 }
             });
         }
+    }
+
+    fn attempt_due(
+        dormant: bool,
+        local_is_remote: bool,
+        endpoint_id: &ClientEndpointId,
+        state: &ReconnectState,
+        retired: bool,
+        now: Instant,
+    ) -> bool {
+        !((dormant && Self::reaches_remote(local_is_remote, endpoint_id))
+            || state.in_flight
+            || !state.completed.load(Ordering::Acquire)
+            || retired
+            || state.next_attempt.is_none_or(|deadline| deadline > now))
     }
 
     pub(crate) fn record_status(
@@ -511,6 +537,7 @@ impl Drop for EndpointSupervisors {
 fn connect_once(
     target: &ConnectTarget,
     options: EndpointConnectOptions,
+    local_transport: bool,
     endpoint_id: ClientEndpointId,
     generation: u64,
     cancelled: Arc<AtomicBool>,
@@ -579,7 +606,7 @@ fn connect_once(
         options.endpoint_keybindings,
         options.mouse_capture,
         false,
-        matches!(target, ConnectTarget::Local(_)),
+        local_transport,
         &cancelled,
     )
     .map_err(handshake_error)?;
