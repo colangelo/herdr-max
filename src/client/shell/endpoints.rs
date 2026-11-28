@@ -205,6 +205,12 @@ impl ClientShellState {
 
     pub(crate) fn mark_endpoint_disconnected(&mut self, endpoint_id: &ClientEndpointId) {
         self.set_endpoint_status(endpoint_id, ClientEndpointStatus::Reconnecting);
+        self.forget_endpoint_requests(endpoint_id);
+    }
+
+    /// Drops what was in flight on a closed link, and only that: a link that
+    /// closed while dormant keeps its status and picture (fork issue 337).
+    pub(crate) fn forget_endpoint_requests(&mut self, endpoint_id: &ClientEndpointId) {
         if endpoint_id == &self.active_endpoint_id {
             let pending = self.pending_requests.keys().cloned().collect::<Vec<_>>();
             for request_id in pending {

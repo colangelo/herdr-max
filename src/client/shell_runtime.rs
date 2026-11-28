@@ -896,6 +896,11 @@ pub(super) fn finish_client_shell_input(
             }
             continue;
         }
+        // A link that closed while dormant takes this input once it is back
+        // (fork issue 337), through its reconnect and surface activation.
+        if hold_for_quiet_link(state, endpoints, &request) {
+            continue;
+        }
         if !active_endpoint_online {
             continue;
         }

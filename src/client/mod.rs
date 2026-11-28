@@ -34,6 +34,7 @@ mod image_files;
 mod input;
 mod loop_config;
 mod notifications;
+mod quiet_reconnect;
 mod reexec;
 mod rex_resume;
 mod shell;
@@ -54,6 +55,7 @@ use config_reload::reload_local_client_config;
 use config_reload::{apply_reload, init_logging};
 use events::ClientLoopEvent;
 use loop_config::ClientLoopConfig;
+use quiet_reconnect::*;
 use shell_runtime::*;
 use state::ClientState;
 #[cfg(unix)]
@@ -98,6 +100,17 @@ fn events_are_user_input(events: &[crate::raw_input::RawInputEvent]) -> bool {
                 | crate::raw_input::RawInputEvent::Mouse(_)
         )
     })
+}
+
+/// Input, or the host terminal's focus coming back: the person is likely
+/// about to type, so a dormant link starts its reconnect now and is usually
+/// back before the first key (fork issue 337).
+#[cfg(unix)]
+fn events_wake_remotes(events: &[crate::raw_input::RawInputEvent]) -> bool {
+    events_are_user_input(events)
+        || events
+            .iter()
+            .any(|event| matches!(event, crate::raw_input::RawInputEvent::OuterFocusGained))
 }
 
 /// A person's act among the events, for a core machine lease (core-phase5
@@ -595,6 +608,7 @@ async fn run_client_loop(
         repaint_pending: false,
         presentation_frozen: false,
         deferred_local_activation: None,
+        quiet_links: endpoint::QuietLinks::default(),
         draw_host_cursor,
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
@@ -793,6 +807,15 @@ async fn run_client_loop(
     // `herdr --remote` runs this client over a forwarded socket: its local
     // endpoint reaches the remote machine (fork issue 260).
     supervisors.set_local_is_remote(is_remote_client);
+    // A `herdr --remote` client can reconnect Local through its launcher's
+    // forwarded socket when the far server takes a fresh surface: that keeps a
+    // link that closed while dormant from ending the tab (fork issue 337).
+    let remote_local_path = (is_remote_client
+        && state.shell.is_some()
+        && write_stream
+            .connection(&endpoint::ClientEndpointId::Local)
+            .is_some_and(|connection| connection.negotiation.supports_surface_interest()))
+    .then(client_socket_path);
     #[cfg(unix)]
     let mut input_clock = endpoint::InputClock::new(std::time::Instant::now());
     #[cfg(unix)]
@@ -944,6 +967,11 @@ async fn run_client_loop(
                 supervisors.retry_now(&endpoint_id, now);
             }
         }
+        settle_quiet_links(
+            &mut state,
+            &mut write_stream,
+            pending_activation.is_some() || scheduled_activation.is_some(),
+        );
         if let Some(shell) = state.shell.as_ref() {
             supervisors.spawn_due(
                 now,
@@ -1117,6 +1145,8 @@ async fn run_client_loop(
                     }
                     if events_are_user_input(&events) {
                         supervisors.user_activity(now);
+                    }
+                    if events_wake_remotes(&events) {
                         wake_remotes_on_input(
                             &mut input_clock,
                             &mut presence,
@@ -1206,7 +1236,7 @@ async fn run_client_loop(
                     }
                 } else {
                     let events = crate::raw_input::parse_framed_input(&data);
-                    if events_are_user_input(&events) {
+                    if events_wake_remotes(&events) {
                         wake_remotes_on_input(
                             &mut input_clock,
                             &mut presence,
@@ -1609,6 +1639,13 @@ async fn run_client_loop(
                         warn!(error = %message, "Local refused this client after a live handoff; following the server's build");
                         return Err(handoff::federated_handoff_exit());
                     }
+                    if end_quiet_link_on_failure(&mut state, &endpoint_id) {
+                        warn!(endpoint = %endpoint_id.storage_key(), generation, error = %message, "reconnect after dormancy failed");
+                        if !federated && endpoint_id.is_local() {
+                            // As a lost Local without the quiet reconnect: the tab ends.
+                            return Err(ClientError::ConnectionLost(io::Error::other(message)));
+                        }
+                    }
                     if status == endpoint::ClientEndpointStatus::Attention {
                         warn!(endpoint = %endpoint_id.storage_key(), generation, error = %message, "endpoint needs attention");
                     }
@@ -1703,6 +1740,10 @@ async fn run_client_loop(
                 }
                 if let Err(error) = endpoint_catalog.store_selection() {
                     warn!(%error, "failed to persist desired endpoint selection");
+                }
+                if activation_waits_for_quiet_link(&state, &write_stream, &endpoint_id) {
+                    // Selected: it is activated once its link is back.
+                    continue;
                 }
                 begin_endpoint_activation(
                     &mut state,
@@ -2551,49 +2592,27 @@ async fn run_client_loop(
                     .detached_process_children
                     .retain_mut(|child| child.try_wait().ok().flatten().is_none());
                 #[cfg(unix)]
-                if input_clock.tick(now) == endpoint::Dormancy::Slept {
-                    info!(
-                        "no input for a while: remote endpoints dormant (no pings, no reconnects)"
-                    );
-                    supervisors.set_remotes_dormant(true, now);
-                    write_stream.set_remotes_dormant(true, now);
-                }
+                tick_remote_dormancy(&mut input_clock, &mut supervisors, &mut write_stream, now);
                 write_stream.tick_health(now);
-                for failure in write_stream.take_failures() {
-                    if write_stream.connection(&failure.endpoint_id).is_some()
-                        && !write_stream.accepts(&failure.endpoint_id, failure.generation)
-                    {
-                        continue;
-                    }
-                    warn!(
-                        endpoint = %failure.endpoint_id.storage_key(),
-                        error = %failure.message,
-                        "endpoint transport failed"
-                    );
-                    if !federated && failure.endpoint_id.is_local() {
-                        return Err(ClientError::ConnectionLost(io::Error::new(
-                            failure.kind,
-                            failure.message,
-                        )));
-                    }
-                    if handle_endpoint_disconnect(
-                        &mut state,
-                        &mut write_stream,
-                        &mut endpoint_commands,
-                        &mut supervisors,
-                        &mut pending_activation,
-                        &failure.endpoint_id,
-                        failure.generation,
-                        now,
-                        &format!("{}; reconnecting", failure.message),
-                    ) {
-                        clear_endpoint_host_effects(
-                            &mut state,
-                            &host_mouse_capture_active,
-                            &host_sgr_pixels_active,
-                        );
-                    }
-                }
+                #[cfg(unix)]
+                let remotes_dormant = input_clock.is_dormant();
+                #[cfg(not(unix))]
+                let remotes_dormant = false;
+                handle_transport_failures(
+                    &mut state,
+                    &mut write_stream,
+                    &mut endpoint_commands,
+                    &mut supervisors,
+                    &mut pending_activation,
+                    now,
+                    &DormantLinkPolicy {
+                        dormant: remotes_dormant,
+                        federated,
+                        remote_local: remote_local_path.as_deref(),
+                    },
+                    &host_mouse_capture_active,
+                    &host_sgr_pixels_active,
+                )?;
                 // A revoked transport changes the safe rollback destination. Handle those
                 // failures before applying a timeout to the remaining activation phase.
                 if pending_activation

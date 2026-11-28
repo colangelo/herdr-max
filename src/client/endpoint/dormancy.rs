@@ -51,6 +51,11 @@ impl InputClock {
         }
     }
 
+    /// Whether the remotes are dormant now: no input since the threshold.
+    pub(crate) fn is_dormant(&self) -> bool {
+        self.dormant
+    }
+
     pub(crate) fn tick(&mut self, now: Instant) -> Dormancy {
         if !self.dormant && now.saturating_duration_since(self.last_input) >= self.after {
             self.dormant = true;
