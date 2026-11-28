@@ -1005,6 +1005,8 @@ pub(crate) const REMOTE_BRIDGE_IDLE_TIMEOUT_SUPPORTED: bool =
 #[cfg(unix)]
 mod remote_bridge;
 #[cfg(all(test, unix))]
+pub(crate) use remote_bridge::IDLE_TIMEOUT as REMOTE_BRIDGE_IDLE_TIMEOUT;
+#[cfg(all(test, unix))]
 mod remote_bridge_tests;
 #[cfg(unix)]
 mod unix_common;

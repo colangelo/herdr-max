@@ -528,6 +528,43 @@ impl EndpointSupervisors {
     }
 }
 
+#[cfg(all(test, unix))]
+impl EndpointSupervisors {
+    /// Stands in for a finished `spawn_due` attempt, which needs a real
+    /// connection: `endpoint_id` is online as `generation`.
+    pub(crate) fn connected_for_test(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        generation: u64,
+        now: Instant,
+    ) {
+        if let Some(state) = self.endpoints.get_mut(endpoint_id) {
+            state.in_flight = false;
+            state.generation = Some(generation);
+        }
+        self.record_status(endpoint_id, generation, ClientEndpointStatus::Online, now);
+    }
+
+    /// Whether `spawn_due` at `now` would start a connection attempt for
+    /// `endpoint_id` (it is due and not held by dormancy).
+    pub(crate) fn reconnects_at_for_test(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        now: Instant,
+    ) -> bool {
+        self.endpoints.get(endpoint_id).is_some_and(|state| {
+            Self::attempt_due(
+                self.remotes_dormant,
+                self.local_is_remote,
+                endpoint_id,
+                state,
+                self.retired.contains_key(endpoint_id),
+                now,
+            )
+        })
+    }
+}
+
 impl Drop for EndpointSupervisors {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
