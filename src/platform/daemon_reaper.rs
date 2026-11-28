@@ -19,24 +19,36 @@ pub(crate) const SPAWNED_DAEMONS_ENV_VAR: &str = "HERDR_SPAWNED_SERVER_PIDS";
 
 static LIVE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
-/// Block until `pid` exits and is reaped. Returns at once when it is not our
-/// child (already reaped, or never ours).
-fn wait_for_exit(pid: u32) {
+/// Block until `pid` exits and is reaped, and give its wait status. Returns
+/// `None` at once when it is not our child (already reaped, or never ours).
+fn wait_for_exit(pid: u32) -> Option<libc::c_int> {
     loop {
         let mut status = 0;
         // SAFETY: waitpid only writes the status integer we own.
         let waited = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
-        if waited >= 0 {
-            return;
+        if waited > 0 {
+            return Some(status);
         }
-        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return;
+        if waited == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return None;
         }
     }
 }
 
 /// Reap `pid` from a thread of its own once it exits.
 pub(crate) fn reap_when_it_exits(pid: u32) {
+    reap_then(pid, |_| {});
+}
+
+/// Reap `pid` from a thread of its own once it exits, then hand `report` its
+/// wait status (`None` when it was not ours to wait for): how the macOS pane
+/// anchor this server started ended (fork issue 323).
+#[cfg(target_os = "macos")]
+pub(crate) fn reap_and_report(pid: u32, report: impl FnOnce(Option<libc::c_int>) + Send + 'static) {
+    reap_then(pid, report);
+}
+
+fn reap_then(pid: u32, report: impl FnOnce(Option<libc::c_int>) + Send + 'static) {
     let Ok(mut live) = LIVE.lock() else {
         return;
     };
@@ -46,10 +58,11 @@ pub(crate) fn reap_when_it_exits(pid: u32) {
     let spawned = std::thread::Builder::new()
         .name("herdr-daemon-reaper".into())
         .spawn(move || {
-            wait_for_exit(pid);
+            let status = wait_for_exit(pid);
             if let Ok(mut live) = LIVE.lock() {
                 live.retain(|live_pid| *live_pid != pid);
             }
+            report(status);
         });
     match spawned {
         Ok(_) => live.push(pid),

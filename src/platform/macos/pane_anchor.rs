@@ -42,6 +42,10 @@ const ANCHOR_START_TIMEOUT: Duration = Duration::from_secs(20);
 pub(super) const MAX_LINE: usize = 4 * 1024 * 1024;
 /// `sun_path` holds 104 bytes on macOS, the terminating NUL included.
 pub(super) const MAX_SOCKET_PATH: usize = 103;
+/// The status of an anchored program that ended after its anchor went away:
+/// it ended, but how is not known (fork issue 323). A signal, so the pane's
+/// exit counts as an interruption and the session is saved with it first.
+const ANCHOR_LOST: &str = "pane anchor lost";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -462,6 +466,8 @@ enum SpawnOutcome {
 }
 
 struct Client {
+    /// The anchor process, as the socket names it.
+    anchor_pid: Option<u32>,
     writer: Mutex<UnixStream>,
     pending: Mutex<HashMap<u64, mpsc::Sender<SpawnOutcome>>>,
     exits: Mutex<HashMap<u32, mpsc::Sender<ExitStatus>>>,
@@ -488,6 +494,7 @@ impl Client {
         }
         stream.set_read_timeout(None)?;
         let client = Arc::new(Self {
+            anchor_pid: crate::platform::unix_stream_peer_pid(&stream),
             writer: Mutex::new(stream),
             pending: Mutex::new(HashMap::new()),
             exits: Mutex::new(HashMap::new()),
@@ -539,7 +546,20 @@ impl Client {
         }
         self.broken.store(true, Ordering::Release);
         lock(&self.pending).clear();
-        lock(&self.exits).clear();
+        let programs = {
+            let mut exits = lock(&self.exits);
+            let programs = exits.len();
+            exits.clear();
+            programs
+        };
+        // The anchor never closes a live server's connection, so it died or
+        // was killed (fork issue 323).
+        tracing::warn!(
+            event = "pane_anchor.lost",
+            anchor_pid = self.anchor_pid.unwrap_or(0),
+            programs,
+            "the pane anchor connection ended; the programs it started are watched by pid and their exit status is lost"
+        );
     }
 
     /// Sends one spawn; `Ok(None)` when the request never left, so the caller
@@ -605,8 +625,18 @@ impl AnchoredChild {
         while process_exists(self.pid) {
             std::thread::sleep(Duration::from_millis(250));
         }
-        ExitStatus::with_exit_code(0)
+        lost_anchor_exit(self.pid)
     }
+}
+
+/// How an anchored program whose anchor went away ended: not known, and said
+/// so, rather than a clean exit (fork issue 323).
+fn lost_anchor_exit(pid: u32) -> ExitStatus {
+    tracing::warn!(
+        pid,
+        "a pane program ended after its pane anchor went away; its exit status is unknown"
+    );
+    ExitStatus::with_signal(ANCHOR_LOST)
 }
 
 fn process_exists(pid: u32) -> bool {
@@ -625,7 +655,7 @@ impl Child for AnchoredChild {
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     if !process_exists(self.pid) {
-                        self.done = Some(ExitStatus::with_exit_code(0));
+                        self.done = Some(lost_anchor_exit(self.pid));
                     }
                 }
             }
@@ -847,9 +877,59 @@ fn start_anchor(path: &Path) -> io::Result<()> {
     let mut command = std::process::Command::new(&exe);
     command.arg(SUBCOMMAND).arg("--socket").arg(path);
     let pid = super::spawn_disclaimed_daemon(&command)?;
-    crate::platform::daemon_reaper::reap_when_it_exits(pid);
+    crate::platform::daemon_reaper::reap_and_report(pid, move |status| {
+        if let Some(status) = status {
+            report_anchor_exit(pid, status);
+        }
+    });
     tracing::info!(pid, exe = %exe.display(), "started the pane anchor");
     Ok(())
+}
+
+/// How an anchor this server started ended. It exits by itself, with 0, only
+/// when it has had no program and no server for a while; anything else is
+/// a death the server would otherwise never mention (fork issue 323).
+fn report_anchor_exit(pid: u32, status: libc::c_int) {
+    if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
+        tracing::info!(
+            event = "pane_anchor.exit",
+            pid,
+            "the pane anchor exited idle"
+        );
+    } else {
+        tracing::warn!(
+            event = "pane_anchor.exit",
+            pid,
+            status = %describe_wait_status(status),
+            "the pane anchor ended abnormally"
+        );
+    }
+}
+
+/// A `waitpid` status in words: its exit code, or the signal that ended it.
+fn describe_wait_status(status: libc::c_int) -> String {
+    if libc::WIFEXITED(status) {
+        return format!("exit code {}", libc::WEXITSTATUS(status));
+    }
+    if libc::WIFSIGNALED(status) {
+        let signal = libc::WTERMSIG(status);
+        let name = match signal {
+            libc::SIGHUP => "SIGHUP",
+            libc::SIGINT => "SIGINT",
+            libc::SIGQUIT => "SIGQUIT",
+            libc::SIGILL => "SIGILL",
+            libc::SIGTRAP => "SIGTRAP",
+            libc::SIGABRT => "SIGABRT",
+            libc::SIGBUS => "SIGBUS",
+            libc::SIGKILL => "SIGKILL",
+            libc::SIGSEGV => "SIGSEGV",
+            libc::SIGPIPE => "SIGPIPE",
+            libc::SIGTERM => "SIGTERM",
+            _ => return format!("signal {signal}"),
+        };
+        return format!("signal {signal} ({name})");
+    }
+    format!("wait status {status:#x}")
 }
 
 /// A clone of this executable that outlives the package manager removing it,
@@ -1261,8 +1341,106 @@ mod tests {
             done: None,
         };
         let reaper = std::thread::spawn(move || sleeper.wait());
-        let status = child.wait().unwrap();
-        assert_eq!(status.exit_code(), 0);
+        let (status, log) = capture_log(|| child.wait().unwrap());
+        // Fork issue 323: not a clean exit the server made up.
+        assert_eq!(status.signal(), Some(ANCHOR_LOST));
+        assert_eq!(
+            crate::platform::classify_child_exit(&status),
+            crate::platform::ChildExitReason::Interrupted
+        );
+        assert!(log.contains("WARN"), "{log}");
+        assert!(log.contains(&format!("pid={}", child.pid)), "{log}");
         let _ = reaper.join();
+    }
+
+    /// What a `tracing` subscriber writes while `run` runs on this thread.
+    fn capture_log<T>(run: impl FnOnce() -> T) -> (T, String) {
+        #[derive(Clone, Default)]
+        struct Captured(Arc<Mutex<Vec<u8>>>);
+        impl Write for Captured {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                lock(&self.0).extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let value = tracing::subscriber::with_default(subscriber, run);
+        let log = String::from_utf8_lossy(&lock(&captured.0)).into_owned();
+        (value, log)
+    }
+
+    /// Fork issue 323: an anchor that dies under a connected server was not
+    /// mentioned anywhere.
+    #[test]
+    fn a_lost_anchor_connection_is_logged_with_the_anchor_and_its_programs() {
+        let (ours, anchor) = UnixStream::pair().unwrap();
+        let (exit_tx, exit_rx) = mpsc::channel();
+        let client = Client {
+            anchor_pid: Some(4242),
+            writer: Mutex::new(ours.try_clone().unwrap()),
+            pending: Mutex::new(HashMap::new()),
+            exits: Mutex::new(HashMap::from([(77, exit_tx)])),
+            next_id: AtomicU64::new(1),
+            broken: AtomicBool::new(false),
+        };
+        drop(anchor);
+
+        let ((), log) = capture_log(|| client.read_replies(BufReader::new(ours)));
+
+        assert!(client.broken.load(Ordering::Acquire));
+        assert!(matches!(
+            exit_rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        assert!(log.contains("WARN"), "{log}");
+        assert!(log.contains("pane_anchor.lost"), "{log}");
+        assert!(log.contains("anchor_pid=4242"), "{log}");
+        assert!(log.contains("programs=1"), "{log}");
+    }
+
+    fn reaped_status(script: &str) -> libc::c_int {
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        std::mem::forget(child);
+        let (tx, rx) = mpsc::channel();
+        crate::platform::daemon_reaper::reap_and_report(pid, move |status| {
+            let _ = tx.send(status);
+        });
+        rx.recv_timeout(Duration::from_secs(30))
+            .unwrap()
+            .expect("our child")
+    }
+
+    /// Fork issue 323: how an anchor this server started ended, in the log.
+    #[test]
+    fn an_anchor_that_ends_is_reported_with_its_status() {
+        let killed = reaped_status("kill -9 $$");
+        assert!(describe_wait_status(killed).starts_with("signal 9"));
+        let ((), log) = capture_log(|| report_anchor_exit(4242, killed));
+        assert!(log.contains("WARN"), "{log}");
+        assert!(log.contains("pane_anchor.exit"), "{log}");
+        assert!(log.contains("pid=4242"), "{log}");
+        assert!(log.contains("signal 9"), "{log}");
+
+        let failed = reaped_status("exit 3");
+        assert_eq!(describe_wait_status(failed), "exit code 3");
+        let ((), log) = capture_log(|| report_anchor_exit(4242, failed));
+        assert!(log.contains("WARN") && log.contains("exit code 3"), "{log}");
+
+        let idle = reaped_status("exit 0");
+        let ((), log) = capture_log(|| report_anchor_exit(4242, idle));
+        assert!(log.contains("INFO"), "{log}");
+        assert!(!log.contains("WARN"), "{log}");
     }
 }
