@@ -1,0 +1,619 @@
+//! A remote link that closes while the client is dormant (fork issue 337):
+//! the client loop's own steps, driven with injected time.
+
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyModifiers};
+
+use super::{snapshot, surface};
+use crate::client::endpoint::{
+    ClientEndpointId, ClientEndpointStatus, EndpointNegotiation, EndpointRegistry,
+    EndpointSupervisors, EndpointTransport, InputClock, PendingEndpointActivation, ProfileId,
+    SavedSshEndpoint, REMOTE_DORMANT_AFTER,
+};
+use crate::client::endpoint_commands::EndpointCommands;
+use crate::client::events::ClientLoopEvent;
+use crate::client::quiet_reconnect::{
+    end_quiet_link_on_failure, handle_transport_failures, settle_quiet_links, tick_remote_dormancy,
+    DormantLinkPolicy,
+};
+use crate::client::shell_runtime::{
+    finish_client_shell_input, present_endpoint_connection_failure,
+};
+use crate::client::state::ClientState;
+use crate::client::ClientError;
+use crate::core_machine::presence::ClientPresence;
+use crate::platform::REMOTE_BRIDGE_IDLE_TIMEOUT;
+use crate::protocol::{ClientKeyCode, ClientMessage, ClientPaneInputEvent};
+use crate::raw_input::RawInputEvent;
+
+type Clock = Arc<Mutex<Instant>>;
+
+/// A saved machine's far `remote-client-bridge --idle-timeout-v1`: it exits
+/// once no byte went either way for its idle deadline, as the real one does.
+#[derive(Clone)]
+struct FarBridge {
+    clock: Clock,
+    last_bytes: Arc<Mutex<Instant>>,
+    closed: Arc<AtomicBool>,
+    received: Arc<Mutex<Vec<ClientMessage>>>,
+    pong_due: Arc<AtomicBool>,
+}
+
+impl FarBridge {
+    fn new(clock: &Clock) -> Self {
+        let now = *clock.lock().unwrap();
+        Self {
+            clock: clock.clone(),
+            last_bytes: Arc::new(Mutex::new(now)),
+            closed: Arc::new(AtomicBool::new(false)),
+            received: Arc::new(Mutex::new(Vec::new())),
+            pong_due: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The far server answers a health ping.
+    fn take_pong(&self) -> bool {
+        self.pong_due.swap(false, Ordering::AcqRel)
+    }
+
+    /// The bridge's own reaper. Returns whether it has exited.
+    fn reap(&self) -> bool {
+        let now = *self.clock.lock().unwrap();
+        let last = *self.last_bytes.lock().unwrap();
+        if now.saturating_duration_since(last) >= REMOTE_BRIDGE_IDLE_TIMEOUT {
+            self.closed.store(true, Ordering::Release);
+        }
+        self.closed.load(Ordering::Acquire)
+    }
+
+    fn received(&self) -> Vec<ClientMessage> {
+        self.received.lock().unwrap().clone()
+    }
+}
+
+impl EndpointTransport for FarBridge {
+    fn send(&mut self, message: &ClientMessage) -> io::Result<()> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "bridge exited"));
+        }
+        *self.last_bytes.lock().unwrap() = *self.clock.lock().unwrap();
+        if pings(std::slice::from_ref(message)) > 0 {
+            self.pong_due.store(true, Ordering::Release);
+        }
+        self.received.lock().unwrap().push(message.clone());
+        Ok(())
+    }
+}
+
+/// This Mac's own server: always there.
+struct LocalServer;
+
+impl EndpointTransport for LocalServer {
+    fn send(&mut self, _message: &ClientMessage) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn negotiation() -> EndpointNegotiation {
+    EndpointNegotiation::new(
+        vec!["client_shell.surface.set".into()],
+        vec![
+            crate::protocol::endpoint::SURFACE_INTEREST_CAPABILITY.into(),
+            crate::protocol::endpoint::PRESENTATION_EFFECTS_FENCE_CAPABILITY.into(),
+            crate::protocol::endpoint::HEALTH_CHECK_CAPABILITY.into(),
+        ],
+    )
+}
+
+fn profile() -> SavedSshEndpoint {
+    SavedSshEndpoint {
+        id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        label: "Build".into(),
+        target: "dev@build.example".into(),
+        session: "agents".into(),
+        enabled: true,
+    }
+}
+
+/// What a person sees on screen, as text.
+fn screen_text(state: &mut ClientState) -> String {
+    let frame = state
+        .shell
+        .as_mut()
+        .unwrap()
+        .compose(100, 28)
+        .expect("a frame");
+    frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn typed_text(messages: &[ClientMessage]) -> String {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            ClientMessage::ClientShellPaneInput { events, .. } => Some(events),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|event| match event {
+            ClientPaneInputEvent::Key {
+                code: ClientKeyCode::Char(c),
+                ..
+            } => Some(*c),
+            ClientPaneInputEvent::Key {
+                code: ClientKeyCode::Enter,
+                ..
+            } => Some('\n'),
+            _ => None,
+        })
+        .collect()
+}
+
+fn pings(messages: &[ClientMessage]) -> usize {
+    messages
+        .iter()
+        .filter(|message| {
+            matches!(message, ClientMessage::EndpointControl { kind, .. }
+                if kind == crate::protocol::endpoint::HEALTH_PING_KIND)
+        })
+        .count()
+}
+
+/// One client, as its loop holds it: a shell showing a saved machine.
+struct Client {
+    clock: Clock,
+    state: ClientState,
+    endpoints: EndpointRegistry,
+    supervisors: EndpointSupervisors,
+    input_clock: InputClock,
+    presence: ClientPresence,
+    commands: EndpointCommands,
+    pending_activation: Option<PendingEndpointActivation>,
+    scheduled: Option<ClientLoopEvent>,
+    remote: ClientEndpointId,
+    far: FarBridge,
+    generation: u64,
+}
+
+impl Client {
+    /// A client with Local and one saved machine, `Build`, on screen.
+    fn showing_a_saved_machine() -> Self {
+        let clock = Arc::new(Mutex::new(Instant::now()));
+        let now = *clock.lock().unwrap();
+        let profile = profile();
+        let remote = ClientEndpointId::Ssh(profile.id.clone());
+        let mut state = ClientState::test_new();
+        let shell = state.shell.as_mut().unwrap();
+        shell.set_endpoint_catalog(std::slice::from_ref(&profile));
+        shell.set_snapshot(Box::new(snapshot()));
+        shell.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+        let mut remote_snapshot = snapshot();
+        remote_snapshot.boot_id = "remote-boot".into();
+        shell.set_endpoint_snapshot_for_generation(&remote, 7, Box::new(remote_snapshot));
+        assert!(shell.activate_endpoint_projection(&remote));
+        let mut remote_surface = surface();
+        remote_surface.boot_id = "remote-boot".into();
+        shell.set_pane_surface(remote_surface);
+
+        let far = FarBridge::new(&clock);
+        let mut endpoints = EndpointRegistry::new(LocalServer, 1, negotiation());
+        endpoints.insert(remote.clone(), far.clone(), 7, negotiation(), true);
+        assert!(endpoints.set_active(&remote));
+        endpoints.mark_ready(&remote, 7);
+        let mut supervisors = EndpointSupervisors::new(&[profile], now);
+        supervisors.connected_for_test(&remote, 7, now);
+        Self {
+            clock,
+            state,
+            endpoints,
+            supervisors,
+            input_clock: InputClock::new(now),
+            presence: ClientPresence::start(),
+            commands: EndpointCommands::default(),
+            pending_activation: None,
+            scheduled: None,
+            remote,
+            far,
+            generation: 7,
+        }
+    }
+
+    fn now(&self) -> Instant {
+        *self.clock.lock().unwrap()
+    }
+
+    /// Lets `duration` pass, one timer turn of the client loop per second.
+    fn wait(&mut self, duration: Duration) -> Result<(), ClientError> {
+        let end = self.now() + duration;
+        while self.now() < end {
+            let next = (self.now() + Duration::from_secs(1)).min(end);
+            *self.clock.lock().unwrap() = next;
+            self.timer_turn()?;
+        }
+        Ok(())
+    }
+
+    fn timer_turn(&mut self) -> Result<(), ClientError> {
+        let now = self.now();
+        // The far server's pong, read by the reader thread.
+        if self.endpoints.accepts(&self.remote, self.generation) && self.far.take_pong() {
+            self.endpoints.received(&self.remote, self.generation, now);
+        }
+        // The reader thread sees EOF once the far bridge exits.
+        if self.endpoints.accepts(&self.remote, self.generation) && self.far.reap() {
+            self.endpoints.fail(
+                &self.remote,
+                io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
+            );
+        }
+        tick_remote_dormancy(
+            &mut self.input_clock,
+            &mut self.supervisors,
+            &mut self.endpoints,
+            now,
+        );
+        self.endpoints.tick_health(now);
+        let dormant = self.input_clock.is_dormant();
+        handle_transport_failures(
+            &mut self.state,
+            &mut self.endpoints,
+            &mut self.commands,
+            &mut self.supervisors,
+            &mut self.pending_activation,
+            now,
+            &DormantLinkPolicy {
+                dormant,
+                federated: true,
+                remote_local: None,
+            },
+            &AtomicBool::new(false),
+            &AtomicBool::new(false),
+        )?;
+        self.settle();
+        Ok(())
+    }
+
+    fn settle(&mut self) {
+        settle_quiet_links(
+            &mut self.state,
+            &mut self.endpoints,
+            self.pending_activation.is_some() || self.scheduled.is_some(),
+        );
+    }
+
+    /// Host terminal events, as the client loop's stdin arm takes them.
+    fn host_input(&mut self, events: Vec<RawInputEvent>) {
+        let now = self.now();
+        if crate::client::events_wake_remotes(&events) {
+            crate::client::wake_remotes_on_input(
+                &mut self.input_clock,
+                &mut self.presence,
+                &mut self.supervisors,
+                &mut self.endpoints,
+                now,
+                crate::client::events_are_person_acts(&events),
+            );
+        }
+        let outcome = self.state.shell.as_mut().unwrap().handle_raw_events(events);
+        let mut prefix_input_source = crate::platform::RealPrefixInputSource::default();
+        assert!(!finish_client_shell_input(
+            &mut self.state,
+            outcome,
+            None,
+            &mut self.endpoints,
+            &mut self.pending_activation,
+            &mut self.commands,
+            &mut prefix_input_source,
+            &mut self.scheduled,
+        )
+        .unwrap());
+        self.settle();
+    }
+
+    fn type_keys(&mut self, text: &str) {
+        let keys = text
+            .chars()
+            .map(|c| {
+                let code = if c == '\n' {
+                    KeyCode::Enter
+                } else {
+                    KeyCode::Char(c)
+                };
+                RawInputEvent::Key(crate::input::TerminalKey::new(code, KeyModifiers::NONE))
+            })
+            .collect();
+        self.host_input(keys);
+    }
+
+    /// What a supervisor attempt and the surface activation after it leave
+    /// behind: a new link to a new far bridge, on screen and taking input.
+    fn reconnected(&mut self) -> FarBridge {
+        let now = self.now();
+        assert!(
+            self.supervisors.reconnects_at_for_test(&self.remote, now),
+            "the reconnect starts at once"
+        );
+        self.generation += 1;
+        let far = FarBridge::new(&self.clock);
+        self.supervisors
+            .connected_for_test(&self.remote, self.generation, now);
+        self.endpoints.insert(
+            self.remote.clone(),
+            far.clone(),
+            self.generation,
+            negotiation(),
+            false,
+        );
+        // Activation runs: input waits for it.
+        self.scheduled = Some(ClientLoopEvent::Timer);
+        self.settle();
+        let mut remote_snapshot = snapshot();
+        remote_snapshot.boot_id = "remote-boot".into();
+        self.state
+            .shell
+            .as_mut()
+            .unwrap()
+            .cache_endpoint_snapshot_inactive_for_generation(
+                &self.remote,
+                self.generation,
+                Box::new(remote_snapshot),
+            );
+        self.type_keys("s");
+        self.endpoints.mark_ready(&self.remote, self.generation);
+        // The activation committed.
+        self.scheduled = None;
+        self.endpoints.set_surface_active(&self.remote, true);
+        self.endpoints.unfreeze_input();
+        self.settle();
+        self.far = far.clone();
+        far
+    }
+
+    /// Nothing on screen says the link dropped.
+    fn assert_no_drop_shown(&mut self) {
+        let shell = self.state.shell.as_ref().unwrap();
+        assert!(
+            shell.visible_endpoint_notice.is_none(),
+            "no notice: {:?}",
+            shell.visible_endpoint_notice.as_ref().map(|n| &n.body)
+        );
+        assert_eq!(
+            shell.endpoint_status(&self.remote),
+            Some(ClientEndpointStatus::Online)
+        );
+        assert!(!self.state.presentation_frozen, "the picture stays live");
+        let text = screen_text(&mut self.state);
+        for drop_text in ["reconnecting", "connection was lost", "unavailable"] {
+            assert!(
+                !text.contains(drop_text),
+                "{drop_text:?} on screen:\n{text}"
+            );
+        }
+        assert!(text.contains("LIVE"), "the last picture stays:\n{text}");
+    }
+}
+
+// Issue 337 row 1: the far bridge's real idle deadline closes a dormant link;
+// two deadlines later the person comes back and the tab just works.
+#[test]
+fn a_dormant_link_the_far_bridge_closed_comes_back_without_a_visible_drop() {
+    let mut client = Client::showing_a_saved_machine();
+    client.wait(REMOTE_DORMANT_AFTER).unwrap();
+    assert!(client.input_clock.is_dormant());
+    client.assert_no_drop_shown();
+    client.wait(REMOTE_BRIDGE_IDLE_TIMEOUT).unwrap();
+    assert!(client.far.reap(), "the far bridge reaped the idle link");
+    assert!(client.endpoints.connection(&client.remote).is_none());
+    client.assert_no_drop_shown();
+    client.wait(2 * REMOTE_BRIDGE_IDLE_TIMEOUT).unwrap();
+    client.assert_no_drop_shown();
+
+    // Focus comes back before the first key: the reconnect starts on it.
+    client.host_input(vec![RawInputEvent::OuterFocusGained]);
+    client.type_keys("l");
+    client.assert_no_drop_shown();
+    let far = client.reconnected();
+    client.assert_no_drop_shown();
+    assert_eq!(
+        typed_text(&far.received()),
+        "ls",
+        "held keys arrive in order"
+    );
+    client.type_keys("\n");
+    assert_eq!(typed_text(&far.received()), "ls\n", "the tab works");
+    client.assert_no_drop_shown();
+}
+
+// Issue 337 row 2 (#260 kept): a dormant client sends its remotes nothing.
+#[test]
+fn a_dormant_client_sends_no_ping_or_keepalive_frame() {
+    let mut client = Client::showing_a_saved_machine();
+    client.wait(REMOTE_DORMANT_AFTER).unwrap();
+    let before = client.far.received();
+    client.wait(3 * REMOTE_BRIDGE_IDLE_TIMEOUT).unwrap();
+    assert_eq!(
+        client.far.received(),
+        before,
+        "no frame of any kind while dormant"
+    );
+    assert!(
+        !client
+            .supervisors
+            .reconnects_at_for_test(&client.remote, client.now()),
+        "no reconnect while dormant"
+    );
+    let far = {
+        client.type_keys("l");
+        client.reconnected()
+    };
+    // Awake again, the new link is probed as before.
+    client.wait(Duration::from_secs(10)).unwrap();
+    assert!(pings(&far.received()) > 0, "pings resume once awake");
+    client.assert_no_drop_shown();
+}
+
+// Issue 337 row 3 (see #309): keys typed during the reconnect after a real
+// loss are delivered, not dropped, and in order.
+#[test]
+fn the_first_key_after_a_dormant_loss_reaches_the_pane() {
+    let mut client = Client::showing_a_saved_machine();
+    client.wait(REMOTE_DORMANT_AFTER).unwrap();
+    client.endpoints.fail(
+        &client.remote,
+        io::Error::new(io::ErrorKind::ConnectionReset, "connection reset by peer"),
+    );
+    client.wait(Duration::from_secs(1)).unwrap();
+    client.assert_no_drop_shown();
+    client.type_keys("l");
+    let far = client.reconnected();
+    assert_eq!(typed_text(&far.received()), "ls");
+}
+
+// A quiet reconnect that really fails shows the error a loss shows today.
+#[test]
+fn a_failed_reconnect_after_dormancy_shows_the_usual_error() {
+    let mut client = Client::showing_a_saved_machine();
+    client
+        .wait(REMOTE_DORMANT_AFTER + 2 * REMOTE_BRIDGE_IDLE_TIMEOUT)
+        .unwrap();
+    client.type_keys("l");
+    let remote = client.remote.clone();
+    assert!(end_quiet_link_on_failure(&mut client.state, &remote));
+    present_endpoint_connection_failure(
+        &mut client.state,
+        &remote,
+        ClientEndpointStatus::Reconnecting,
+        "connection refused".into(),
+    );
+    let shell = client.state.shell.as_ref().unwrap();
+    assert_eq!(
+        shell
+            .visible_endpoint_notice
+            .as_ref()
+            .map(|n| n.body.as_str()),
+        Some("Build connection was lost; reconnecting")
+    );
+    assert_eq!(
+        shell.endpoint_status(&remote),
+        Some(ClientEndpointStatus::Reconnecting)
+    );
+    assert!(!client.state.quiet_links.is_lost(&remote));
+}
+
+// Issue 337 regression guard: a loss while someone is here shows its error
+// at once, as before, and input is not held for it.
+#[test]
+fn a_loss_while_not_dormant_still_shows_the_error() {
+    let mut client = Client::showing_a_saved_machine();
+    client.wait(Duration::from_secs(30)).unwrap();
+    client.endpoints.fail(
+        &client.remote,
+        io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
+    );
+    client.wait(Duration::from_secs(1)).unwrap();
+    let shell = client.state.shell.as_ref().unwrap();
+    assert_eq!(
+        shell
+            .visible_endpoint_notice
+            .as_ref()
+            .map(|n| n.body.as_str()),
+        Some("Build connection was lost; reconnecting")
+    );
+    assert_eq!(
+        shell.endpoint_status(&client.remote),
+        Some(ClientEndpointStatus::Reconnecting)
+    );
+    assert!(client.state.presentation_frozen);
+    assert!(!client.state.quiet_links.is_lost(&client.remote));
+    let before = client.far.received();
+    client.type_keys("l");
+    assert_eq!(client.far.received(), before);
+}
+
+/// A `herdr --remote` client: its only endpoint is Local, a socket its
+/// launcher forwards over ssh.
+fn remote_launcher_client(
+    remote_local: Option<&std::path::Path>,
+) -> (
+    Result<(), ClientError>,
+    ClientState,
+    EndpointSupervisors,
+    Instant,
+) {
+    let start = Instant::now();
+    let mut state = ClientState::test_new();
+    state
+        .shell
+        .as_mut()
+        .unwrap()
+        .set_snapshot(Box::new(snapshot()));
+    let clock = Arc::new(Mutex::new(start));
+    let mut endpoints = EndpointRegistry::new(FarBridge::new(&clock), 1, negotiation());
+    let mut supervisors = EndpointSupervisors::new(&[], start);
+    supervisors.set_local_is_remote(true);
+    let mut input_clock = InputClock::new(start);
+    let dormant_at = start + REMOTE_DORMANT_AFTER;
+    tick_remote_dormancy(
+        &mut input_clock,
+        &mut supervisors,
+        &mut endpoints,
+        dormant_at,
+    );
+    endpoints.fail(
+        &ClientEndpointId::Local,
+        io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
+    );
+    let result = handle_transport_failures(
+        &mut state,
+        &mut endpoints,
+        &mut EndpointCommands::default(),
+        &mut supervisors,
+        &mut None,
+        dormant_at,
+        &DormantLinkPolicy {
+            dormant: input_clock.is_dormant(),
+            federated: false,
+            remote_local,
+        },
+        &AtomicBool::new(false),
+        &AtomicBool::new(false),
+    );
+    (result, state, supervisors, dormant_at)
+}
+
+// Issue 337, the `herdr --remote` shape: a dormant loss of its forwarded
+// Local no longer ends the tab; the next input reconnects through the
+// launcher, which opens a new ssh for it.
+#[test]
+fn a_remote_launcher_tab_survives_a_dormant_loss_and_reconnects_on_input() {
+    let path = std::path::PathBuf::from("herdr-remote-forwarded.sock");
+    let (result, state, mut supervisors, dormant_at) = remote_launcher_client(Some(&path));
+    assert!(result.is_ok(), "the tab stays");
+    assert!(state.quiet_links.is_lost(&ClientEndpointId::Local));
+    assert!(state
+        .shell
+        .as_ref()
+        .unwrap()
+        .visible_endpoint_notice
+        .is_none());
+    let later = dormant_at + 2 * REMOTE_BRIDGE_IDLE_TIMEOUT;
+    assert!(!supervisors.reconnects_at_for_test(&ClientEndpointId::Local, later));
+    supervisors.set_remotes_dormant(false, later);
+    assert!(supervisors.reconnects_at_for_test(&ClientEndpointId::Local, later));
+
+    // A server that cannot take a fresh surface ends the tab, as before.
+    let (result, _, _, _) = remote_launcher_client(None);
+    assert!(matches!(result, Err(ClientError::ConnectionLost(_))));
+}

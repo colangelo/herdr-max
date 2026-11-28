@@ -296,6 +296,8 @@ mod navigator_overlays;
 mod notification_center;
 mod palette;
 mod popup_focus_projection;
+#[cfg(unix)]
+mod quiet_reconnect;
 mod startup_overlays;
 mod todo_board;
 mod todo_overlays;
