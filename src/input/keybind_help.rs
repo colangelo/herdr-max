@@ -507,42 +507,42 @@ pub(crate) fn command_table(
                 act(
                     KeybindAction::FocusPaneLeft,
                     binding_label(&keybinds.focus_pane_left),
-                    "focus pane left",
+                    "focus pane left (repeats: ui.repeat_time_ms)",
                 ),
                 act(
                     KeybindAction::FocusPaneDown,
                     binding_label(&keybinds.focus_pane_down),
-                    "focus pane down",
+                    "focus pane down (repeats: ui.repeat_time_ms)",
                 ),
                 act(
                     KeybindAction::FocusPaneUp,
                     binding_label(&keybinds.focus_pane_up),
-                    "focus pane up",
+                    "focus pane up (repeats: ui.repeat_time_ms)",
                 ),
                 act(
                     KeybindAction::FocusPaneRight,
                     binding_label(&keybinds.focus_pane_right),
-                    "focus pane right",
+                    "focus pane right (repeats: ui.repeat_time_ms)",
                 ),
                 act(
                     KeybindAction::SwapPaneLeft,
                     binding_label(&keybinds.swap_pane_left),
-                    "swap pane left",
+                    "swap pane left (repeats: ui.repeat_time_ms)",
                 ),
                 act(
                     KeybindAction::SwapPaneDown,
                     binding_label(&keybinds.swap_pane_down),
-                    "swap pane down",
+                    "swap pane down (repeats: ui.repeat_time_ms)",
                 ),
                 act(
                     KeybindAction::SwapPaneUp,
                     binding_label(&keybinds.swap_pane_up),
-                    "swap pane up",
+                    "swap pane up (repeats: ui.repeat_time_ms)",
                 ),
                 act(
                     KeybindAction::SwapPaneRight,
                     binding_label(&keybinds.swap_pane_right),
-                    "swap pane right",
+                    "swap pane right (repeats: ui.repeat_time_ms)",
                 ),
                 act(
                     KeybindAction::CyclePaneNext,

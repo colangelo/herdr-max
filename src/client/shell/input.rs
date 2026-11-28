@@ -755,6 +755,9 @@ impl ClientShellState {
 
         match self.mode {
             ClientShellMode::Terminal => {
+                if self.take_repeat_move(key, outcome) {
+                    return None;
+                }
                 if let Some(binding) =
                     crate::input::resolve_direct_binding(&self.config.keybinds.keybinds, key)
                         // The pane-sync key is the pane's own key outside sync mode.
@@ -812,6 +815,7 @@ impl ClientShellState {
                 {
                     self.mode = return_mode;
                     outcome.repaint = true;
+                    self.open_repeat_window(&binding, return_mode);
                     self.record_binding(binding, outcome);
                     return None;
                 }

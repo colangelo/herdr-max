@@ -165,6 +165,9 @@ impl ClientShellConfig {
             display_panes_duration: std::time::Duration::from_millis(
                 crate::config::clamp_display_panes_ms(config.ui.display_panes_ms),
             ),
+            repeat_time: std::time::Duration::from_millis(crate::config::clamp_repeat_time_ms(
+                config.ui.repeat_time_ms,
+            )),
             follow_workspace: true,
             follow_agent: true,
             host_background: None,
@@ -446,6 +449,9 @@ impl ClientShellConfig {
                 let ui = &config.ui;
                 self.display_panes_duration = std::time::Duration::from_millis(
                     crate::config::clamp_display_panes_ms(ui.display_panes_ms),
+                );
+                self.repeat_time = std::time::Duration::from_millis(
+                    crate::config::clamp_repeat_time_ms(ui.repeat_time_ms),
                 );
                 self.show_host = ui.show_host;
                 self.notification_center_position = ui.notification_center_position;

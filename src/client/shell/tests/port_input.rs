@@ -209,3 +209,82 @@ fn the_downward_scroll_gestures_are_discoverable_in_the_help_panel() {
         assert_eq!(entry.0, binding);
     }
 }
+
+fn repeat_state(ms: u64) -> ClientShellState {
+    let config: Config = toml::from_str(&format!("[ui]\nrepeat_time_ms = {ms}\n")).unwrap();
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(snapshot()));
+    state
+}
+
+fn is_focus_move(outcome: &ClientShellInput) -> bool {
+    outcome.requests.is_empty() && !outcome.actions.is_empty()
+}
+
+fn prefix_then(state: &mut ClientShellState, ch: char) -> ClientShellInput {
+    press(state, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    press(state, KeyCode::Char(ch), KeyModifiers::empty())
+}
+
+#[test]
+fn repeat_window_is_off_by_default_so_a_second_move_key_reaches_the_pane() {
+    let mut state = repeat_state(0);
+    assert!(is_focus_move(&prefix_then(&mut state, 'l')));
+    assert!(!state.repeat_window_open());
+    let outcome = press(&mut state, KeyCode::Char('l'), KeyModifiers::empty());
+    assert!(outcome.actions.is_empty());
+    assert!(!outcome.requests.is_empty(), "the key is pane input");
+}
+
+#[test]
+fn repeat_window_keeps_moving_within_the_window_and_restarts_it() {
+    let mut state = repeat_state(60_000);
+    assert!(is_focus_move(&prefix_then(&mut state, 'l')));
+    assert!(state.repeat_window_open());
+    for ch in ['l', 'h', 'j'] {
+        let outcome = press(&mut state, KeyCode::Char(ch), KeyModifiers::empty());
+        assert!(is_focus_move(&outcome), "{ch} repeats the move");
+        assert!(state.repeat_window_open());
+    }
+}
+
+#[test]
+fn repeat_window_ends_after_the_deadline_and_the_key_goes_to_the_pane() {
+    let mut state = repeat_state(60_000);
+    prefix_then(&mut state, 'l');
+    state.repeat_until = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+    let outcome = press(&mut state, KeyCode::Char('l'), KeyModifiers::empty());
+    assert!(outcome.actions.is_empty());
+    assert!(!outcome.requests.is_empty());
+    assert!(!state.repeat_window_open());
+}
+
+#[test]
+fn repeat_window_tick_closes_it_and_asks_for_a_repaint() {
+    let mut state = repeat_state(60_000);
+    prefix_then(&mut state, 'l');
+    let now = std::time::Instant::now();
+    assert!(!state.tick_repeat_window(now));
+    assert!(state.tick_repeat_window(now + std::time::Duration::from_secs(61)));
+    assert!(!state.repeat_window_open());
+}
+
+#[test]
+fn repeat_window_ends_on_a_non_move_key_which_is_delivered_normally() {
+    let mut state = repeat_state(60_000);
+    prefix_then(&mut state, 'l');
+    let outcome = press(&mut state, KeyCode::Char('x'), KeyModifiers::empty());
+    assert!(outcome.actions.is_empty());
+    assert!(!outcome.requests.is_empty(), "x is pane input");
+    assert!(!state.repeat_window_open());
+    let outcome = press(&mut state, KeyCode::Char('l'), KeyModifiers::empty());
+    assert!(outcome.actions.is_empty(), "the window is gone");
+    assert!(!outcome.requests.is_empty());
+}
+
+#[test]
+fn a_prefix_action_that_is_not_a_pane_move_opens_no_window() {
+    let mut state = repeat_state(60_000);
+    prefix_then(&mut state, 'z');
+    assert!(!state.repeat_window_open());
+}

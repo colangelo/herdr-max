@@ -450,6 +450,18 @@ impl ClientShellState {
             }
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
         }
+        if self.repeat_window_open() && self.mode == ClientShellMode::Terminal {
+            let mut composed = frame.to_ratatui_buffer()?;
+            if let Some(rect) = super::repeat_window::paint(
+                &mut composed,
+                mode_bar_area,
+                self.focused_tab_syncs(),
+                &self.config.palette,
+            ) {
+                occlusion.cover(rect);
+            }
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+        }
         if self.pane_labels_visible() {
             let mut composed = frame.to_ratatui_buffer()?;
             for rect in super::display_panes::paint(&mut composed, layout, self, snapshot) {
