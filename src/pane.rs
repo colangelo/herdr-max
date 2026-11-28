@@ -3320,6 +3320,7 @@ impl PaneRuntime {
         let job_exit = pane_job.and_then(|link| {
             crate::platform::adopt_pane_job(link, child_pid.load(Ordering::Acquire))
         });
+        let adopted_pid = child_pid.load(Ordering::Acquire);
 
         let io = {
             let terminal = terminal.clone();
@@ -3407,6 +3408,7 @@ impl PaneRuntime {
                     on_core_unreachable: Box::new(|_| {}),
                 },
                 job_exit,
+                adopted_pid,
             )?
         };
 

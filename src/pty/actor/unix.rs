@@ -571,7 +571,7 @@ impl PtyIoActorRunner {
                     }
                 }
                 Err(err) => {
-                    debug!(pane = self.pane_id, err = %err, "PTY actor poll failed");
+                    self.log_reader_failure("poll", &err);
                     break;
                 }
             }
@@ -820,6 +820,17 @@ impl PtyIoActorRunner {
         self.enqueue_terminal_responses(terminal_responses);
     }
 
+    /// A reader that fails ends the pane when it reports the pane's end
+    /// (`on_reader_exit`, a handed-off pane): said at WARN, as the pane goes
+    /// with it (fork issue 323). Elsewhere the child wait reports the end.
+    fn log_reader_failure(&self, operation: &str, err: &std::io::Error) {
+        if self.on_reader_exit.is_some() {
+            warn!(pane = self.pane_id, operation, err = %err, "PTY reader of a handed-off pane failed; the pane ends");
+        } else {
+            debug!(pane = self.pane_id, operation, err = %err, "PTY actor read failed");
+        }
+    }
+
     fn read_once(&mut self) -> bool {
         let mut buf = [0u8; 8192];
         match self.file.as_ref().read(&mut buf) {
@@ -827,7 +838,7 @@ impl PtyIoActorRunner {
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => true,
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => true,
             Err(err) => {
-                debug!(pane = self.pane_id, err = %err, "PTY actor read failed");
+                self.log_reader_failure("read", &err);
                 false
             }
             Ok(n) => {
