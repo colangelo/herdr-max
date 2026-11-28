@@ -1326,6 +1326,12 @@
           ]
         },
         {
+          "key": "ui.repeat_time_ms",
+          "type": "integer",
+          "default": "0",
+          "description": "Milliseconds after a prefix pane move (focus or swap, h/j/k/l) during which the same keys keep moving without the prefix, like tmux repeat-time. 0 is off; clamped to 0..=10000."
+        },
+        {
           "key": "ui.display_panes_ms",
           "type": "integer",
           "default": "3000",
