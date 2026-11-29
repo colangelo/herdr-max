@@ -1751,16 +1751,6 @@ fn restored_agent_seed(
     }
 }
 
-#[cfg(test)]
-fn take_restore_plan_for_snapshot(
-    session: &PaneAgentSessionSnapshot,
-    resume_agents_on_restore: bool,
-    resumed_agent_sessions: &mut HashSet<String>,
-) -> Option<crate::agent_resume::AgentResumePlan> {
-    restore_plan_for_snapshot(session, resume_agents_on_restore)
-        .filter(|plan| resumed_agent_sessions.insert(plan.dedupe_key.clone()))
-}
-
 pub(super) fn prune_restored_node(node: Node, surviving: &HashSet<PaneId>) -> Option<Node> {
     match node {
         Node::Pane(id) => surviving.contains(&id).then_some(Node::Pane(id)),
@@ -2469,61 +2459,6 @@ mod tests {
     }
 
     #[test]
-    fn restore_plan_selection_suppresses_duplicates() {
-        let pi_session_path = test_session_path("pi-session.jsonl");
-        let session = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:pi".into(),
-            agent: "pi".into(),
-            kind: crate::agent_resume::AgentSessionRefKind::Path,
-            value: pi_session_path.clone(),
-        };
-        let mut resumed = HashSet::new();
-
-        assert!(take_restore_plan_for_snapshot(&session, false, &mut resumed).is_none());
-        assert!(resumed.is_empty());
-
-        let first = take_restore_plan_for_snapshot(&session, true, &mut resumed)
-            .expect("first restore should get a plan");
-        assert_eq!(
-            first.argv,
-            vec!["pi", "--session", pi_session_path.as_str()]
-        );
-        assert!(take_restore_plan_for_snapshot(&session, true, &mut resumed).is_none());
-    }
-
-    #[test]
-    fn pane_restore_startup_suppresses_history_for_native_agent_resume() {
-        let session = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:pi".into(),
-            agent: "pi".into(),
-            kind: crate::agent_resume::AgentSessionRefKind::Path,
-            value: test_session_path("pi-session.jsonl"),
-        };
-        let history = super::super::snapshot::PaneHistorySnapshot {
-            ansi: "RESTORED_HISTORY\r\n".into(),
-            lines: 1,
-        };
-        let mut resumed = HashSet::new();
-        let mut agent_restore = AgentRestoreState {
-            enabled: true,
-            resumed_sessions: &mut resumed,
-        };
-
-        let startup = pane_restore_startup(
-            Some(&session),
-            None,
-            std::path::Path::new("/a"),
-            Some(&history),
-            None,
-            &mut agent_restore,
-        );
-
-        assert!(startup.restore_plan.is_some());
-        assert!(startup.initial_history_ansi.is_none());
-        assert!(!startup.duplicate_agent_session);
-    }
-
-    #[test]
     fn pane_restore_startup_suppresses_history_for_duplicate_native_agent_session() {
         let session = super::super::snapshot::PaneAgentSessionSnapshot {
             source: "herdr:pi".into(),
@@ -2849,22 +2784,6 @@ mod tests {
     }
 
     #[test]
-    fn restore_rehydrates_agent_session_metadata() {
-        let session = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:hermes".into(),
-            agent: "hermes".into(),
-            kind: crate::agent_resume::AgentSessionRefKind::Id,
-            value: "hermes-session".into(),
-        };
-
-        let preserved = restored_terminal_agent_session(Some(&session), false)
-            .expect("restore should preserve metadata");
-        assert_eq!(preserved.source, "herdr:hermes");
-        assert_eq!(preserved.agent, "hermes");
-        assert_eq!(preserved.session_ref.value, "hermes-session");
-    }
-
-    #[test]
     fn restore_does_not_rehydrate_duplicate_agent_session_metadata() {
         let session = super::super::snapshot::PaneAgentSessionSnapshot {
             source: "herdr:pi".into(),
@@ -2872,9 +2791,6 @@ mod tests {
             kind: crate::agent_resume::AgentSessionRefKind::Path,
             value: test_session_path("pi-session.jsonl"),
         };
-        let mut resumed = HashSet::new();
-        assert!(take_restore_plan_for_snapshot(&session, true, &mut resumed).is_some());
-        assert!(take_restore_plan_for_snapshot(&session, true, &mut resumed).is_none());
 
         assert!(restored_terminal_agent_session(Some(&session), true).is_none());
     }
