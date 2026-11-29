@@ -59,6 +59,9 @@ pub(crate) struct FakeConfig {
     /// Each `terminal.run` gets an address of its own (`t1`, `t2`, ...), as
     /// core gives them, instead of every run `t1`.
     pub distinct_addresses: bool,
+    /// `terminal.run` answers with no pid, as a core whose run returned
+    /// before its program's pid was known; the terminal's record has it.
+    pub run_reply_without_pid: bool,
 }
 
 /// What a test's `machine.exec` handler is: the call's params in, core's
@@ -88,6 +91,7 @@ impl Default for FakeConfig {
             doc_value: Value::Null,
             exec_handler: None,
             distinct_addresses: false,
+            run_reply_without_pid: false,
         }
     }
 }
@@ -413,9 +417,12 @@ fn answer(
                 Some(machine) => format!("{machine}/t{number}"),
                 None => format!("t{number}"),
             };
-            let record = json!({"address": address, "pid": config.pid, "state": "live",
+            let mut record = json!({"address": address, "pid": config.pid, "state": "live",
                                  "labels": params["labels"], "argv": params["argv"]});
             lock(shared).terminals.insert(address, record.clone());
+            if config.run_reply_without_pid {
+                record["pid"] = Value::Null;
+            }
             (Ok(record), None)
         }
         "terminal.attach" => {

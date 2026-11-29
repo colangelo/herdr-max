@@ -236,15 +236,23 @@ fn shows_identity(record: &Value, identity: Option<&serde_json::Map<String, Valu
 /// another terminal, but a terminal someone set `keep` on gets a new
 /// program there, with its labels and a new pid, and a core whose holders
 /// are gone and whose state was wiped numbers from `t1` again (hc 0.1.21,
-/// measured in fork issue 317). A pid core does not report is not compared:
-/// it says nothing either way.
+/// measured in fork issue 317). When the pane knows its pid, a record that
+/// shows none (hc's `pid` may be null) does not show the pane's program
+/// either (review P1); a pane that knows no pid yet takes one from its own
+/// run's record (`adopt_pid`).
 fn run_replaced(attached: &CoreProgramRun, record: &Value) -> Option<String> {
     let pid = core_pid(&record["pid"]);
-    if attached.pid != 0 && pid != 0 && pid != attached.pid {
-        return Some(format!(
-            "runs pid {pid}, not the pane's program (pid {})",
-            attached.pid
-        ));
+    if attached.pid != 0 && pid != attached.pid {
+        return Some(match pid {
+            0 => format!(
+                "shows no pid, so not the pane's program (pid {})",
+                attached.pid
+            ),
+            pid => format!(
+                "runs pid {pid}, not the pane's program (pid {})",
+                attached.pid
+            ),
+        });
     }
     let launch = record["labels"][LAUNCH_LABEL].as_str();
     match &attached.launch {
@@ -254,6 +262,48 @@ fn run_replaced(attached: &CoreProgramRun, record: &Value) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+/// Whether `record` shows the run `saved` names: no pid or launch label
+/// it knows differs (`run_replaced`). The known-session search takes only
+/// such a terminal for a saved link (fork issue 320, review P1).
+pub(crate) fn shows_run(saved: &CoreProgramRun, record: &Value) -> bool {
+    run_replaced(saved, record).is_none()
+}
+
+/// Takes the pid `record` shows into `attached`, the run the pane attached
+/// to, when it knew none yet: core answered `terminal.run` before the
+/// program's pid was known (review P1). Only a record with the run's own
+/// launch label gives it, so later compares (`run_replaced`) have a pid,
+/// and a `keep` terminal's next program at the address, with the same
+/// label and another pid, is never taken for the pane's.
+fn adopt_pid(attached: &mut CoreProgramRun, record: &Value) {
+    let own_run = attached.launch.is_some()
+        && record["labels"][LAUNCH_LABEL].as_str() == attached.launch.as_deref();
+    if attached.pid == 0 && own_run {
+        attached.pid = core_pid(&record["pid"]);
+    }
+}
+
+/// The other live terminals of this Mac's core labelled for the pane than
+/// `address`, for a link saved without its run (`StartedCore::reattach`).
+fn others_labelled(
+    client: &CoreClient,
+    address: &str,
+    labels: &serde_json::Map<String, Value>,
+) -> Result<Vec<String>, ReattachError> {
+    let listed = client
+        .call("terminal.list", json!({"labels": labels}), CALL_TIMEOUT)
+        .map_err(ReattachError::Unreachable)?;
+    Ok(listed["terminals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|record| record["state"] == "live" && label_refusal(record, labels).is_none())
+        .filter_map(super::address::local_address)
+        .filter(|other| *other != address)
+        .map(str::to_string)
+        .collect())
 }
 
 /// Whether core reports the record's program as ended: only a `finished`
@@ -373,8 +423,10 @@ struct Shared {
     /// checked against (core-phase5 D7, #316), and core's pid for it (on a
     /// machine the machine's, used for nothing but this comparison). A
     /// reattach and a plain close take only a terminal that still shows
-    /// this program (fork issue 320).
-    attached: CoreProgramRun,
+    /// this program (fork issue 320). Its pid, when core gave none at
+    /// attach, is taken from the first record of the pane's own run that
+    /// shows one (`adopt_pid`, review P1).
+    attached: Mutex<CoreProgramRun>,
     /// Set when core showed another program at the pane's address than
     /// `attached` (fork issue 320): the pane does not attach to it, sends
     /// it no input and never kills or sweeps it.
@@ -451,7 +503,15 @@ impl Shared {
     /// Whether `record` shows another program than the pane attached to;
     /// if so, marks the pane replaced (fork issue 320).
     fn replaced_by(&self, record: &Value) -> bool {
-        let Some(why) = run_replaced(&self.attached, record) else {
+        let why = {
+            let mut attached = lock(&self.attached);
+            let why = run_replaced(&attached, record);
+            if why.is_none() {
+                adopt_pid(&mut attached, record);
+            }
+            why
+        };
+        let Some(why) = why else {
             return false;
         };
         warn!(
@@ -466,6 +526,11 @@ impl Shared {
 
     fn is_replaced(&self) -> bool {
         self.replaced.load(Ordering::Acquire)
+    }
+
+    /// The program the pane attached to, as it knows it now.
+    fn attached(&self) -> CoreProgramRun {
+        lock(&self.attached).clone()
     }
 
     fn send(&self, frame_kind: u8, payload: Vec<u8>) -> Result<(), CoreError> {
@@ -839,6 +904,28 @@ impl StartedCore {
                 Err(err) => return Err(ReattachError::Unreachable(err)),
             },
         };
+        // A link saved without its run's pid and launch label (written
+        // before fork issue 320, or for a run core showed neither of) has
+        // nothing to compare the record with (review P1). The rule: it
+        // attaches only when its terminal is the one live terminal of this
+        // Mac's core labelled for the pane, since a pane has one run; the
+        // pane then takes that record's pid and launch label, so every
+        // later reattach, save and close compares them. With another one
+        // labelled for the pane, which is the pane's is not known: neither
+        // is attached or killed (`Replaced`), and a restore's search finds
+        // both and waits for a person (`Conflict`), so the pane is kept and
+        // never started fresh over them. A pane on a machine never gets
+        // here without its launch (above).
+        if address.machine.is_none() && target.pid == 0 && target.launch.is_none() {
+            let others = others_labelled(&client, &target.address, &labels)?;
+            if !others.is_empty() {
+                return Err(ReattachError::Replaced(format!(
+                    "terminal {} was saved without its run's pid or launch label, and {} carry the pane's labels too",
+                    target.address,
+                    others.join(", ")
+                )));
+            }
+        }
         // The address may hold another program than the link saved, even
         // one with the pane's labels (fork issue 320): it is not attached.
         let saved = CoreProgramRun {
@@ -901,7 +988,7 @@ impl StartedCore {
                 }))
             }
         };
-        let attached = CoreProgramRun {
+        let mut attached = CoreProgramRun {
             launch: run_launch,
             pid,
         };
@@ -947,10 +1034,15 @@ impl StartedCore {
                     ),
                 }));
             }
-            Ok(attach) => (
-                attach["channel"].as_u64().unwrap_or(0) as u32,
-                client.automatic_input() && attach["automatic_input"] == true,
-            ),
+            Ok(attach) => {
+                // The run's own terminal (checked above): a pid core had not
+                // given with the run is taken from it (review P1).
+                adopt_pid(&mut attached, &attach["terminal"]);
+                (
+                    attach["channel"].as_u64().unwrap_or(0) as u32,
+                    client.automatic_input() && attach["automatic_input"] == true,
+                )
+            }
             // A program that ended before we attached (a quick command): the
             // pane still opens, shows its last screen and reports the exit, as
             // a PTY pane does. Channel 0 marks "no stream".
@@ -989,7 +1081,7 @@ impl StartedCore {
                 host,
                 machine,
                 launch,
-                attached,
+                attached: Mutex::new(attached),
                 replaced: AtomicBool::new(false),
                 identity,
                 program: ProgramIdentity::of(pid, policy.start_token),
@@ -1084,7 +1176,7 @@ impl StartedCore {
                 machine: Some(link),
                 // The far herdr labelled the terminal; the view checks none.
                 launch: None,
-                attached: CoreProgramRun::default(),
+                attached: Mutex::new(CoreProgramRun::default()),
                 replaced: AtomicBool::new(false),
                 identity: None,
                 program: None,
@@ -1370,10 +1462,10 @@ impl CorePaneIo {
                 .shared
                 .launch
                 .clone()
-                .or_else(|| self.shared.attached.launch.clone()),
+                .or_else(|| self.shared.attached().launch),
             far_pid: match self.shared.host {
                 Host::Local => None,
-                Host::Machine(_) => Some(self.shared.attached.pid).filter(|pid| *pid > 0),
+                Host::Machine(_) => Some(self.shared.attached().pid).filter(|pid| *pid > 0),
             },
             machine_cwd: None,
         }
@@ -1383,7 +1475,7 @@ impl CorePaneIo {
     /// `herdr.launch` label and its pid (core-phase5 D7, #316).
     pub(crate) fn run(&self) -> CoreProgramRun {
         CoreProgramRun {
-            launch: self.shared.attached.launch.clone(),
+            launch: self.shared.attached().launch,
             pid: self.shared.pid,
         }
     }
@@ -2351,8 +2443,13 @@ mod tests {
             777,
             "the running program's pid"
         );
-        assert_eq!(core.methods(), ["terminal.get", "terminal.attach"]);
-        let attach = &core.requests()[1]["params"];
+        // A link saved without its run also lists the pane's terminals
+        // (fork issue 320): this one is the only one labelled for it.
+        assert_eq!(
+            core.methods(),
+            ["terminal.get", "terminal.list", "terminal.attach"]
+        );
+        let attach = &core.requests()[2]["params"];
         assert_eq!(attach["terminal"], "t7");
         assert!(
             attach["history"].as_u64().is_some(),
@@ -4111,8 +4208,9 @@ mod tests {
     // Fork issue 320: a restore (a server restart or a live handoff) takes
     // only the run its link saved: on this Mac its pid and launch label, on
     // a machine its launch and the machine's pid. Another program at the
-    // address is `Replaced`, never attached or killed; a link saved before
-    // the fields (no pid, no launch) compares nothing.
+    // address is `Replaced`, never attached or killed. A link saved before
+    // the fields (no pid, no launch) has nothing to compare: it attaches here
+    // since its terminal is the one labelled for the pane.
     #[test]
     fn a_restore_attaches_only_the_run_its_link_saved() {
         let core = FakeCore::start();
@@ -4154,5 +4252,111 @@ mod tests {
             pane.shutdown();
         }
         assert_eq!(attaches(&core), 4);
+    }
+
+    // Fork issue 320 (review P1): core answered the run before its
+    // program's pid was known. The pane takes the pid core shows when it
+    // attaches to its own run, so a `keep` terminal's next program at the
+    // address, with the run's launch label and another pid, is never
+    // attached: the pane ends suspended as for any other program there.
+    #[test]
+    fn a_pid_core_shows_only_at_attach_is_the_one_a_reattach_compares() {
+        let core = FakeCore::start_with(|config| config.run_reply_without_pid = true);
+        let (exit_tx, exits) = std_mpsc::channel();
+        let pid = AtomicU32::new(0);
+        let pane = StartedCore::start_with(
+            spawn_for("w1-p6"),
+            &pid,
+            connector_to(&core),
+            short_policy(|_| crate::platform::ProcessStart::table(None)),
+        )
+        .expect("start")
+        .into_pane(
+            Box::new(|_: &[u8]| PtyReadResult {
+                terminal_responses: Vec::new(),
+            }),
+            Box::new(move |reason| {
+                let _ = exit_tx.send(reason);
+            }),
+            Box::new(|_| {}),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .expect("pane");
+        core.add_terminal(json!({"address": "t1", "pid": 999, "state": "live",
+                                  "labels": run_labels(&core)}));
+        drop_stream(&core);
+        assert_eq!(
+            exits.recv_timeout(Duration::from_secs(5)).ok(),
+            Some(ChildExitReason::Suspended(SuspendCause::TerminalReplaced)),
+            "{:?}",
+            core.methods()
+        );
+        assert_eq!(attaches(&core), 1, "never attached: {:?}", core.methods());
+        assert!(pane.replaced());
+        pane.shutdown();
+    }
+
+    // Fork issue 320 (review P1): a live record that shows no pid never
+    // stands for a program whose pid the pane knows.
+    #[test]
+    fn a_record_without_a_pid_is_not_the_program_the_pane_knows() {
+        let core = FakeCore::start();
+        core.add_terminal(json!({"address": "t7", "state": "live", "labels": labels("w1-p2")}));
+        let pid = AtomicU32::new(0);
+        let refused = StartedCore::reattach(
+            CoreReattach {
+                pid: 777,
+                ..target("t7", "w1-p2")
+            },
+            &pid,
+            connector_to(&core),
+        );
+        assert!(
+            matches!(refused, Err(ReattachError::Replaced(_))),
+            "{:?}",
+            refused.err()
+        );
+        assert_eq!(attaches(&core), 0, "{:?}", core.methods());
+    }
+
+    // Fork issue 320 (review P1): a link saved without its run's pid and
+    // launch label (one from before them) has nothing to compare. It
+    // attaches only to the one live terminal of this Mac's core labelled
+    // for the pane; with two, which is the pane's is not known, so neither
+    // is attached. Once attached, the pane compares the pid and launch it
+    // took: another program there is never killed.
+    #[test]
+    fn a_link_without_its_run_attaches_only_the_panes_one_labelled_terminal() {
+        let core = FakeCore::start();
+        let mut own = labels("w1-p2");
+        own.insert(LAUNCH_LABEL.into(), json!("L1"));
+        core.add_terminal(json!({"address": "t7", "pid": 777, "state": "live",
+                                  "labels": own.clone()}));
+        core.add_terminal(json!({"address": "t8", "pid": 888, "state": "live",
+                                  "labels": labels("w1-p2")}));
+        let pid = AtomicU32::new(0);
+        let refused = StartedCore::reattach(target("t7", "w1-p2"), &pid, connector_to(&core));
+        assert!(
+            matches!(refused, Err(ReattachError::Replaced(_))),
+            "{:?}",
+            refused.err()
+        );
+        assert_eq!(attaches(&core), 0, "{:?}", core.methods());
+
+        core.forget_terminal("t8");
+        let pane = ignore_pane(
+            StartedCore::reattach(target("t7", "w1-p2"), &pid, connector_to(&core))
+                .expect("the pane's one labelled terminal"),
+        );
+        assert_eq!(
+            pane.link().launch.as_deref(),
+            Some("L1"),
+            "saved from now on"
+        );
+        core.add_terminal(json!({"address": "t7", "pid": 999, "state": "live", "labels": own}));
+        assert!(matches!(pane.kill(), KillOutcome::Replaced));
+        assert_eq!(kills(&core), 0, "{:?}", core.methods());
+        pane.set_keep_on_drop(true);
+        pane.shutdown();
     }
 }
