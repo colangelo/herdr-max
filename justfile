@@ -391,7 +391,7 @@ beta-linux:
     [ -n "$build_id" ] || { echo "the release title '$title' has no build id" >&2; exit 1; }
     sha=$(command gh api repos/colangelo/herdr-max/git/ref/tags/beta --jq .object.sha)
     command gh workflow run beta-linux.yml --repo colangelo/herdr-max --ref master -f ref="$sha" -f build_id="$build_id"
-    echo "Linux build of ${title#Beta } (${sha:0:8}) dispatched — watch: gh run list --repo colangelo/herdr-max --workflow beta-linux.yml"
+    echo "Linux build of ${title#Max } (${sha:0:8}) dispatched — watch: gh run list --repo colangelo/herdr-max --workflow beta-linux.yml"
 
 # Upgrade a Homebrew-installed herdr and live-hand-off the running server onto the
 # new binary so panes survive — replicates `herdr update --handoff` for brew installs
