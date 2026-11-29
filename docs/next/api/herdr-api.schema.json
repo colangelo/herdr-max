@@ -11904,6 +11904,13 @@
               },
               "type": "array"
             },
+            "line_empty": {
+              "description": "The shell's input line is empty, read from the terminal's OSC 133\nsemantic-prompt marks. `true`: at a prompt and no text after the last\ninput mark. `false`: text is typed, or a command is running. Absent\nwhen the terminal cannot tell (the shell emits no OSC 133 marks, or\nnone is visible), so a caller must treat absent as \"do not type\".",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "nested_foreground_process_group_id": {
               "description": "The foreground job of the PTY a recognised wrapper (such as `atuin\npty-proxy`) runs the pane's shell in. Absent for an unwrapped pane.",
               "format": "uint32",

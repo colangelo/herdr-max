@@ -1753,3 +1753,31 @@ fn read_choices_cover_every_api_value() {
     crate::cli::projection::assert_choices_cover_api_enum(READ_SOURCES);
     crate::cli::projection::assert_choices_cover_api_enum(READ_FORMATS);
 }
+
+#[test]
+fn process_info_line_empty_is_optional_and_absent_when_unknown() {
+    let info: PaneProcessInfo =
+        serde_json::from_value(serde_json::json!({ "pane_id": "w1:p1" })).unwrap();
+    assert_eq!(info.line_empty, None);
+    let json = serde_json::to_value(&info).unwrap();
+    assert!(json.get("line_empty").is_none(), "unknown must be absent");
+
+    for known in [true, false] {
+        let info = PaneProcessInfo {
+            line_empty: Some(known),
+            ..info.clone()
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["line_empty"], known);
+        assert_eq!(
+            serde_json::from_value::<PaneProcessInfo>(json).unwrap(),
+            info
+        );
+    }
+
+    let schema = protocol_schema_document();
+    let property = &schema["schemas"]["success_response"]["$defs"]["PaneProcessInfo"];
+    assert!(property["properties"]["line_empty"].is_object());
+    let required = property["required"].as_array().cloned().unwrap_or_default();
+    assert!(!required.iter().any(|name| name == "line_empty"));
+}

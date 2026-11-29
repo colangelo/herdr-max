@@ -755,6 +755,13 @@ pub struct PaneProcessInfo {
     /// the front of its terminal: nothing is running in the pane.
     #[serde(default)]
     pub shell_at_prompt: bool,
+    /// The shell's input line is empty, read from the terminal's OSC 133
+    /// semantic-prompt marks. `true`: at a prompt and no text after the last
+    /// input mark. `false`: text is typed, or a command is running. Absent
+    /// when the terminal cannot tell (the shell emits no OSC 133 marks, or
+    /// none is visible), so a caller must treat absent as "do not type".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_empty: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -1302,6 +1302,83 @@ impl Terminal {
         (result == ffi::GhosttyResult_GHOSTTY_SUCCESS).then_some(point.y as usize)
     }
 
+    /// Whether the shell's input line is empty, from OSC 133 semantic marks.
+    ///
+    /// `Some(true)`: the cursor is in a prompt/input area and no cell the shell
+    /// marked as input (after the last 133;B) holds text. `Some(false)`: input
+    /// text is present, or a command is running (the cursor is in output after
+    /// 133;C or on the alternate screen). `None`: no semantic mark is visible
+    /// in the active area, so the terminal cannot tell.
+    ///
+    /// Reads only the active area (`active` points are cheap); no scrollback.
+    pub fn input_line_empty(&self) -> Result<Option<bool>, Error> {
+        let rows = u32::from(self.rows()?);
+        let cols = self.cols()?;
+        let row_prompt = |y: u32| -> Result<i32, Error> {
+            let grid_ref = self.grid_ref(ghostty_active_point(0, y))?;
+            let mut row = 0;
+            let mut kind: ffi::GhosttyRowSemanticPrompt = 0;
+            unsafe {
+                ffi::ghostty_grid_ref_row(&grid_ref, &mut row).into_result()?;
+                ffi::ghostty_row_get(
+                    row,
+                    ffi::GhosttyRowData_GHOSTTY_ROW_DATA_SEMANTIC_PROMPT,
+                    (&mut kind as *mut ffi::GhosttyRowSemanticPrompt).cast(),
+                )
+                .into_result()?;
+            }
+            Ok(kind)
+        };
+        let marked = |y: u32| -> Result<bool, Error> {
+            Ok(row_prompt(y)? != ffi::GhosttyRowSemanticPrompt_GHOSTTY_ROW_SEMANTIC_NONE)
+        };
+        if !self.get_bool(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT)? {
+            // Not at a prompt: a running command if marks exist, else unknown.
+            for y in 0..rows {
+                if marked(y)? {
+                    return Ok(Some(false));
+                }
+            }
+            return Ok(None);
+        }
+        // The input area starts at the last primary prompt row at or above the
+        // cursor; its continuation rows belong to the same prompt.
+        let cursor_y = u32::from(self.cursor_y()?);
+        let mut start = None;
+        for y in (0..=cursor_y.min(rows.saturating_sub(1))).rev() {
+            if row_prompt(y)? == ffi::GhosttyRowSemanticPrompt_GHOSTTY_ROW_SEMANTIC_PROMPT {
+                start = Some(y);
+                break;
+            }
+        }
+        let Some(start) = start else {
+            return Ok(None);
+        };
+        for y in start..rows {
+            let mut grid_ref = self.grid_ref(ghostty_active_point(0, y))?;
+            for x in 0..cols {
+                grid_ref.x = x;
+                let mut raw = ffi::GhosttyCell::default();
+                let mut content = ffi::GhosttyCellSemanticContent_GHOSTTY_CELL_SEMANTIC_OUTPUT;
+                unsafe {
+                    ffi::ghostty_grid_ref_cell(&grid_ref, &mut raw).into_result()?;
+                    ffi::ghostty_cell_get(
+                        raw,
+                        ffi::GhosttyCellData_GHOSTTY_CELL_DATA_SEMANTIC_CONTENT,
+                        (&mut content as *mut ffi::GhosttyCellSemanticContent).cast(),
+                    )
+                    .into_result()?;
+                }
+                if content == ffi::GhosttyCellSemanticContent_GHOSTTY_CELL_SEMANTIC_INPUT
+                    && !grid_ref_graphemes(&grid_ref)?.is_empty()
+                {
+                    return Ok(Some(false));
+                }
+            }
+        }
+        Ok(Some(true))
+    }
+
     pub fn screen_cell(&self, x: u16, y: u32) -> Result<(CellWide, Vec<u32>), Error> {
         let grid_ref = self.grid_ref(ghostty_screen_point(x, y))?;
         let wide = grid_ref_wide(&grid_ref)?;
@@ -2342,6 +2419,15 @@ impl Drop for Terminal {
 fn ghostty_viewport_point(x: u16, y: u32) -> ffi::GhosttyPoint {
     ffi::GhosttyPoint {
         tag: ffi::GhosttyPointTag_GHOSTTY_POINT_TAG_VIEWPORT,
+        value: ffi::GhosttyPointValue {
+            coordinate: ffi::GhosttyPointCoordinate { x, y },
+        },
+    }
+}
+
+fn ghostty_active_point(x: u16, y: u32) -> ffi::GhosttyPoint {
+    ffi::GhosttyPoint {
+        tag: ffi::GhosttyPointTag_GHOSTTY_POINT_TAG_ACTIVE,
         value: ffi::GhosttyPointValue {
             coordinate: ffi::GhosttyPointCoordinate { x, y },
         },
@@ -3833,6 +3919,64 @@ mod tests {
             row_text.push_str(&cell_text);
         }
         row_text.trim_end().to_owned()
+    }
+
+    const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
+
+    fn line_empty_after(output: &str) -> Option<bool> {
+        let mut terminal = Terminal::new(40, 6, 100).unwrap();
+        terminal.write(output.as_bytes());
+        terminal.input_line_empty().unwrap()
+    }
+
+    #[test]
+    fn input_line_empty_true_for_fresh_prompt() {
+        assert_eq!(line_empty_after(PROMPT), Some(true));
+        assert_eq!(line_empty_after(&format!("old\r\n{PROMPT}")), Some(true));
+    }
+
+    #[test]
+    fn input_line_empty_false_with_typed_text() {
+        assert_eq!(line_empty_after(&format!("{PROMPT}ls -l")), Some(false));
+        assert_eq!(line_empty_after(&format!("{PROMPT} ")), Some(false));
+    }
+
+    #[test]
+    fn input_line_empty_true_after_text_deleted() {
+        // Erasing by overprinting spaces leaves space cells: indistinguishable
+        // from typed spaces, so it stays "not empty" (the safe answer).
+        assert_eq!(
+            line_empty_after(&format!("{PROMPT}ls\x08 \x08\x08 \x08")),
+            Some(false)
+        );
+        assert_eq!(
+            line_empty_after(&format!("{PROMPT}ls\x08\x08\x1b[K")),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn input_line_empty_ignores_earlier_prompts_and_wrapped_input() {
+        let first = format!("{PROMPT}ls\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07");
+        assert_eq!(line_empty_after(&format!("{first}{PROMPT}")), Some(true));
+        let long = "x".repeat(70);
+        assert_eq!(line_empty_after(&format!("{PROMPT}{long}")), Some(false));
+    }
+
+    #[test]
+    fn input_line_empty_false_while_a_command_runs() {
+        let running = format!("{PROMPT}sleep 9\r\n\x1b]133;C\x07");
+        assert_eq!(line_empty_after(&running), Some(false));
+        assert_eq!(
+            line_empty_after(&format!("{running}some output")),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn input_line_empty_absent_without_marks() {
+        assert_eq!(line_empty_after(""), None);
+        assert_eq!(line_empty_after("$ ls\r\nfile\r\n$ "), None);
     }
 
     fn build_info_bool(data: ffi::GhosttyBuildInfo) -> bool {

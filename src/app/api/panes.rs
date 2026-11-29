@@ -598,6 +598,7 @@ impl App {
             crate::platform::available_pane_shell(pid, crate::detect::is_nested_pty_wrapper)
                 .is_some()
         });
+        let line_empty = runtime.input_line_empty();
         let foreground_process_group_id = foreground_job.as_ref().map(|job| job.process_group_id);
         let foreground_processes = foreground_job
             .map(process_info_processes)
@@ -619,6 +620,7 @@ impl App {
                     nested_foreground_process_group_id,
                     nested_foreground_processes,
                     shell_at_prompt,
+                    line_empty,
                 },
             },
         )
