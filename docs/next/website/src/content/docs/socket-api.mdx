@@ -204,7 +204,11 @@ can make the next decision without private layout state.
 
 `pane.process_info` returns the pane's shell pid, foreground process group id
 when available, and foreground processes with pid, name, argv/cmdline, and cwd
-when the platform exposes them.
+when the platform exposes them. It also reports `shell_at_prompt` (the shell is
+the foreground process) and `line_empty`, which comes from the terminal's OSC 133
+semantic-prompt marks: `true` when the shell is at a prompt with nothing typed,
+`false` when text is typed or a command is running, and absent when the pane
+shows no OSC 133 marks so the state is unknown. Treat absent as "do not type".
 
 `layout.export` returns a portable tab layout tree. Omit `tab_id` and `pane_id`
 to export the active tab, pass `tab_id` to export that tab, or pass `pane_id` to
