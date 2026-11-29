@@ -821,7 +821,7 @@ mod tests {
         std::env::set_var("HC_SOCKET", &core.socket);
         set_preferred(true);
         let ours = |address: &str, pane: &str| {
-            serde_json::json!({"address": address, "pid": 7, "state": "live",
+            serde_json::json!({"address": address, "pid": fake::FAKE_CORE_PID, "state": "live",
                 "labels": {"herdr.session": herdr_session_label(), "herdr.pane_id": pane}})
         };
         core.add_terminal(ours("t1", "w1-p1"));
@@ -942,7 +942,7 @@ mod tests {
         std::env::set_var("HC_SOCKET", &primary.socket);
         set_preferred(true);
         let ours = |address: &str, pane: &str| {
-            serde_json::json!({"address": address, "pid": 7, "state": "live",
+            serde_json::json!({"address": address, "pid": fake::FAKE_CORE_PID, "state": "live",
                 "labels": {"herdr.session": herdr_session_label(), "herdr.pane_id": pane}})
         };
         let herdr = fake::FakeCore::start_in(dir.join("herdr-core"), "herdr.sock", |_| {});

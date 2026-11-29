@@ -2391,7 +2391,7 @@ mod tests {
         assert_eq!(credit.consumed(2, 3 * CREDIT_BATCH), Some(3 * CREDIT_BATCH));
     }
 
-    use super::super::fake::FakeCore;
+    use super::super::fake::{FakeCore, FAKE_CORE_PID};
 
     /// One connection per fake core: every connector call reuses it.
     fn connector_to(core: &FakeCore) -> Connector {
@@ -2439,15 +2439,17 @@ mod tests {
     #[test]
     fn a_reattach_attaches_to_its_own_live_terminal_and_types_nothing() {
         let core = FakeCore::start_with(|config| config.first_paint = b"the screen".to_vec());
-        core.add_terminal(json!({"address": "t7", "pid": 777, "state": "live",
-                                  "labels": labels("w1-p2")}));
+        core.add_terminal(
+            json!({"address": "t7", "pid": FAKE_CORE_PID, "state": "live",
+                                  "labels": labels("w1-p2")}),
+        );
         let pid = AtomicU32::new(0);
         let started = StartedCore::reattach(target("t7", "w1-p2"), &pid, connector_to(&core))
             .expect("reattach");
 
         assert_eq!(
             pid.load(Ordering::Acquire),
-            777,
+            FAKE_CORE_PID,
             "the running program's pid"
         );
         // A link saved without its run also lists the pane's terminals
@@ -2544,17 +2546,17 @@ mod tests {
         let cases = [
             (
                 "another pane's program",
-                json!({"address": "t7", "pid": 7, "state": "live", "labels": labels("w1-p9")}),
+                json!({"address": "t7", "pid": FAKE_CORE_PID, "state": "live", "labels": labels("w1-p9")}),
                 "t7",
             ),
             (
                 "a finished program",
-                json!({"address": "t7", "pid": 7, "state": "finished", "labels": labels("w1-p2")}),
+                json!({"address": "t7", "pid": FAKE_CORE_PID, "state": "finished", "labels": labels("w1-p2")}),
                 "t7",
             ),
             (
                 "another session's program",
-                json!({"address": "t7", "pid": 7, "state": "live",
+                json!({"address": "t7", "pid": FAKE_CORE_PID, "state": "live",
                        "labels": {"herdr.session": "herdr", "herdr.pane_id": "w1-p2"}}),
                 "t7",
             ),
@@ -2638,9 +2640,9 @@ mod tests {
     #[test]
     fn the_launch_recovery_keeps_the_launchs_own_host() {
         let listed = json!({"terminals": [
-            {"address": "loop/t1", "pid": 4321, "state": "live", "labels": {LAUNCH_LABEL: "abc"}},
-            {"address": "t1", "pid": 11, "state": "live", "labels": {LAUNCH_LABEL: "abc"}},
-            {"address": "t2", "pid": 12, "state": "live", "labels": {LAUNCH_LABEL: "other"}},
+            {"address": "loop/t1", "pid": FAKE_CORE_PID + 1, "state": "live", "labels": {LAUNCH_LABEL: "abc"}},
+            {"address": "t1", "pid": FAKE_CORE_PID + 2, "state": "live", "labels": {LAUNCH_LABEL: "abc"}},
+            {"address": "t2", "pid": FAKE_CORE_PID + 3, "state": "live", "labels": {LAUNCH_LABEL: "other"}},
         ]});
         let here = launched_on(&listed, "abc", None);
         assert_eq!(here.len(), 1);
@@ -2650,7 +2652,7 @@ mod tests {
         assert_eq!(there.len(), 1);
         assert_eq!(there[0]["address"], "loop/t1");
         let only_far = json!({"terminals": [
-            {"address": "loop/t1", "pid": 4321, "state": "live", "labels": {LAUNCH_LABEL: "abc"}},
+            {"address": "loop/t1", "pid": FAKE_CORE_PID + 1, "state": "live", "labels": {LAUNCH_LABEL: "abc"}},
         ]});
         assert!(launched_on(&only_far, "abc", None).is_empty());
     }
@@ -2946,10 +2948,13 @@ mod tests {
         let launch = pane.run().launch.expect("a launch label");
         let check = CoreRunCheck {
             terminal: "t1",
-            pid: 4242,
+            pid: FAKE_CORE_PID,
             launch: &launch,
         };
-        let wrong = CoreRunCheck { pid: 4243, ..check };
+        let wrong = CoreRunCheck {
+            pid: FAKE_CORE_PID + 1,
+            ..check
+        };
         assert!(
             pane.kill_checked(wrong, Instant::now() + Duration::from_secs(5))
                 .is_err(),
@@ -3459,7 +3464,7 @@ mod tests {
         let started = StartedCore::start(spawn_for("w1-p6"), &pid, reconnecting(&core))
             .expect("the launch reconciled");
         assert_eq!(started.shared.address, "t1");
-        assert_eq!(pid.load(Ordering::Acquire), 4242);
+        assert_eq!(pid.load(Ordering::Acquire), FAKE_CORE_PID);
         assert_eq!(runs(&core), 1, "{:?}", core.methods());
         let run = &core.requests()[0]["params"]["labels"];
         let list = core
@@ -3542,7 +3547,9 @@ mod tests {
         });
         let (pane, exits, unreachable) = pane_on(
             connector,
-            short_policy(|pid| crate::platform::ProcessStart::table((pid == 4242).then_some(7))),
+            short_policy(|pid| {
+                crate::platform::ProcessStart::table((pid == FAKE_CORE_PID).then_some(7))
+            }),
         );
 
         core.hang_up();
@@ -3559,11 +3566,11 @@ mod tests {
         pane.shutdown();
     }
 
-    static TOKEN_OF_4242: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(7);
+    static TOKEN_OF_FAKE_CORE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(7);
 
-    fn token_of_4242(pid: u32) -> crate::platform::ProcessStart {
-        let token = TOKEN_OF_4242.load(Ordering::Acquire);
-        crate::platform::ProcessStart::table((pid == 4242 && token > 0).then_some(token))
+    fn token_of_fake_core(pid: u32) -> crate::platform::ProcessStart {
+        let token = TOKEN_OF_FAKE_CORE.load(Ordering::Acquire);
+        crate::platform::ProcessStart::table((pid == FAKE_CORE_PID && token > 0).then_some(token))
     }
 
     // V3 (D1a): core says `not_found`, the outcome depends on the program
@@ -3571,11 +3578,12 @@ mod tests {
     #[test]
     fn not_found_is_gone_only_when_the_recorded_program_is() {
         let core = FakeCore::start();
-        let (pane, exits, unreachable) = pane_on(connector_to(&core), short_policy(token_of_4242));
+        let (pane, exits, unreachable) =
+            pane_on(connector_to(&core), short_policy(token_of_fake_core));
         assert_eq!(
             pane.link().program,
             Some(ProgramIdentity {
-                pid: 4242,
+                pid: FAKE_CORE_PID,
                 started: 7
             })
         );
@@ -3593,7 +3601,7 @@ mod tests {
         assert_eq!(exits.recv_timeout(NO_EXIT).ok(), None, "running: no exit");
 
         // The pid now belongs to another process.
-        TOKEN_OF_4242.store(8, Ordering::Release);
+        TOKEN_OF_FAKE_CORE.store(8, Ordering::Release);
         assert_eq!(
             exits.recv_timeout(Duration::from_secs(5)).ok(),
             Some(ChildExitReason::Suspended(SuspendCause::TerminalGone)),
@@ -3606,7 +3614,7 @@ mod tests {
         static ALIVE: AtomicBool = AtomicBool::new(true);
         fn lookup(pid: u32) -> crate::platform::ProcessStart {
             crate::platform::ProcessStart::table(
-                (pid == 4242 && ALIVE.load(Ordering::Acquire)).then_some(7),
+                (pid == FAKE_CORE_PID && ALIVE.load(Ordering::Acquire)).then_some(7),
             )
         }
         let core = FakeCore::start();
@@ -4193,7 +4201,11 @@ mod tests {
         let (pane, exits) = machine_pane_on(&core, "loop");
         let link = pane.link();
         let launch = link.launch.expect("launch");
-        assert_eq!(link.far_pid, Some(4242), "the machine's pid, saved apart");
+        assert_eq!(
+            link.far_pid,
+            Some(FAKE_CORE_PID),
+            "the machine's pid, saved apart"
+        );
         assert_eq!(link.program, None, "no local program identity");
         core.add_terminal(json!({"address": "loop/t1", "pid": 999, "state": "live",
                                   "labels": owned("w1-p6", &launch)}));
@@ -4205,8 +4217,10 @@ mod tests {
         assert!(matches!(pane.kill(), KillOutcome::Replaced));
         assert_eq!(kills(&core), 0, "{:?}", core.methods());
 
-        core.add_terminal(json!({"address": "loop/t1", "pid": 4242, "state": "live",
-                                  "labels": owned("w1-p6", &launch)}));
+        core.add_terminal(
+            json!({"address": "loop/t1", "pid": FAKE_CORE_PID, "state": "live",
+                                  "labels": owned("w1-p6", &launch)}),
+        );
         wait_for("its own program to attach", || attaches(&core) == 2);
         wait_for("the mark to clear", || !pane.replaced());
         pane.shutdown();
@@ -4224,7 +4238,9 @@ mod tests {
         core.set_machine("loop", "connected");
         let mut own = labels("w1-p2");
         own.insert(LAUNCH_LABEL.into(), json!("L1"));
-        core.add_terminal(json!({"address": "t7", "pid": 777, "state": "live", "labels": own}));
+        core.add_terminal(
+            json!({"address": "t7", "pid": FAKE_CORE_PID, "state": "live", "labels": own}),
+        );
         core.add_terminal(json!({"address": "loop/t3", "pid": 888, "state": "live",
                                   "labels": owned("w1-p2", "L2")}));
         let local = |pid: u32, launch: Option<&str>| CoreReattach {
@@ -4239,7 +4255,7 @@ mod tests {
         let pid = AtomicU32::new(0);
         for (case, target) in [
             ("another pid here", local(700, Some("L1"))),
-            ("another launch here", local(777, Some("L0"))),
+            ("another launch here", local(FAKE_CORE_PID, Some("L0"))),
             ("another pid on the machine", far(800)),
         ] {
             let refused = StartedCore::reattach(target, &pid, connector_to(&core));
@@ -4251,7 +4267,12 @@ mod tests {
         }
         assert_eq!(attaches(&core), 0, "{:?}", core.methods());
         assert_eq!(kills(&core), 0, "{:?}", core.methods());
-        for target in [local(777, Some("L1")), local(0, None), far(888), far(0)] {
+        for target in [
+            local(FAKE_CORE_PID, Some("L1")),
+            local(0, None),
+            far(888),
+            far(0),
+        ] {
             let pane = ignore_pane(
                 StartedCore::reattach(target, &pid, connector_to(&core)).expect("its run"),
             );
@@ -4337,8 +4358,10 @@ mod tests {
         let core = FakeCore::start();
         let mut own = labels("w1-p2");
         own.insert(LAUNCH_LABEL.into(), json!("L1"));
-        core.add_terminal(json!({"address": "t7", "pid": 777, "state": "live",
-                                  "labels": own.clone()}));
+        core.add_terminal(
+            json!({"address": "t7", "pid": FAKE_CORE_PID, "state": "live",
+                                  "labels": own.clone()}),
+        );
         core.add_terminal(json!({"address": "t8", "pid": 888, "state": "live",
                                   "labels": labels("w1-p2")}));
         let pid = AtomicU32::new(0);
@@ -4405,8 +4428,10 @@ mod tests {
         drop_stream(&core);
         wait_for("the refused attach", || attaches(&core) == 2);
         wait_for("the other program noticed", || pane.replaced());
-        core.add_terminal(json!({"address": "loop/t1", "pid": 4242, "state": "live",
-                                  "labels": owned("w1-p6", &launch), "paint": "own-2;"}));
+        core.add_terminal(
+            json!({"address": "loop/t1", "pid": FAKE_CORE_PID, "state": "live",
+                                  "labels": owned("w1-p6", &launch), "paint": "own-2;"}),
+        );
         wait_for("its own program again", || attaches(&core) == 3);
         wait_for("its own paint", || lock(&read).ends_with(b"own-2;"));
         assert_eq!(

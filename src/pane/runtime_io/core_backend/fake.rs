@@ -11,6 +11,13 @@ use serde_json::{json, Value};
 
 use super::frame::{kind, Frame, FrameDecoder};
 
+/// The pid the fake core reports for every terminal. No OS assigns it (Linux
+/// `pid_max` is at most 4194304, macOS stops at 99998) yet it is a well-formed
+/// `pid_t`, so closing a fake pane lists and signals nothing on the machine
+/// running the tests (issue 404). A test that needs a real sweep spawns its
+/// own process and reports that pid instead.
+pub(crate) const FAKE_CORE_PID: u32 = 99_999_999;
+
 pub(crate) struct FakeConfig {
     pub generation: u64,
     pub version: String,
@@ -75,7 +82,7 @@ impl Default for FakeConfig {
             version: "0.1.21".into(),
             features: vec!["framed", "attach", "events", "status", "automatic_input"],
             first_paint: Vec::new(),
-            pid: 4242,
+            pid: FAKE_CORE_PID,
             hello_line: None,
             reads_after_hello: true,
             hello_drip: None,
