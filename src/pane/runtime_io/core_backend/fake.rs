@@ -142,6 +142,11 @@ struct Shared {
     /// Records the next attach of an address puts there first
     /// (`swap_on_attach`).
     swap_on_attach: std::collections::HashMap<String, Value>,
+    /// These calls are answered only on `release_replies` (`hold_replies`),
+    /// others on the connection meanwhile.
+    held: Vec<&'static str>,
+    /// The answers held so far, in order, with the connection each goes on.
+    held_replies: Vec<(UnixStream, Vec<u8>)>,
 }
 
 pub(crate) struct FakeCore {
@@ -303,6 +308,21 @@ impl FakeCore {
     pub(crate) fn swap_on_attach(&self, record: Value) {
         let address = record["address"].as_str().unwrap_or("t1").to_string();
         lock(&self.shared).swap_on_attach.insert(address, record);
+    }
+
+    /// From now on, answers `methods` only on `release_replies`, as a core
+    /// that has not answered yet; other calls are answered meanwhile.
+    pub(crate) fn hold_replies(&self, methods: Vec<&'static str>) {
+        lock(&self.shared).held = methods;
+    }
+
+    /// Sends the answers `hold_replies` held, in order, and holds no more.
+    pub(crate) fn release_replies(&self) {
+        let mut shared = lock(&self.shared);
+        shared.held.clear();
+        for (mut out, bytes) in std::mem::take(&mut shared.held_replies) {
+            let _ = out.write_all(&bytes);
+        }
     }
 
     pub(crate) fn add_terminal(&self, record: Value) {
@@ -695,6 +715,15 @@ fn answer(
     if method == "terminal.run" && config.lose_run_reply {
         let _ = out.shutdown(std::net::Shutdown::Both);
         return;
+    }
+    {
+        let mut state = lock(shared);
+        if state.held.contains(&method) {
+            if let Ok(out) = out.try_clone() {
+                state.held_replies.push((out, bytes));
+            }
+            return;
+        }
     }
     let slow_by = lock(shared)
         .slow
