@@ -1,5 +1,6 @@
 //! Remote thin-client launcher over SSH command stdio.
 
+#[cfg(unix)]
 use super::process::wait_with_output_limit;
 use super::{
     args::*,
@@ -7,7 +8,6 @@ use super::{
     restart_policy::*,
     shell_quote,
 };
-#[cfg(unix)]
 use crate::build_info::named_eprintln;
 use base64::Engine as _;
 use std::collections::BTreeMap;
