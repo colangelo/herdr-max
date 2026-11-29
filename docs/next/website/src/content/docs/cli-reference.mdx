@@ -344,6 +344,9 @@ launch flags Herdr kept). The pane keeps its agent session, name, label and
 todos. Use it to move an agent onto a newly installed Herdr binary, or to
 restart one that is stuck, without losing its conversation. A pane with no
 agent session Herdr can resume returns `no_agent_session` and changes nothing.
+A session that another pane runs, or holds while suspended, is not resumed a second
+time: the command returns `agent_session_held`, names that pane, and changes
+nothing unless `--force` is given.
 `--force` works as above; an agent that is running needs it.
 
 `pane respawn --if-idle` moves a pane onto the primary Herdr Core session, the
