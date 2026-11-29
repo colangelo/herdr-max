@@ -506,4 +506,33 @@ mod tests {
         assert_eq!(exit_code, Some(0));
         assert!(finished_unix_ms <= released_unix_ms);
     }
+
+    #[test]
+    fn plugin_finishes_while_a_background_process_holds_the_pipes() {
+        // `sleep 30 &` inherits stdout/stderr and outlives `sh`; the command
+        // must still finish within the grace period, keeping earlier output.
+        let child = std::process::Command::new("sh")
+            .args(["-c", "echo tail; sleep 30 & exit 0"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(finish_plugin_child("log".into(), child));
+        });
+
+        let finished = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("finished event must not wait for the held-open pipes");
+
+        let crate::events::AppEvent::PluginCommandFinished {
+            exit_code, stdout, ..
+        } = finished
+        else {
+            panic!("expected plugin command result");
+        };
+        assert_eq!(exit_code, Some(0));
+        assert_eq!(stdout, "tail\n");
+    }
 }
