@@ -407,12 +407,7 @@ fn server_live_handoff(args: &[String]) -> std::io::Result<i32> {
     }
     let response = response?;
     if response.get("error").is_some() {
-        let rendered = serde_json::to_string(&response).unwrap_or_else(|err| {
-            format!(
-                "{{\"error\":{{\"code\":\"render_failed\",\"message\":\"failed to render error response: {err}\"}}}}"
-            )
-        });
-        named_eprintln!("{rendered}");
+        super::eprint_json(&response);
         return Ok(1);
     }
 

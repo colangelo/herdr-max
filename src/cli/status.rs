@@ -456,7 +456,7 @@ fn server_binary_stale_bool(server: &ServerRuntimeStatus) -> Option<bool> {
 }
 
 fn print_json(value: &impl Serialize) -> std::io::Result<()> {
-    println!("{}", serde_json::to_string(value)?);
+    super::print_json(value);
     Ok(())
 }
 

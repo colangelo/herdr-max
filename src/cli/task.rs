@@ -424,7 +424,7 @@ fn run_plan(mut plan: Plan) -> std::io::Result<i32> {
         response["result"]["synced"] = Value::Bool(outcome.is_some());
     }
     if plan.json {
-        println!("{}", serde_json::to_string(&response).unwrap());
+        super::print_json(&response);
         return Ok(code);
     }
     print_human(&plan, &response, outcome.as_ref(), plan.wait.is_some());
