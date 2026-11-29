@@ -158,6 +158,7 @@ fn restore_durable_pane_metadata(
     };
     restore_pane_todos(terminal, &pane.todos, pane.next_todo_id, todo_links);
     terminal.restored_last_input_at_ms = pane.last_input_at_ms;
+    terminal.restored_last_human_input_at_ms = pane.last_human_input_at_ms;
     terminal.pin_order = pane.pin_order;
     if let Some(key) = pane.pane_key.as_ref().filter(|key| !key.is_empty()) {
         terminal.pane_key = key.clone();
@@ -1871,6 +1872,7 @@ pub(crate) fn one_pane_snapshot_for_test(
             todos: Vec::new(),
             next_todo_id: 1,
             last_input_at_ms: None,
+            last_human_input_at_ms: None,
             pin_order: None,
             former_public_ids: Vec::new(),
             pane_key: None,
@@ -2095,6 +2097,7 @@ mod tests {
             ],
             next_todo_id: 7,
             last_input_at_ms: Some(1_790_000_000_123),
+            last_human_input_at_ms: Some(1_790_000_000_456),
             pin_order: None,
             former_public_ids: Vec::new(),
             pane_key: None,
@@ -2115,6 +2118,7 @@ mod tests {
             todos: Vec::new(),
             next_todo_id: 1,
             last_input_at_ms: None,
+            last_human_input_at_ms: None,
             pin_order: None,
             former_public_ids: Vec::new(),
             pane_key: None,
@@ -2196,6 +2200,14 @@ mod tests {
         );
         assert_eq!(
             terminals[&target_terminal_id].restored_last_input_at_ms,
+            None
+        );
+        assert_eq!(
+            terminals[&owner_terminal_id].restored_last_human_input_at_ms,
+            Some(1_790_000_000_456)
+        );
+        assert_eq!(
+            terminals[&target_terminal_id].restored_last_human_input_at_ms,
             None
         );
 
@@ -3233,6 +3245,7 @@ mod tests {
                             todos: Vec::new(),
                             next_todo_id: 1,
                             last_input_at_ms: None,
+                            last_human_input_at_ms: None,
                             pin_order: None,
                             former_public_ids: Vec::new(),
                             pane_key: None,
@@ -3327,6 +3340,7 @@ mod tests {
                             todos: Vec::new(),
                             next_todo_id: 1,
                             last_input_at_ms: None,
+                            last_human_input_at_ms: None,
                             pin_order: None,
                             former_public_ids: Vec::new(),
                             pane_key: None,
@@ -3412,6 +3426,7 @@ mod tests {
                                 todos: Vec::new(),
                                 next_todo_id: 1,
                                 last_input_at_ms: None,
+                                last_human_input_at_ms: None,
                                 pin_order: None,
                                 former_public_ids: Vec::new(),
                                 pane_key: None,
@@ -3435,6 +3450,7 @@ mod tests {
                                 todos: Vec::new(),
                                 next_todo_id: 1,
                                 last_input_at_ms: None,
+                                last_human_input_at_ms: None,
                                 pin_order: None,
                                 former_public_ids: Vec::new(),
                                 pane_key: None,
@@ -3521,6 +3537,7 @@ mod tests {
                                 todos: Vec::new(),
                                 next_todo_id: 1,
                                 last_input_at_ms: None,
+                                last_human_input_at_ms: None,
                                 pin_order: None,
                                 former_public_ids: Vec::new(),
                                 pane_key: None,
@@ -3544,6 +3561,7 @@ mod tests {
                                 todos: Vec::new(),
                                 next_todo_id: 1,
                                 last_input_at_ms: None,
+                                last_human_input_at_ms: None,
                                 pin_order: None,
                                 former_public_ids: vec!["w1:p1".into(), "w9:p7".into()],
                                 pane_key: None,
@@ -3612,6 +3630,7 @@ mod tests {
                     todos: Vec::new(),
                     next_todo_id: 1,
                     last_input_at_ms: None,
+                    last_human_input_at_ms: None,
                     pin_order: None,
                     former_public_ids: Vec::new(),
                     pane_key: None,
@@ -3639,6 +3658,7 @@ mod tests {
             todos: Vec::new(),
             next_todo_id: 1,
             last_input_at_ms: None,
+            last_human_input_at_ms: None,
             pin_order: None,
             former_public_ids: Vec::new(),
             pane_key: None,
@@ -3806,6 +3826,7 @@ mod tests {
                             todos: Vec::new(),
                             next_todo_id: 1,
                             last_input_at_ms: None,
+                            last_human_input_at_ms: None,
                             pin_order: None,
                             former_public_ids: Vec::new(),
                             pane_key: None,

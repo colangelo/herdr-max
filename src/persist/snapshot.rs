@@ -145,6 +145,10 @@ pub struct PaneSnapshot {
     /// this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_input_at_ms: Option<i64>,
+    /// `last_input_at_ms` for keystrokes and pastes typed in an attached
+    /// client only. Absent in older files and when no person has typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_human_input_at_ms: Option<i64>,
     /// The agent's pin (fork issue 148); absent in older files: not pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_order: Option<u64>,
@@ -692,6 +696,12 @@ fn capture_tab(
         let last_input_at_ms = terminal.and_then(|terminal| {
             crate::terminal::pane_last_input_at_ms(terminal, terminal_runtimes.get(&terminal.id))
         });
+        let last_human_input_at_ms = terminal.and_then(|terminal| {
+            crate::terminal::pane_last_human_input_at_ms(
+                terminal,
+                terminal_runtimes.get(&terminal.id),
+            )
+        });
         let pin_order = terminal.and_then(|terminal| terminal.pin_order);
         let pane_key = terminal.map(|terminal| terminal.pane_key.clone());
         let run_id = terminal.and_then(|terminal| terminal.run_id.clone());
@@ -762,6 +772,7 @@ fn capture_tab(
                 todos,
                 next_todo_id,
                 last_input_at_ms,
+                last_human_input_at_ms,
                 pin_order,
                 former_public_ids: Vec::new(),
                 pane_key,
@@ -1196,6 +1207,7 @@ mod tests {
                 todos: Vec::new(),
                 next_todo_id: 1,
                 last_input_at_ms: None,
+                last_human_input_at_ms: None,
                 pin_order: None,
                 former_public_ids: Vec::new(),
                 pane_key: None,
@@ -1219,6 +1231,7 @@ mod tests {
                 todos: Vec::new(),
                 next_todo_id: 1,
                 last_input_at_ms: None,
+                last_human_input_at_ms: None,
                 pin_order: None,
                 former_public_ids: Vec::new(),
                 pane_key: None,
@@ -2163,6 +2176,7 @@ mod tests {
             }],
             next_todo_id: 4,
             last_input_at_ms: None,
+            last_human_input_at_ms: None,
             pin_order: None,
             former_public_ids: Vec::new(),
             pane_key: None,
@@ -2414,6 +2428,7 @@ mod tests {
             todos: Vec::new(),
             next_todo_id: 1,
             last_input_at_ms: None,
+            last_human_input_at_ms: None,
             pin_order: None,
             former_public_ids: Vec::new(),
             pane_key: None,
@@ -2509,6 +2524,7 @@ mod tests {
                 todos: Vec::new(),
                 next_todo_id: 1,
                 last_input_at_ms: None,
+                last_human_input_at_ms: None,
                 pin_order: None,
                 former_public_ids: Vec::new(),
                 pane_key: None,
@@ -2534,6 +2550,7 @@ mod tests {
                 todos: Vec::new(),
                 next_todo_id: 1,
                 last_input_at_ms: None,
+                last_human_input_at_ms: None,
                 pin_order: None,
                 former_public_ids: Vec::new(),
                 pane_key: None,
