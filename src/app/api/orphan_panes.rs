@@ -362,7 +362,13 @@ mod tests {
     /// An orphan in the fake core: live, labelled for this herdr session
     /// and for pane `pane`, with launch label `launch`.
     fn orphan(core: &FakeCore, address: &str, pane: &str, launch: &str) {
-        core.add_terminal(json!({"address": address, "pid": 4242, "state": "live",
+        orphan_with_pid(core, address, pane, launch, 4242);
+    }
+
+    /// `orphan` whose program is `pid`: an end sweeps that pid's session,
+    /// so an orphan a test ends runs a program of the test's own.
+    fn orphan_with_pid(core: &FakeCore, address: &str, pane: &str, launch: &str, pid: u32) {
+        core.add_terminal(json!({"address": address, "pid": pid, "state": "live",
             "labels": {"herdr.session": crate::pane::herdr_session_label(),
                        "herdr.pane_id": pane, "herdr.launch": launch}}));
     }
@@ -482,8 +488,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn an_orphan_at_startup_is_listed_not_killed_and_can_be_adopted_or_ended() {
         let mut session = session();
+        let mut program = in_its_own_session("sleep 60");
         orphan(&session.core, "t8", "w9:p2", "L8");
-        orphan(&session.core, "t9", "w9:p3", "L9");
+        orphan_with_pid(&session.core, "t9", "w9:p3", "L9", program.id());
 
         session.app.report_unclaimed_core_terminals();
         let toast = session.app.state.toast.clone().expect("the startup notice");
@@ -529,6 +536,8 @@ mod tests {
         let ended = session.call("pane.orphan.end", json!({"terminal": "t9"}));
         assert!(ended["result"].is_object(), "{ended}");
         assert_eq!(session.state("t9"), "finished");
+        let _ = program.kill();
+        let _ = program.wait();
         let listed = session.call("pane.orphan.list", json!({}));
         assert_eq!(listed["result"]["orphans"], json!([]), "{listed}");
     }
@@ -715,5 +724,64 @@ mod tests {
         let adopted = session.call("pane.orphan.adopt", json!({"terminal": "t2"}));
         assert!(adopted["result"]["pane"]["pane_id"].is_string(), "{adopted}");
         assert_eq!(session.state("t2"), "live");
+    }
+
+    /// `script` run by `/bin/sh` as the leader of a session of its own, as
+    /// core starts a terminal's program; its output is piped.
+    fn in_its_own_session(script: &str) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", script])
+            .stdout(std::process::Stdio::piped());
+        // SAFETY: setsid is async-signal-safe and touches no parent state.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        command.spawn().expect("spawn sh")
+    }
+
+    fn runs_still(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    // Review P2 (fork issue 347): `pane.orphan.end` ends the program as a
+    // close of its pane does, with `terminal.kill` and then the sweep of the
+    // program's session: a detached job of the orphaned shell
+    // (`nohup sleep 300 &`) ends too, instead of running on where no
+    // listing shows it. The fake core's kill ends nothing on this Mac, so
+    // only the sweep ends the shell and its job.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ending_an_orphan_sweeps_its_session_and_its_detached_jobs() {
+        use std::io::BufRead;
+        let mut session = session();
+        let mut shell =
+            in_its_own_session("nohup sleep 300 >/dev/null 2>&1 & echo $!; wait");
+        let mut line = String::new();
+        std::io::BufReader::new(shell.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("the job's pid");
+        let job: u32 = line.trim().parse().expect("a pid");
+        orphan_with_pid(&session.core, "t9", "w9:p3", "L9", shell.id());
+
+        let ended = session.call("pane.orphan.end", json!({"terminal": "t9"}));
+        assert!(ended["result"].is_object(), "{ended}");
+        assert_eq!(session.kills_of("t9"), 1);
+        assert_eq!(session.state("t9"), "finished");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while shell.try_wait().expect("wait").is_none() || runs_still(job) {
+            if std::time::Instant::now() > deadline {
+                // SAFETY: the test's own job, by the pid it printed.
+                unsafe { libc::kill(job as libc::pid_t, libc::SIGKILL) };
+                let _ = shell.kill();
+                let _ = shell.wait();
+                panic!("the sweep did not end the shell and its detached job");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }

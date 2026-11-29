@@ -451,15 +451,35 @@ pub(crate) fn orphan_link(
     Ok((link, cwd))
 }
 
-/// Ends an orphan in core (fork issue 347): `terminal.kill`, as a close of
-/// its pane would. `Err` says why core did not confirm it ended.
+/// Ends an orphan in core (fork issue 347) as a close of its pane would:
+/// `terminal.kill`, then the sweep of the program's session, so a detached
+/// job of its shell ends too instead of running on where no listing shows
+/// it. `Err` says why core did not confirm it ended.
 pub(crate) fn end_orphan(session: &str, address: &str) -> Result<(), String> {
-    let (client, _) = orphan_record(session, address)?;
-    let outcome = KillOutcome::from_answer(client.call(
-        "terminal.kill",
-        serde_json::json!({"terminal": address}),
-        std::time::Duration::from_secs(5),
-    ));
+    let (client, record) = orphan_record(session, address)?;
+    let core_pids = client
+        .call(
+            "server.status",
+            serde_json::json!({}),
+            std::time::Duration::from_secs(5),
+        )
+        .map(|status| pane_io::status_pids(&status))
+        .unwrap_or_default();
+    // No pane shows it: the sweep's log names pane 0.
+    let outcome = kill_and_sweep(
+        PaneId::from_raw(0),
+        pane_io::core_pid(&record["pid"]),
+        None,
+        core_pids,
+        || {
+            KillOutcome::from_answer(client.call(
+                "terminal.kill",
+                serde_json::json!({"terminal": address}),
+                std::time::Duration::from_secs(5),
+            ))
+        },
+        true,
+    );
     if outcome.ended() {
         Ok(())
     } else {
@@ -568,11 +588,32 @@ fn end_program(
         );
         return KillOutcome::Replaced;
     }
+    kill_and_sweep(
+        pane_id,
+        child_pid,
+        child_wait_completed,
+        core.core_pids(),
+        || core.kill(),
+        sweep_unconfirmed,
+    )
+}
+
+/// A close's end of a program of this Mac's core (D8), the pane's or an
+/// orphan's: list the program's session, `kill`, then sweep that session
+/// with the PTY backend's sweep, so detached jobs (`nohup sleep 300 &`) end
+/// too. `core_pids` are core's own processes (`server.status`).
+fn kill_and_sweep(
+    pane_id: PaneId,
+    child_pid: u32,
+    child_wait_completed: Option<&AtomicBool>,
+    core_pids: Vec<u32>,
+    kill: impl FnOnce() -> KillOutcome,
+    sweep_unconfirmed: bool,
+) -> KillOutcome {
     // List the session before the kill: once core ends the session leader,
     // its session can no longer be looked up, and detached jobs would escape.
     // Without core's pids the guard cannot tell core's session from the
     // program's, so no sweep (security review M2): core's own kill still runs.
-    let core_pids = core.core_pids();
     let unknown = core_pids.is_empty();
     let guarded = unknown || sweep_would_reach_core(child_pid, &core_pids);
     let pids = if guarded {
@@ -580,7 +621,7 @@ fn end_program(
     } else {
         super::pty::session_pids(child_pid, child_wait_completed)
     };
-    let outcome = core.kill();
+    let outcome = kill();
     if guarded {
         if unknown {
             warn!(
