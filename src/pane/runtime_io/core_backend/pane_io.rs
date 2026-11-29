@@ -1961,12 +1961,16 @@ fn view_writer(shared: &Shared, view: &ViewIo, mut rx: mpsc::Receiver<WriteCmd>)
                 cell: _,
                 replies: _,
             } => send_view_size(shared, view, (rows, cols)),
-            // Core has the size the new stream attached at; the far size
-            // the view follows now goes after it when it differs.
-            WriteCmd::Attached { size } => {
-                *lock(&view.sent) = size;
-                let now = *lock(&shared.size);
-                send_view_size(shared, view, now);
+            // Core has the size the new stream attached at, or a resize this
+            // writer sent on the new stream before this command: which one
+            // is unknown here, so the far size the view follows now always
+            // goes, and core ends at it.
+            WriteCmd::Attached { size: _ } => {
+                let (rows, cols) = *lock(&shared.size);
+                *lock(&view.sent) = (rows, cols);
+                if let Some((client, channel)) = shared.stream() {
+                    let _ = client.send(&Frame::resize(channel, cols, rows));
+                }
             }
         }
     }
@@ -1975,8 +1979,8 @@ fn view_writer(shared: &Shared, view: &ViewIo, mut rx: mpsc::Receiver<WriteCmd>)
 /// Sends `size` (rows, cols) as the view's RESIZE when it differs from the
 /// last one sent. Only the view's writer calls it, in the order the sizes
 /// came, so no older size follows a newer one. A size taken with no stream
-/// is recorded but not sent; the next attach's `Attached` records what core
-/// has then.
+/// is recorded but not sent; the next attach's `Attached` sends the size
+/// the view follows then.
 fn send_view_size(shared: &Shared, view: &ViewIo, (rows, cols): (u16, u16)) {
     let changed = {
         let mut sent = lock(&view.sent);
