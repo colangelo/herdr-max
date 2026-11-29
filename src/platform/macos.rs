@@ -1335,6 +1335,20 @@ pub fn signal_processes(pids: &[u32], signal: Signal) {
     }
 }
 
+/// Whether `pid` still runs: it exists and is not a zombie that its parent
+/// has yet to reap. A process that exited is gone for a caller waiting on it,
+/// even while its parent holds its exit status.
+pub fn process_running(pid: u32) -> bool {
+    if !process_exists(pid) {
+        return false;
+    }
+    match process_bsdinfo(pid) {
+        Some(info) => info.pbi_status != libc::SZOMB,
+        // proc_pidinfo answers ESRCH for a zombie that kill(pid, 0) still finds.
+        None => std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH),
+    }
+}
+
 pub fn process_exists(pid: u32) -> bool {
     if pid == 0 {
         return false;

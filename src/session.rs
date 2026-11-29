@@ -369,7 +369,7 @@ fn stop_socket_with_method(
     // previous one (fork issue 227), and a delete would find the lock still
     // held (fork issue 470), so a stop is done only once the process is gone.
     if let Some(pid) = server_pid {
-        while crate::platform::process_exists(pid) {
+        while crate::platform::process_running(pid) {
             if Instant::now() >= deadline {
                 return Err(format!(
                     "{label} (pid {pid}) did not exit within {}ms; its final session save may not be done",
@@ -659,10 +659,9 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
+        // This test does not reap the child until the end: an exited server
+        // its parent has not reaped yet is a zombie, and still counts as gone.
         let pid = child.id();
-        // Reap the child as soon as it exits, so a dead child is not a zombie
-        // that `process_exists` still sees.
-        let reaper = std::thread::spawn(move || child.wait().unwrap());
         let deadline = Instant::now() + Duration::from_secs(10);
         while !is_running_at(&socket_path) {
             assert!(
@@ -681,10 +680,10 @@ mod tests {
         .expect("the stand-in server stops");
 
         assert!(
-            !crate::platform::process_exists(pid),
+            !crate::platform::process_running(pid),
             "the stop returned while the server process still ran"
         );
-        assert!(reaper.join().unwrap().success());
+        assert!(child.wait().unwrap().success());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

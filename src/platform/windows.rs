@@ -2836,6 +2836,13 @@ pub fn signal_processes(pids: &[u32], signal: Signal) {
     }
 }
 
+/// Whether `pid` still runs: it exists and is not a zombie that its parent
+/// has yet to reap. A process that exited is gone for a caller waiting on it,
+/// even while its parent holds its exit status.
+pub fn process_running(pid: u32) -> bool {
+    process_exists(pid)
+}
+
 pub fn process_exists(pid: u32) -> bool {
     let Some(process) = ProcessHandle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
         return false;
