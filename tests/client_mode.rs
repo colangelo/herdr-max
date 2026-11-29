@@ -761,17 +761,17 @@ fn sigwinch_refreshes_host_palette_without_resizing() {
     }
     writer.write_all(light.as_bytes()).unwrap();
     writer.flush().unwrap();
-    // Let startup settle and the resize watcher install its signal handler.
-    thread::sleep(Duration::from_millis(250));
+    let size_before = master.get_size().unwrap();
 
+    // SIGWINCH is ignored until the client installs its handler, so a signal
+    // sent too early is lost. Send it again until the refresh shows up: that
+    // output is the handler's own readiness signal.
     for _ in 0..2 {
         let watermark = output_len(&output);
-        assert_eq!(
-            unsafe { libc::kill(client.child.process_id().unwrap() as i32, libc::SIGWINCH) },
-            0
-        );
+        let pid = client.child.process_id().unwrap() as i32;
         assert!(
-            wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            wait_until(Duration::from_secs(10), Duration::from_millis(50), || {
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGWINCH) }, 0);
                 let captured = read_output(&output);
                 let refreshed = &captured[watermark..];
                 refreshed.contains(queries) && refreshed.contains("\x1b]4;15;?\x1b\\")
@@ -783,6 +783,11 @@ fn sigwinch_refreshes_host_palette_without_resizing() {
             .unwrap();
         writer.flush().unwrap();
     }
+    assert_eq!(
+        master.get_size().unwrap(),
+        size_before,
+        "SIGWINCH must not resize the PTY"
+    );
 
     drop(writer);
     drop(client);
