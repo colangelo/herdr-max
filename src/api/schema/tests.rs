@@ -269,70 +269,38 @@ fn generated_protocol_schema_artifact_is_current() {
 }
 
 #[test]
-fn request_round_trips_for_server_stop() {
-    let request = Request {
-        id: "req_stop".into(),
-        method: Method::ServerStop(EmptyParams::default()),
-    };
-
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["method"], "server.stop");
-    let restored: Request = serde_json::from_value(json).unwrap();
-    assert_eq!(restored, request);
-}
-
-#[test]
-fn request_round_trips_for_server_reload_config() {
-    let request = Request {
-        id: "req_reload".into(),
-        method: Method::ServerReloadConfig(EmptyParams::default()),
-    };
-
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["method"], "server.reload_config");
-    let restored: Request = serde_json::from_value(json).unwrap();
-    assert_eq!(restored, request);
-}
-
-#[test]
-fn request_round_trips_for_server_reload_agent_manifests() {
-    let request = Request {
-        id: "req_reload_agent_manifests".into(),
-        method: Method::ServerReloadAgentManifests(EmptyParams::default()),
-    };
-
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["method"], "server.reload_agent_manifests");
-    let restored: Request = serde_json::from_value(json).unwrap();
-    assert_eq!(restored, request);
-}
-
-#[test]
-fn request_round_trips_for_server_agent_manifests() {
-    let request = Request {
-        id: "req_agent_manifests".into(),
-        method: Method::ServerAgentManifests(EmptyParams::default()),
-    };
-
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["method"], "server.agent_manifests");
-    let restored: Request = serde_json::from_value(json).unwrap();
-    assert_eq!(restored, request);
-}
-
-#[test]
-fn request_round_trips_for_agent_explain() {
-    let request = Request {
-        id: "req_agent_explain".into(),
-        method: Method::AgentExplain(AgentTarget {
-            target: "agent-1".into(),
-        }),
-    };
-
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["method"], "agent.explain");
-    let restored: Request = serde_json::from_value(json).unwrap();
-    assert_eq!(restored, request);
+fn server_and_agent_requests_round_trip_under_their_method_names() {
+    let cases = [
+        (Method::ServerStop(EmptyParams::default()), "server.stop"),
+        (
+            Method::ServerReloadConfig(EmptyParams::default()),
+            "server.reload_config",
+        ),
+        (
+            Method::ServerReloadAgentManifests(EmptyParams::default()),
+            "server.reload_agent_manifests",
+        ),
+        (
+            Method::ServerAgentManifests(EmptyParams::default()),
+            "server.agent_manifests",
+        ),
+        (
+            Method::AgentExplain(AgentTarget {
+                target: "agent-1".into(),
+            }),
+            "agent.explain",
+        ),
+    ];
+    for (method, name) in cases {
+        let request = Request {
+            id: "req_round_trip".into(),
+            method,
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["method"], name);
+        let restored: Request = serde_json::from_value(json).unwrap();
+        assert_eq!(restored, request, "{name}");
+    }
 }
 
 #[test]

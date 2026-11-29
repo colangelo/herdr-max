@@ -1426,36 +1426,6 @@ mod tests {
         assert_eq!(response["result"]["type"], "pong");
     }
 
-    #[test]
-    fn ping_request_returns_pong() {
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let response = handle_request(
-            Request {
-                id: "req_1".into(),
-                method: Method::Ping(crate::api::schema::PingParams::default()),
-            },
-            &tx,
-            Some(ServerCapabilities {
-                live_handoff: true,
-                detached_server_daemon: true,
-                endpoint_protocol_generation: Some(
-                    crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
-                ),
-                surface_interest: true,
-                health_check: true,
-                ssh_agent_registration: false,
-                spawn_on_machine: false,
-            }),
-            None,
-            None,
-            None,
-        );
-
-        let parsed: SuccessResponse = serde_json::from_str(&response).unwrap();
-        assert_eq!(parsed.id, "req_1");
-        assert!(matches!(parsed.result, ResponseResult::Pong { .. }));
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn ping_reports_the_servers_macos_services() {
