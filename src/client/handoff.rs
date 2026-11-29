@@ -40,6 +40,15 @@ const RECONNECT_TIMEOUT: Duration =
 #[cfg(not(unix))]
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Whether this process was started by a client re-exec onto the server's build
+/// ([`reexec::REEXEC_ENV_VAR`] is set to the build it exec'd for). That client
+/// left a session during a live handoff, so it starts in reconnect mode: the new
+/// server may not be committed yet, or may still roll back (fork issue 446).
+/// Builds from before this fix already set the variable on exec.
+pub(super) fn started_by_reexec(marker: Option<&std::ffi::OsStr>) -> bool {
+    marker.is_some()
+}
+
 /// Whether the client ended because the server handed off to a new build.
 pub(super) fn is_live_handoff_shutdown(err: &ClientError) -> bool {
     matches!(
@@ -107,10 +116,12 @@ pub(super) fn follows_handoff(err: &ClientError, app_client: bool) -> bool {
 /// the new server answers and the session runs again; its argument says
 /// whether it is a reconnect.
 pub(super) fn run_following_handoffs(
+    start_reconnecting: bool,
     mut session: impl FnMut(bool) -> io::Result<ClientExit>,
     mut wait: impl FnMut(&Reconnect),
 ) -> io::Result<()> {
-    let mut reconnect: Option<Reconnect> = None;
+    // A re-exec'd client begins mid-handoff: same retry policy, fresh window.
+    let mut reconnect: Option<Reconnect> = start_reconnecting.then(Reconnect::resumed);
     loop {
         match session(reconnect.is_some())? {
             ClientExit::Done => return Ok(()),
@@ -158,6 +169,12 @@ pub(super) struct Reconnect {
 impl Reconnect {
     pub(super) fn begin() -> Self {
         eprintln!("herdr: live update in progress; reconnecting…");
+        Self::begin_at(std::time::Instant::now())
+    }
+
+    /// The window of a client that was re-exec'd mid-handoff: it starts now,
+    /// not when the previous process left its session.
+    pub(super) fn resumed() -> Self {
         Self::begin_at(std::time::Instant::now())
     }
 
@@ -377,6 +394,7 @@ mod tests {
         let mut runs = Vec::new();
         let mut waits = 0;
         run_following_handoffs(
+            false,
             |reconnecting| {
                 runs.push(reconnecting);
                 Ok(ClientExit::Done)
@@ -394,6 +412,7 @@ mod tests {
         let mut runs = Vec::new();
         let mut waits = 0;
         run_following_handoffs(
+            false,
             |reconnecting| {
                 runs.push(reconnecting);
                 Ok(exits.pop().expect("an exit per run"))
@@ -404,6 +423,34 @@ mod tests {
         // First run ends in a handoff, the reconnect is retried once, then runs.
         assert_eq!(runs, [false, true, true]);
         assert_eq!(waits, 2);
+    }
+
+    #[test]
+    fn a_reexecd_client_starts_in_reconnect_mode_and_retries_a_failed_attach() {
+        // Fork issue 446: the exec'd client attaches while the importer has not
+        // committed; a rollback or a slow commit must be retried, not fatal.
+        let mut exits = vec![ClientExit::Done, ClientExit::Retry];
+        let mut runs = Vec::new();
+        let mut waits = 0;
+        run_following_handoffs(
+            true,
+            |reconnecting| {
+                runs.push(reconnecting);
+                Ok(exits.pop().expect("an exit per run"))
+            },
+            |_| waits += 1,
+        )
+        .expect("done");
+        assert_eq!(runs, [true, true]);
+        assert_eq!(waits, 1);
+    }
+
+    #[test]
+    fn only_a_client_started_by_a_reexec_starts_in_reconnect_mode() {
+        assert!(!started_by_reexec(None));
+        assert!(started_by_reexec(Some(std::ffi::OsStr::new(
+            "0.16.1-ac-beta.1"
+        ))));
     }
 
     #[cfg(unix)]
@@ -426,8 +473,9 @@ mod tests {
     #[test]
     fn a_session_error_ends_the_client_without_waiting() {
         let mut waits = 0;
-        let err = run_following_handoffs(|_| Err(io::Error::other("rejected")), |_| waits += 1)
-            .expect_err("error");
+        let err =
+            run_following_handoffs(false, |_| Err(io::Error::other("rejected")), |_| waits += 1)
+                .expect_err("error");
         assert_eq!(err.to_string(), "rejected");
         assert_eq!(waits, 0);
     }
