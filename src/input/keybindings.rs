@@ -77,6 +77,7 @@ pub(crate) enum KeybindAction {
     CopyModePageDown,
     CopyModeHalfPageDown,
     CopyModeLineDown,
+    ScrollToLastAnswer,
     Zoom,
     EnterResizeMode,
     ResizePaneLeft,
@@ -182,6 +183,10 @@ pub(crate) fn resolve_non_indexed_action(
         (
             &keybinds.copy_mode_line_down,
             KeybindAction::CopyModeLineDown,
+        ),
+        (
+            &keybinds.scroll_to_last_answer,
+            KeybindAction::ScrollToLastAnswer,
         ),
         (&keybinds.focus_pane_left, KeybindAction::FocusPaneLeft),
         (&keybinds.focus_pane_down, KeybindAction::FocusPaneDown),

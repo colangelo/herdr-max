@@ -222,6 +222,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # copy_mode_half_page_down = "prefix+ctrl+d"  # half page, or one line. On a fullscreen app they
 # copy_mode_line_down = "prefix+ctrl+j"       # re-enter the scroll mode going down; on an ordinary
 #                                             # pane they do nothing unless copy mode is already open
+# scroll_to_last_answer = "prefix+shift+u"    # an agent pane (Claude Code): scroll so its last answer
+#                                             # starts at the top, then stay in the scroll mode
 # focus_pane_left = "prefix+h"
 # focus_pane_down = "prefix+j"
 # focus_pane_up = "prefix+k"

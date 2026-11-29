@@ -270,6 +270,10 @@ impl ClientShellState {
                     self.enter_scrolled_copy_mode(direction, amount, outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::ScrollToLastAnswer {
+                    self.start_last_answer_scroll(outcome);
+                    return;
+                }
                 if self.handle_endpoint_navigation(action, outcome) {
                     return;
                 }

@@ -405,3 +405,94 @@ fn legacy_remapped_entry_keeps_fresh_mode_command_semantics() {
     let fresh = key(&mut state, KeyCode::Char('n'), KeyModifiers::CONTROL);
     assert_eq!(scroll_request(&fresh.actions).1, Intent::End);
 }
+
+// Fork issue 325: `prefix+shift+u` scrolls to the start of the last answer.
+fn last_answer_key(state: &mut ClientShellState) -> ClientShellInput {
+    key(state, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    key(state, KeyCode::Char('U'), KeyModifiers::SHIFT)
+}
+
+fn last_answer_request(actions: &[ClientShellAction]) -> &str {
+    let [ClientShellAction::Endpoint { request, .. }] = actions else {
+        panic!("one isolated request: {actions:?}");
+    };
+    let Method::PaneScrollToLastAnswer(target) = &request.method else {
+        panic!("last-answer scroll: {:?}", request.method);
+    };
+    assert_eq!(target.pane_id, "pane_1");
+    &request.id
+}
+
+#[test]
+fn last_answer_key_enters_the_scroll_mode_and_queues_keys_behind_it() {
+    let mut state = state(Some("claude"), None);
+    let outcome = last_answer_key(&mut state);
+    let request_id = last_answer_request(&outcome.actions).to_owned();
+    assert!(outcome.requests.is_empty(), "never typed into the app");
+    assert_eq!(state.mode, ClientShellMode::Scroll);
+    // A page down pressed while the server scrolls waits for it.
+    let early = key(&mut state, KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert!(early.actions.is_empty());
+    let next = state
+        .handle_endpoint_result("boot-1", &request_id, Ok(ResponseResult::Ok {}))
+        .1;
+    assert_eq!(scroll_request(&next).1, Intent::PageDown);
+    assert!(finish(&mut state, &next).is_empty());
+    assert_eq!(state.mode, ClientShellMode::Scroll);
+    // From inside the mode the key runs again after the prefix.
+    let again = last_answer_key(&mut state);
+    last_answer_request(&again.actions);
+}
+
+#[test]
+fn a_refused_last_answer_scroll_leaves_the_mode() {
+    let mut state = state(Some("claude"), None);
+    let outcome = last_answer_key(&mut state);
+    let request_id = last_answer_request(&outcome.actions).to_owned();
+    state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Err(ClientShellEndpointError {
+            code: Some("answer_not_found".into()),
+            message: "no submitted prompt was found in the transcript".into(),
+        }),
+    );
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert!(state.application_scroll.is_none());
+}
+
+#[test]
+fn last_answer_key_on_an_ordinary_pane_sends_nothing() {
+    let mut state = state(None, None);
+    let mut pane_surface = surface();
+    pane_surface.panes[0].alternate_screen_active = false;
+    state.set_pane_surface(pane_surface);
+    let outcome = last_answer_key(&mut state);
+    assert!(outcome.actions.is_empty(), "{:?}", outcome.actions);
+    assert!(outcome.requests.is_empty());
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+}
+
+#[test]
+fn last_answer_key_is_in_the_help_panel() {
+    for (configuration, label) in [
+        ("", "prefix+shift+u"),
+        ("[keys]\nscroll_to_last_answer = []\n", "unset"),
+    ] {
+        let config: Config = toml::from_str(configuration).unwrap();
+        let state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        let groups = crate::input::keybind_help_groups(
+            &state.config.keybinds.keybinds,
+            &state.config.keybinds.prefix,
+        );
+        assert!(
+            groups
+                .iter()
+                .flat_map(|(_, rows)| rows)
+                .any(|(binding, row)| {
+                    binding == label && row.as_ref() == "scroll to last answer (claude)"
+                }),
+            "{configuration}"
+        );
+    }
+}

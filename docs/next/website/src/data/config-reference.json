@@ -836,6 +836,12 @@
           "description": "Scroll the focused pane down one line."
         },
         {
+          "key": "keys.scroll_to_last_answer",
+          "type": "keybinding",
+          "default": "\"prefix+shift+u\"",
+          "description": "Scroll an agent pane (Claude Code) so its last answer starts at the top, then stay in the scroll mode."
+        },
+        {
           "key": "keys.focus_pane_left",
           "type": "keybinding",
           "default": "\"prefix+h\"",
