@@ -57,6 +57,10 @@ impl ClientShellState {
                     }
                     return;
                 }
+                if action == crate::input::KeybindAction::MarkAllRead {
+                    self.mark_seen(None, outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::TogglePinAgent {
                     if let Some(id) = self
                         .snapshot

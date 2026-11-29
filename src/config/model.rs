@@ -723,6 +723,8 @@ pub struct KeysConfig {
     pub toggle_pane_sync: BindingConfig,
     /// Pin or unpin the focused pane's agent to the top of the agent panel. Default: unset
     pub toggle_pin_agent: BindingConfig,
+    /// Mark every done agent on the active machine as read. Default: "prefix+shift+m"
+    pub mark_all_read: BindingConfig,
     /// Close the selected workspace. Default: "prefix+shift+d"
     pub close_workspace: BindingConfig,
     /// Open the workspace navigation surface. Default: "prefix+w"
@@ -921,6 +923,8 @@ pub(crate) struct KeysConfigOverlay {
     toggle_pane_sync: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     toggle_pin_agent: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mark_all_read: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     close_workspace: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1133,6 +1137,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(toggle_sync_panes);
         apply_field!(toggle_pane_sync);
         apply_field!(toggle_pin_agent);
+        apply_field!(mark_all_read);
         apply_field!(close_workspace);
         apply_field!(workspace_picker);
         apply_field!(goto);
@@ -1265,6 +1270,7 @@ impl KeysConfig {
         copy_effective_action_field!(toggle_sync_panes, keybinds.toggle_sync_panes);
         copy_effective_action_field!(toggle_pane_sync, keybinds.toggle_pane_sync);
         copy_effective_action_field!(toggle_pin_agent, keybinds.toggle_pin_agent);
+        copy_effective_action_field!(mark_all_read, keybinds.mark_all_read);
         copy_effective_action_field!(close_workspace, keybinds.close_workspace);
         copy_effective_action_field!(workspace_picker, keybinds.workspace_picker);
         copy_effective_action_field!(goto, keybinds.goto);
@@ -2038,6 +2044,7 @@ impl Default for KeysConfig {
             toggle_sync_panes: BindingConfig::one("prefix+shift+s"),
             toggle_pane_sync: BindingConfig::one("ctrl+space"),
             toggle_pin_agent: BindingConfig::empty(),
+            mark_all_read: BindingConfig::one("prefix+shift+m"),
             close_workspace: BindingConfig::one("prefix+shift+d"),
             workspace_picker: BindingConfig::one("prefix+w"),
             goto: BindingConfig::one("prefix+g"),

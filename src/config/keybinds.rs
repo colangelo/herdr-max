@@ -406,6 +406,7 @@ pub struct Keybinds {
     pub toggle_sync_panes: ActionKeybinds,
     pub toggle_pane_sync: ActionKeybinds,
     pub toggle_pin_agent: ActionKeybinds,
+    pub mark_all_read: ActionKeybinds,
     pub close_workspace: ActionKeybinds,
     pub workspace_picker: ActionKeybinds,
     pub goto: ActionKeybinds,
@@ -637,6 +638,7 @@ impl Config {
             toggle_sync_panes: empty_action!(),
             toggle_pane_sync: empty_action!(),
             toggle_pin_agent: empty_action!(),
+            mark_all_read: empty_action!(),
             close_workspace: empty_action!(),
             workspace_picker: empty_action!(),
             goto: empty_action!(),
@@ -793,6 +795,7 @@ impl Config {
             apply_action!(keybinds.toggle_sync_panes, toggle_sync_panes, source);
             apply_action!(keybinds.toggle_pane_sync, toggle_pane_sync, source);
             apply_action!(keybinds.toggle_pin_agent, toggle_pin_agent, source);
+            apply_action!(keybinds.mark_all_read, mark_all_read, source);
             apply_action!(keybinds.close_workspace, close_workspace, source);
             apply_action!(keybinds.workspace_picker, workspace_picker, source);
             apply_action!(keybinds.goto, goto, source);

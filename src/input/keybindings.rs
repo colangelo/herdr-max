@@ -25,6 +25,7 @@ pub(crate) enum KeybindAction {
     RenameWorkspace,
     TogglePinWorkspace,
     TogglePinAgent,
+    MarkAllRead,
     CloseWorkspace,
     SwitchWorkspace(usize),
     SwitchTab(usize),
@@ -138,6 +139,7 @@ pub(crate) fn resolve_non_indexed_action(
             KeybindAction::TogglePinWorkspace,
         ),
         (&keybinds.toggle_pin_agent, KeybindAction::TogglePinAgent),
+        (&keybinds.mark_all_read, KeybindAction::MarkAllRead),
         (&keybinds.close_workspace, KeybindAction::CloseWorkspace),
         (
             &keybinds.previous_workspace,
