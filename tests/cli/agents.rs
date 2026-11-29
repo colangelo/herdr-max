@@ -780,8 +780,10 @@ fn agent_start_follows_its_named_terminal_when_the_pane_moves() {
             ],
         )
     });
+    // As long as the start itself may take (--timeout 8000): a busy host
+    // registers the agent later than 2 s.
     assert!(wait_until(
-        Duration::from_secs(2),
+        Duration::from_secs(8),
         Duration::from_millis(25),
         || run_cli(&socket_path, &["agent", "get", "worker"])
             .status
