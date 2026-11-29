@@ -465,6 +465,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # takes the slot of its best agent. Unset keeps the built-in order. Reloads live.
 # workspace_order = "blocked, working, background, done, idle"
 
+# With more than one machine connected: "per-host" draws one group of spaces
+# per machine (each sorted by that machine's own rules); "merged" draws one list
+# across machines, sorted by this client's workspace_sort, with the machine
+# shown by the "machine" row token. Reloads live.
+# spaces_grouping = "per-host"
+
 # How priority-sorted lists (spaces, agents panel) apply reorders: "bubble"
 # holds a row in place for sort_motion_settle_ms, then moves it one position
 # per sort_motion_step_ms so the list never teleports under the cursor;

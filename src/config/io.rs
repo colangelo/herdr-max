@@ -1013,6 +1013,24 @@ agent_panel_sort = \"priority\"
     }
 
     #[test]
+    fn an_unknown_spaces_grouping_warns_and_stays_per_host() {
+        let loaded =
+            load_live_config_from_str("[ui]\nspaces_grouping = \"flat\"\n").expect("loads");
+        assert_eq!(
+            loaded.config.ui.spaces_grouping,
+            crate::config::SpacesGroupingConfig::PerHost
+        );
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("ui.spaces_grouping")),
+            "{:?}",
+            loaded.diagnostics
+        );
+    }
+
+    #[test]
     fn a_live_reload_keeps_every_other_key_and_section_when_one_value_is_bad() {
         let loaded = load_live_config_from_str(CONFIG_WITH_ONE_BAD_VALUE).expect("loads");
         assert_eq!(loaded.config.ui.sidebar_width, 31);
