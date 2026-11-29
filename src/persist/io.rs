@@ -227,18 +227,25 @@ pub(super) fn save_to_path(path: &Path, snapshot: &SessionSnapshot) -> std::io::
 
 fn save_json_to_path<T: serde::Serialize>(path: &Path, snapshot: &T) -> std::io::Result<()> {
     let target = resolve_write_target(path)?;
+    let json = serde_json::to_string_pretty(snapshot)?;
+    write_synced_atomic(&target, json.as_bytes())
+}
+
+/// Replace `target` with `bytes` through a synced temp file and a renamed
+/// swap, then sync the parent directory. Shared by every persisted JSON file
+/// so none of them can be left empty by a power loss after the rename.
+pub(super) fn write_synced_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_string_pretty(snapshot)?;
     let tmp_path = target.with_extension("json.tmp");
     let mut temporary = std::fs::File::create(&tmp_path)?;
     // A rename can survive a hard crash before unflushed file contents reach disk.
     let result = temporary
-        .write_all(json.as_bytes())
+        .write_all(bytes)
         .and_then(|()| temporary.sync_all());
     drop(temporary);
-    if let Err(err) = result.and_then(|()| crate::platform::replace_file(&tmp_path, &target)) {
+    if let Err(err) = result.and_then(|()| crate::platform::replace_file(&tmp_path, target)) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err);
     }
