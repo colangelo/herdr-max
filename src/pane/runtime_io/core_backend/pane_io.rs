@@ -3455,6 +3455,32 @@ mod tests {
             .count()
     }
 
+    // Fork issue 404: the fake core's pid is no process on any machine, so
+    // closing a fake pane lists no session and signals nothing, and the close
+    // still ends the program through core as before.
+    #[test]
+    fn closing_a_fake_core_pane_signals_no_process_outside_the_test() {
+        assert!(
+            FAKE_CORE_PID > 4_194_304 && FAKE_CORE_PID <= i32::MAX as u32,
+            "above every OS's pid_max, yet a well-formed pid_t"
+        );
+        assert!(!crate::platform::process_exists(FAKE_CORE_PID));
+        let core = FakeCore::start();
+        let pid = AtomicU32::new(0);
+        let pane = ignore_pane(
+            StartedCore::start(spawn_for("w1-p6"), &pid, connector_to(&core)).expect("start"),
+        );
+        let child_pid = pid.load(Ordering::Acquire);
+        assert_eq!(child_pid, FAKE_CORE_PID);
+        assert!(
+            super::super::super::pty::session_pids(child_pid, None).is_empty(),
+            "no session of that pid exists to list, so none is signalled"
+        );
+        let ended = super::super::end_program(&pane, PaneId::from_raw(6), child_pid, None, true);
+        assert!(ended.ended(), "the close still succeeds: {ended}");
+        assert_eq!(kills(&core), 1, "{:?}", core.methods());
+    }
+
     // Security review M3 (Sol H7): a run whose answer was lost is found by
     // its launch label and attached; it is never run again.
     #[test]
