@@ -537,12 +537,21 @@ impl Shared {
         };
     }
 
-    /// The pane's stream is `channel` on `client` from now on.
-    fn attached_on(&self, client: &CoreClient, channel: u32) {
-        *lock(&self.link) = StreamLink {
+    /// The pane's stream is `channel` on `client` from now on, unless the
+    /// pane is closing: false then, and the caller detaches the stream. A
+    /// shutdown sets `closing` before it takes the stream under this lock,
+    /// so either it finds this stream and detaches it, or this sees it
+    /// closing (fork issue 408).
+    fn attached_on(&self, client: &CoreClient, channel: u32) -> bool {
+        let mut link = lock(&self.link);
+        if self.closing.load(Ordering::Acquire) {
+            return false;
+        }
+        *link = StreamLink {
             client: client.clone(),
             channel: stream_number(channel),
         };
+        true
     }
 
     fn shows_identity(&self, record: &Value) -> bool {
@@ -1514,7 +1523,8 @@ impl CorePaneIo {
         }
         // Only the pane's own stream, on the connection that gave it: with
         // none (a reconnect not attached yet), nothing is detached, since
-        // its old number may be another pane's now (fork issue 408).
+        // its old number may be another pane's now (fork issue 408). An
+        // attach in flight detaches the stream it gets (`attached_on`).
         if let Some((client, channel)) = self.shared.take_stream() {
             detach(&client, channel, &self.shared.sink);
         }
@@ -2195,6 +2205,8 @@ enum ReattachOutcome {
     Gone(ChildExitReason),
     /// Core did not answer, or answered while the program may still run.
     Unreachable,
+    /// The pane closed while it attached; the stream it got is detached.
+    Closing,
 }
 
 fn unix_ms_now() -> u64 {
@@ -2224,6 +2236,7 @@ fn reattach(shared: &Shared, on_unreachable: &mut UnreachableCallback) -> Option
                 return None;
             }
             ReattachOutcome::Gone(exit) => return Some(exit),
+            ReattachOutcome::Closing => return None,
             ReattachOutcome::Unreachable => {}
         }
         let slow = started.elapsed() >= shared.policy.limit;
@@ -2438,7 +2451,12 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
             let channel = attach["channel"].as_u64().unwrap_or(0) as u32;
             client.adopt_stream(channel, &staged, &shared.sink);
             shared.replaced.store(false, Ordering::Release);
-            shared.attached_on(client, channel);
+            // A shutdown while the attach was in flight found no stream to
+            // detach: this one is detached here, or core keeps it attached.
+            if !shared.attached_on(client, channel) {
+                detach(client, channel, &shared.sink);
+                return ReattachOutcome::Closing;
+            }
             if let Some(view) = &shared.view {
                 *lock(&view.sent) = (rows, cols);
             }
