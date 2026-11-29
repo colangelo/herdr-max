@@ -626,10 +626,13 @@ Alternatives:
     its state (its holders gone too) can have given the address to another program, and the pane then shows that
     one with the old pid and label cached. A guarded close, split or rename now also reads core's record of the
     terminal (`terminal.get`) on the pane's current connection, before any layout change, and refuses with
-    `terminal_mismatch` unless it is live with the request's pid and launch label. A close keeps that connection
-    for its kill, which checks again on it, just before `terminal.kill`, and kills nothing when the connection
-    closed meanwhile; a guarded kill sweeps the program's session only once core confirmed the end, never by the
-    cached pid alone. Measured on hc 0.1.21 (a throwaway session): within one core server an address is never
+    `terminal_mismatch` unless it is live with the request's pid and launch label. A close (since fork issue 321)
+    asks every refusal first, then lists the program's session, checks and kills on one connection, one call
+    after the other, and sweeps, all before the pane leaves its layout; a kill core does not confirm answers
+    `program_not_ended` and keeps the pane, so a close never answers success while the program may run on. Its
+    status read, check and kill share one 5 s deadline and read small replies (64 KiB) only, so a slow core holds
+    the far loop 5 s at most. A guarded kill sweeps the program's session only once core confirmed the end, never
+    by the cached pid alone. Measured on hc 0.1.21 (a throwaway session): within one core server an address is never
     given to another terminal (a removed `t2` is not given again); a terminal someone set `keep` on gets a new
     program, with its labels and a new pid, at its address once its program dies; a core restart keeps the
     programs (their holders do), and so does a core killed and started without its state while its holders live;

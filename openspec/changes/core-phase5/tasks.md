@@ -1229,6 +1229,24 @@ Order: A0 (alone, first), A, B, C, D, E, then rollout R. C and D are independent
   `a_replaced_terminal_suspension_says_the_other_program_runs_on`. Two resume tests now give each run its own
   address in the fake core, as core does (`distinct_addresses`), since several panes at one fake `t1` are now
   each other's replaced terminal.
+- [x] E.3e A guarded close ends its program before the pane goes, under one deadline, and the address facts are
+  checked live (https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/321: security's read of PR 102 items
+  1 and 2, internal review M-b and M-c), D7 "The far herdr reads the program live"
+  As built: `core_backend::end_checked_program` (status read, session listing, `CorePaneIo::kill_checked`: check
+  and `terminal.kill` on one connection, then the sweep) runs before `close_pane`; `GuardedEndRefusal::Mismatch`
+  answers `terminal_mismatch`, `NotEnded` answers `program_not_ended` and keeps the pane; a confirmed end sets
+  `ended_by_close`, so the pane's drop asks core nothing. Open todos are asked about first. `KillPin`,
+  `release_core_kill` and `CoreRunCheck.kill_through_it` are gone. The three calls share `GUARDED_CLOSE_DEADLINE`
+  (5 s) through `CoreClient::call_small_by` (deadline and the 64 KiB `SMALL_REPLY` bound).
+  Tests: `a_guarded_close_ends_the_program_before_the_pane_goes` (ended and swept, the drop asks nothing; another
+  program and a kill that did not take kill or sweep nothing, and a plain close still ends it),
+  `a_guarded_close_that_does_not_end_its_program_keeps_the_pane` (API: `program_not_ended`, the pane stays, open
+  todos asked before any kill), `a_guarded_kill_goes_only_through_the_connection_it_checked_on` (rewritten: a kill
+  whose reply is lost is not sent again on the new connection), `a_guarded_close_takes_one_deadline_for_all_its_calls`,
+  `a_guarded_close_reads_only_a_small_terminal_record`; live, `just core-live-test`:
+  `core_never_gives_a_removed_address_again_and_keep_changes_the_pid` (one core, and after `hc server restart`, a
+  removed address is not given again; a `keep` terminal gets a new pid at its address).
+  Item 3 (tell security about #320) is the lead's, with this PR's security read.
 - [x] E.4 `docs/next`: core machines, dormancy, `machine status` gates, the announcement rule (S4a, S4b:
   `--dial` and `wake` are announced dials), that agents' own `hc --on` on a dormant machine fails, the fallback
   Done: `connecting-machines.mdx` § Herdr Core machines (add from a terminal, no install by herdr, every dial a
