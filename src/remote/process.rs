@@ -7,6 +7,23 @@ use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
+/// Largest stdout a noninteractive probe may produce. Real probes (`command -v`, platform
+/// detection, API discovery, `status client --json`, session lists) print well under 100 KiB;
+/// 1 MiB leaves an order of magnitude of headroom while bounding a spewing remote.
+pub(super) const NONINTERACTIVE_STDOUT_LIMIT: usize = 1024 * 1024;
+/// Largest stderr a noninteractive probe may produce. Real probes emit a few lines of ssh or
+/// shell diagnostics; 64 KiB covers a long banner plus an error.
+pub(super) const NONINTERACTIVE_STDERR_LIMIT: usize = 64 * 1024;
+
+/// How one captured stream is bounded.
+#[derive(Clone, Copy)]
+struct Capture {
+    limit: usize,
+    /// Past the limit: fail the whole command (probes) or keep the first bytes and drain the
+    /// rest (diagnostics).
+    fail_on_overflow: bool,
+}
+
 pub(super) fn cancelled() -> io::Error {
     io::Error::new(
         io::ErrorKind::ConnectionAborted,
@@ -28,6 +45,7 @@ pub(super) struct PipeControl {
     cancelled: Arc<AtomicBool>,
     stopped: AtomicBool,
     finished: AtomicBool,
+    overflowed: AtomicBool,
 }
 
 impl PipeControl {
@@ -36,6 +54,7 @@ impl PipeControl {
             cancelled,
             stopped: AtomicBool::new(false),
             finished: AtomicBool::new(false),
+            overflowed: AtomicBool::new(false),
         })
     }
 
@@ -115,7 +134,15 @@ pub(super) fn wait_with_output_timeout(
     timeout: Duration,
     cancelled: Arc<AtomicBool>,
 ) -> io::Result<Output> {
-    wait_with_output(child, input, timeout, cancelled, None)
+    let stdout = Capture {
+        limit: NONINTERACTIVE_STDOUT_LIMIT,
+        fail_on_overflow: true,
+    };
+    let stderr = Capture {
+        limit: NONINTERACTIVE_STDERR_LIMIT,
+        fail_on_overflow: true,
+    };
+    wait_with_output(child, input, timeout, cancelled, stdout, stderr)
 }
 
 #[cfg(any(unix, test))]
@@ -125,19 +152,32 @@ pub(super) fn wait_with_output_limit(
     cancelled: Arc<AtomicBool>,
     limit: usize,
 ) -> io::Result<Output> {
-    wait_with_output(child, None, timeout, cancelled, Some(limit))
+    let capture = Capture {
+        limit,
+        fail_on_overflow: false,
+    };
+    wait_with_output(child, None, timeout, cancelled, capture, capture)
 }
 
-fn read_output(mut pipe: CancellablePipe, limit: Option<usize>) -> io::Result<Vec<u8>> {
+fn read_output(mut pipe: CancellablePipe, capture: Capture) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    if let Some(limit) = limit {
-        io::Read::by_ref(&mut pipe)
-            .take((limit + 1) as u64)
-            .read_to_end(&mut bytes)?;
+    io::Read::by_ref(&mut pipe)
+        .take((capture.limit + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > capture.limit {
+        if capture.fail_on_overflow {
+            // Tell the supervising loop to kill and reap the child; nothing more is read.
+            pipe.control.overflowed.store(true, Ordering::Release);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "SSH command output exceeded the {} byte limit",
+                    capture.limit
+                ),
+            ));
+        }
         // Drain excess so a full pipe cannot manufacture a command timeout.
         io::copy(&mut pipe, &mut io::sink())?;
-    } else {
-        pipe.read_to_end(&mut bytes)?;
     }
     Ok(bytes)
 }
@@ -147,7 +187,8 @@ fn wait_with_output(
     input: Option<Vec<u8>>,
     timeout: Duration,
     cancelled: Arc<AtomicBool>,
-    limit: Option<usize>,
+    stdout_capture: Capture,
+    stderr_capture: Capture,
 ) -> io::Result<Output> {
     let mut child = OwnedSshChild(child);
     let control = PipeControl::new(cancelled);
@@ -175,8 +216,8 @@ fn wait_with_output(
     let stderr = CancellablePipe::new(stderr, &control);
     let stdin = stdin.map(|pipe| CancellablePipe::new(pipe, &control));
     thread::scope(|scope| {
-        let stdout = scope.spawn(move || read_output(stdout, limit));
-        let stderr = scope.spawn(move || read_output(stderr, limit));
+        let stdout = scope.spawn(move || read_output(stdout, stdout_capture));
+        let stderr = scope.spawn(move || read_output(stderr, stderr_capture));
         let stdin = scope.spawn(move || match (stdin, input) {
             (Some(mut stdin), Some(input)) => stdin.write_all(&input),
             (None, Some(_)) => Err(io::Error::other("ssh bootstrap stdin missing")),
@@ -185,6 +226,12 @@ fn wait_with_output(
         let deadline = Instant::now() + timeout;
         let mut status = None;
         let result = loop {
+            if control.overflowed.load(Ordering::Acquire) {
+                break Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "SSH command output exceeded the size limit",
+                ));
+            }
             if let Err(error) = control.check() {
                 break Err(error);
             }
@@ -345,6 +392,11 @@ pub(in crate::remote) mod tests {
                     .write_all(&vec![b'x'; 2 * 1024 * 1024])
                     .unwrap();
             }
+            if mode == "flood" {
+                io::stdout()
+                    .write_all(&vec![b'x'; 2 * NONINTERACTIVE_STDOUT_LIMIT])
+                    .unwrap();
+            }
             if mode == "output-limit" {
                 eprintln!("Permission denied (publickey)");
                 io::stdout().write_all(&vec![b'x'; 1024 * 1024]).unwrap();
@@ -384,6 +436,77 @@ pub(in crate::remote) mod tests {
         assert_eq!(output.stderr.len(), limit + 1);
         assert!(String::from_utf8_lossy(&output.stderr).contains("Permission denied (publickey)"));
         assert!(crate::platform::process_exists(descendant));
+    }
+
+    fn assert_overflow_fails_and_reaps(mode: &'static str, stdout: Capture, stderr: Capture) {
+        let fixture = PipeFixture::new(mode);
+        let child = fixture
+            .command()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        fixture.ready();
+        let error = wait_with_output(
+            child,
+            None,
+            Duration::from_secs(20),
+            Arc::new(AtomicBool::new(false)),
+            stdout,
+            stderr,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            !crate::platform::process_exists(pid),
+            "overflowing child was not killed and reaped"
+        );
+    }
+
+    #[test]
+    fn probe_stdout_past_limit_fails_and_kills_child() {
+        // The child floods stdout and then keeps running, so only the overflow can end it.
+        let capture = |limit| Capture {
+            limit,
+            fail_on_overflow: true,
+        };
+        assert_overflow_fails_and_reaps("flood", capture(16 * 1024), capture(1024 * 1024));
+    }
+
+    #[test]
+    fn probe_stderr_past_limit_fails() {
+        let capture = |limit| Capture {
+            limit,
+            fail_on_overflow: true,
+        };
+        assert_overflow_fails_and_reaps(
+            "output-limit",
+            capture(4 * 1024 * 1024),
+            capture(16 * 1024),
+        );
+    }
+
+    #[test]
+    fn noninteractive_default_limits_reject_a_flood() {
+        let fixture = PipeFixture::new("flood");
+        let child = fixture
+            .command()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        fixture.ready();
+        let error = wait_with_output_timeout(
+            child,
+            None,
+            Duration::from_secs(20),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!crate::platform::process_exists(pid));
     }
 
     #[test]
