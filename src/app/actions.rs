@@ -1483,6 +1483,8 @@ impl AppState {
             AppEvent::View(_) => Vec::new(),
             // The app installs resumed panes and raises the guard's notice.
             AppEvent::PaneResumed { .. } => Vec::new(),
+            // The app ends the moved pane's program and starts its replacement.
+            AppEvent::IdleMoveStopped { .. } => Vec::new(),
             #[cfg(unix)]
             AppEvent::CoreGaveUp => Vec::new(),
             #[cfg(unix)]

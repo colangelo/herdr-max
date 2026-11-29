@@ -30,6 +30,21 @@ use super::super::api_helpers::{
 use super::super::api_helpers::{METADATA_SOURCE_MAX_CHARS, METADATA_TTL_MAX_MS};
 use super::responses::{encode_error, encode_success};
 
+/// The answer to `pane.respawn_if_idle`: moved when nothing refused.
+pub(crate) fn move_response(
+    id: String,
+    check_only: bool,
+    refusals: Vec<crate::api::schema::PaneMoveRefusal>,
+) -> String {
+    encode_success(
+        id,
+        ResponseResult::PaneRespawnIfIdle {
+            moved: refusals.is_empty() && !check_only,
+            refusals,
+        },
+    )
+}
+
 impl App {
     pub(super) fn handle_pane_split(&mut self, id: String, params: PaneSplitParams) -> String {
         let target = if let Some(target_pane_id) = params.target_pane_id.as_deref() {
@@ -2430,13 +2445,33 @@ impl App {
             return pane_not_found(id, &params.pane_id);
         };
         let refusals = self.respawn_pane_if_idle(pane_id, params.check_only);
-        encode_success(
-            id,
-            ResponseResult::PaneRespawnIfIdle {
-                moved: refusals.is_empty() && !params.check_only,
-                refusals,
+        move_response(id, params.check_only, refusals)
+    }
+
+    /// `pane.respawn_if_idle` as the server answers it (fork issue 302):
+    /// the agent's stop runs off the loop and `respond_to` is answered when
+    /// the move is over.
+    pub(crate) fn handle_deferred_pane_respawn_if_idle(
+        &mut self,
+        request: crate::api::schema::Request,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) -> bool {
+        let crate::api::schema::Method::PaneRespawnIfIdle(params) = request.method else {
+            return false;
+        };
+        let Some((_, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+            let _ = respond_to.send(pane_not_found(request.id, &params.pane_id));
+            return true;
+        };
+        self.start_idle_move(
+            pane_id,
+            params.check_only,
+            crate::app::idle_move::MoveReply {
+                id: request.id,
+                respond_to,
             },
-        )
+        );
+        true
     }
 
     /// The pane's running process as a refusal or a forced respawn names it:

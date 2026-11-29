@@ -209,28 +209,138 @@ fn move_cwd(
         .unwrap_or_else(|| terminal.cwd.clone())
 }
 
+/// Where a move's answer goes: the request's id and its reply channel.
+pub(crate) struct MoveReply {
+    pub id: String,
+    pub respond_to: std::sync::mpsc::Sender<String>,
+}
+
+impl MoveReply {
+    fn send(self, check_only: bool, refusals: Vec<Refusal>) {
+        let response = super::api::move_response(self.id, check_only, refusals);
+        let _ = self.respond_to.send(response);
+    }
+}
+
+/// What a move carries from its first loop turn to its last (fork issue
+/// 302), with the agent's stop in between.
+pub(crate) struct MovePlan {
+    pane_id: PaneId,
+    terminal_id: crate::terminal::TerminalId,
+    agent: bool,
+    program: Option<ProgramIdentity>,
+    agent_program: Option<ProgramIdentity>,
+    lookup: crate::platform::StartTokenLookup,
+    cwd: Option<std::path::PathBuf>,
+    history: Option<String>,
+    absorbed: bool,
+    /// Whether the move set the second-exit mark (fork issue 351).
+    marked: bool,
+}
+
+impl MovePlan {
+    /// The agent the move must stop first, if it has one.
+    fn agent_to_stop(&self) -> Option<ProgramIdentity> {
+        self.agent.then_some(self.agent_program).flatten()
+    }
+}
+
+/// A move whose agent is being stopped off the loop.
+pub(crate) struct PendingMove {
+    plan: MovePlan,
+    reply: MoveReply,
+}
+
 /// How long a killed program may take to leave the process table.
 const KILL_SETTLE: Duration = Duration::from_secs(2);
 
 impl App {
     /// `pane.respawn_if_idle`: the refusals, else the move. `check_only`
-    /// never changes anything.
+    /// never changes anything. The caller waits for the whole move; the
+    /// server answers through `start_idle_move` instead, which does not.
     pub(crate) fn respawn_pane_if_idle(
         &mut self,
         pane_id: PaneId,
         check_only: bool,
     ) -> Vec<Refusal> {
+        match self.move_verdict(pane_id, check_only) {
+            Err(refusals) => refusals,
+            Ok(agent) => match self.move_pane(pane_id, agent) {
+                Ok(()) => Vec::new(),
+                Err(refusal) => vec![refusal],
+            },
+        }
+    }
+
+    /// `Ok(agent)` when the pane may move now; else the refusals. A
+    /// `check_only` question answers `Err` with none when nothing refuses.
+    fn move_verdict(&self, pane_id: PaneId, check_only: bool) -> Result<bool, Vec<Refusal>> {
+        if self.idle_moves.contains_key(&pane_id) {
+            return Err(vec![Refusal::NotMovable]);
+        }
         let Some(facts) = self.move_facts(pane_id, Instant::now()) else {
-            return vec![Refusal::NotMovable];
+            return Err(vec![Refusal::NotMovable]);
         };
         let refusals = move_refusals(&facts, MoveWindows::current());
         if !refusals.is_empty() || check_only {
-            return refusals;
+            return Err(refusals);
         }
-        let agent = matches!(facts.program, ProgramFacts::Agent(_));
-        match self.move_pane(pane_id, agent) {
-            Ok(()) => Vec::new(),
-            Err(refusal) => vec![refusal],
+        Ok(matches!(facts.program, ProgramFacts::Agent(_)))
+    }
+
+    /// The server's `pane.respawn_if_idle` (fork issue 302): the refusals are
+    /// answered at once, and a move waits for its agent's SIGTERM-to-SIGKILL
+    /// stop on a thread of its own, so the loop keeps serving every pane and
+    /// client meanwhile. `reply` is answered when the move is over.
+    pub(crate) fn start_idle_move(&mut self, pane_id: PaneId, check_only: bool, reply: MoveReply) {
+        match self.move_verdict(pane_id, check_only) {
+            Err(refusals) => reply.send(check_only, refusals),
+            Ok(agent) => self.start_move(pane_id, agent, reply),
+        }
+    }
+
+    /// The move itself, past the refusals.
+    fn start_move(&mut self, pane_id: PaneId, agent: bool, reply: MoveReply) {
+        let plan = match self.begin_move(pane_id, agent) {
+            Err(refusal) => return reply.send(false, vec![refusal]),
+            Ok(plan) => plan,
+        };
+        let Some(stopping) = plan.agent_to_stop() else {
+            return self.finish_and_reply(plan, reply);
+        };
+        let events = self.event_tx.clone();
+        let lookup = plan.lookup;
+        let worker = std::thread::Builder::new()
+            .name("idle-move-stop".into())
+            .spawn(move || {
+                stop_agent(pane_id, Some(stopping), lookup);
+                let _ = events.blocking_send(crate::events::AppEvent::IdleMoveStopped { pane_id });
+            });
+        match worker {
+            Ok(_) => {
+                self.idle_moves.insert(pane_id, PendingMove { plan, reply });
+            }
+            Err(err) => {
+                tracing::warn!(pane = pane_id.raw(), err = %err, "could not start the idle move's stop thread; stopping on the loop");
+                stop_agent(pane_id, Some(stopping), lookup);
+                self.finish_and_reply(plan, reply);
+            }
+        }
+    }
+
+    /// The stop thread's answer: ends the old program and starts the
+    /// replacement on the loop, then answers the request.
+    pub(crate) fn idle_move_stopped(&mut self, pane_id: PaneId) {
+        let Some(PendingMove { plan, reply }) = self.idle_moves.remove(&pane_id) else {
+            return;
+        };
+        self.finish_and_reply(plan, reply);
+    }
+
+    fn finish_and_reply(&mut self, plan: MovePlan, reply: MoveReply) {
+        match self.finish_move(plan) {
+            Ok(()) => reply.send(false, Vec::new()),
+            Err(refusal) => reply.send(false, vec![refusal]),
         }
     }
 
@@ -316,12 +426,23 @@ impl App {
     /// answer is `Ok`. Only a kill core refused before anything was signalled
     /// answers `Err`, with the pane as it was.
     fn move_pane(&mut self, pane_id: PaneId, agent: bool) -> Result<(), Refusal> {
+        let plan = self.begin_move(pane_id, agent)?;
+        if let Some(stopping) = plan.agent_to_stop() {
+            stop_agent(pane_id, Some(stopping), plan.lookup);
+        }
+        self.finish_move(plan)
+    }
+
+    /// The move's first loop turn: the refusals that need no signal, what
+    /// the replacement needs, and the marks that absorb the old runtime's
+    /// exit reports.
+    fn begin_move(&mut self, pane_id: PaneId, agent: bool) -> Result<MovePlan, Refusal> {
         // The kill below would end the program on its machine, and the
         // replacement start here (core-phase5 D5).
         if self.pane_machine(pane_id).is_some() {
             return Err(Refusal::OnMachine);
         }
-        let (ws_idx, pane_state) = self.find_pane(pane_id).ok_or(Refusal::NotMovable)?;
+        let (_, pane_state) = self.find_pane(pane_id).ok_or(Refusal::NotMovable)?;
         let terminal_id = pane_state.attached_terminal_id.clone();
         let runtime = self
             .terminal_runtimes
@@ -348,9 +469,44 @@ impl App {
         // A legacy core ends the stream and then reports the link's end too.
         let marked =
             absorbed && runtime.core_terminal().is_some() && self.moved_second_exit.insert(pane_id);
-        if agent {
-            stop_agent(pane_id, agent_program, lookup);
+        Ok(MovePlan {
+            pane_id,
+            terminal_id,
+            agent,
+            program,
+            agent_program,
+            lookup,
+            cwd,
+            history,
+            absorbed,
+            marked,
+        })
+    }
+
+    /// The move's last loop turn, once the agent is stopped: ends the old
+    /// program, and only once that is confirmed starts the replacement.
+    fn finish_move(&mut self, plan: MovePlan) -> Result<(), Refusal> {
+        let MovePlan {
+            pane_id,
+            terminal_id,
+            agent,
+            program,
+            agent_program,
+            lookup,
+            cwd,
+            history,
+            absorbed,
+            marked,
+        } = plan;
+        let Some((ws_idx, pane_state)) = self.find_pane(pane_id) else {
+            return Err(self.move_vanished(pane_id, absorbed, marked));
+        };
+        if pane_state.attached_terminal_id != terminal_id {
+            return Err(self.move_vanished(pane_id, absorbed, marked));
         }
+        let Some(runtime) = self.terminal_runtimes.get(&terminal_id) else {
+            return Err(self.move_vanished(pane_id, absorbed, marked));
+        };
         let killed = match runtime.end_program_for_move() {
             Ok(()) => true,
             Err(kill) if !agent && !kill.maybe_ended => {
@@ -408,6 +564,19 @@ impl App {
         );
         self.emit_pane_updated(ws_idx, pane_id);
         Ok(())
+    }
+
+    /// The pane or its runtime went while its agent was being stopped (a
+    /// close, a suspension): nothing is left to move, and the marks that
+    /// absorbed the old runtime's exits go with it.
+    fn move_vanished(&mut self, pane_id: PaneId, absorbed: bool, marked: bool) -> Refusal {
+        if absorbed {
+            self.respawn_replaced_runtimes.remove(&pane_id);
+        }
+        if marked {
+            self.moved_second_exit.remove(&pane_id);
+        }
+        Refusal::NotMovable
     }
 
     /// A shell in the pane's directory, seeded with herdr's scrollback (D8).
@@ -1272,6 +1441,61 @@ mod tests {
             assert!(Instant::now() < deadline, "the agent never resumed");
             handle_events_for(&mut app, Duration::from_millis(100)).await;
         }
+        app.state.assert_invariants_for_test();
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
+    // Fork issue 302: stopping a stubborn agent (SIGTERM ignored, so the
+    // move waits its whole grace before the SIGKILL) must not hold the
+    // server loop: it keeps answering API requests while the move runs, and
+    // the move's own answer arrives once the agent is gone.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stubborn_agent_being_moved_does_not_hold_the_server_loop() {
+        let agent = StandInAgent::start(STUBBORN_AGENT);
+        let (mut app, pane) = pty_pane();
+        give_agent(&mut app, pane, &agent);
+        let (respond_to, answer) = std::sync::mpsc::channel();
+
+        let started = Instant::now();
+        app.start_move(
+            pane,
+            true,
+            MoveReply {
+                id: "move".into(),
+                respond_to,
+            },
+        );
+        let list = crate::api::schema::Request {
+            id: "list".into(),
+            method: crate::api::schema::Method::WorkspaceList(
+                crate::api::schema::EmptyParams::default(),
+            ),
+        };
+        let listed = app.handle_api_request(list);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the loop was held {:?} by the move",
+            started.elapsed()
+        );
+        assert!(listed.contains("\"result\""), "the loop answered: {listed}");
+        assert!(!agent.exited(), "the agent was still being stopped");
+        assert!(answer.try_recv().is_err(), "the move answered too early");
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let reply = loop {
+            if let Ok(reply) = answer.try_recv() {
+                break reply;
+            }
+            assert!(Instant::now() < deadline, "the move never answered");
+            handle_events_for(&mut app, Duration::from_millis(50)).await;
+        };
+        assert!(reply.contains("\"id\":\"move\""), "{reply}");
+        assert!(reply.contains("\"refusals\":[]"), "{reply}");
+        assert!(agent.exited(), "the move ended the old agent");
+        assert!(app.find_pane(pane).is_some(), "the pane stays");
         app.state.assert_invariants_for_test();
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();

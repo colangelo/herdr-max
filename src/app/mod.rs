@@ -292,6 +292,10 @@ pub struct App {
     /// runtime has reported no exit, so a real exit of the replacement is
     /// never swallowed.
     pub(crate) moved_second_exit: std::collections::HashSet<crate::layout::PaneId>,
+    /// Idle moves whose agent is being stopped off the loop, by pane (fork
+    /// issue 302). The old runtime's exits are absorbed while one waits.
+    pub(crate) idle_moves:
+        std::collections::HashMap<crate::layout::PaneId, idle_move::PendingMove>,
     pub(crate) config_reloaded_from_disk: bool,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
@@ -1011,6 +1015,7 @@ impl App {
             overlay_panes: HashMap::new(),
             respawn_replaced_runtimes: std::collections::HashSet::new(),
             moved_second_exit: std::collections::HashSet::new(),
+            idle_moves: std::collections::HashMap::new(),
             config_reloaded_from_disk: false,
             client_shell_keybindings_profile,
             endpoint_commands,

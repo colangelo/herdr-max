@@ -254,6 +254,8 @@ pub enum AppEvent {
         terminal_id: crate::terminal::TerminalId,
         outcome: ResumeOutcome,
     },
+    /// The thread that stops a moved pane's agent has finished (fork issue 302).
+    IdleMoveStopped { pane_id: PaneId },
     /// Of the core sessions panes wait for, the ones that answered a probe
     /// (core-phase3 D1b).
     #[cfg(unix)]
