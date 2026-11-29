@@ -1060,14 +1060,25 @@ pub fn signal_listed_process(process: super::ProgramIdentity, signal: Signal) {
     }
     // SAFETY: a null siginfo and no flags send the signal as kill would, to
     // the pidfd's process only.
-    unsafe {
+    let sent = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
             pidfd.as_raw_fd(),
             signal_number(signal),
             std::ptr::null::<libc::siginfo_t>(),
             flags,
+        )
+    };
+    // A filter can allow pidfd_open and still refuse pidfd_send_signal; then
+    // the signal goes by kill, checked right before it as on macOS.
+    if sent < 0 {
+        let refused = matches!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENOSYS | libc::EPERM)
         );
+        if refused && is_listed() {
+            signal_processes(&[pid], signal);
+        }
     }
 }
 
