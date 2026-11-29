@@ -129,6 +129,12 @@ impl StreamSink {
     fn queued(&self) -> usize {
         self.queued.load(Ordering::Acquire)
     }
+
+    /// Whether `other` queues into the same receiver as this sink (a clone
+    /// of it, not another stream's).
+    fn same_as(&self, other: &StreamSink) -> bool {
+        Arc::ptr_eq(&self.queued, &other.queued)
+    }
 }
 
 impl StreamEvents {
@@ -542,6 +548,20 @@ impl CoreClient {
     /// Stops routing a stream (after a detach or the stream's end).
     pub(crate) fn forget_stream(&self, channel: u32) {
         lock(&self.inner.streams).remove(&channel);
+    }
+
+    /// Stops routing stream `channel` only while it still goes to `sink`:
+    /// a number core has since given another stream, or a number from
+    /// another connection, leaves that stream's route alone (fork issue
+    /// 408).
+    pub(crate) fn forget_stream_of(&self, channel: u32, sink: &StreamSink) {
+        let mut streams = lock(&self.inner.streams);
+        if streams
+            .get(&channel)
+            .is_some_and(|routed| routed.same_as(sink))
+        {
+            streams.remove(&channel);
+        }
     }
 }
 
