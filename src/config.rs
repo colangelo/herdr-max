@@ -120,6 +120,29 @@ pub(crate) fn test_config_env_lock() -> &'static std::sync::Mutex<()> {
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
 }
 
+/// Every `[keys]` entry that takes a key binding, read off the real
+/// `KeysConfig` (the entries that serialize as a string or a list of strings,
+/// not `indexed` or `command`), so a new action is covered without a list to
+/// edit and without reading the struct's source text.
+#[cfg(test)]
+pub(crate) fn keybinding_action_names() -> Vec<String> {
+    let keys = serde_json::to_value(KeysConfig::default()).expect("KeysConfig serializes");
+    let actions: Vec<String> = keys
+        .as_object()
+        .expect("KeysConfig serializes as a table")
+        .iter()
+        .filter(|(_, value)| {
+            value.is_string()
+                || value
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(serde_json::Value::is_string))
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    assert!(!actions.is_empty(), "no keybinding actions found");
+    actions
+}
+
 /// A herdr host of the test's own: a temp directory holding the API socket, the
 /// config dir and the state dir, with every override that could point elsewhere
 /// (`HERDR_CLIENT_SOCKET_PATH`, `HERDR_SESSION`, `HERDR_CONFIG_PATH`) cleared.

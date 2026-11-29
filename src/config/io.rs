@@ -1208,28 +1208,11 @@ agent_panel_sort = \"priority\"
     /// must deserialize through the overlay without an unknown-key diagnostic.
     #[test]
     fn every_keybinding_action_is_accepted_by_the_keys_overlay() {
-        const MODEL_SRC: &str = include_str!("model.rs");
+        let actions = crate::config::keybinding_action_names();
         let mut body = String::from("[keys]\n");
-        let mut actions = Vec::new();
-        for line in MODEL_SRC.lines() {
-            let line = line.trim();
-            let Some(rest) = line.strip_prefix("pub ") else {
-                continue;
-            };
-            let Some((name, ty)) = rest.split_once(':') else {
-                continue;
-            };
-            if ty.trim().trim_end_matches(',') != "BindingConfig" {
-                continue;
-            }
-            let name = name.trim();
+        for name in &actions {
             body.push_str(&format!("{name} = \"prefix+f1\"\n"));
-            actions.push(name.to_string());
         }
-        assert!(
-            !actions.is_empty(),
-            "no `pub <field>: BindingConfig` actions found in config/model.rs"
-        );
 
         let (_config, ignored) =
             deserialize_with_ignored::<Config, _>(toml::Deserializer::new(&body))

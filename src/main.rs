@@ -1263,10 +1263,6 @@ mod tests {
         );
     }
 
-    /// The `--default-config` template is a hand-maintained string that is
-    /// disjoint from `KeysConfig`, so it drifts every time a keybinding action
-    /// is added. Guard against that: every `pub <field>: BindingConfig` action
-    /// in the struct must be documented as a `[keys]` entry in DEFAULT_CONFIG.
     #[test]
     fn default_config_documents_sidebar_overflow() {
         assert!(DEFAULT_CONFIG.contains("# sidebar_overflow = \"both\""));
@@ -1321,29 +1317,19 @@ mod tests {
         );
     }
 
+    /// The `--default-config` template is a hand-maintained string that is
+    /// disjoint from `KeysConfig`, so it drifts every time a keybinding action
+    /// is added. Guard against that: every keybinding action of the real
+    /// `KeysConfig` must be documented as a `[keys]` entry in DEFAULT_CONFIG.
     #[test]
     fn default_config_documents_every_binding_action() {
-        // Compile-time copy of the struct source so the check tracks the real fields.
-        const MODEL_SRC: &str = include_str!("config/model.rs");
-
         let mut missing = Vec::new();
-        for line in MODEL_SRC.lines() {
-            let line = line.trim();
-            let Some(rest) = line.strip_prefix("pub ") else {
-                continue;
-            };
-            let Some((name, ty)) = rest.split_once(':') else {
-                continue;
-            };
-            if ty.trim().trim_end_matches(',') != "BindingConfig" {
-                continue;
-            }
-            let name = name.trim();
+        for name in crate::config::keybinding_action_names() {
             // The template documents each action as `# <name> = ...`; the
             // trailing " = " avoids matching a longer action that shares this
             // name as a prefix (e.g. copy_mode vs copy_mode_page_up).
             if !DEFAULT_CONFIG.contains(&format!("{name} = ")) {
-                missing.push(name.to_string());
+                missing.push(name);
             }
         }
 
