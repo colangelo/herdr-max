@@ -530,11 +530,12 @@ impl TerminalRuntime {
         self.0.plain_page_keys_use_host_scrollback()
     }
 
-    /// Reads only whether the alternate screen is active.
+    /// Whether the shell's input line is empty, from OSC 133 marks; `None` when unknown.
     pub fn input_line_empty(&self) -> Option<bool> {
         self.0.input_line_empty()
     }
 
+    /// Reads only whether the alternate screen is active.
     pub fn alternate_screen_active(&self) -> bool {
         self.0.alternate_screen_active()
     }

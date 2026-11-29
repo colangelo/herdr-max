@@ -1333,6 +1333,10 @@ impl Terminal {
             Ok(row_prompt(y)? != ffi::GhosttyRowSemanticPrompt_GHOSTTY_ROW_SEMANTIC_NONE)
         };
         if !self.get_bool(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT)? {
+            // A full-screen app owns the terminal: never an empty shell line.
+            if self.active_screen()? == ActiveScreen::Alternate {
+                return Ok(Some(false));
+            }
             // Not at a prompt: a running command if marks exist, else unknown.
             for y in 0..rows {
                 if marked(y)? {
@@ -3969,6 +3973,14 @@ mod tests {
         assert_eq!(line_empty_after(&running), Some(false));
         assert_eq!(
             line_empty_after(&format!("{running}some output")),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn input_line_empty_false_on_the_alternate_screen() {
+        assert_eq!(
+            line_empty_after(&format!("{PROMPT}\x1b[?1049h")),
             Some(false)
         );
     }
