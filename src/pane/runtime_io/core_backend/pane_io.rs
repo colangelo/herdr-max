@@ -2140,16 +2140,18 @@ fn spawn_parser(
                         // (fork issue 408).
                         let lost = shared.take_stream();
                         credit = CreditBatch::default();
-                        if shared.closing.load(Ordering::Acquire) {
-                            return;
-                        }
                         // The connection is still up when the client dropped
                         // only this stream (core sent past its credit):
-                        // detach it in core too before attaching anew.
+                        // detach it in core too, even when the pane is
+                        // closing, since a shutdown after the take above
+                        // found no stream to detach.
                         if let Some((client, channel)) =
                             lost.filter(|(client, _)| !client.is_closed())
                         {
-                            let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
+                            detach(&client, channel, &shared.sink);
+                        }
+                        if shared.closing.load(Ordering::Acquire) {
+                            return;
                         }
                         if let Some(exit) = reattach(&shared, &writer, &mut on_unreachable) {
                             finish(exit, true);
