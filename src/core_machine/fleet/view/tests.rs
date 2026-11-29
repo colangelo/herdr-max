@@ -101,15 +101,18 @@ fn fine() -> AimCheck {
 
 /// A commit with nothing to spend.
 fn spent() -> Commit {
-    Box::new(|| Ok(()))
+    Box::new(|| Ok(Box::new(|| {})))
 }
 
-/// A commit that counts its calls.
+/// A commit that counts what is spent now: one more when it runs, one
+/// fewer when its undo does.
 fn counted(calls: &Arc<std::sync::atomic::AtomicUsize>) -> Commit {
     let calls = Arc::clone(calls);
     Box::new(move || {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
+        Ok(Box::new(move || {
+            calls.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }))
     })
 }
 

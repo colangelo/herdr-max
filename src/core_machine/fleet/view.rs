@@ -80,8 +80,13 @@ pub(crate) type AimCheck = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 /// What happens at the point the request is sent, after every step that can
 /// still refuse it: the person's one-use confirmation is spent here (fork
-/// issue 316, review item 2). `Err` sends nothing.
-pub(crate) type Commit = Box<dyn FnOnce() -> Result<(), String> + Send>;
+/// issue 316, review item 2). `Err` sends nothing; `Ok` hands back the way
+/// to give what it spent back, which `send` runs when core refuses the
+/// request before anything ran there (fork issue 377).
+pub(crate) type Commit = Box<dyn FnOnce() -> Result<Undo, String> + Send>;
+
+/// Gives back what a `Commit` spent.
+pub(crate) type Undo = Box<dyn FnOnce() + Send>;
 
 /// Where a view's actions go: the primary core, herdr's machine state, the
 /// view's lease holder and the far document's and terminals' readers. A
@@ -180,7 +185,8 @@ impl ViewRoute {
 /// less the shortest request, and one that has not answered by then sends
 /// nothing (E.3 review, item 7). `commit` runs last of all, once the lease
 /// is written and the run is known: it spends what the request spends, so
-/// anything that refuses before spends nothing.
+/// anything that refuses before spends nothing, and a refusal by core of
+/// the request itself (nothing ran) gives it back.
 /// Everything ends by `deadline`.
 pub(crate) fn send(
     route: &ViewRoute,
@@ -277,7 +283,7 @@ pub(crate) fn send(
         .write_again()
         .map_err(|err| not_sent(format!("{name}: could not write the lease: {err}")))?;
     let run = request_secs(left(deadline)).ok_or_else(out_of_time)?;
-    commit().map_err(not_sent)?;
+    let undo = commit().map_err(not_sent)?;
     let argv = bridge_argv(&far, &session);
     FarRoute {
         core,
@@ -286,7 +292,14 @@ pub(crate) fn send(
         argv: &argv,
         far_path: &far.path,
     }
-    .send(line, run)
+    .send_classified(line, run)
+    .map_err(|failure| {
+        // Core refused before anything ran: the request spent nothing.
+        if failure.not_sent {
+            undo();
+        }
+        failure.why
+    })
 }
 
 /// Ends its route when it drops: at the view server's end, graceful or

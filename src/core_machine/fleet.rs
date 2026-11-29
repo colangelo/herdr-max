@@ -1408,11 +1408,29 @@ struct FarRoute<'a> {
     far_path: &'a str,
 }
 
+/// Why one request got no reply, and whether core refused it before
+/// anything ran there (an `ExecFailure::NotSent`).
+struct SendFailure {
+    why: String,
+    not_sent: bool,
+}
+
 impl FarRoute<'_> {
     /// Sends `line` once and returns the far side's one reply line, or why
     /// there is none, saying whether the request may have run.
     fn send(&self, line: &[u8], timeout: u64) -> Result<Vec<u8>, String> {
+        self.send_classified(line, timeout)
+            .map_err(|failure| failure.why)
+    }
+
+    /// `send`, saying with a failure whether core refused before running
+    /// anything (`SendFailure::not_sent`).
+    fn send_classified(&self, line: &[u8], timeout: u64) -> Result<Vec<u8>, SendFailure> {
         let name = self.name;
+        let ran_maybe = |why: String| SendFailure {
+            why,
+            not_sent: false,
+        };
         match exec(self.core, name, self.argv, Some(line), timeout) {
             Ok(ran) if ran.code == Some(0) => {
                 // A far side that ended well with no whole reply line (an
@@ -1420,10 +1438,10 @@ impl FarRoute<'_> {
                 // (#310): a failure, never an empty success.
                 if let Err(why) = whole_reply(line, &ran.stdout) {
                     forget_far_herdr(self.dir);
-                    return Err(format!(
+                    return Err(ran_maybe(format!(
                         "herdr on {name} ({}) {why}; {MAY_HAVE_RUN}",
                         self.far_path
-                    ));
+                    )));
                 }
                 Ok(ran.stdout)
             }
@@ -1438,13 +1456,16 @@ impl FarRoute<'_> {
                 let code = ran
                     .code
                     .map_or_else(|| "a signal".to_string(), |code| format!("exit {code}"));
-                Err(format!(
+                Err(ran_maybe(format!(
                     "herdr on {name} ({}) ended with {code}: {}; {MAY_HAVE_RUN}",
                     self.far_path,
                     ran.stderr_tail()
-                ))
+                )))
             }
-            Err(failure) => Err(failure.for_request()),
+            Err(failure) => Err(SendFailure {
+                why: failure.for_request(),
+                not_sent: matches!(failure, ExecFailure::NotSent(_)),
+            }),
         }
     }
 }

@@ -46,7 +46,7 @@ use crate::api::schema::{
     PaneSplitIfTerminalParams, PaneTerminalExpectation, Request, ResponseResult, SuccessResponse,
     TabCreateParams, TabRenameParams, WorkspaceRenameParams,
 };
-use crate::core_machine::fleet::view::{AimCheck, Commit, ViewRoute, VIEW_ACTION_BUDGET};
+use crate::core_machine::fleet::view::{AimCheck, Commit, Undo, ViewRoute, VIEW_ACTION_BUDGET};
 use crate::core_machine::MachineName;
 use crate::layout::PaneId;
 use crate::view::instance::FarInstance;
@@ -106,7 +106,11 @@ pub(crate) struct CloseAsked(Arc<Mutex<AskedMap>>);
 
 /// A confirmation by (client, far pane): the aim, when it lapses, and the
 /// client's id of the close it answers.
-type AskedMap = HashMap<(u64, String), (Aimed, Instant, String)>;
+type AskedMap = HashMap<(u64, String), AskedEntry>;
+
+/// One confirmation: the aim, when it lapses, the client's id of the close
+/// it answers.
+type AskedEntry = (Aimed, Instant, String);
 
 impl CloseAsked {
     fn map(&self) -> std::sync::MutexGuard<'_, AskedMap> {
@@ -139,17 +143,32 @@ impl CloseAsked {
     }
 
     /// Spends `client`'s confirmation of `aimed` for its request `confirms`,
-    /// if it is there at `now`.
-    fn spend(&self, client: u64, aimed: &Aimed, now: Instant, confirms: Option<&str>) -> bool {
+    /// if it is there at `now`, and hands it back so a send that core
+    /// refused before running anything can `restore` it (fork issue 377).
+    fn spend(
+        &self,
+        client: u64,
+        aimed: &Aimed,
+        now: Instant,
+        confirms: Option<&str>,
+    ) -> Option<AskedEntry> {
         let mut asked = self.map();
         let key = (client, aimed.far_pane.clone());
         let there = asked.get(&key).is_some_and(|(asked, until, request)| {
             asked == aimed && *until > now && confirms == Some(request.as_str())
         });
         if there {
-            asked.remove(&key);
+            asked.remove(&key)
+        } else {
+            None
         }
-        there
+    }
+
+    /// Puts a spent confirmation back as it was, unless the client was
+    /// asked to confirm that pane again meanwhile.
+    fn restore(&self, client: u64, entry: AskedEntry) {
+        let key = (client, entry.0.far_pane.clone());
+        self.map().entry(key).or_insert(entry);
     }
 
     /// Keeps the records of the panes in `live`.
@@ -591,21 +610,24 @@ impl App {
                     let (close_asked, machine, aimed) =
                         (close_asked.clone(), machine.clone(), aimed.clone());
                     Box::new(move || match (closing, aimed.as_ref()) {
-                        (Some(true), Some(aimed))
-                            if !close_asked.spend(
+                        (Some(true), Some(aimed)) => {
+                            let Some(entry) = close_asked.spend(
                                 client,
                                 aimed,
                                 Instant::now(),
                                 confirms.as_deref(),
-                            ) =>
-                        {
-                            Err(format!(
-                                "the close you confirmed of pane {} on {machine} was sent already or waited over {} s; close it again",
-                                aimed.far_pane,
-                                CONFIRM_FOR.as_secs()
-                            ))
+                            ) else {
+                                return Err(format!(
+                                    "the close you confirmed of pane {} on {machine} was sent already or waited over {} s; close it again",
+                                    aimed.far_pane,
+                                    CONFIRM_FOR.as_secs()
+                                ));
+                            };
+                            // Core refused before running anything: the
+                            // confirmation is the person's again.
+                            Ok(Box::new(move || close_asked.restore(client, entry)) as Undo)
                         }
-                        _ => Ok(()),
+                        _ => Ok(Box::new(|| {}) as Undo),
                     })
                 };
                 let reply = crate::core_machine::fleet::view::send(
