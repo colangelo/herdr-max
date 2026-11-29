@@ -2140,6 +2140,8 @@ fn spawn_parser(
                         // (fork issue 408).
                         let lost = shared.take_stream();
                         credit = CreditBatch::default();
+                        #[cfg(test)]
+                        test_gate::reached(shared.pane_id, "stream lost");
                         // The connection is still up when the client dropped
                         // only this stream (core sent past its credit):
                         // detach it in core too, even when the pane is
@@ -5112,5 +5114,75 @@ mod tests {
             "the later far size is the size core keeps"
         );
         pane.shutdown();
+    }
+
+    // Fork issue 408 (second review, P2): core sends past the stream's
+    // credit while the parser is busy, so the client drops the stream and
+    // the connection stays up. The parser takes the stream to detach it,
+    // and the pane closes right then: the close finds no stream, so the
+    // parser still detaches the one it took, or core keeps a viewer for a
+    // closed pane.
+    #[test]
+    fn a_pane_closed_as_its_stream_drops_still_detaches_it() {
+        let core = FakeCore::start();
+        // The test keeps the connection up, as another pane would.
+        let connector = shared_connection(&core);
+        let (hold_read, read_held) = std_mpsc::channel::<()>();
+        let (let_read, read_go) = std_mpsc::channel::<()>();
+        let pid = AtomicU32::new(0);
+        let mut spawn = spawn_for("w1-p6");
+        spawn.pane_id = PaneId::from_raw(408);
+        let pane = StartedCore::start_with(
+            spawn,
+            &pid,
+            Arc::clone(&connector),
+            short_policy(runs_as_4242),
+        )
+        .expect("start")
+        .into_pane(
+            Box::new(move |bytes: &[u8]| {
+                if bytes == b"hold" {
+                    let _ = hold_read.send(());
+                    let _ = read_go.recv_timeout(Duration::from_secs(10));
+                }
+                PtyReadResult {
+                    terminal_responses: Vec::new(),
+                }
+            }),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .expect("pane");
+        let channel = core.channel_of(1, "t1").expect("the pane's channel");
+        core.send(Frame::new(channel, kind::DATA, b"hold".to_vec()));
+        read_held
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the parser is busy reading");
+        for _ in 0..4 {
+            core.send(Frame::new(
+                channel,
+                kind::DATA,
+                vec![b'x'; CREDIT_WINDOW as usize],
+            ));
+        }
+        // Core answers after the output above, so the client has routed it
+        // and dropped the stream.
+        connector()
+            .expect("the connection")
+            .call("server.status", json!({}), CALL_TIMEOUT)
+            .expect("core answers");
+        let (lost, go) = test_gate::hold(PaneId::from_raw(408), "stream lost");
+        let _ = let_read.send(());
+        lost.recv_timeout(Duration::from_secs(5))
+            .expect("the parser took the dropped stream");
+        pane.shutdown();
+        let _ = go.send(());
+        wait_for("the parser detached the stream it took", || {
+            core.received_on(1)
+                .iter()
+                .any(|frame| frame.channel == channel && frame.kind == kind::CLOSE)
+        });
+        assert!(!core.client_hung_up(), "the connection stayed up");
     }
 }
