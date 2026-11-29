@@ -265,6 +265,89 @@ input with no Enter, in chunks of a bounded size, with core's existing paste han
 default stays text. Both are small and the most likely to be accepted upstream, so they may be upstreamed first even
 though they are built last.
 
+**Touch points in upstream (task 1.2, read 2026-11-29 at `v0.1.22`, commit 6e29846; paths under
+`crates/herdr-core/src/`, lines move with upstream).**
+
+Two findings change the patch shapes:
+
+- **The holder is shared, not per terminal.** `Core::start_holder` (`runtime.rs:298-312`, under
+  `Core.holder_start`) starts a holder only when `State::current()` (`runtime.rs:133`) has none, and every
+  new terminal goes to that one holder (`api/run.rs:136-146`). A holder is "current" only when its build id
+  equals the core's (`platform/session.rs:17-27`, `client::build_id` `client.rs:54-66` = file identity
+  `dev:ino:mtime:size` outside Linux); `take_over` (`runtime.rs:403-438`) drains any other. So P1 cannot
+  just point one terminal at another executable: it needs one holder per identity (a current holder per
+  identity, keyed by identity, with the build check comparing against that identity bundle's executable),
+  plus `recover_kept` (`kept.rs:85`, which always picks `st.current()`) choosing by identity. This makes P1
+  larger than D9 assumed; size it after the probe (1.1).
+- **send and keys check and write under separate locks.** `Core::type_in` (`input.rs:316-404`) runs the
+  checks in one `Core.state` critical section (`input.rs:343-368`) and writes the bytes under later, fresh
+  acquisitions (`379-402`, with a paste pause between). The only serialization in between is the
+  per-terminal tokio mutex `State.queues` (`runtime.rs:59`; `State.sends` `runtime.rs:60` too for a submit).
+  `recover_kept` does not take `queues`. So P2's `if_instance` check must be repeated in each write section
+  (or the write sections must refuse once the program changed), not only in the first check.
+
+P1 (holder executable and privacy subject):
+
+- Spawn: `Core::ensure_holder` `runtime.rs:293` → `start_holder` `298-312` → `client::spawn_detached`
+  (`client.rs:200-221`, executable = `EXE` from `remember_exe` `client.rs:15` / `cli.rs:136`, else
+  `current_exe()`; args `hold --socket <session>.holder.<hex>.sock`; env = the core's minus `HC_SCOPE`, plus
+  `HC_RUNTIME=1`) → `platform::spawn_detached` (`platform/unix.rs:229-244`, setsid).
+- Disclaim: `macos_responsibility::holder_startup` (`platform/macos_responsibility.rs:12-33`, from
+  `platform::daemon_startup` `platform/mod.rs:63-68`, `cli.rs:135`) re-execs a `hold` process with
+  `POSIX_SPAWN_SETEXEC` and `disclaim` (`92-93`), using the canonical bundle path when `source_is_bundle`.
+  The core disclaims in `macos_launchd::detach` (`macos_launchd.rs:257-271`). Terminal programs are never
+  disclaimed: `Holder::spawn` (`holder.rs:316-369`) → `platform::spawn_pty` (`unix.rs:712-753`).
+- Bundle checks a second bundle must pass: `macos_bundle::bundle` (`macos_bundle.rs:13-16`, root named
+  exactly `Herdr Core.app`), `source_is_bundle` (used by `holder_startup` and by `macos_appkit::check_in` via
+  `prepare_holder`, `platform/mod.rs:83`, `holder.rs:92`). So an identity bundle keeps the directory name
+  `identities/<name>/Herdr Core.app`.
+- Per-terminal option path: `RunParams` (`api/types.rs:220`, no `deny_unknown_fields` anywhere, so an older
+  core ignores a new param silently: gate on the feature) → `terminal_run` `api/run.rs:5` → `start`
+  `api/run.rs:91` (holder chosen at `136-146`, `proto::Spawn` built at `174`, sent at `178`). Payload
+  `holder_proto::Spawn` (`holder_proto.rs:39-46`; a new field needs `#[serde(default)]`). A per-terminal field
+  that persists goes on `Terminal` (`terminals.rs:14`, kept out of `Public` via `PRIVATE`
+  `terminals.rs:411-429`).
+- Paths an identity must survive: keep restart (`Registry::finish` `terminals.rs:337-359`,
+  `Core::recover_kept` `kept.rs:47-141`, run at `server.rs:78` and every second at `server.rs:81`); core
+  restart (`Core::start` `runtime.rs:173` → `attach_all` `323-374` → `take_over` `378-455` → `adopt`
+  `460-573`, matching `t.holder == welcome.instance`); relink (`read_holder` `591-641`, `relink`
+  `646-685`); a holder restarting a dead core (`Holder::supervise` `holder.rs:437-464` → `client::spawn_core`
+  `client.rs:194`, with the holder's own executable: an identity holder would start the core from the
+  identity bundle, which must be prevented or made harmless).
+
+P2 (terminal instance under the act's lock):
+
+- Lock: `Core.state: Mutex<State>` (`runtime.rs:31`, `Core::lock` `223`). `resolve` (`api.rs:183-186`) maps
+  address to id under a short lock; `st.link(id)` (`runtime.rs:127-130`); `Link::input`/`send` (`139-147`)
+  only queue to a writer thread (`424-432`).
+- send: `terminal_send` `api.rs:485` → `Core::send` `input.rs:408` → `send_message` `416` (`check_program`
+  at `424`) → `type_in` (above). keys: `terminal_keys` `api.rs:557` → `Core::keys` `input.rs:516` →
+  `type_in` (takes `queues`, not `sends`).
+- kill: `terminal_kill` `api.rs:328` (several short locks: resolve `329`, live `330`, `killing.insert`
+  `331`) → `Core::kill` `runtime.rs:879-913` (signal rounds, each a new lock, `Core::signal` `856-860`).
+- resize: no `terminal.resize` method; only attach viewers resize: wire RESIZE (`server.rs:432-434`) →
+  `viewer_resize` `viewers.rs:324-327` → `apply_size` `387-412`, one lock. Also attach `viewers.rs:96-98`,
+  detach `364-383`, `nudge` `runtime.rs:576-589`. So P2's resize check rides on the attach.
+- typing attach: `terminal_attach` `api.rs:449` (resolve `457`) → `Core::attach` `viewers.rs:70-111` (one
+  lock, `check_program` at `73`). Input frames: `viewer_input` `viewers.rs:298-322` (lookup, gate and
+  `link.input` under one lock). `record_finish` (`runtime.rs:807-809`) drops every viewer when a program ends,
+  so an attach never spans two programs: checking `if_instance` at attach time is enough.
+- keep replacement: `recover_kept` loop `kept.rs:84-139` (new scope token `kept.rs:98-99`, `Spawn` at
+  `113`), confirmed in `spawn_result` `runtime.rs:725-760`. An existing per-program token already exists:
+  `Terminal.scope` (`terminals.rs:113-115`, a fresh `sweep::token()` per spawn, `api/run.rs:169-170`, exported
+  as `HC_SCOPE`, saved in `terminals.json` so it survives a core restart). P2 can derive `instance` from it
+  or store a new id beside it; to be held by the holder, add it to `proto::Spawn`, keep it in `Term`
+  (`holder.rs:20-33`, insert `348`) and report it in `HeldTerminal` (`holder_proto.rs:94-101`, filled at
+  `holder.rs:210`), checked in `adopt` (`runtime.rs:475-490`).
+- Machine forwarding: `server::handle` `server.rs:507-544` → `remote::route` (`remote.rs:844-881`) copies the
+  params and changes only `terminal`, `caller` and `on`, so `if_instance` reaches the far core unchanged
+  (`forward_once` `remote/run.rs:77` → `Line::call` `remote.rs:106-127`). Attach params are kept in
+  `Relayed` (`remote/viewers.rs:165`) and resent on reattach (`25-44`), so the far core checks again. An older
+  far core ignores `if_instance`: gate on `line.features` as `"shell"` is (`remote/run.rs:86`).
+- Constants: `holder_proto::VERSION` `holder_proto.rs:9` (= 1, never enforced: the holder discards `Hello`,
+  `holder.rs:187`, and the core does not read `welcome.version`); `api::GENERATION` `api.rs:16`;
+  `api::FEATURES` `api.rs:17-27`, sent in `hello` at `api.rs:209`.
+
 Order of building: P0 → P1 probe → P2 → P1 → P3. P2 is built before P1's code because it needs no GUI and closes an
 open bug; the first installed release (0.10.0) carries P0, P2 and, if its probe passed, P1.
 
