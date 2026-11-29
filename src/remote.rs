@@ -1,3 +1,4 @@
+use crate::build_info::{named_eprintln, named_println};
 mod args;
 mod attach;
 mod far_text;
@@ -32,7 +33,7 @@ pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {
             crate::platform::forward_remote_bridge_stdio(stream, false)
         }
         [flag] if flag == "--check" => {
-            println!("herdr-api-bridge-v1");
+            named_println!("herdr-api-bridge-v1");
             Ok(())
         }
         [mode] if mode == "--request" => {
@@ -49,7 +50,7 @@ pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {
             forward_one_api_request(std::io::stdin().lock(), stream, std::io::stdout().lock())
         }
         [mode, flag] if mode == "--request" && flag == "--check" => {
-            println!("{API_REQUEST_BRIDGE}");
+            named_println!("{API_REQUEST_BRIDGE}");
             Ok(())
         }
         _ => Err(std::io::Error::new(
@@ -128,7 +129,7 @@ fn forward_one_api_request(
 
 pub(crate) fn print_saved_ssh_error_hint(err: &std::io::Error, target: &str) {
     if is_remote_host_key_error(err) {
-        eprintln!(
+        named_eprintln!(
             "hint: saved machines use strict host-key checking; add the host key to the configured known_hosts file, then retry."
         );
     } else {
@@ -138,11 +139,11 @@ pub(crate) fn print_saved_ssh_error_hint(err: &std::io::Error, target: &str) {
 
 pub(crate) fn print_remote_error_hint(err: &std::io::Error, target: &str) {
     if is_remote_auth_error(err) {
-        eprintln!(
+        named_eprintln!(
             "hint: verify SSH access first with `{}`.",
             ssh_check_command(target)
         );
-        eprintln!(
+        named_eprintln!(
             "hint: if your SSH key has a passphrase, load it into ssh-agent with `ssh-add` before running `herdr --remote`."
         );
     }

@@ -2,6 +2,7 @@
 //! (core-phase5 D1, D9, D10). Adding and logging in are a person's acts in
 //! a terminal; status is for agents to read before they act.
 
+use crate::build_info::{named_eprintln, named_println};
 use std::io::IsTerminal as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -29,31 +30,32 @@ pub(crate) fn add(args: &[String]) -> std::io::Result<i32> {
     let parsed = match parse_add(args) {
         Ok(parsed) => parsed,
         Err(err) => {
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             return Ok(2);
         }
     };
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
-        eprintln!(
+        named_eprintln!(
             "herdr machine add --core needs a terminal: hc may ask before it copies itself there, and ssh may prompt.\nA person runs it: {}",
             parsed.command_line()
         );
         return Ok(2);
     }
     let Some(ssh_program) = find_on_path("ssh") else {
-        eprintln!("no ssh on PATH");
+        named_eprintln!("no ssh on PATH");
         return Ok(1);
     };
     let herdr = crate::platform::launch_executable()?;
     if !herdr.is_absolute() {
-        eprintln!("cannot tell the absolute path of this herdr");
+        named_eprintln!("cannot tell the absolute path of this herdr");
         return Ok(1);
     }
     let dir = MachineDir::at(&passwd_machines_root()?, &parsed.name);
     if dir.target_path().exists() {
-        eprintln!(
+        named_eprintln!(
             "{} is already a core machine here; remove it first: herdr machine rm --core {}",
-            parsed.name, parsed.name
+            parsed.name,
+            parsed.name
         );
         return Ok(1);
     }
@@ -84,7 +86,7 @@ pub(crate) fn add(args: &[String]) -> std::io::Result<i32> {
         Ok(hc) => hc,
         Err(err) => {
             undo_add(&dir, created);
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             return Ok(1);
         }
     };
@@ -96,16 +98,16 @@ pub(crate) fn add(args: &[String]) -> std::io::Result<i32> {
     if !status.success() {
         if let Ok(log) = std::fs::read_to_string(dir.log_path()) {
             let lines: Vec<&str> = log.lines().collect();
-            eprintln!("herdr core-link's log for these dials:");
+            named_eprintln!("herdr core-link's log for these dials:");
             for line in &lines[lines.len().saturating_sub(8)..] {
-                eprintln!("  {line}");
+                named_eprintln!("  {line}");
             }
         }
         undo_add(&dir, created);
-        eprintln!("hc machine add failed; {} was not added", parsed.name);
+        named_eprintln!("hc machine add failed; {} was not added", parsed.name);
         return Ok(status.code().unwrap_or(1));
     }
-    println!(
+    named_println!(
         "Added core machine {name} to herdr-core session {session}. Its link runs `herdr core-link {name}`: \
          every dial is a fresh ssh login, and a failed one closes the gate until `herdr machine login {name}`.",
         name = parsed.name,
@@ -263,14 +265,14 @@ pub(crate) fn remove(args: &[String]) -> std::io::Result<i32> {
     let name = match machine_arg(args, "herdr machine rm --core <name>") {
         Ok(name) => name,
         Err(err) => {
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             return Ok(2);
         }
     };
     let mut hc = match core::hc_command() {
         Ok(hc) => hc,
         Err(err) => {
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             return Ok(1);
         }
     };
@@ -278,7 +280,7 @@ pub(crate) fn remove(args: &[String]) -> std::io::Result<i32> {
     let dir = MachineDir::at(&passwd_machines_root()?, &name);
     if dir.exists() {
         remove_link_state(&dir)?;
-        println!("Removed herdr's link state for {name}.");
+        named_println!("Removed herdr's link state for {name}.");
     }
     Ok(status.code().unwrap_or(1))
 }
@@ -303,12 +305,12 @@ pub(crate) fn login(args: &[String]) -> std::io::Result<i32> {
     let name = match machine_arg(args, "herdr machine login <name>") {
         Ok(name) => name,
         Err(err) => {
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             return Ok(2);
         }
     };
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
-        eprintln!(
+        named_eprintln!(
             "herdr machine login needs a terminal: ssh may ask for a key, a host key or a Tailscale check.\nA person runs it: herdr machine login {name}"
         );
         return Ok(2);
@@ -318,7 +320,7 @@ pub(crate) fn login(args: &[String]) -> std::io::Result<i32> {
     let target = match dir.check().and_then(|()| dir.read_target()) {
         Ok(target) => target,
         Err(err) => {
-            eprintln!("{name} is not a herdr core machine here: {err}");
+            named_eprintln!("{name} is not a herdr core machine here: {err}");
             return Ok(1);
         }
     };
@@ -338,7 +340,7 @@ pub(crate) fn login(args: &[String]) -> std::io::Result<i32> {
         ))
         .status()?;
     if !status.success() {
-        eprintln!("ssh to {} failed; the gate is unchanged", target.target);
+        named_eprintln!("ssh to {} failed; the gate is unchanged", target.target);
         return Ok(1);
     }
     dir.clear_gate()?;
@@ -355,19 +357,19 @@ pub(crate) fn wake(args: &[String]) -> std::io::Result<i32> {
     let (name, secs) = match parse_wake(args) {
         Ok(parsed) => parsed,
         Err(err) => {
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             return Ok(2);
         }
     };
     let dir = MachineDir::at(&passwd_machines_root()?, &name);
     if let Err(err) = dir.check().and_then(|()| dir.read_target().map(|_| ())) {
-        eprintln!("{name} is not a herdr core machine here: {err}");
+        named_eprintln!("{name} is not a herdr core machine here: {err}");
         return Ok(1);
     }
     let gate = match dir.read_gate() {
         Ok(gate) => gate,
         Err(err) => {
-            eprintln!("{name}: unreadable gate.json ({err}); run herdr machine login {name}");
+            named_eprintln!("{name}: unreadable gate.json ({err}); run herdr machine login {name}");
             return Ok(1);
         }
     };
@@ -377,7 +379,7 @@ pub(crate) fn wake(args: &[String]) -> std::io::Result<i32> {
             GateClass::NeedsCheck | GateClass::AuthStalled | GateClass::AuthFailed
         )
     }) {
-        eprintln!(
+        named_eprintln!(
             "{name}: the gate is closed ({}); a wake cannot reopen it. A person runs: herdr machine login {name}",
             gate.class.as_str()
         );
@@ -404,16 +406,18 @@ fn report_wake(name: &MachineName, dir: &MachineDir) -> i32 {
     );
     match &outcome {
         Outcome::NotListed => {
-            println!("{name}: herdr-core does not list it (or is not running), so nothing dialled");
+            named_println!(
+                "{name}: herdr-core does not list it (or is not running), so nothing dialled"
+            );
             0
         }
         Outcome::Failed(err) => {
-            eprintln!("{name}: machine.connect failed: {err}");
+            named_eprintln!("{name}: machine.connect failed: {err}");
             1
         }
         _ => {
             let state = outcome.state().unwrap_or("unknown");
-            println!("{name}: {state}");
+            named_println!("{name}: {state}");
             i32::from(state != "connected")
         }
     }
@@ -519,12 +523,12 @@ pub(crate) fn status(args: &[String]) -> std::io::Result<i32> {
             name if !name.starts_with('-') && only.is_none() => match MachineName::parse(name) {
                 Ok(name) => only = Some(name),
                 Err(err) => {
-                    eprintln!("{err}");
+                    named_eprintln!("{err}");
                     return Ok(2);
                 }
             },
             _ => {
-                eprintln!("usage: herdr machine status --core [<name>] [--json]");
+                named_eprintln!("usage: herdr machine status --core [<name>] [--json]");
                 return Ok(2);
             }
         }
@@ -535,7 +539,7 @@ pub(crate) fn status(args: &[String]) -> std::io::Result<i32> {
         Ok(Some(reply)) => Some(reply),
         Ok(None) => None,
         Err(err) => {
-            eprintln!("herdr-core did not list its machines: {err}");
+            named_eprintln!("herdr-core did not list its machines: {err}");
             None
         }
     };
@@ -543,7 +547,7 @@ pub(crate) fn status(args: &[String]) -> std::io::Result<i32> {
     if let Some(only) = &only {
         rows.retain(|row| row.name == only.as_str());
         if rows.is_empty() {
-            eprintln!("no core machine {only}");
+            named_eprintln!("no core machine {only}");
             return Ok(1);
         }
     }
@@ -554,7 +558,7 @@ pub(crate) fn status(args: &[String]) -> std::io::Result<i32> {
             serde_json::to_string_pretty(&rows).map_err(std::io::Error::other)?
         );
         if let Some(note) = leases_off_note(leases_off) {
-            eprintln!("{note}");
+            named_eprintln!("{note}");
         }
         return Ok(0);
     }

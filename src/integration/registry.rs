@@ -370,7 +370,8 @@ pub(crate) fn integration_update_instructions(
         .iter()
         .map(|target| {
             format!(
-                "`herdr integration install {}`",
+                "`{} integration install {}`",
+                crate::build_info::program_name(),
                 integration_target_label(*target)
             )
         })
@@ -393,7 +394,7 @@ pub(crate) fn print_outdated_update_notice() -> bool {
         .iter()
         .map(|integration| integration.target)
         .collect::<Vec<_>>();
-    eprintln!(
+    crate::build_info::named_eprintln!(
         "installed herdr integrations need updating; {}.",
         integration_update_instructions(&targets).replace('`', "")
     );

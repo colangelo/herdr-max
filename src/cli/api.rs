@@ -1,6 +1,7 @@
 const API_SCHEMA_JSON: &str = include_str!("../../docs/next/api/herdr-api.schema.json");
 
 use crate::api::schema::{EmptyParams, Method, Request};
+use crate::build_info::{named_eprintln, named_println};
 
 pub(super) fn run_api_command(args: &[String]) -> std::io::Result<i32> {
     let Some(subcommand) = args.first().map(String::as_str) else {
@@ -32,17 +33,17 @@ fn api_schema(args: &[String]) -> std::io::Result<i32> {
         }
         [flag, path] if flag == "--output" => {
             write_schema_file(std::path::Path::new(path))?;
-            println!("wrote API schema to {path}");
+            named_println!("wrote API schema to {path}");
         }
         [flag] if flag == "--output" => {
-            eprintln!("missing value for --output");
+            named_eprintln!("missing value for --output");
             return Ok(2);
         }
         [flag] if matches!(flag.as_str(), "help" | "--help" | "-h") => {
             print_api_schema_help();
         }
         [other] if other.starts_with('-') => {
-            eprintln!("unknown option: {other}");
+            named_eprintln!("unknown option: {other}");
             return Ok(2);
         }
         _ => {
@@ -55,7 +56,7 @@ fn api_schema(args: &[String]) -> std::io::Result<i32> {
 
 fn api_snapshot(args: &[String]) -> std::io::Result<i32> {
     if !args.is_empty() {
-        eprintln!("usage: herdr api snapshot");
+        named_eprintln!("usage: herdr api snapshot");
         return Ok(2);
     }
 
@@ -97,13 +98,13 @@ fn schema_summary_text() -> std::io::Result<String> {
 }
 
 fn print_api_help() {
-    eprintln!("herdr api commands:");
-    eprintln!("  herdr api snapshot");
-    eprintln!("  herdr api schema [--json | --output PATH]");
+    named_eprintln!("herdr api commands:");
+    named_eprintln!("  herdr api snapshot");
+    named_eprintln!("  herdr api schema [--json | --output PATH]");
 }
 
 fn print_api_schema_help() {
-    eprintln!("usage: herdr api schema [--json | --output PATH]");
+    named_eprintln!("usage: herdr api schema [--json | --output PATH]");
 }
 
 #[cfg(test)]

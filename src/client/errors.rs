@@ -26,7 +26,10 @@ impl std::fmt::Display for ClientError {
                 let path = client_socket_path();
                 write!(
                     f,
-                    "\nIs herdr server running? Start it with `herdr server`."
+                    "{}",
+                    crate::build_info::named(
+                        "\nIs herdr server running? Start it with `herdr server`."
+                    )
                 )?;
                 write!(f, "\nSocket path: {}", path.display())
             }

@@ -37,8 +37,14 @@ impl App {
     /// another window.
     pub(crate) fn popup_busy_message(&self, what: &str) -> String {
         match self.popup_location_hint.as_deref() {
-            Some(location) => format!("{what} in {location}; close it with: herdr popup close"),
-            None => format!("{what}; close it with: herdr popup close"),
+            Some(location) => format!(
+                "{what} in {location}; close it with: {} popup close",
+                crate::build_info::program_name()
+            ),
+            None => format!(
+                "{what}; close it with: {} popup close",
+                crate::build_info::program_name()
+            ),
         }
     }
 

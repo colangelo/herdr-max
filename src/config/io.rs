@@ -356,7 +356,7 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
         ""
     };
 
-    Some(format!("{target}{impact}; herdr config check"))
+    Some(crate::build_info::named(&format!("{target}{impact}; herdr config check")).into_owned())
 }
 
 pub fn load_live_config() -> Result<LoadedConfig, Vec<String>> {

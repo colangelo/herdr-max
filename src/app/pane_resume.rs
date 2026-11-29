@@ -428,8 +428,10 @@ impl App {
         if let Some(terminal) = self.state.pane_terminal_mut(pane_id) {
             terminal.hold = None;
             terminal.restore_error = Some(
-                "This pane could not start again after the session ended it. Run `herdr pane respawn` on it to try again."
-                    .into(),
+                crate::build_info::named(
+                    "This pane could not start again after the session ended it. Run `herdr pane respawn` on it to try again.",
+                )
+                .into_owned(),
             );
             terminal.revision = terminal.revision.saturating_add(1);
         }

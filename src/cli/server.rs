@@ -1,6 +1,7 @@
 use super::projection::{self, ParseError};
 use crate::api::schema::server::ServerLiveHandoffProjection;
 use crate::api::schema::{EmptyParams, Method, Request, ServerLiveHandoffParams};
+use crate::build_info::named_eprintln;
 
 pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>> {
     #[cfg(windows)]
@@ -21,7 +22,7 @@ pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>
         #[cfg(unix)]
         "--view" => Ok(None),
         "status" => {
-            eprintln!("{}", server_status_hint(&args[1..]));
+            named_eprintln!("{}", server_status_hint(&args[1..]));
             Ok(Some(2))
         }
         "reload-config" => server_reload_config(&args[1..]).map(Some),
@@ -52,7 +53,7 @@ fn server_status_hint(rest: &[String]) -> String {
 
 fn server_stop(args: &[String]) -> std::io::Result<i32> {
     if !args.is_empty() {
-        eprintln!("usage: herdr server stop");
+        named_eprintln!("usage: herdr server stop");
         return Ok(2);
     }
 
@@ -63,7 +64,7 @@ fn server_stop(args: &[String]) -> std::io::Result<i32> {
     match crate::session::stop_active_server() {
         Ok(()) => Ok(0),
         Err(err) => {
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             Ok(1)
         }
     }
@@ -81,19 +82,19 @@ fn server_restart(args: &[String]) -> std::io::Result<i32> {
         match arg.as_str() {
             "--yes" | "-y" => assume_yes = true,
             _ => {
-                eprintln!("usage: herdr server restart [--yes]");
+                named_eprintln!("usage: herdr server restart [--yes]");
                 return Ok(2);
             }
         }
     }
     if super::target::is_remote() {
-        eprintln!(
+        named_eprintln!(
             "herdr server restart starts the new server from this terminal, so it only runs on the server's own machine"
         );
         return Ok(2);
     }
     if crate::platform::macos_services().is_some_and(|services| !services.reachable) {
-        eprintln!(
+        named_eprintln!(
             "this terminal has lost its macOS session too, so a server started from it would be just as broken; run herdr server restart from a terminal that works, such as Terminal.app"
         );
         return Ok(1);
@@ -102,7 +103,7 @@ fn server_restart(args: &[String]) -> std::io::Result<i32> {
     if crate::server::autodetect::is_server_listening()? {
         if !assume_yes {
             if !std::io::stdin().is_terminal() {
-                eprintln!(
+                named_eprintln!(
                     "herdr server restart ends every pane's process (panes in herdr-core keep theirs); pass --yes to confirm"
                 );
                 return Ok(2);
@@ -114,17 +115,17 @@ fn server_restart(args: &[String]) -> std::io::Result<i32> {
             let mut answer = String::new();
             std::io::stdin().lock().read_line(&mut answer)?;
             if !matches!(answer.trim(), "y" | "Y" | "yes" | "YES" | "Yes") {
-                eprintln!("not restarted");
+                named_eprintln!("not restarted");
                 return Ok(1);
             }
         }
         match crate::session::stop_active_server_for_restart() {
             Ok(crate::session::RestartStop::Followed) => {}
-            Ok(crate::session::RestartStop::Plain) => eprintln!(
+            Ok(crate::session::RestartStop::Plain) => named_eprintln!(
                 "the server was an older build: its windows closed; run herdr in them again"
             ),
             Err(err) => {
-                eprintln!("{err}");
+                named_eprintln!("{err}");
                 return Ok(1);
             }
         }
@@ -137,9 +138,9 @@ fn server_restart(args: &[String]) -> std::io::Result<i32> {
     )?;
     // On macOS launchd starts the server, so there is no child pid to name.
     if pid == 0 {
-        eprintln!("herdr server restarted");
+        named_eprintln!("herdr server restarted");
     } else {
-        eprintln!("herdr server restarted (pid {pid})");
+        named_eprintln!("herdr server restarted (pid {pid})");
     }
     report_server_macos_context(false);
     Ok(0)
@@ -160,7 +161,7 @@ fn report_server_macos_context(expect_user: bool) {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
             None => {
-                eprintln!("warning: the new server did not answer within 10 s");
+                named_eprintln!("warning: the new server did not answer within 10 s");
                 return;
             }
         }
@@ -169,12 +170,12 @@ fn report_server_macos_context(expect_user: bool) {
     let Some(services) = status.macos_services else {
         return;
     };
-    eprintln!(
+    named_eprintln!(
         "server macos_services: {}",
         super::status::macos_services_label(&services)
     );
     if expect_user && services.context != crate::platform::MacosServiceContext::User.as_str() {
-        eprintln!(
+        named_eprintln!(
             "warning: the new server did not move to the per-user context; see the server log"
         );
     }
@@ -182,7 +183,7 @@ fn report_server_macos_context(expect_user: bool) {
 
 fn server_reload_config(args: &[String]) -> std::io::Result<i32> {
     if !args.is_empty() {
-        eprintln!("usage: herdr server reload-config");
+        named_eprintln!("usage: herdr server reload-config");
         return Ok(2);
     }
 
@@ -197,7 +198,7 @@ fn server_agent_manifests(args: &[String]) -> std::io::Result<i32> {
         [] => false,
         [flag] if flag == "--json" => true,
         _ => {
-            eprintln!("usage: herdr server agent-manifests [--json]");
+            named_eprintln!("usage: herdr server agent-manifests [--json]");
             return Ok(2);
         }
     };
@@ -216,7 +217,7 @@ fn server_agent_manifests(args: &[String]) -> std::io::Result<i32> {
 
 fn server_reload_agent_manifests(args: &[String]) -> std::io::Result<i32> {
     if !args.is_empty() {
-        eprintln!("usage: herdr server reload-agent-manifests");
+        named_eprintln!("usage: herdr server reload-agent-manifests");
         return Ok(2);
     }
 
@@ -231,7 +232,7 @@ fn server_update_agent_manifests(args: &[String]) -> std::io::Result<i32> {
         [] => false,
         [flag] if flag == "--json" => true,
         _ => {
-            eprintln!("usage: herdr server update-agent-manifests [--json]");
+            named_eprintln!("usage: herdr server update-agent-manifests [--json]");
             return Ok(2);
         }
     };
@@ -244,7 +245,7 @@ fn server_update_agent_manifests(args: &[String]) -> std::io::Result<i32> {
             if json {
                 return super::print_response(&agent_manifest_update_error_response(&err));
             }
-            eprintln!("failed to update agent detection manifests: {err}");
+            named_eprintln!("failed to update agent detection manifests: {err}");
             return Ok(1);
         }
     };
@@ -377,14 +378,14 @@ fn server_live_handoff(args: &[String]) -> std::io::Result<i32> {
         Ok(params) => params,
         Err(ParseError::Clap(error)) => return super::print_clap_error(&error),
         Err(ParseError::Usage(message)) => {
-            eprintln!("{message}");
+            named_eprintln!("{message}");
             return Ok(2);
         }
         Err(ParseError::Io(error)) => return Err(error),
     };
 
     if user_context && super::target::is_remote() {
-        eprintln!("{USER_CONTEXT_FLAG} only applies to a server on this machine");
+        named_eprintln!("{USER_CONTEXT_FLAG} only applies to a server on this machine");
         return Ok(2);
     }
     #[cfg(unix)]
@@ -411,11 +412,11 @@ fn server_live_handoff(args: &[String]) -> std::io::Result<i32> {
                 "{{\"error\":{{\"code\":\"render_failed\",\"message\":\"failed to render error response: {err}\"}}}}"
             )
         });
-        eprintln!("{rendered}");
+        named_eprintln!("{rendered}");
         return Ok(1);
     }
 
-    eprintln!(
+    named_eprintln!(
         "live handoff complete; server log: {}",
         crate::session::data_dir()
             .join("herdr-server.log")
@@ -436,19 +437,21 @@ fn parse_live_handoff_params(args: &[String]) -> Result<ServerLiveHandoffParams,
 }
 
 fn print_server_help() {
-    eprintln!("herdr server commands:");
-    eprintln!("  herdr server                run as headless server");
+    named_eprintln!("herdr server commands:");
+    named_eprintln!("  herdr server                run as headless server");
     #[cfg(windows)]
-    eprintln!("  herdr server --allow-unelevated-clients  allow ordinary same-account clients to control an elevated server");
-    eprintln!("  herdr server stop           stop the running server via the API socket");
-    eprintln!("  herdr server restart [--yes]  stop the server and start a fresh one from this terminal; windows reattach, agents resume");
-    eprintln!(
+    named_eprintln!("  herdr server --allow-unelevated-clients  allow ordinary same-account clients to control an elevated server");
+    named_eprintln!("  herdr server stop           stop the running server via the API socket");
+    named_eprintln!("  herdr server restart [--yes]  stop the server and start a fresh one from this terminal; windows reattach, agents resume");
+    named_eprintln!(
         "  herdr server live-handoff [--user-context]  hand off live panes to a new local server"
     );
-    eprintln!("  herdr server reload-config  reload config.toml in the running server");
-    eprintln!("  herdr server agent-manifests [--json]  show agent detection manifest status");
-    eprintln!("  herdr server update-agent-manifests [--json]  fetch and reload agent detection manifests");
-    eprintln!("  herdr server reload-agent-manifests  reload agent detection manifests in the running server");
+    named_eprintln!("  herdr server reload-config  reload config.toml in the running server");
+    named_eprintln!(
+        "  herdr server agent-manifests [--json]  show agent detection manifest status"
+    );
+    named_eprintln!("  herdr server update-agent-manifests [--json]  fetch and reload agent detection manifests");
+    named_eprintln!("  herdr server reload-agent-manifests  reload agent detection manifests in the running server");
 }
 
 #[cfg(test)]

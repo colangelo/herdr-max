@@ -532,6 +532,17 @@ fn machine_wait_close_notice(machine: &str) -> String {
 }
 
 fn held_pane_notice(hold: &crate::terminal::state::PaneHold) -> std::borrow::Cow<'static, str> {
+    let text = held_pane_notice_text(hold);
+    if text.contains("herdr") {
+        std::borrow::Cow::Owned(crate::build_info::named(&text).into_owned())
+    } else {
+        text
+    }
+}
+
+fn held_pane_notice_text(
+    hold: &crate::terminal::state::PaneHold,
+) -> std::borrow::Cow<'static, str> {
     use crate::terminal::state::{CoreWaitReason, PaneHold, ResumeBlock};
     match hold {
         PaneHold::Suspended(suspension) if suspension.resuming => {

@@ -5,6 +5,7 @@
 //! it has not. A server that has no `task.*` methods (an older one) is spoken to
 //! in `todo.*` instead, for the verbs a todo can do.
 
+use crate::build_info::{named_eprintln, named_println};
 use std::time::{Duration, Instant};
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -371,7 +372,7 @@ pub(super) fn run_task_command(args: &[String]) -> std::io::Result<i32> {
         Ok(plan) => plan,
         Err(ParseError::Clap(error)) => return super::print_clap_error(&error),
         Err(ParseError::Usage(message)) => {
-            eprintln!("{message}");
+            named_eprintln!("{message}");
             return Ok(2);
         }
         Err(ParseError::Io(error)) => return Err(error),
@@ -621,7 +622,9 @@ fn todo_fallback(plan: &Plan) -> std::io::Result<i32> {
     let note = "note: this server has no task store; using pane todos";
     let need_pane = || {
         plan.pane.clone().ok_or_else(|| {
-            eprintln!("{note}\nno pane target: run inside a herdr pane or pass --pane <pane_id>");
+            named_eprintln!(
+                "{note}\nno pane target: run inside a herdr pane or pass --pane <pane_id>"
+            );
             2
         })
     };
@@ -648,7 +651,7 @@ fn todo_fallback(plan: &Plan) -> std::io::Result<i32> {
         ),
         Method::TaskDone(params) | Method::TaskReopen(params) | Method::TaskDrop(params) => {
             let (Ok(id), Ok(pane_id)) = (params.key.parse::<u64>(), need_pane()) else {
-                eprintln!(
+                named_eprintln!(
                     "{note}\nname the todo by its number and pass --pane <pane_id> (or run in its pane)"
                 );
                 return Ok(2);
@@ -679,11 +682,11 @@ fn todo_fallback(plan: &Plan) -> std::io::Result<i32> {
             }
         }
         _ => {
-            eprintln!("{note}\nthis server cannot do `herdr task {}`", plan.verb);
+            named_eprintln!("{note}\nthis server cannot do `herdr task {}`", plan.verb);
             return Ok(1);
         }
     };
-    eprintln!("{note}");
+    named_eprintln!("{note}");
     let response = super::send_request(&Request {
         id: format!("cli:todo:{}", plan.verb),
         method,
@@ -693,13 +696,13 @@ fn todo_fallback(plan: &Plan) -> std::io::Result<i32> {
     }
     if let Some(todos) = response["result"]["todos"].as_array() {
         if todos.is_empty() {
-            println!("no todos");
+            named_println!("no todos");
         }
         for todo in todos {
             println!("{}", fallback_todo_line(todo));
         }
     } else {
-        println!("{past} todo");
+        named_println!("{past} todo");
     }
     Ok(0)
 }
