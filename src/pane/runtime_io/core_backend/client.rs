@@ -344,8 +344,10 @@ impl CoreClient {
     }
 
     /// `call_by` for a reply that is one small record (a terminal's, core's
-    /// status, a kill's answer): one over `SMALL_REPLY` is refused unread
-    /// (fork issue 321).
+    /// status, a kill's answer): one over `SMALL_REPLY` is refused, never
+    /// parsed into a `Value` (fork issue 321). It is still read whole first,
+    /// up to the framing's 16 MiB, as every reply is (`SMALL_REPLY` says
+    /// why).
     pub(crate) fn call_small_by(&self, method: &str, params: Value, deadline: Instant) -> Reply {
         let left = deadline.saturating_duration_since(Instant::now());
         self.call_inner(method, params, left, None, SMALL_REPLY, Some(deadline))
@@ -729,7 +731,19 @@ fn route(inner: &Inner, frame: Frame) {
 }
 
 /// Replies at most this long are parsed at once; a longer one is first
-/// checked against its call's bound (`call_bounded`).
+/// checked against its call's bound (`call_bounded`, `call_small_by`).
+///
+/// What a call's bound limits is the parse into a `Value`, not the read
+/// (fork issue 321, review P2). The reader learns which call a reply
+/// answers only from the JSON id inside its payload, so it buffers every
+/// channel-0 frame whole before it can tell, up to the framing's 16 MiB
+/// `MAX_PAYLOAD`; a length prefix over that closes the connection before
+/// any of its payload is buffered (`FrameDecoder`). A reply over its call's
+/// bound, and a long one no call waits for any more (it came after its
+/// call's deadline), is then dropped once its id is read, never built into
+/// a `Value`. Bounding the read itself would need the id ahead of the
+/// payload, which is a wire change. The caller's wait is bounded either
+/// way: it ends at its deadline, whatever the reader is still reading.
 const SMALL_REPLY: usize = 64 * 1024;
 
 /// The id of a JSON-RPC message, read without building the message.
@@ -746,6 +760,11 @@ fn route_rpc(inner: &Inner, payload: &[u8]) {
     if payload.len() > SMALL_REPLY {
         if let Some(id) = message_id(payload) {
             let mut pending = lock(&inner.pending);
+            // A reply no call waits for: its call gave up (a deadline), so
+            // its bound is gone with it. Dropped unparsed (review P2).
+            if !pending.contains_key(&id) {
+                return;
+            }
             if pending
                 .get(&id)
                 .is_some_and(|call| payload.len() > call.max_reply)
