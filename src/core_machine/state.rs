@@ -405,7 +405,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 const STALE_TEMPORARY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// Best effort: deletes the `<name>.<pid>-<n>.new` siblings of `path` that no write has
-/// touched for ten minutes. A writer killed between create and rename leaves one that
+/// touched for ten minutes and whose writer pid no longer runs. A writer killed between create and rename leaves one that
 /// only the same pid and counter would ever remove again.
 fn remove_stale_temporaries(path: &Path) {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
@@ -416,7 +416,9 @@ fn remove_stale_temporaries(path: &Path) {
     };
     for entry in entries.flatten() {
         let file = entry.file_name();
-        let is_temporary = file
+        // The writer's pid is in the name: a temporary whose writer still runs is
+        // never removed, however old, since that writer may yet rename it.
+        let writer = file
             .to_str()
             .and_then(|file| {
                 file.strip_prefix(name)?
@@ -424,11 +426,13 @@ fn remove_stale_temporaries(path: &Path) {
                     .strip_suffix(".new")
             })
             .and_then(|middle| middle.split_once('-'))
-            .is_some_and(|(pid, n)| {
+            .filter(|(pid, n)| {
                 !pid.is_empty()
                     && !n.is_empty()
                     && pid.bytes().chain(n.bytes()).all(|b| b.is_ascii_digit())
-            });
+            })
+            .and_then(|(pid, _)| pid.parse::<u32>().ok());
+        let is_temporary = writer.is_some_and(|pid| !crate::platform::process_exists(pid));
         let stale = entry
             .metadata()
             .and_then(|meta| meta.modified())
@@ -1293,13 +1297,25 @@ pub(crate) mod tests {
                 .expect("age");
             file
         };
-        let killed = make("far_herdr.json.99999-3.new", old);
-        let fresh = make("far_herdr.json.99998-1.new", std::time::SystemTime::now());
-        let other = make("target.json.99999-3.new", old);
-        let not_a_temporary = make("far_herdr.json.99999-3.bak", old);
+        // 99999999 is above every OS's pid range, so that writer is surely gone.
+        let killed = make("far_herdr.json.99999999-3.new", old);
+        let fresh = make(
+            "far_herdr.json.99999998-1.new",
+            std::time::SystemTime::now(),
+        );
+        let live = make(
+            &format!("far_herdr.json.{}-9999.new", std::process::id()),
+            old,
+        );
+        let other = make("target.json.99999999-3.new", old);
+        let not_a_temporary = make("far_herdr.json.99999999-3.bak", old);
         write_atomic(&path, b"mine").expect("write");
         assert!(!killed.exists(), "the old leftover is removed");
         assert!(fresh.exists(), "a recent one may be a live writer's");
+        assert!(
+            live.exists(),
+            "an old temporary whose writer still runs may yet be renamed"
+        );
         assert!(
             other.exists(),
             "another file's leftover is not this write's to remove"
