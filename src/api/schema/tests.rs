@@ -230,7 +230,7 @@ fn an_unknown_move_refusal_reads_as_unknown() {
 #[test]
 fn human_input_stamp_is_an_optional_pane_info_field() {
     let document = protocol_schema_document();
-    let info = &document["$defs"]["PaneInfo"];
+    let info = &document["schemas"]["success_response"]["$defs"]["PaneInfo"];
     assert!(info["properties"]["last_human_input_at_unix"].is_object());
     for field in ["last_human_input_at_unix", "last_input_at_unix"] {
         let required = info["required"].as_array().cloned().unwrap_or_default();
