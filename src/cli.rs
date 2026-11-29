@@ -1,3 +1,4 @@
+use crate::build_info::{named_eprintln, named_println};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -97,7 +98,7 @@ pub(super) fn print_read_response(
     requested_lines: Option<u32>,
 ) -> std::io::Result<i32> {
     if response.get("error").is_some() {
-        eprintln!("{response}");
+        named_eprintln!("{response}");
         return Ok(1);
     }
     if let Some(text) = response["result"]["read"]["text"].as_str() {
@@ -107,7 +108,7 @@ pub(super) fn print_read_response(
             response["result"]["read"]["truncated"].as_bool() == Some(true),
             requested_lines,
         ) {
-            eprintln!("{note}");
+            named_eprintln!("{note}");
         }
     }
     Ok(0)
@@ -128,7 +129,7 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
 
     if args.len() == 2 {
         if let Some(group) = api_group(command) {
-            eprintln!("{}", projection::group_commands(&group));
+            named_eprintln!("{}", projection::group_commands(&group));
             return Ok(CommandOutcome::Handled(2));
         }
     }
@@ -193,7 +194,7 @@ fn run_channel_command(args: &[String]) -> std::io::Result<i32> {
         Some("set") => channel_set(&args[1..]),
         Some("show") if args.len() == 1 => {
             let config = crate::config::Config::load().config;
-            println!("{}", config.update.channel.as_str());
+            named_println!("{}", config.update.channel.as_str());
             Ok(0)
         }
         Some("help" | "--help" | "-h") => {
@@ -209,7 +210,7 @@ fn run_channel_command(args: &[String]) -> std::io::Result<i32> {
 
 fn channel_set(args: &[String]) -> std::io::Result<i32> {
     let Some(channel) = parse_channel_set_arg(args) else {
-        eprintln!("usage: herdr channel set <stable|preview>");
+        named_eprintln!("usage: herdr channel set <stable|preview>");
         return Ok(2);
     };
 
@@ -217,7 +218,7 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
         channel,
         crate::update::preview_channel_rejection_for_current_install(),
     ) {
-        eprintln!("{reason}.");
+        named_eprintln!("{reason}.");
         return Ok(1);
     }
 
@@ -228,7 +229,7 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
         String::new()
     };
     if let Err(err) = content.parse::<toml::Value>() {
-        eprintln!(
+        named_eprintln!(
             "config file at {} is invalid TOML: {err}. Fix it before changing the update channel.",
             path.display()
         );
@@ -242,7 +243,7 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
         &format!("\"{channel}\""),
     );
     if let Err(err) = updated.parse::<toml::Value>() {
-        eprintln!(
+        named_eprintln!(
             "changing the update channel would make {} invalid TOML: {err}; leaving config unchanged",
             path.display()
         );
@@ -252,7 +253,7 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&path, updated)?;
-    println!(
+    named_println!(
         "Herdr update channel set to {channel} in {}.",
         path.display()
     );
@@ -261,7 +262,7 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
         crate::update::package_manager_channel_update_guidance_for_current_install(),
     ) {
         ChannelSetInstallAction::PrintGuidance(guidance) => {
-            println!("{guidance}");
+            named_println!("{guidance}");
             return Ok(0);
         }
         ChannelSetInstallAction::RunSelfUpdate => {}
@@ -269,8 +270,8 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
 
     crate::platform::end_cli_output();
     if let Err(err) = crate::update::self_update(crate::update::SelfUpdateOptions::default()) {
-        eprintln!("update failed: {err}");
-        eprintln!("Run `herdr update` to retry.");
+        named_eprintln!("update failed: {err}");
+        named_eprintln!("Run `herdr update` to retry.");
         return Ok(1);
     }
 
@@ -313,9 +314,9 @@ fn channel_set_install_action(
 }
 
 fn print_channel_help() {
-    eprintln!("herdr channel commands:");
-    eprintln!("  herdr channel show                  print the configured update channel");
-    eprintln!("  herdr channel set <stable|preview>  choose the update channel");
+    named_eprintln!("herdr channel commands:");
+    named_eprintln!("  herdr channel show                  print the configured update channel");
+    named_eprintln!("  herdr channel set <stable|preview>  choose the update channel");
 }
 
 fn run_config_command(args: &[String]) -> std::io::Result<i32> {
@@ -342,11 +343,11 @@ fn config_check(args: &[String]) -> std::io::Result<i32> {
     match args {
         [] => {}
         [flag] if matches!(flag.as_str(), "help" | "--help" | "-h") => {
-            eprintln!("usage: herdr config check");
+            named_eprintln!("usage: herdr config check");
             return Ok(0);
         }
         _ => {
-            eprintln!("usage: herdr config check");
+            named_eprintln!("usage: herdr config check");
             return Ok(2);
         }
     }
@@ -355,30 +356,30 @@ fn config_check(args: &[String]) -> std::io::Result<i32> {
     let diagnostics = loaded.diagnostics;
     let warnings = loaded.config.keybind_warnings();
     if diagnostics.is_empty() {
-        println!("config: ok");
+        named_println!("config: ok");
     } else {
-        println!("config: issues found");
+        named_println!("config: issues found");
         for diagnostic in &diagnostics {
-            println!("{diagnostic}");
+            named_println!("{diagnostic}");
         }
     }
 
     // These warnings describe a valid configuration and do not fail the check.
     for warning in &warnings {
-        println!("warning: {warning}");
+        named_println!("warning: {warning}");
     }
     Ok(i32::from(!diagnostics.is_empty()))
 }
 
 fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
     if !args.is_empty() {
-        eprintln!("usage: herdr config reset-keys");
+        named_eprintln!("usage: herdr config reset-keys");
         return Ok(2);
     }
 
     let path = crate::config::config_path();
     if !path.exists() {
-        println!(
+        named_println!(
             "No config file found at {}. Built-in v2 keybindings already apply.",
             path.display()
         );
@@ -389,7 +390,7 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
     let parsed = match content.parse::<toml::Value>() {
         Ok(value) => value,
         Err(err) => {
-            eprintln!(
+            named_eprintln!(
                 "config file at {} is invalid TOML: {err}. Fix it manually or move it aside to use defaults.",
                 path.display()
             );
@@ -397,7 +398,7 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
         }
     };
     let Some(table) = parsed.as_table() else {
-        eprintln!(
+        named_eprintln!(
             "config file at {} is invalid TOML: top-level config must be a table.",
             path.display()
         );
@@ -405,7 +406,7 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
     };
 
     if !table.contains_key("keys") {
-        println!(
+        named_println!(
             "No [keys] config found in {}. Built-in v2 keybindings already apply.",
             path.display()
         );
@@ -414,14 +415,14 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
 
     let (updated, removed) = crate::config::remove_keybinding_config_sections(&content);
     if !removed {
-        eprintln!(
+        named_eprintln!(
             "could not safely remove keybinding config from {} without rewriting comments; edit the file manually or remove the top-level keys setting.",
             path.display()
         );
         return Ok(1);
     }
     if let Err(err) = updated.parse::<toml::Value>() {
-        eprintln!(
+        named_eprintln!(
             "removing keybinding config would make {} invalid TOML: {err}; leaving config unchanged",
             path.display()
         );
@@ -432,14 +433,16 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
     std::fs::copy(&path, &backup_path)?;
     std::fs::write(&path, updated)?;
 
-    println!("Created backup: {}", backup_path.display());
-    println!(
+    named_println!("Created backup: {}", backup_path.display());
+    named_println!(
         "Removed [keys], [keys.indexed], and [[keys.command]] from {}.",
         path.display()
     );
-    println!("Built-in v2 keybindings will apply after Herdr restarts or reloads config.");
-    println!("If a Herdr server is running, run `herdr server reload-config` to apply this now.");
-    println!(
+    named_println!("Built-in v2 keybindings will apply after Herdr restarts or reloads config.");
+    named_println!(
+        "If a Herdr server is running, run `herdr server reload-config` to apply this now."
+    );
+    named_println!(
         "To restore: cp {} {}",
         backup_path.display(),
         path.display()
@@ -507,10 +510,10 @@ fn session_attach_help(args: &[String]) -> std::io::Result<i32> {
         args.first().map(String::as_str),
         Some("help" | "--help" | "-h")
     ) {
-        eprintln!("usage: herdr session attach <name>");
+        named_eprintln!("usage: herdr session attach <name>");
         return Ok(0);
     }
-    eprintln!("usage: herdr session attach <name>");
+    named_eprintln!("usage: herdr session attach <name>");
     Ok(2)
 }
 
@@ -553,7 +556,7 @@ fn session_stop(args: &[String]) -> std::io::Result<i32> {
                     "session": session,
                 }));
             } else {
-                println!("stopped session {}", session.name);
+                named_println!("stopped session {}", session.name);
             }
             Ok(0)
         }
@@ -579,7 +582,7 @@ fn session_delete(args: &[String]) -> std::io::Result<i32> {
                     "session": session,
                 }));
             } else {
-                println!("deleted session {}", session.name);
+                named_println!("deleted session {}", session.name);
             }
             Ok(0)
         }
@@ -607,13 +610,13 @@ fn terminal_session(args: &[String]) -> std::io::Result<i32> {
         Some("control") => terminal_session_control(&args[1..]),
         Some("observe") => terminal_session_observe(&args[1..]),
         Some("help" | "--help" | "-h") => {
-            eprintln!("{TERMINAL_SESSION_CONTROL_USAGE}");
-            eprintln!("{TERMINAL_SESSION_OBSERVE_USAGE}");
+            named_eprintln!("{TERMINAL_SESSION_CONTROL_USAGE}");
+            named_eprintln!("{TERMINAL_SESSION_OBSERVE_USAGE}");
             Ok(0)
         }
         _ => {
-            eprintln!("{TERMINAL_SESSION_CONTROL_USAGE}");
-            eprintln!("{TERMINAL_SESSION_OBSERVE_USAGE}");
+            named_eprintln!("{TERMINAL_SESSION_CONTROL_USAGE}");
+            named_eprintln!("{TERMINAL_SESSION_OBSERVE_USAGE}");
             Ok(2)
         }
     }
@@ -671,11 +674,11 @@ fn parse_terminal_session_options(
         args.first().map(|arg| arg.as_str()),
         Some("help" | "--help" | "-h")
     ) {
-        eprintln!("{usage}");
+        named_eprintln!("{usage}");
         return Ok(Err(0));
     }
     let Some(target) = args.first() else {
-        eprintln!("{usage}");
+        named_eprintln!("{usage}");
         return Ok(Err(2));
     };
 
@@ -691,7 +694,7 @@ fn parse_terminal_session_options(
             }
             "--cols" => {
                 let Some(value) = args.get(i + 1) else {
-                    eprintln!("{usage}");
+                    named_eprintln!("{usage}");
                     return Ok(Err(2));
                 };
                 cols = parse_terminal_dimension(value, "--cols")?;
@@ -699,19 +702,19 @@ fn parse_terminal_session_options(
             }
             "--rows" => {
                 let Some(value) = args.get(i + 1) else {
-                    eprintln!("{usage}");
+                    named_eprintln!("{usage}");
                     return Ok(Err(2));
                 };
                 rows = parse_terminal_dimension(value, "--rows")?;
                 i += 2;
             }
             "help" | "--help" | "-h" => {
-                eprintln!("{usage}");
+                named_eprintln!("{usage}");
                 return Ok(Err(0));
             }
             other => {
-                eprintln!("unknown terminal session {command} option: {other}");
-                eprintln!("{usage}");
+                named_eprintln!("unknown terminal session {command} option: {other}");
+                named_eprintln!("{usage}");
                 return Ok(Err(2));
             }
         }
@@ -747,7 +750,7 @@ fn terminal_title(args: &[String]) -> std::io::Result<i32> {
 
 pub(super) fn parse_attach_target(args: &[String], usage: &str) -> Result<(String, bool), i32> {
     let Some(target) = args.first() else {
-        eprintln!("{usage}");
+        named_eprintln!("{usage}");
         return Err(2);
     };
     let mut takeover = false;
@@ -755,11 +758,11 @@ pub(super) fn parse_attach_target(args: &[String], usage: &str) -> Result<(Strin
         match arg.as_str() {
             "--takeover" => takeover = true,
             "help" | "--help" | "-h" => {
-                eprintln!("{usage}");
+                named_eprintln!("{usage}");
                 return Err(0);
             }
             other => {
-                eprintln!("unknown option: {other}");
+                named_eprintln!("unknown option: {other}");
                 return Err(2);
             }
         }
@@ -782,7 +785,7 @@ fn run_json_request(request: Result<Request, projection::ParseError>) -> std::io
     let request = match request {
         Ok(request) => request,
         Err(projection::ParseError::Usage(message)) => {
-            eprintln!("{message}");
+            named_eprintln!("{message}");
             return Ok(2);
         }
         Err(projection::ParseError::Io(error)) => return Err(error),
@@ -871,7 +874,7 @@ fn ensure_server_protocol_compatible(client: &ApiClient, request: &Request) -> s
         if let Some(message) =
             machine_capability_refusal(&request.method, status.capabilities.as_ref())
         {
-            eprintln!("{message}");
+            named_eprintln!("{message}");
             return Err(protocol_guard::reported_error());
         }
         return Ok(());
@@ -989,7 +992,7 @@ fn parse_session_json_only(args: &[String], usage: &str) -> Result<bool, i32> {
         [] => Ok(false),
         [flag] if flag == "--json" => Ok(true),
         _ => {
-            eprintln!("{usage}");
+            named_eprintln!("{usage}");
             Err(2)
         }
     }
@@ -1007,13 +1010,13 @@ fn parse_session_name_and_json(args: &[String], usage: &str) -> Result<(String, 
         } else if name.is_none() {
             name = Some(arg.clone());
         } else {
-            eprintln!("{usage}");
+            named_eprintln!("{usage}");
             return Err(2);
         }
     }
 
     let Some(name) = name else {
-        eprintln!("{usage}");
+        named_eprintln!("{usage}");
         return Err(2);
     };
     Ok((name, json))
@@ -1055,28 +1058,30 @@ fn print_session_error(code: &str, message: &str) {
 }
 
 fn print_config_help() {
-    eprintln!("herdr config commands:");
-    eprintln!("  herdr config check  validate config.toml and print diagnostics");
-    eprintln!("  herdr config reset-keys  back up config.toml and remove custom keybindings");
+    named_eprintln!("herdr config commands:");
+    named_eprintln!("  herdr config check  validate config.toml and print diagnostics");
+    named_eprintln!("  herdr config reset-keys  back up config.toml and remove custom keybindings");
 }
 
 fn print_terminal_help() {
-    eprintln!("herdr terminal commands:");
-    eprintln!("  herdr terminal attach <terminal_id> [--takeover]");
-    eprintln!("  herdr terminal session control <target> [--takeover] [--cols N] [--rows N]");
-    eprintln!("  herdr terminal session observe <target> [--cols N] [--rows N]");
-    eprintln!("  herdr terminal title set <title>");
-    eprintln!("  herdr terminal title clear");
-    eprintln!("  detach from direct attach with ctrl+b q; send literal ctrl+b with ctrl+b ctrl+b");
+    named_eprintln!("herdr terminal commands:");
+    named_eprintln!("  herdr terminal attach <terminal_id> [--takeover]");
+    named_eprintln!("  herdr terminal session control <target> [--takeover] [--cols N] [--rows N]");
+    named_eprintln!("  herdr terminal session observe <target> [--cols N] [--rows N]");
+    named_eprintln!("  herdr terminal title set <title>");
+    named_eprintln!("  herdr terminal title clear");
+    named_eprintln!(
+        "  detach from direct attach with ctrl+b q; send literal ctrl+b with ctrl+b ctrl+b"
+    );
 }
 
 fn print_session_help() {
-    eprintln!("herdr session commands:");
-    eprintln!("  herdr session list [--json]");
-    eprintln!("  herdr session attach <name>");
-    eprintln!("  herdr session stop <name> [--json]");
-    eprintln!("  herdr session delete <name> [--json]");
-    eprintln!("  use 'default' as <name> to target the default session for stop");
+    named_eprintln!("herdr session commands:");
+    named_eprintln!("  herdr session list [--json]");
+    named_eprintln!("  herdr session attach <name>");
+    named_eprintln!("  herdr session stop <name> [--json]");
+    named_eprintln!("  herdr session delete <name> [--json]");
+    named_eprintln!("  use 'default' as <name> to target the default session for stop");
 }
 
 fn _print_json<T: Serialize>(value: &T) {

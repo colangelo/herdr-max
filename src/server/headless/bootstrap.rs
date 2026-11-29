@@ -1,4 +1,5 @@
 use super::*;
+use crate::build_info::named_eprintln;
 
 /// Run the headless server. This is the entry point called from main.rs,
 /// with the arguments as main parsed them (`--session` taken out, so a
@@ -29,7 +30,7 @@ pub fn run_server(parsed_args: &[String]) -> io::Result<()> {
     let view = match crate::view::requested_view(parsed_args) {
         Ok(view) => view,
         Err(err) => {
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             std::process::exit(2);
         }
     };
@@ -44,7 +45,7 @@ pub fn run_server(parsed_args: &[String]) -> io::Result<()> {
             // whatever its build (PR D's second read, item 4).
             if *restart {
                 if let Err(err) = crate::view::start::stop_running(machine) {
-                    eprintln!("error: {err}");
+                    named_eprintln!("error: {err}");
                     std::process::exit(1);
                 }
             }
@@ -54,11 +55,13 @@ pub fn run_server(parsed_args: &[String]) -> io::Result<()> {
             match crate::view::hold_lock(machine) {
                 Ok(true) => {}
                 Ok(false) => {
-                    eprintln!("error: a view of {machine} is already running");
+                    named_eprintln!("error: a view of {machine} is already running");
                     std::process::exit(1);
                 }
                 Err(err) => {
-                    eprintln!("error: could not take the lock of the view of {machine}: {err}");
+                    named_eprintln!(
+                        "error: could not take the lock of the view of {machine}: {err}"
+                    );
                     std::process::exit(1);
                 }
             }
@@ -120,8 +123,8 @@ pub fn run_server(parsed_args: &[String]) -> io::Result<()> {
     ) {
         Ok(server) => server,
         Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
-            eprintln!("error: herdr server is already running");
-            eprintln!("api socket: {}", api::socket_path().display());
+            named_eprintln!("error: herdr server is already running");
+            named_eprintln!("api socket: {}", api::socket_path().display());
             std::process::exit(1);
         }
         Err(err) => return Err(err),
@@ -155,8 +158,8 @@ pub fn run_server(parsed_args: &[String]) -> io::Result<()> {
             ) {
                 Ok(server) => server,
                 Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
-                    eprintln!("error: herdr server is already running");
-                    eprintln!("client socket: {}", client_socket_path().display());
+                    named_eprintln!("error: herdr server is already running");
+                    named_eprintln!("client socket: {}", client_socket_path().display());
                     std::process::exit(1);
                 }
                 Err(err) => return Err(err),
@@ -221,7 +224,7 @@ fn run_view_server(machine: crate::core_machine::MachineName) -> io::Result<()> 
             ) {
                 Ok(server) => server,
                 Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
-                    eprintln!("error: a view of {machine} is already running");
+                    named_eprintln!("error: a view of {machine} is already running");
                     std::process::exit(1);
                 }
                 Err(err) => return Err(err),
@@ -418,8 +421,8 @@ fn hold_session_lock_or_exit() {
         Start::Busy(holder) => {
             let lock = lock_path();
             warn!(%holder, lock = %lock.display(), "another herdr server runs on this session; this one exits");
-            eprintln!("error: {holder} already runs on this session");
-            eprintln!("lock: {}", lock.display());
+            named_eprintln!("error: {holder} already runs on this session");
+            named_eprintln!("lock: {}", lock.display());
             std::process::exit(1);
         }
         Start::Unavailable(err) => {

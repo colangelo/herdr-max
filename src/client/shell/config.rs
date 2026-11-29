@@ -30,8 +30,11 @@ pub(super) fn endpoint_diagnostic(
         .and_then(|facts| facts.macos_services_lost)
         .unwrap_or(false);
     match (lost, snapshot.config_diagnostic.as_deref()) {
-        (true, Some(config)) => Some(format!("{MACOS_SERVICES_LOST_NOTICE}\n{config}")),
-        (true, None) => Some(MACOS_SERVICES_LOST_NOTICE.to_owned()),
+        (true, Some(config)) => Some(format!(
+            "{}\n{config}",
+            crate::build_info::named(MACOS_SERVICES_LOST_NOTICE)
+        )),
+        (true, None) => Some(crate::build_info::named(MACOS_SERVICES_LOST_NOTICE).into_owned()),
         (false, config) => config.map(str::to_owned),
     }
 }

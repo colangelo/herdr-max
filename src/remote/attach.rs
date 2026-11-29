@@ -1,6 +1,5 @@
 //! Remote thin-client launcher over SSH command stdio.
 
-#[cfg(unix)]
 use super::process::wait_with_output_limit;
 use super::{
     args::*,
@@ -8,6 +7,8 @@ use super::{
     restart_policy::*,
     shell_quote,
 };
+#[cfg(unix)]
+use crate::build_info::named_eprintln;
 use base64::Engine as _;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -303,7 +304,7 @@ struct DetectedRemotePlatform {
 impl DetectedRemotePlatform {
     fn into_setup_platform(self) -> RemotePlatform {
         if let Some(note) = self.setup_note {
-            eprintln!("note: {note}");
+            named_eprintln!("note: {note}");
         }
         self.platform
     }
@@ -2287,8 +2288,8 @@ fn ensure_remote_server_ready(
         match live_handoff_remote_server(ssh, remote_herdr) {
             Ok(()) => return Ok(()),
             Err(err) => {
-                eprintln!("remote live handoff failed: {err}");
-                eprintln!("falling back to remote server restart.");
+                named_eprintln!("remote live handoff failed: {err}");
+                named_eprintln!("falling back to remote server restart.");
             }
         }
     }
@@ -2319,7 +2320,7 @@ fn confirm_remote_install_with_running_server(
                     "could not inspect the running remote herdr server on {target} before installing: {err}; run from an interactive terminal to approve updating the remote binary"
                 )));
             }
-            eprintln!(
+            named_eprintln!(
                 "could not inspect the running remote herdr server on {target} before installing: {err}"
             );
             eprint!("continue installing the remote herdr binary? [y/N] ");
@@ -2360,9 +2361,9 @@ fn confirm_remote_install_with_running_server(
 
     if plan == RemoteInstallRunningServerPlan::KeepRunning {
         if io::stdin().is_terminal() {
-            eprintln!("remote herdr server on {target} is already compatible:");
-            eprintln!("  server: v{}", version_label(version.as_deref()));
-            eprintln!(
+            named_eprintln!("remote herdr server on {target} is already compatible:");
+            named_eprintln!("  server: v{}", version_label(version.as_deref()));
+            named_eprintln!(
                 "Herdr will install {} without stopping the running remote server.",
                 current_version()
             );
@@ -2384,22 +2385,22 @@ fn confirm_remote_install_with_running_server(
     }
 
     if plan == RemoteInstallRunningServerPlan::LiveHandoff {
-        eprintln!("remote herdr server on {target} is currently running:");
-        eprintln!("  server: v{}", version_label(version.as_deref()));
-        eprintln!(
+        named_eprintln!("remote herdr server on {target} is currently running:");
+        named_eprintln!("  server: v{}", version_label(version.as_deref()));
+        named_eprintln!(
             "Herdr will install {} and hand off live pane processes to the prepared server.",
             current_version()
         );
         return Ok(false);
     }
 
-    eprintln!("remote herdr server on {target} is currently running:");
-    eprintln!("  server: v{}", version_label(version.as_deref()));
-    eprintln!(
+    named_eprintln!("remote herdr server on {target} is currently running:");
+    named_eprintln!("  server: v{}", version_label(version.as_deref()));
+    named_eprintln!(
         "To complete the remote update, Herdr must stop the running remote server after installing."
     );
-    eprintln!("This stops active remote pane processes, including shells, agents, dev servers, and tests.");
-    eprintln!();
+    named_eprintln!("This stops active remote pane processes, including shells, agents, dev servers, and tests.");
+    named_eprintln!();
     eprint!(
         "Install {} and stop the remote server now? [y/N] ",
         current_version()
@@ -2602,7 +2603,7 @@ fn confirm_remote_server_stop(
             )));
         }
 
-        eprintln!(
+        named_eprintln!(
             "remote herdr server on {target} is still running v{}; it will use {} after it restarts.",
             version_label(version),
             current_version()
@@ -2610,33 +2611,35 @@ fn confirm_remote_server_stop(
         return Ok(false);
     }
 
-    eprintln!("remote herdr server on {target} is currently running:");
-    eprintln!("  server: v{}", version_label(version));
-    eprintln!("  prepared binary: {}", current_version());
-    eprintln!();
+    named_eprintln!("remote herdr server on {target} is currently running:");
+    named_eprintln!("  server: v{}", version_label(version));
+    named_eprintln!("  prepared binary: {}", current_version());
+    named_eprintln!();
 
     match reason {
         RemoteServerRestartReason::EndpointProtocol => {
-            eprintln!(
+            named_eprintln!(
                 "the remote server predates Herdr's stable endpoint protocol and must update before this client can attach."
             );
         }
         RemoteServerRestartReason::SurfaceInterest => {
-            eprintln!(
+            named_eprintln!(
                 "the remote server must restart before it can join saved SSH endpoint federation."
             );
         }
         RemoteServerRestartReason::HealthCheck => {
-            eprintln!("the remote server must restart to enable saved SSH endpoint health checks.");
+            named_eprintln!(
+                "the remote server must restart to enable saved SSH endpoint health checks."
+            );
         }
         RemoteServerRestartReason::DaemonDetach => {
-            eprintln!(
+            named_eprintln!(
                 "the remote server was started by a herdr build that may not survive SSH connection loss. restart it so network drops disconnect only this client."
             );
         }
     }
 
-    eprintln!("This stops active remote pane processes, including shells, agents, dev servers, and tests.");
+    named_eprintln!("This stops active remote pane processes, including shells, agents, dev servers, and tests.");
     let prompt = if required_upgrade {
         "stop and update the remote server, then continue attaching? [y/N] "
     } else {
@@ -2678,7 +2681,7 @@ fn live_handoff_remote_server(ssh: &RemoteSsh, remote_herdr: &RemoteHerdr) -> io
         return Err(command_failed("remote server live handoff failed", &output));
     }
 
-    eprintln!(
+    named_eprintln!(
         "handed off the remote herdr server on {}; reconnecting to the prepared server.",
         ssh.target()
     );
@@ -2695,7 +2698,7 @@ fn stop_remote_server(ssh: &RemoteSsh, remote_herdr: &RemoteHerdr) -> io::Result
     }
 
     wait_for_remote_server_shutdown(ssh, remote_herdr)?;
-    eprintln!(
+    named_eprintln!(
         "stopped the remote herdr server on {}; it will restart when the remote client bridge attaches.",
         ssh.target()
     );
@@ -2734,7 +2737,7 @@ fn warn_if_remote_bin_not_on_path(ssh: &RemoteSsh) -> io::Result<()> {
         return Ok(());
     }
 
-    eprintln!(
+    named_eprintln!(
         "herdr: installed remote binary to ~/.local/bin/herdr, but the remote shell does not resolve `herdr` to that path"
     );
     Ok(())
@@ -2930,7 +2933,7 @@ fn confirm_remote_install(
         )));
     }
 
-    eprintln!(
+    named_eprintln!(
         "matching herdr {} is not installed on {target} for {}.",
         current_version(),
         remote_herdr.platform.asset_key()
@@ -3141,7 +3144,7 @@ impl SshStdioBridge {
                             if noninteractive {
                                 tracing::warn!(error = %err, "saved SSH endpoint bridge failed");
                             } else {
-                                eprintln!("herdr: remote bridge failed: {err}");
+                                named_eprintln!("herdr: remote bridge failed: {err}");
                             }
                         }
                     }
@@ -3152,7 +3155,7 @@ impl SshStdioBridge {
                         if noninteractive {
                             tracing::warn!(error = %err, "saved SSH endpoint listener failed");
                         } else {
-                            eprintln!("herdr: remote bridge listener failed: {err}");
+                            named_eprintln!("herdr: remote bridge listener failed: {err}");
                         }
                         break;
                     }

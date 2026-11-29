@@ -12,6 +12,7 @@
 //! is recorded: core gets one retry on its own, then `retry_spent` closes
 //! the gate until a person acts (step 9).
 
+use crate::build_info::named_eprintln;
 use std::fs::OpenOptions;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -112,26 +113,26 @@ fn line_shape(line: &str) -> String {
 pub(crate) fn run(args: &[String]) -> i32 {
     let started = Instant::now();
     let [name, .., line] = args else {
-        eprintln!("usage: herdr core-link <machine> <line>");
+        named_eprintln!("usage: herdr core-link <machine> <line>");
         return EXIT_USAGE;
     };
     let name = match MachineName::parse(name) {
         Ok(name) => name,
         Err(err) => {
-            eprintln!("herdr-link: {err}");
+            named_eprintln!("herdr-link: {err}");
             return EXIT_USAGE;
         }
     };
     let account = match sys::passwd_account() {
         Ok(account) => account,
         Err(err) => {
-            eprintln!("herdr-link: no passwd entry: {err}");
+            named_eprintln!("herdr-link: no passwd entry: {err}");
             return EXIT_REFUSED;
         }
     };
     let dir = MachineDir::at(&super::state::machines_root(&account.home), &name);
     if let Err(err) = dir.check() {
-        eprintln!("herdr-link: {name} is not a herdr core machine here: {err}");
+        named_eprintln!("herdr-link: {name} is not a herdr core machine here: {err}");
         return EXIT_REFUSED;
     }
     dir.log(&format!("START line={}", line_shape(line)));
@@ -141,20 +142,22 @@ pub(crate) fn run(args: &[String]) -> i32 {
         Err(err) => {
             // An unreadable gate is a closed one.
             dir.log(&format!("REFUSE unreadable gate: {err}"));
-            eprintln!("herdr-link: {name}: unreadable gate.json; run herdr machine login {name}");
+            named_eprintln!(
+                "herdr-link: {name}: unreadable gate.json; run herdr machine login {name}"
+            );
             return EXIT_REFUSED;
         }
     };
     if let Err(refusal) = admit(line, gate.as_ref(), &dir.leases(), now_unix()) {
         dir.log(&format!("REFUSE {refusal:?}"));
-        eprintln!("herdr-link: {name}: {}", refusal.describe());
+        named_eprintln!("herdr-link: {name}: {}", refusal.describe());
         return EXIT_REFUSED;
     }
     let target = match dir.read_target() {
         Ok(target) => target,
         Err(err) => {
             dir.log(&format!("REFUSE target: {err}"));
-            eprintln!("herdr-link: {name}: {err}");
+            named_eprintln!("herdr-link: {name}: {err}");
             return EXIT_REFUSED;
         }
     };
@@ -179,7 +182,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
         Ok(true) => {}
         Ok(false) => {
             dir.log("REFUSE busy");
-            eprintln!("herdr-link: {name}: another dial is in progress");
+            named_eprintln!("herdr-link: {name}: another dial is in progress");
             return EXIT_REFUSED;
         }
         Err(err) => {
@@ -209,7 +212,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
     let now = now_unix();
     if let Err(refusal) = admit(line, gate.as_ref(), &dir.leases(), now) {
         dir.log(&format!("REFUSE {refusal:?} under the lock"));
-        eprintln!("herdr-link: {name}: {}", refusal.describe());
+        named_eprintln!("herdr-link: {name}: {}", refusal.describe());
         return EXIT_REFUSED;
     }
     match dir.consume_cli_grants(now) {

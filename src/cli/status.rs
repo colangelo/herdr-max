@@ -1,3 +1,4 @@
+use crate::build_info::{named_eprintln, named_println};
 use serde::Serialize;
 
 use crate::api;
@@ -64,7 +65,7 @@ fn parse_status_scope_args(
         None => Some((scope, false)),
         Some("--json") if args.len() == 2 => Some((scope, true)),
         _ => {
-            eprintln!("usage: {usage}");
+            named_eprintln!("usage: {usage}");
             None
         }
     }
@@ -94,24 +95,24 @@ fn print_full_status(json: bool) -> std::io::Result<i32> {
         return Ok(0);
     }
 
-    println!("client:");
-    println!("  version: {}", crate::build_info::version());
-    println!(
+    named_println!("client:");
+    named_println!("  version: {}", crate::build_info::version());
+    named_println!(
         "  channel: {}",
         crate::config::Config::load().config.update.channel.as_str()
     );
-    println!("  protocol: {}", crate::protocol::PROTOCOL_VERSION);
-    println!(
+    named_println!("  protocol: {}", crate::protocol::PROTOCOL_VERSION);
+    named_println!(
         "  endpoint_protocol_generation: {}",
         crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION
     );
-    println!();
-    println!("server:");
+    named_println!();
+    named_println!("server:");
     print_server_status_body(&server, "  ");
-    println!();
-    println!("update:");
-    println!("  restart_needed: {}", restart_needed_label(&server));
-    println!(
+    named_println!();
+    named_println!("update:");
+    named_println!("  restart_needed: {}", restart_needed_label(&server));
+    named_println!(
         "  server_binary_stale: {}",
         server_binary_stale_label(&server)
     );
@@ -135,17 +136,17 @@ fn print_client_status(json: bool) -> std::io::Result<()> {
         return Ok(());
     }
 
-    println!("version: {}", crate::build_info::version());
-    println!(
+    named_println!("version: {}", crate::build_info::version());
+    named_println!(
         "channel: {}",
         crate::config::Config::load().config.update.channel.as_str()
     );
-    println!("protocol: {}", crate::protocol::PROTOCOL_VERSION);
-    println!(
+    named_println!("protocol: {}", crate::protocol::PROTOCOL_VERSION);
+    named_println!(
         "endpoint_protocol_generation: {}",
         crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION
     );
-    println!("binary: {}", current_exe_label());
+    named_println!("binary: {}", current_exe_label());
     Ok(())
 }
 
@@ -466,10 +467,10 @@ fn current_exe_label() -> String {
 }
 
 fn print_status_help() {
-    eprintln!("herdr status commands:");
-    eprintln!("  herdr status [--json]         show local client and running server status");
-    eprintln!("  herdr status server [--json]  show running server status");
-    eprintln!("  herdr status client [--json]  show local client binary status");
+    named_eprintln!("herdr status commands:");
+    named_eprintln!("  herdr status [--json]         show local client and running server status");
+    named_eprintln!("  herdr status server [--json]  show running server status");
+    named_eprintln!("  herdr status client [--json]  show local client binary status");
 }
 
 #[cfg(test)]
