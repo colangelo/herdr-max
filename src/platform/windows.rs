@@ -640,6 +640,7 @@ use windows_sys::{
                 MEMORY_BASIC_INFORMATION,
             },
             Ole::{CF_DIB, CF_DIBV5, CF_LOCALE, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT},
+            SystemInformation::GetSystemTimeAsFileTime,
             Threading::{
                 GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, IsWow64Process2,
                 OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread,
@@ -2863,6 +2864,16 @@ pub fn signal_listed_process(process: super::ProgramIdentity, signal: Signal) {
     unsafe {
         TerminateProcess(handle.0, 1);
     }
+}
+
+/// Now, in the units of a creation time (`process_start_token`): a process
+/// that had a pid before this reading was created before it, so one created
+/// at or after it took the pid since (fork issue 409).
+pub fn start_token_now() -> Option<u64> {
+    let mut now = FILETIME::default();
+    // SAFETY: GetSystemTimeAsFileTime only writes the FILETIME it is given.
+    unsafe { GetSystemTimeAsFileTime(&mut now) };
+    Some((u64::from(now.dwHighDateTime) << 32) | u64::from(now.dwLowDateTime))
 }
 
 pub fn process_exists(pid: u32) -> bool {

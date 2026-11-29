@@ -329,6 +329,14 @@ pub fn process_start(pid: u32) -> ProcessStart {
     process_start_token(pid).map_or(ProcessStart::Unknown, ProcessStart::Started)
 }
 
+/// Now, as a start token, where a start token is a clock reading that can be
+/// compared with it: only Windows creation times are. Elsewhere `None`; unix
+/// sweeps tell a reused pid by its session (fork issue 409).
+#[cfg(not(windows))]
+pub fn start_token_now() -> Option<u64> {
+    None
+}
+
 /// Whether a recorded program still runs. `Unknown` when it was never
 /// recorded (pid 0) or the probe failed: such a program may run
 /// (core-phase3 D1a, D2).

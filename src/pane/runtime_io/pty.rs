@@ -242,6 +242,9 @@ struct SessionProbe {
     #[cfg(unix)]
     session_of: fn(u32) -> Option<u32>,
     start: crate::platform::StartTokenLookup,
+    /// Now, as a start token, where a token can be compared with it
+    /// (`crate::platform::start_token_now`).
+    listed_at: fn() -> Option<u64>,
 }
 
 impl SessionProbe {
@@ -252,6 +255,7 @@ impl SessionProbe {
             #[cfg(unix)]
             session_of: crate::platform::process_session,
             start: crate::platform::process_start,
+            listed_at: crate::platform::start_token_now,
         }
     }
 }
@@ -313,8 +317,12 @@ pub(super) fn session_pids(
 /// and, on unix, checked to be in the leader's session; nothing when that
 /// session cannot be read. The session is read before the members, and each
 /// member's session after its token, so a pid reused in between is either
-/// left out or recorded with a token the new process does not have.
+/// left out or recorded with a token the new process does not have. Where
+/// there is no session to check (Windows), a member whose token is not
+/// earlier than the moment the listing began is a process that took a listed
+/// pid since, and is left out.
 fn list_session(child_pid: u32, exited: bool, probe: SessionProbe) -> ListedSession {
+    let listed_at = (probe.listed_at)();
     #[cfg(unix)]
     let Some(session) = (probe.session_of)(child_pid) else {
         return ListedSession::default();
@@ -327,6 +335,7 @@ fn list_session(child_pid: u32, exited: bool, probe: SessionProbe) -> ListedSess
     listed.processes = sweep_targets(child_pid, exited, probe.exists, probe.members)
         .into_iter()
         .filter_map(|pid| crate::platform::ProgramIdentity::of(pid, probe.start))
+        .filter(|process| listed_at.is_none_or(|at| process.started < at))
         .filter(|process| listed.in_session(process.pid, probe))
         .collect();
     listed
@@ -597,6 +606,11 @@ mod tests {
             true
         }
 
+        // Unix tells a reused pid by its session; no listing moment is read.
+        fn no_listing_moment() -> Option<u64> {
+            None
+        }
+
         // The pane's session 500 as listed, before core's kill: the leader
         // 500 and the jobs 501, 502 and 503, started at 1, 2, 3 and 4.
         fn listed_members(_: u32) -> Vec<u32> {
@@ -614,6 +628,7 @@ mod tests {
                 members: listed_members,
                 session_of: listed_session_of,
                 start: listed_start,
+                listed_at: no_listing_moment,
             }
         }
 
@@ -643,6 +658,7 @@ mod tests {
                 members: |_| Vec::new(),
                 session_of: killed_session_of,
                 start: killed_start,
+                listed_at: no_listing_moment,
             }
         }
 
@@ -668,6 +684,7 @@ mod tests {
                 members: listed_members,
                 session_of: live_session_of,
                 start: live_start,
+                listed_at: no_listing_moment,
             }
         }
 
