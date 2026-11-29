@@ -395,8 +395,50 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
+    } else {
+        remove_stale_temporaries(path);
     }
     written
+}
+
+/// How old a `<name>.<pid>-<n>.new` of another writer is before it counts as left behind.
+const STALE_TEMPORARY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Best effort: deletes the `<name>.<pid>-<n>.new` siblings of `path` that no write has
+/// touched for ten minutes. A writer killed between create and rename leaves one that
+/// only the same pid and counter would ever remove again.
+fn remove_stale_temporaries(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let is_temporary = file
+            .to_str()
+            .and_then(|file| {
+                file.strip_prefix(name)?
+                    .strip_prefix('.')?
+                    .strip_suffix(".new")
+            })
+            .and_then(|middle| middle.split_once('-'))
+            .is_some_and(|(pid, n)| {
+                !pid.is_empty()
+                    && !n.is_empty()
+                    && pid.bytes().chain(n.bytes()).all(|b| b.is_ascii_digit())
+            });
+        let stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= STALE_TEMPORARY);
+        if is_temporary && stale {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// How ssh reaches the machine, written by `herdr machine add --core` and
@@ -1230,6 +1272,39 @@ pub(crate) mod tests {
             fs::write(temporary_path(&path, n), b"left by a killed writer").expect("stale");
         }
         write_atomic(&path, b"mine").expect("write");
+        assert_eq!(fs::read(&path).expect("mine"), b"mine");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A writer killed between create and rename leaves a temporary no pid or counter
+    /// will ever reuse: a later write removes it once it is old, and only it.
+    #[test]
+    fn an_atomic_write_removes_old_temporaries_of_killed_writers() {
+        let root = scratch("atomic-old");
+        let path = root.join("far_herdr.json");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+        let make = |name: &str, modified: std::time::SystemTime| {
+            let file = root.join(name);
+            fs::write(&file, b"left").expect("leftover");
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .and_then(|f| f.set_modified(modified))
+                .expect("age");
+            file
+        };
+        let killed = make("far_herdr.json.99999-3.new", old);
+        let fresh = make("far_herdr.json.99998-1.new", std::time::SystemTime::now());
+        let other = make("target.json.99999-3.new", old);
+        let not_a_temporary = make("far_herdr.json.99999-3.bak", old);
+        write_atomic(&path, b"mine").expect("write");
+        assert!(!killed.exists(), "the old leftover is removed");
+        assert!(fresh.exists(), "a recent one may be a live writer's");
+        assert!(
+            other.exists(),
+            "another file's leftover is not this write's to remove"
+        );
+        assert!(not_a_temporary.exists());
         assert_eq!(fs::read(&path).expect("mine"), b"mine");
         let _ = fs::remove_dir_all(&root);
     }
