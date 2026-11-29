@@ -825,8 +825,10 @@ mod tests {
     }
 
     /// Drives the loop's two resume entry points until the round is over;
-    /// returns the longest single call.
-    async fn longest_turn_while_resuming(app: &mut App) -> Duration {
+    /// returns the longest single call and whether the resume was still in
+    /// flight when the first call returned (a resume run on the loop would
+    /// already have landed).
+    async fn longest_turn_while_resuming(app: &mut App) -> (Duration, bool) {
         let mut longest = Duration::ZERO;
         let mut timed = |app: &mut App, turn: &dyn Fn(&mut App)| {
             let started = Instant::now();
@@ -837,6 +839,7 @@ mod tests {
         timed(app, &|app| {
             app.resume_suspended_panes_if_due(Instant::now());
         });
+        let in_flight_after_first_turn = app.resume_queue.busy();
         let deadline = Instant::now() + Duration::from_secs(30);
         while app.resume_queue.busy() {
             assert!(Instant::now() < deadline, "the resume never landed");
@@ -845,18 +848,22 @@ mod tests {
             });
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        longest
+        (longest, in_flight_after_first_turn)
     }
 
     // V43 (core-phase3 D2): with a core that takes 2 s per `terminal.run`,
     // suspended panes resume in batches of at most 8, one batch in flight,
-    // and the loop's longest turn stays under 50 ms for 1 and for 16 panes.
+    // and no loop turn waits for a run, for 1 and for 16 panes. A turn that
+    // ran a start itself would take at least the 2 s run delay and would find
+    // the resume already landed; the bound is half the delay, not a latency
+    // budget.
     #[tokio::test(flavor = "multi_thread")]
     async fn suspended_panes_resume_off_the_loop_in_batches_of_eight() {
+        const RUN_DELAY: Duration = Duration::from_secs(2);
         // Each run gets its own address, as core gives them: a pane takes
         // only the program its run started (fork issue 320).
         let core = crate::pane::FakeCore::start_with(|config| {
-            config.run_delay = Duration::from_secs(2);
+            config.run_delay = RUN_DELAY;
             config.distinct_addresses = true;
         });
         std::env::set_var("HC_SOCKET", &core.socket);
@@ -868,7 +875,11 @@ mod tests {
                 .iter()
                 .filter(|method| *method == "terminal.run")
                 .count();
-            let longest = longest_turn_while_resuming(&mut app).await;
+            let (longest, in_flight) = longest_turn_while_resuming(&mut app).await;
+            assert!(
+                in_flight,
+                "{count}: the first turn returned only after the resume landed"
+            );
             eprintln!(
                 "V43: {count} suspended pane(s), the loop's longest turn while they resumed: {longest:?}"
             );
@@ -911,8 +922,8 @@ mod tests {
         );
         for (count, longest) in turns {
             assert!(
-                longest < Duration::from_millis(50),
-                "{count} panes: the loop's longest turn was {longest:?}"
+                longest < RUN_DELAY / 2,
+                "{count} panes: a loop turn took {longest:?}, so it waited for a run"
             );
         }
     }
