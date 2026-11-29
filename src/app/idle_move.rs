@@ -2191,4 +2191,75 @@ mod tests {
         assert_eq!(below, [13, 14]);
         assert_eq!(descendants(14, &tree), Vec::<u32>::new());
     }
+
+    mod end_agent {
+        use super::super::end_agent;
+        use crate::layout::PaneId;
+        use crate::platform::{ProcessStart, ProgramIdentity, Signal};
+        use std::cell::RefCell;
+
+        thread_local! {
+            // The fake process table: pid and start token.
+            static TABLE: RefCell<Vec<(u32, u64)>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn lookup(pid: u32) -> ProcessStart {
+            TABLE.with(|table| {
+                let token = table
+                    .borrow()
+                    .iter()
+                    .find(|(p, _)| *p == pid)
+                    .map(|(_, t)| *t);
+                ProcessStart::table(token)
+            })
+        }
+
+        fn identity(pid: u32, started: u64) -> ProgramIdentity {
+            ProgramIdentity { pid, started }
+        }
+
+        fn set(pid: u32, token: Option<u64>) {
+            TABLE.with(|table| {
+                let mut table = table.borrow_mut();
+                table.retain(|(p, _)| *p != pid);
+                if let Some(token) = token {
+                    table.push((pid, token));
+                }
+            });
+        }
+
+        #[test]
+        fn a_pid_reused_while_an_earlier_one_is_signalled_is_left_alone() {
+            let (agent, first, second) = (identity(100, 1), identity(101, 2), identity(102, 3));
+            for process in [agent, first, second] {
+                set(process.pid, Some(process.started));
+            }
+            let mut sent = Vec::new();
+            end_agent(
+                PaneId::from_raw(1),
+                agent,
+                &[first, second],
+                lookup,
+                |process, signal| {
+                    sent.push((process.pid, signal));
+                    match (process.pid, signal) {
+                        // The agent ends on its SIGTERM.
+                        (100, _) => set(100, None),
+                        // 101 ends on its SIGTERM, and 102 ends and a later
+                        // process takes its pid before the loop reaches it.
+                        (101, _) => {
+                            set(101, None);
+                            set(102, Some(99));
+                        }
+                        _ => {}
+                    }
+                },
+            );
+            assert_eq!(
+                sent,
+                vec![(100, Signal::Terminate), (101, Signal::Terminate)],
+                "the reused pid 102 gets no signal"
+            );
+        }
+    }
 }
