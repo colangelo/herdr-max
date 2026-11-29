@@ -806,7 +806,8 @@ fn a_target_picked_while_the_link_is_quietly_away_is_activated_once_it_is_back()
 fn one_stdin_read_reaches_the_far_side_whole_or_not_at_all_across_a_reconnect() {
     let line = "printf 'a b'\n";
     let mut framer = crate::raw_input::RawInputByteFramer::for_host_input();
-    let (chunks, held_escape_alt) = framer.push_noting_held_escape(line.replace('\n', "\r").as_bytes());
+    let (chunks, held_escape_alt) =
+        framer.push_noting_held_escape(line.replace('\n', "\r").as_bytes());
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     assert!(crate::client::input::send_unix_input_chunks(
         chunks,

@@ -332,7 +332,20 @@ pub(super) fn send_unix_input_chunks(
     sgr_pixels: bool,
     geometry: Option<crate::input::mouse::HostGeometry>,
 ) -> bool {
+    // Typed or pasted text, held until a chunk that is not text ends the run, so that the
+    // run reaches the client loop as one event (fork issue 309).
+    let mut text_run: Vec<u8> = Vec::new();
     for (index, data) in chunks.into_iter().enumerate() {
+        if is_plain_text_chunk(&data) {
+            if !flush_unix_palette_input(event_tx, pending_palette) {
+                return false;
+            }
+            text_run.extend_from_slice(&data);
+            continue;
+        }
+        if !flush_text_run(event_tx, &mut text_run) {
+            return false;
+        }
         let palette_response = std::str::from_utf8(&data)
             .ok()
             .and_then(crate::terminal_theme::parse_palette_color_response)
@@ -366,7 +379,31 @@ pub(super) fn send_unix_input_chunks(
             return false;
         }
     }
-    true
+    flush_text_run(event_tx, &mut text_run)
+}
+
+/// Whether `chunk` is only characters a person types or pastes as text: printable characters,
+/// Tab, Enter, Backspace and the bytes of non-ASCII text. Escape sequences and the other control
+/// bytes (Ctrl-V among them, which can be the image-paste key) stay events of their own.
+#[cfg(unix)]
+fn is_plain_text_chunk(chunk: &[u8]) -> bool {
+    !chunk.is_empty()
+        && chunk
+            .iter()
+            .all(|byte| *byte >= 0x20 || matches!(byte, b'\t' | b'\r' | b'\n'))
+}
+
+#[cfg(unix)]
+fn flush_text_run(event_tx: &mpsc::Sender<ClientLoopEvent>, text_run: &mut Vec<u8>) -> bool {
+    if text_run.is_empty() {
+        return true;
+    }
+    event_tx
+        .blocking_send(ClientLoopEvent::StdinInput {
+            data: std::mem::take(text_run),
+            alt_from_held_escape: false,
+        })
+        .is_ok()
 }
 
 #[cfg(unix)]
@@ -644,6 +681,49 @@ mod tests {
         assert_eq!(
             marks,
             vec![(b"\x1bi".to_vec(), true), (b"j".to_vec(), false)]
+        );
+    }
+
+    /// Fork issue 309: a typed or pasted line is one event, so it cannot be cut by a reconnect.
+    #[test]
+    fn text_chunks_of_one_read_are_forwarded_as_one_event_in_order() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut pending = Vec::new();
+        let chunks: Vec<Vec<u8>> = [
+            b"l".as_slice(),
+            b"s",
+            b"\r",
+            b"\x1b[A",
+            b"x",
+            b"\x16",
+            b"\xc3\xa9",
+        ]
+        .iter()
+        .map(|chunk| chunk.to_vec())
+        .collect();
+        assert!(send_unix_input_chunks(
+            chunks,
+            false,
+            &tx,
+            &mut pending,
+            false,
+            None
+        ));
+        let sent: Vec<Vec<u8>> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|event| match event {
+                ClientLoopEvent::StdinInput { data, .. } => data,
+                _ => panic!("expected StdinInput"),
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            vec![
+                b"ls\r".to_vec(),
+                b"\x1b[A".to_vec(),
+                b"x".to_vec(),
+                b"\x16".to_vec(),
+                "\u{e9}".as_bytes().to_vec(),
+            ]
         );
     }
 
