@@ -1428,7 +1428,13 @@ mod tests {
         setup
             ._legacy
             .close_stream(1, finished.to_string().as_bytes());
-        handle_events_for(&mut setup.app, Duration::from_millis(500)).await;
+        // The pane closing is the positive signal: wait for it instead of
+        // sleeping, so a swallowed exit fails on the deadline.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while setup.app.find_pane(pane).is_some() && Instant::now() < deadline {
+            setup.app.drain_internal_events();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert!(
             setup.app.find_pane(pane).is_none(),
             "the program's end was swallowed"

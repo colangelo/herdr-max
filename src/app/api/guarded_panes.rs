@@ -506,7 +506,30 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // The decision is the barrier: once the pane is suspended for the
+        // other program, the reattach has refused and no attach can follow.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            far.app.drain_internal_events();
+            let suspended = far
+                .app
+                .state
+                .pane_terminal(far.panes[0])
+                .is_some_and(|terminal| {
+                    matches!(
+                        terminal.hold.as_ref(),
+                        Some(crate::terminal::state::PaneHold::Suspended(_))
+                    )
+                });
+            if suspended {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the pane was never suspended for the reused address"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert_eq!(
             attaches_to(&far.core, Some("t1")),
             to_t1,
