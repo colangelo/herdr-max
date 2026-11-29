@@ -649,6 +649,7 @@ impl App {
         api_rx: tokio::sync::mpsc::UnboundedReceiver<crate::api::ApiRequestMessage>,
         event_hub: crate::api::EventHub,
     ) -> std::io::Result<Self> {
+        let mut config_diagnostic = config_diagnostic;
         let prefix_keys = config.prefix_keys();
         apply_pane_runtime_choice(config.experimental.runtime);
         crate::pane::set_core_pty_panes(config.experimental.core_pty_panes.clone());
@@ -662,7 +663,19 @@ impl App {
         // Try to restore previous session
         let mut restored_terminals = std::collections::HashMap::new();
         let mut restored_terminal_runtimes = crate::terminal::TerminalRuntimeRegistry::new();
-        let snapshot = policy.restore_session.then(crate::persist::load).flatten();
+        let (snapshot, restore_notice) = if policy.restore_session {
+            crate::persist::load_with_notice()
+        } else {
+            (None, None)
+        };
+        // Part of the saved session could not be restored: say so at startup
+        // rather than let the user think the workspaces are gone.
+        if let Some(notice) = restore_notice {
+            config_diagnostic = Some(match config_diagnostic {
+                Some(existing) => format!("{notice}; {existing}"),
+                None => notice,
+            });
+        }
         let mut plugin_installation_leases = crate::plugin_installations::Leases::new();
         let mut plugin_installation_cleanup_allowed = true;
         if policy.persist_plugin_registry {

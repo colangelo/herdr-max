@@ -10,7 +10,7 @@ mod restore;
 mod snapshot;
 mod writer;
 
-pub use self::io::{clear_history, load, load_history};
+pub use self::io::{clear_history, load, load_history, load_with_notice};
 
 pub(crate) use self::restore::restored_worktree_space_membership;
 #[cfg(unix)]

@@ -493,23 +493,69 @@ struct RawSessionSnapshot {
     last_client_size: Option<serde_json::Value>,
 }
 
-fn migrate_snapshot(raw: RawSessionSnapshot) -> Result<SessionSnapshot, String> {
-    Ok(SessionSnapshot {
-        version: raw.version,
-        workspaces: raw
-            .workspaces
-            .into_iter()
-            .map(migrate_workspace)
-            .collect::<Result<Vec<_>, _>>()?,
-        active: raw.active,
-        selected: raw.selected,
-        sidebar_width: raw.sidebar_width,
-        sidebar_section_split: raw.sidebar_section_split,
-        collapsed_space_keys: raw.collapsed_space_keys,
-        last_client_size: raw
-            .last_client_size
-            .and_then(|value| serde_json::from_value(value).ok()),
-    })
+/// A workspace entry that could not be read, kept apart so one bad entry
+/// costs only itself (fork issue 417).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct RejectedWorkspace {
+    /// Position in the file's `workspaces` array.
+    pub(super) index: usize,
+    pub(super) error: String,
+}
+
+/// Where an index into the original workspace list lands once the rejected
+/// entries are gone. `None` when the index named a rejected entry.
+fn remap_index(index: usize, kept: &[bool]) -> Option<usize> {
+    if !kept.get(index).copied().unwrap_or(false) {
+        return None;
+    }
+    Some(kept[..index].iter().filter(|kept| **kept).count())
+}
+
+fn migrate_snapshot(raw: RawSessionSnapshot) -> (SessionSnapshot, Vec<RejectedWorkspace>) {
+    let mut workspaces = Vec::new();
+    let mut rejected = Vec::new();
+    let mut kept = Vec::new();
+    for (index, entry) in raw.workspaces.into_iter().enumerate() {
+        match migrate_workspace(entry) {
+            Ok(workspace) => {
+                workspaces.push(workspace);
+                kept.push(true);
+            }
+            Err(error) => {
+                rejected.push(RejectedWorkspace { index, error });
+                kept.push(false);
+            }
+        }
+    }
+    let (active, selected) = if rejected.is_empty() {
+        (raw.active, raw.selected)
+    } else {
+        // A selection on a rejected entry falls to the entry now at that
+        // place; restore clamps it to the list.
+        let before_selected = kept[..raw.selected.min(kept.len())]
+            .iter()
+            .filter(|kept| **kept)
+            .count();
+        (
+            raw.active.and_then(|index| remap_index(index, &kept)),
+            remap_index(raw.selected, &kept).unwrap_or(before_selected),
+        )
+    };
+    (
+        SessionSnapshot {
+            version: raw.version,
+            workspaces,
+            active,
+            selected,
+            sidebar_width: raw.sidebar_width,
+            sidebar_section_split: raw.sidebar_section_split,
+            collapsed_space_keys: raw.collapsed_space_keys,
+            last_client_size: raw
+                .last_client_size
+                .and_then(|value| serde_json::from_value(value).ok()),
+        },
+        rejected,
+    )
 }
 
 fn migrate_workspace(raw: serde_json::Value) -> Result<WorkspaceSnapshot, String> {
@@ -919,7 +965,12 @@ pub fn snapshot_version_supported(version: u32) -> bool {
     version <= SNAPSHOT_VERSION
 }
 
-pub(super) fn parse_snapshot(content: &str) -> Result<SessionSnapshot, String> {
+/// Read a session file, keeping every workspace that parses. Entries that do
+/// not are reported, never dropped silently. A file that is not a session at
+/// all, or is from a newer build, is still an error.
+pub(super) fn parse_snapshot_partial(
+    content: &str,
+) -> Result<(SessionSnapshot, Vec<RejectedWorkspace>), String> {
     let raw = serde_json::from_str::<RawSessionSnapshot>(content).map_err(|e| e.to_string())?;
     if raw.version > SNAPSHOT_VERSION {
         return Err(format!(
@@ -927,7 +978,17 @@ pub(super) fn parse_snapshot(content: &str) -> Result<SessionSnapshot, String> {
             raw.version, SNAPSHOT_VERSION
         ));
     }
-    migrate_snapshot(raw)
+    Ok(migrate_snapshot(raw))
+}
+
+/// The whole file or nothing: any rejected workspace is an error.
+#[cfg(test)]
+pub(super) fn parse_snapshot(content: &str) -> Result<SessionSnapshot, String> {
+    let (snapshot, rejected) = parse_snapshot_partial(content)?;
+    match rejected.first() {
+        Some(first) => Err(first.error.clone()),
+        None => Ok(snapshot),
+    }
 }
 
 pub(super) fn parse_history_snapshot(content: &str) -> Result<SessionHistorySnapshot, String> {
