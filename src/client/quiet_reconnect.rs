@@ -13,6 +13,7 @@
 use super::*;
 
 /// What decides whether a transport failure is a dormant link closing.
+#[derive(Clone, Copy)]
 pub(super) struct DormantLinkPolicy<'a> {
     /// The client's remotes are dormant now.
     pub(super) dormant: bool,
@@ -38,6 +39,46 @@ pub(super) fn tick_remote_dormancy(
         supervisors.set_remotes_dormant(true, now);
         endpoints.set_remotes_dormant(true, now);
     }
+}
+
+/// Input, or the host's focus coming back, wakes the remotes. A link that closed while
+/// dormant may still wait in the failures the timer drains; it is drained first, with the
+/// remotes still dormant, so it is lost quietly and this input is held for it instead of
+/// being dropped and the loss shown.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)] // the client loop's own state, borrowed as it is
+pub(super) fn wake_remotes(
+    state: &mut ClientState,
+    endpoints: &mut endpoint::EndpointRegistry,
+    endpoint_commands: &mut endpoint_commands::EndpointCommands,
+    supervisors: &mut endpoint::EndpointSupervisors,
+    pending_activation: &mut Option<endpoint::PendingEndpointActivation>,
+    input_clock: &mut endpoint::InputClock,
+    presence: &mut crate::core_machine::presence::ClientPresence,
+    now: std::time::Instant,
+    person: bool,
+    policy: DormantLinkPolicy<'_>,
+    host_mouse_capture_active: &std::sync::atomic::AtomicBool,
+    host_sgr_pixels_active: &std::sync::atomic::AtomicBool,
+) -> Result<(), ClientError> {
+    if input_clock.is_dormant() {
+        handle_transport_failures(
+            state,
+            endpoints,
+            endpoint_commands,
+            supervisors,
+            pending_activation,
+            now,
+            &DormantLinkPolicy {
+                dormant: true,
+                ..policy
+            },
+            host_mouse_capture_active,
+            host_sgr_pixels_active,
+        )?;
+    }
+    wake_remotes_on_input(input_clock, presence, supervisors, endpoints, now, person);
+    Ok(())
 }
 
 /// Handles every transport failure recorded since the last turn: a dormant
