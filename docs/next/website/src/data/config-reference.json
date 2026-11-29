@@ -560,6 +560,12 @@
           "description": "Pin or unpin the focused pane's agent to the top of the agent panel."
         },
         {
+          "key": "keys.mark_all_read",
+          "type": "keybinding",
+          "default": "\"prefix+shift+m\"",
+          "description": "Mark every done agent on the active machine as read."
+        },
+        {
           "key": "keys.close_workspace",
           "type": "keybinding",
           "default": "\"prefix+shift+d\"",
