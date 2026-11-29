@@ -296,15 +296,19 @@ makes today.
 
 ## Decisions for ac
 
+Decided 2026-11-29 by the herdr lead from the recommendations below (ac picked "A", build
+both opt-in, and the rule decide-from-acs-principles-v3 leaves small UI choices to agents). ac
+can override either one before the build.
+
 1. **The host tag: a token, or always drawn?** The plan makes it a `machine`
    row token, as in the agent panel. Your own `[ui.sidebar.spaces] rows` (and
    your agent rows) have no `machine`, so you would see no tag until you add
    it. The other option is a tag drawn at the right edge whatever the rows
-   are. **Recommendation:** the token, with `machine` added to your space rows
+   are. **Recommendation, decided:** the token, with `machine` added to your space rows
    at the dogfood step, once you say yes, since your config is yours to edit.
 2. **A machine that drops offline: do its spaces go to the bottom, or stay in
    place?** The plan moves them to the end, under that machine's status row,
    dim and unnumbered. Outages under the 2 s settle time move nothing. The
    other option keeps the rows where they were, dimmed, with their last
-   (stale) rank. **Recommendation:** to the bottom. A stale "blocked" row
+   (stale) rank. **Recommendation, decided:** to the bottom. A stale "blocked" row
    pinned to the top would point you at something you cannot act on.
