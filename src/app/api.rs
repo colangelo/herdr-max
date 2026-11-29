@@ -10,6 +10,7 @@ pub(crate) use guarded_panes::test_app_on_fake_core;
 mod integrations;
 mod layouts;
 mod panes;
+pub(crate) use panes::move_response;
 pub(crate) mod plugins;
 pub(super) mod responses;
 mod session;
@@ -168,6 +169,11 @@ impl App {
             return Vec::new();
         }
 
+        if let AppEvent::IdleMoveStopped { pane_id } = ev {
+            self.idle_move_stopped(pane_id);
+            return Vec::new();
+        }
+
         if let AppEvent::PaneResumed {
             pane_id,
             terminal_id,
@@ -308,6 +314,11 @@ impl App {
             // The pane runs its replacement, or waits to start one, so this
             // reports nothing about the pane's current process. The mark is
             // spent either way: on this exit, or as one its runtime never sent.
+            // While a move stops its agent the pane's runtime still lives
+            // and its exit says nothing about the pane (fork issue 302).
+            if self.idle_moves.contains_key(pane_id) {
+                return Vec::new();
+            }
             let replaced = self.exit_is_of_a_replaced_runtime(*pane_id);
             self.respawn_replaced_runtimes.remove(pane_id);
             if replaced {
