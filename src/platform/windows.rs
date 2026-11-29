@@ -2843,6 +2843,28 @@ pub fn process_running(pid: u32) -> bool {
     process_exists(pid)
 }
 
+/// Ends `process` only while its pid is still that process (fork issue 409):
+/// its creation time is read through the handle `TerminateProcess` then
+/// uses, and while that handle is open no other process can get the pid.
+/// Windows has no hangup, so that stage sends nothing.
+pub fn signal_listed_process(process: super::ProgramIdentity, signal: Signal) {
+    if signal == Signal::Hangup {
+        return;
+    }
+    let Some(handle) = ProcessHandle::open(
+        process.pid,
+        PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+    ) else {
+        return;
+    };
+    if process_creation_time(handle.0) != Some(process.started) {
+        return;
+    }
+    unsafe {
+        TerminateProcess(handle.0, 1);
+    }
+}
+
 pub fn process_exists(pid: u32) -> bool {
     let Some(process) = ProcessHandle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
         return false;

@@ -275,19 +275,13 @@ impl ListedSession {
         self.processes.is_empty()
     }
 
-    /// The listed processes that are still the ones listed: the same start
+    /// Whether a listed process is still the one listed: the same start
     /// token, and on unix the same session. A process either check cannot
     /// confirm is left alone.
-    fn still_listed(&self, probe: SessionProbe) -> Vec<u32> {
-        self.processes
-            .iter()
-            .filter(|process| {
-                crate::platform::ProgramIdentity::liveness(Some(**process), probe.start)
-                    == crate::platform::ProgramLiveness::Runs
-                    && self.in_session(process.pid, probe)
-            })
-            .map(|process| process.pid)
-            .collect()
+    fn still_listed(&self, process: crate::platform::ProgramIdentity, probe: SessionProbe) -> bool {
+        crate::platform::ProgramIdentity::liveness(Some(process), probe.start)
+            == crate::platform::ProgramLiveness::Runs
+            && self.in_session(process.pid, probe)
     }
 
     #[cfg(unix)]
@@ -395,7 +389,7 @@ pub(super) fn signal_session(
     let end = sweep_listed(
         listed,
         SessionProbe::live(),
-        crate::platform::signal_processes,
+        crate::platform::signal_listed_process,
         |pids, grace| wait_for_processes_to_exit(pids, child_pid, child_wait_completed, grace),
     );
     match end {
@@ -415,13 +409,16 @@ pub(super) fn signal_session(
     }
 }
 
-/// The stages of `signal_session`. Before each signal, the targets are the
-/// listed processes that are still the ones listed (`still_listed`), read
-/// again, so a pid freed and reused before or between stages is left alone.
+/// The stages of `signal_session`. Each listed process is checked again
+/// (`still_listed`) right before its own signal, not once for the stage, so a
+/// pid freed and reused before or between stages, or while the processes
+/// before it are signalled, is left alone. `signal` checks the start token
+/// once more where the platform can bind the check to the signal
+/// (`crate::platform::signal_listed_process`).
 fn sweep_listed(
     listed: &ListedSession,
     probe: SessionProbe,
-    mut signal: impl FnMut(&[u32], crate::platform::Signal),
+    mut signal: impl FnMut(crate::platform::ProgramIdentity, crate::platform::Signal),
     mut all_gone: impl FnMut(&[u32], std::time::Duration) -> bool,
 ) -> SweepEnd {
     let grace = std::time::Duration::from_millis(250);
@@ -431,15 +428,20 @@ fn sweep_listed(
         crate::platform::Signal::Terminate,
         crate::platform::Signal::Kill,
     ] {
-        let pids = listed.still_listed(probe);
-        if pids.is_empty() {
+        let mut signalled = Vec::new();
+        for process in &listed.processes {
+            if listed.still_listed(*process, probe) {
+                signal(*process, stage);
+                signalled.push(process.pid);
+            }
+        }
+        if signalled.is_empty() {
             return SweepEnd::NoneLeft;
         }
-        signal(&pids, stage);
-        if all_gone(&pids, grace) {
+        if all_gone(&signalled, grace) {
             return SweepEnd::Gone(stage);
         }
-        alive = pids;
+        alive = signalled;
     }
     SweepEnd::Alive(alive)
 }
@@ -670,26 +672,20 @@ mod tests {
         }
 
         /// Sweeps `listed` with `probe`, every target outliving every stage;
-        /// returns how it ended and what each stage signalled.
-        fn sweep(
-            listed: &ListedSession,
-            probe: SessionProbe,
-        ) -> (SweepEnd, Vec<(Vec<u32>, Signal)>) {
+        /// returns how it ended and each signal sent, in order.
+        fn sweep(listed: &ListedSession, probe: SessionProbe) -> (SweepEnd, Vec<(u32, Signal)>) {
             let mut sent = Vec::new();
             let end = sweep_listed(
                 listed,
                 probe,
-                |pids, signal| sent.push((pids.to_vec(), signal)),
+                |process, signal| sent.push((process.pid, signal)),
                 |_, _| false,
             );
             (end, sent)
         }
 
-        fn signalled(sent: &[(Vec<u32>, Signal)]) -> Vec<u32> {
-            let mut pids: Vec<u32> = sent
-                .iter()
-                .flat_map(|(pids, _)| pids.iter().copied())
-                .collect();
+        fn signalled(sent: &[(u32, Signal)]) -> Vec<u32> {
+            let mut pids: Vec<u32> = sent.iter().map(|(pid, _)| *pid).collect();
             pids.sort_unstable();
             pids.dedup();
             pids
@@ -721,9 +717,9 @@ mod tests {
             assert_eq!(
                 sent,
                 vec![
-                    (vec![501], Signal::Hangup),
-                    (vec![501], Signal::Terminate),
-                    (vec![501], Signal::Kill),
+                    (501, Signal::Hangup),
+                    (501, Signal::Terminate),
+                    (501, Signal::Kill),
                 ]
             );
             assert_eq!(end, SweepEnd::Alive(vec![501]));

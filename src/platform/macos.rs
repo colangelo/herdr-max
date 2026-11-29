@@ -1400,6 +1400,15 @@ pub fn process_running(pid: u32) -> bool {
     }
 }
 
+/// Signals `process` only while its pid has its start token (fork issue
+/// 409). macOS has no process descriptor to signal through, so the token is
+/// read right before `kill`; only the gap between the two calls is unchecked.
+pub fn signal_listed_process(process: super::ProgramIdentity, signal: Signal) {
+    if process_start(process.pid) == super::ProcessStart::Started(process.started) {
+        signal_processes(&[process.pid], signal);
+    }
+}
+
 pub fn process_exists(pid: u32) -> bool {
     if pid == 0 {
         return false;

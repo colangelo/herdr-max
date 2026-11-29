@@ -994,12 +994,16 @@ pub fn session_processes(child_pid: u32) -> Vec<u32> {
     pids
 }
 
-pub fn signal_processes(pids: &[u32], signal: Signal) {
-    let sig = match signal {
+fn signal_number(signal: Signal) -> libc::c_int {
+    match signal {
         Signal::Hangup => libc::SIGHUP,
         Signal::Terminate => libc::SIGTERM,
         Signal::Kill => libc::SIGKILL,
-    };
+    }
+}
+
+pub fn signal_processes(pids: &[u32], signal: Signal) {
+    let sig = signal_number(signal);
 
     for &pid in pids {
         // 1 is init or launchd; above i32::MAX a pid_t is negative, which
@@ -1019,6 +1023,52 @@ pub fn signal_processes(pids: &[u32], signal: Signal) {
 pub fn process_running(pid: u32) -> bool {
     process_exists(pid)
         && !matches!(process_job_stat(pid), Some(stat) if matches!(stat.state, 'Z' | 'X'))
+}
+
+/// Signals `process` only while its pid is still that process (fork issue
+/// 409). A pidfd names the process that had the pid when it was opened, so
+/// the start token read after the open tells whether that is the listed
+/// process, and a signal sent through the pidfd reaches no later process
+/// with the pid. Where pidfds are missing (a kernel before 5.3, or a filter
+/// that refuses the call), the token is checked right before `kill`.
+pub fn signal_listed_process(process: super::ProgramIdentity, signal: Signal) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let pid = process.pid;
+    // 1 is init; above i32::MAX a pid_t is negative, which kill reads as a
+    // process group.
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return;
+    }
+    let is_listed = || process_start(pid) == super::ProcessStart::Started(process.started);
+    let flags: libc::c_uint = 0;
+    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor,
+    // or -1 with errno set.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, flags) };
+    if fd < 0 {
+        let no_such_process = std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if !no_such_process && is_listed() {
+            signal_processes(&[pid], signal);
+        }
+        return;
+    }
+    // SAFETY: `fd` is the descriptor pidfd_open just returned; nothing else
+    // owns it, and it is closed when `pidfd` drops.
+    let pidfd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
+    if !is_listed() {
+        return;
+    }
+    // SAFETY: a null siginfo and no flags send the signal as kill would, to
+    // the pidfd's process only.
+    unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            pidfd.as_raw_fd(),
+            signal_number(signal),
+            std::ptr::null::<libc::siginfo_t>(),
+            flags,
+        );
+    }
 }
 
 pub fn process_exists(pid: u32) -> bool {
