@@ -699,6 +699,33 @@ mod tests {
     }
 
     #[test]
+    fn repeat_time_above_the_bound_is_held_to_ten_seconds() {
+        let mut config = Config::default();
+        config.ui.repeat_time_ms = 999_999;
+        let shell = ClientShellConfig::from_config(&config);
+        assert_eq!(shell.repeat_time, std::time::Duration::from_secs(10));
+
+        let mut live = ClientShellConfig::from_config(&Config::default());
+        live.apply_live_config(&config, &[], &[]);
+        assert_eq!(live.repeat_time, std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn live_reload_turns_the_repeat_window_on_and_off() {
+        let mut shell = ClientShellConfig::from_config(&Config::default());
+        assert!(shell.repeat_time.is_zero());
+        let mut on = Config::default();
+        on.ui.repeat_time_ms = 400;
+        shell.apply_live_config(&on, &[], &[]);
+        assert_eq!(shell.repeat_time, std::time::Duration::from_millis(400));
+        // An invalid [ui] section keeps the window as it was.
+        shell.apply_live_config(&Config::default(), &[], &["ui".to_owned()]);
+        assert_eq!(shell.repeat_time, std::time::Duration::from_millis(400));
+        shell.apply_live_config(&Config::default(), &[], &[]);
+        assert!(shell.repeat_time.is_zero());
+    }
+
+    #[test]
     fn initial_surface_size_uses_persisted_endpoint_chrome() {
         let path = std::env::temp_dir().join(format!(
             "herdr-initial-shell-preferences-{}.json",
