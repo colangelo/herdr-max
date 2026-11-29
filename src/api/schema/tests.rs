@@ -1897,3 +1897,69 @@ fn a_task_conflict_request_with_a_newer_choice_still_parses() {
     assert_eq!(params.choice, TaskConflictChoice::Unknown);
     assert_eq!(params.expected_rev, 3);
 }
+
+// Fork issue 394: `task.changed` carries internally tagged enums. A status a
+// newer server adds must not fail the whole event for an older client.
+#[test]
+fn a_task_changed_event_with_a_newer_outcome_status_still_parses() {
+    let event: EventData = serde_json::from_value(serde_json::json!({
+        "type": "task_changed",
+        "revision": 7,
+        "write_id": "w1",
+        "outcome": {"status": "a_status_from_a_newer_server", "detail": {"x": 1}},
+        "ticket": 2,
+        "resolution": {"status": "a_status_from_a_newer_server"},
+    }))
+    .unwrap();
+    let EventData::TaskChanged {
+        outcome,
+        resolution,
+        revision,
+        ..
+    } = event
+    else {
+        panic!("expected a task_changed event");
+    };
+    assert_eq!(revision, 7);
+    assert_eq!(outcome, Some(TaskOutcomeInfo::Unrecognized));
+    assert_eq!(resolution, Some(TaskResolutionInfo::Unrecognized));
+}
+
+// The catch-all must not shadow the statuses the types know, including the
+// outcome that is literally named `unknown`.
+#[test]
+fn known_task_outcome_and_resolution_statuses_still_decode() {
+    let unknown: TaskOutcomeInfo = serde_json::from_value(serde_json::json!({
+        "status": "unknown",
+        "message": "timed out",
+    }))
+    .unwrap();
+    assert_eq!(
+        unknown,
+        TaskOutcomeInfo::Unknown {
+            message: "timed out".into()
+        }
+    );
+    let applied: TaskOutcomeInfo =
+        serde_json::from_value(serde_json::json!({"status": "applied", "rev": 4})).unwrap();
+    assert_eq!(applied, TaskOutcomeInfo::Applied { rev: 4 });
+    let dropped: TaskResolutionInfo = serde_json::from_value(serde_json::json!({
+        "status": "dropped",
+        "cancelled": ["w2"],
+    }))
+    .unwrap();
+    assert_eq!(
+        dropped,
+        TaskResolutionInfo::Dropped {
+            cancelled: vec!["w2".into()]
+        }
+    );
+    let requeued: TaskResolutionInfo =
+        serde_json::from_value(serde_json::json!({"status": "requeued"})).unwrap();
+    assert_eq!(requeued, TaskResolutionInfo::Requeued);
+
+    assert_eq!(
+        serde_json::to_value(TaskOutcomeInfo::Unrecognized).unwrap(),
+        serde_json::json!({"status": "unrecognized"})
+    );
+}

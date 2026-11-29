@@ -1692,6 +1692,19 @@
                 "message"
               ],
               "type": "object"
+            },
+            {
+              "description": "A status a newer server added. Not `Unknown`: that one is a real\noutcome (the write may have landed), this one is a status this build\ncannot read, so a reader must not act on it.",
+              "properties": {
+                "status": {
+                  "const": "unrecognized",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -1808,6 +1821,19 @@
               "required": [
                 "status",
                 "message"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A resolution a newer server added; this build cannot read it.",
+              "properties": {
+                "status": {
+                  "const": "unrecognized",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
               ],
               "type": "object"
             }
@@ -15322,6 +15348,19 @@
                 "message"
               ],
               "type": "object"
+            },
+            {
+              "description": "A status a newer server added. Not `Unknown`: that one is a real\noutcome (the write may have landed), this one is a status this build\ncannot read, so a reader must not act on it.",
+              "properties": {
+                "status": {
+                  "const": "unrecognized",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -15438,6 +15477,19 @@
               "required": [
                 "status",
                 "message"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A resolution a newer server added; this build cannot read it.",
+              "properties": {
+                "status": {
+                  "const": "unrecognized",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
               ],
               "type": "object"
             }
