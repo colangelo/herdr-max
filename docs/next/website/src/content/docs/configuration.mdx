@@ -137,7 +137,7 @@ prefer = "ssh"
 
 `prefer` decides which path `herdr --machine <name>` takes when a saved machine and a Herdr Core machine share the name: `ssh` (the saved machine, through Herdr's own SSH) or `core` (the Herdr Core machine link). It changes nothing else.
 
-When enabled, `herdr --remote` writes a private temporary SSH config that includes your user and system SSH configs. Herdr adds no SSH keepalive of its own, because a keepalive every few seconds keeps a sleeping remote Mac awake; set `ServerAliveInterval` in your own SSH config if an idle link must survive a NAT timeout. After 10 minutes without input, the client also stops its health checks and reconnect attempts to remote machines until your next key or click, which probes them at once. A link that closed meanwhile (a saved machine's bridge exits after a minute with no traffic) comes back quietly: the tab keeps its last picture and shows no error, the reconnect starts when the terminal window gets focus again or on the next key, and keys you type before it is back are delivered once it is. If the remote server restarted meanwhile, or the pane's program started again, those keys are not sent, and a notice says so. Only a reconnect that fails shows the usual error. Linux and macOS clients also use a private per-attach OpenSSH control socket to reuse the first authenticated connection; Windows OpenSSH does not. Set `manage_ssh_config = false` to run remote attach through plain `ssh` without Herdr's generated config or control socket.
+When enabled, `herdr --remote` writes a private temporary SSH config that includes your user and system SSH configs. Herdr adds no SSH keepalive of its own, because a keepalive every few seconds keeps a sleeping remote Mac awake; set `ServerAliveInterval` in your own SSH config if an idle link must survive a NAT timeout. After 10 minutes without input, the client also stops its health checks and reconnect attempts to remote machines until your next key or click, which probes them at once. This holds for Linux and macOS clients only: a Windows client does not go dormant yet, and keeps its health checks and reconnect attempts running. A link that closed meanwhile (a saved machine's bridge exits after a minute with no traffic) comes back quietly: the tab keeps its last picture and shows no error, the reconnect starts when the terminal window gets focus again or on the next key, and keys you type before it is back are delivered once it is. If the remote server restarted meanwhile, or the pane's program started again, those keys are not sent, and a notice says so. Only a reconnect that fails shows the usual error. Linux and macOS clients also use a private per-attach OpenSSH control socket to reuse the first authenticated connection; Windows OpenSSH does not. Set `manage_ssh_config = false` to run remote attach through plain `ssh` without Herdr's generated config or control socket.
 
 ## Keybindings
 
@@ -693,6 +693,31 @@ With `app_server = true`, `herdr agent start --kind codex` and the restore of a 
 With `name_threads = true` as well, herdr names the pane's daemon thread after the pane's agent name, so other tools can address it by that name, and renames the thread when you rename the agent. A new pane's thread is found as the only unnamed thread in the pane's directory created since the launch. When two Codex panes start in the same directory at once, herdr names neither until Codex reports each session at its first turn. Ephemeral threads cannot take a name and are skipped. Naming runs in the background and never blocks or fails a launch; results go to the server log.
 
 Both switches are off by default, apply to the next launch after a config reload, and do nothing on Windows. Turning `name_threads` off leaves `app_server` working exactly as before.
+
+## Herdr Core options
+
+These `[experimental]` options choose where panes run and what Herdr shares with Herdr Core. All of them apply on `herdr server reload-config`. `herdr --default-config` does not list them yet.
+
+```toml
+[experimental]
+runtime = "pty"
+pane_jobs = false
+core_pty_panes = []
+core_status_mirror = false
+core_spaces_doc = false
+core_extras_doc = false
+core_label_sync = false
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `runtime` | `"pty"` | Which backend new panes run on: `"pty"` or `"core"`, a Herdr Core terminal (Linux and macOS only; Herdr falls back to the PTY when Core is not usable). Restored panes that start a fresh program follow it too. Running panes, and programs a live handoff adopts, keep their backend. See [Session state and restore](/docs/session-state/#herdr-core-panes-when-the-core-stops-or-crashes). |
+| `pane_jobs` | `false` | macOS only. Start each new PTY pane under its own launchd job, so stopping an app launched from one pane can end at most that pane. A pane whose job macOS ends (a logout, a stop) is kept, suspended, and starts again in place with its agent resumed. Existing panes keep how they started. |
+| `core_pty_panes` | `[]` | Glob patterns for panes that always start on the PTY, even with `runtime = "core"`. See [Keeping a pane on the PTY](/docs/session-state/#keeping-a-pane-on-the-pty). |
+| `core_status_mirror` | `false` | Write each Herdr Core pane's agent status into Herdr Core, so Herdr Mobile's Inbox shows it. Linux and macOS only. See [What Herdr shares with the Herdr apps](/docs/session-state/#what-herdr-shares-with-the-herdr-apps). |
+| `core_spaces_doc` | `false` | Publish workspaces, tabs and splits into Herdr Core as the `herdr-app` document. An edit made in an app is overwritten. Linux and macOS only. |
+| `core_extras_doc` | `false` | Publish space pins, custom names, metadata tokens, pane labels, agent names and open todo references as the `herdr-max` document. Herdr never reads it back. Linux and macOS only. |
+| `core_label_sync` | `false` | Share which agents you have read, and which are pinned, through the `herdr.seen` and `herdr.pinned` labels on Herdr Core terminals. Linux and macOS only. |
 
 ## IME cursor tracking
 

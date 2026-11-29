@@ -201,6 +201,8 @@ With `core_label_sync` on, reading an agent anywhere clears its `done` mark ever
 
 A label lives on its terminal. Panes on the PTY have no labels, so these panes are not shared.
 
+A fourth switch, `core_extras_doc`, publishes what only Herdr Max keeps (space pins, custom names, metadata tokens, pane labels, agent names and open todo references) as the `herdr-max` document in Herdr Core, for readers on other machines. Herdr never reads it back. It is off by default.
+
 ### Rolling back with core panes open
 
 Rolling back to the previous version (the one that reads both `default` and `herdr`) is safe: it attaches to the panes in both sessions again. An older version, beta 202 or earlier, looks only in `herdr`. It starts each pane from `default` again as a new program and leaves the old program running. Before such a rollback, close the core panes, or list their terminals:
@@ -261,7 +263,7 @@ Before a moved agent's pane is killed, Herdr sends the agent SIGTERM, so it save
 
 A moved agent starts again through its resume command, the same command that `pane respawn --resume` types, so it keeps its conversation, name, model, effort, and permission mode. A moved shell starts again in the same directory with the pane's scrollback. It loses its process state: shell variables, jobs, and the history in its memory. That is why a shell must be quiet for 10 minutes before it moves.
 
-`scripts/core_move_idle_panes.sh` moves every pane that can move, one at a time. Without `--move`, it lists the panes and the reason the server gives for each. With `--move`, it moves one pane first, checks it, then moves the rest. It stops at the first pane whose check fails, whose move answers anything but `moved`, or that is gone or holds another agent than the one it listed. Before an agent moves, `agent-bell` must report no queued message for its session. `--exclude <glob>` skips more names for that run. Use `--herdr herdr-beta` to drive a beta build.
+`scripts/core_move_idle_panes.sh` moves every pane that can move, one at a time. Without `--move`, it lists the panes and the reason the server gives for each. With `--move`, it moves one pane first, checks it, then moves the rest. It stops at the first pane whose check fails, whose move answers anything but `moved`, or that is gone or holds another agent than the one it listed. Before an agent moves, `agent-bell` must report no queued message for its session. `--exclude <glob>` skips more names for that run. `--allow-queued` lets an agent with queued `agent-bell` messages move: the messages wait in the durable inbox keyed by its session, and the resumed agent reads them at its next turn. `--settle <seconds>` sets how long the check after each move keeps trying before it fails (default 120). Use `--herdr herdr-beta` to drive a beta build.
 
 ## macOS: after a logout
 
