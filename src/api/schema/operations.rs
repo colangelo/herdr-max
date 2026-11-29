@@ -70,6 +70,7 @@ mod tests {
         "pane.clear_scrollback",
         "pane.close_if_terminal",
         "pane.mark_seen",
+        "pane.orphan.adopt",
         "pane.rename_if_terminal",
         "pane.report_hint",
         "pane.respawn",
