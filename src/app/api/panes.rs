@@ -2271,6 +2271,7 @@ impl App {
             ws.close_pane(pane_id)
         };
         self.state.remove_plugin_pane_records([pane_id]);
+        self.cancel_idle_move(pane_id);
         self.respawn_replaced_runtimes.remove(&pane_id);
         self.moved_second_exit.remove(&pane_id);
         if should_close_workspace {

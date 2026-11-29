@@ -169,8 +169,8 @@ impl App {
             return Vec::new();
         }
 
-        if let AppEvent::IdleMoveStopped { pane_id } = ev {
-            self.idle_move_stopped(pane_id);
+        if let AppEvent::IdleMoveStopped { pane_id, serial } = ev {
+            self.idle_move_stopped(pane_id, serial);
             return Vec::new();
         }
 
@@ -315,8 +315,9 @@ impl App {
             // reports nothing about the pane's current process. The mark is
             // spent either way: on this exit, or as one its runtime never sent.
             // While a move stops its agent the pane's runtime still lives
-            // and its exit says nothing about the pane (fork issue 302).
-            if self.idle_moves.contains_key(pane_id) {
+            // and its exit says nothing about the pane (fork issue 302). A
+            // worktree restore's failure is its own report, not the runtime's.
+            if !worktree_restore_failed && self.idle_moves.contains_key(pane_id) {
                 return Vec::new();
             }
             let replaced = self.exit_is_of_a_replaced_runtime(*pane_id);
@@ -892,6 +893,7 @@ impl App {
         finish: super::pane_resume::RespawnFinish,
         runtime: crate::terminal::TerminalRuntime,
     ) {
+        self.cancel_idle_moves_of(&terminal_id);
         let replaced = self.terminal_runtimes.insert(terminal_id.clone(), runtime);
         if let Some(replaced) = replaced {
             // The replaced process is still alive here; killing it makes it

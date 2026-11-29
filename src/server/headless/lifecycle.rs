@@ -41,6 +41,16 @@ impl HeadlessServer {
                 "{launches} pane(s) are starting their programs again; try the handoff once they land"
             )));
         }
+        // A move waits on its agent's stop: the agent is signalled already,
+        // and a server that took over now would find a bare shell with no
+        // resume (fork issue 302).
+        let moving = self.app.idle_moves.len();
+        if moving > 0 {
+            self.handoff_in_progress = false;
+            return Err(io::Error::other(format!(
+                "{moving} pane(s) are being moved; retry once they land"
+            )));
+        }
         let import_exe = params.import_exe.as_deref().map(std::path::PathBuf::from);
         // A target from before batched descriptors takes them in one message.
         // Refuse a session too big for that now, before anything is paused.
@@ -417,6 +427,7 @@ impl HeadlessServer {
         }
 
         // Reject only the requests already queued when shutdown reached cleanup.
+        self.app.answer_idle_moves_for_shutdown();
         self.reject_queued_api_requests_for_shutdown();
 
         // Close all client connections.

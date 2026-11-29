@@ -249,6 +249,25 @@ fn a_live_handoff_waits_for_resumes_in_flight() {
     shutdown_test_runtimes(&mut server);
 }
 
+// Fork issue 302: a move whose agent is being stopped has signalled it
+// already, so a live handoff is refused until the move lands.
+#[cfg(unix)]
+#[test]
+fn a_live_handoff_waits_for_moves_in_flight() {
+    let mut server = test_headless_server();
+    let pane = crate::layout::PaneId::alloc();
+    server
+        .app
+        .idle_moves
+        .insert(pane, crate::app::idle_move::PendingMove::for_test(pane));
+    let err = server
+        .perform_live_handoff(Default::default())
+        .expect_err("refused while a move is in flight");
+    assert!(err.to_string().contains("being moved"), "{err}");
+    assert!(!server.handoff_in_progress);
+    shutdown_test_runtimes(&mut server);
+}
+
 #[test]
 fn completed_handoff_disables_only_old_server_session_persistence() {
     let mut server = test_headless_server();
