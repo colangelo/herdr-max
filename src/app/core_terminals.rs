@@ -239,6 +239,22 @@ impl App {
             .collect()
     }
 
+    /// The public ids `pane_id` had before a move or an adoption (fork issue
+    /// 347), which its core terminal may still be labelled for; sorted, so
+    /// each try goes in the same order.
+    #[cfg(unix)]
+    fn former_public_pane_ids(&self, pane_id: PaneId) -> Vec<String> {
+        let mut former: Vec<String> = self
+            .state
+            .public_pane_id_aliases
+            .iter()
+            .filter(|(_, alias)| **alias == pane_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        former.sort();
+        former
+    }
+
     /// Arms the next look for the cores that waiting panes need.
     pub(crate) fn schedule_core_waiting_retry(&mut self, now: Instant) {
         if self.core_waiting_retry_at.is_none() && !self.core_session_waiting_panes().is_empty() {
@@ -404,20 +420,44 @@ impl App {
                 ws_idx,
                 pane: pane_id,
             });
-        let runtime = crate::terminal::TerminalRuntime::reattach_core(
-            pane_id,
-            rows,
-            cols,
-            waiting.link.clone(),
-            waiting.public_pane_id.clone(),
-            self.state.pane_scrollback_limit_bytes,
-            self.state.host_terminal_theme,
-            self.pane_host_terminal_appearance(),
-            self.event_tx.clone(),
-            self.render_notify.clone(),
-            self.render_dirty.clone(),
-        )
-        .map_err(|err| crate::pane::core_attach_failure(&err))?;
+        let reattach = |public_pane_id: Option<String>| {
+            crate::terminal::TerminalRuntime::reattach_core(
+                pane_id,
+                rows,
+                cols,
+                waiting.link.clone(),
+                public_pane_id,
+                self.state.pane_scrollback_limit_bytes,
+                self.state.host_terminal_theme,
+                self.pane_host_terminal_appearance(),
+                self.event_tx.clone(),
+                self.render_notify.clone(),
+                self.render_dirty.clone(),
+            )
+            .map_err(|err| crate::pane::core_attach_failure(&err))
+        };
+        let mut attached = reattach(waiting.public_pane_id.clone());
+        // Labelled for an id the pane had before a move or an adoption: still
+        // the pane's own terminal, as the first restore tries it (fork issue
+        // 347). Without this a retry once core answers would start the pane
+        // fresh and leave its program running with no pane.
+        let mut by_former_id = false;
+        for former in self.former_public_pane_ids(pane_id) {
+            if attached.as_ref().err() != Some(&crate::pane::CoreAttachFailure::NotOurs) {
+                break;
+            }
+            attached = reattach(Some(former));
+            by_former_id = attached.is_ok();
+        }
+        let runtime = attached?;
+        if by_former_id {
+            if let Some(current) = self
+                .public_pane_id(ws_idx, pane_id)
+                .or_else(|| waiting.public_pane_id.clone())
+            {
+                runtime.relabel_core_pane_id(&current);
+            }
+        }
         tracing::info!(
             pane = pane_id.raw(),
             session = %waiting.link.session,

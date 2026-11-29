@@ -609,4 +609,75 @@ mod tests {
         );
         assert_eq!(session.state("t8"), "live");
     }
+
+    // Review P2 (fork issue 347): a pane that waits for its core keeps its
+    // former ids. When core answers, the retry finds its terminal still
+    // labelled for the id the pane had before a move (whose relabel did
+    // not land), attaches it and labels it for the pane's id now, as the
+    // first restore does, instead of starting the pane fresh beside it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pane_waiting_for_core_attaches_by_its_former_id_when_core_answers() {
+        use crate::terminal::state::{CoreWaitReason, CoreWaiting, PaneHold};
+        let mut session = session();
+        let pane = session.panes[2];
+        let current = session.pane_id(2);
+        let (_, state) = session.app.find_pane(pane).expect("a pane");
+        let terminal_id = state.attached_terminal_id.clone();
+        let runtime = session
+            .app
+            .terminal_runtimes
+            .remove(&terminal_id)
+            .expect("a runtime");
+        let link = runtime.core_terminal().expect("a core pane");
+        assert_eq!(link.address, "t3");
+        runtime.set_keep_core_terminal(true);
+        drop(runtime);
+        // As a restore leaves it while core does not answer, after a move
+        // whose relabel did not land.
+        let mut record = session.core.terminal("t3").expect("t3");
+        record["labels"]["herdr.pane_id"] = json!("w9:p7");
+        session.core.add_terminal(record);
+        session
+            .app
+            .state
+            .public_pane_id_aliases
+            .insert("w9:p7".into(), pane);
+        session
+            .app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("its terminal")
+            .hold = Some(PaneHold::CoreWaiting(CoreWaiting {
+            link: link.clone(),
+            public_pane_id: Some(current.clone()),
+            why: CoreWaitReason::Unreachable,
+        }));
+
+        let before = runs(&session.core);
+        session.app.attach_waiting_panes(
+            std::slice::from_ref(&link.session),
+            std::time::Instant::now(),
+        );
+        let attached = session
+            .app
+            .terminal_runtimes
+            .get(&terminal_id)
+            .and_then(|runtime| runtime.core_terminal())
+            .map(|link| link.address);
+        assert_eq!(
+            attached.as_deref(),
+            Some("t3"),
+            "{:?}",
+            session.core.methods()
+        );
+        assert_eq!(runs(&session.core), before, "nothing started fresh");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while session.core.terminal("t3").expect("t3")["labels"]["herdr.pane_id"] != json!(current)
+        {
+            assert!(std::time::Instant::now() < deadline, "not relabelled");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(session.state("t3"), "live");
+    }
 }
