@@ -327,6 +327,31 @@ fn a_suspended_pane_whose_old_program_cannot_be_confirmed_gone_waits_too() {
     assert!(state.overlay.is_none());
 }
 
+// Fork issue 425: a pane waiting for its core has no runtime either, and its
+// refusal opens the same choice as a suspended pane's.
+#[test]
+fn a_respawn_of_a_pane_waiting_for_its_core_says_it_waits_for_core() {
+    let mut state = state();
+    let (id, _) = only_method(&bind(&mut state, crate::input::KeybindAction::RespawnPane));
+
+    refuse(
+        &mut state,
+        &id,
+        "this pane is waiting for Herdr Core and the program it ran may still run there; pass --force (force=true) to respawn it anyway",
+    );
+
+    let (title, detail) = confirm_text(&state);
+    assert_eq!(title, "Pane waits for Herdr Core and its old program");
+    assert_eq!(
+        detail,
+        "this pane - waits for its old program on Herdr Core"
+    );
+    let text = screen(&mut state);
+    assert!(text.contains("respawn anyway"), "{text}");
+    assert!(text.contains("keep waiting"), "{text}");
+    assert!(!text.contains("kill what is running"), "{text}");
+}
+
 #[test]
 fn a_respawn_refused_for_a_process_has_no_two_copies_warning() {
     let mut state = state();

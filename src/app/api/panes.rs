@@ -2893,9 +2893,9 @@ fn respawn_refusal(
         Some(OldProgramBlock::Suspended(crate::terminal::state::ResumeBlock::CannotConfirm)) => {
             reasons.push(crate::api::schema::RESPAWN_OLD_PROGRAM_MAY_RUN.to_owned())
         }
-        Some(OldProgramBlock::CoreWaiting) => reasons.push(
-            "is waiting for Herdr Core and the program it ran may still run there".to_owned(),
-        ),
+        Some(OldProgramBlock::CoreWaiting) => {
+            reasons.push(crate::api::schema::RESPAWN_CORE_WAITING.to_owned())
+        }
         None => {}
     }
     if !open_todos.is_empty() {
