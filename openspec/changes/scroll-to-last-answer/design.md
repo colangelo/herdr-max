@@ -36,7 +36,12 @@ Measured in a throwaway session (Claude Code 2.1.332, fullscreen, 40-row pane):
    up and ends. At the top of the transcript the pinned rows are scanned too;
    with no prompt found the app goes back to the bottom and the call fails with
    `answer_not_found`. A 10 s cap fails with `timeout`.
-5. **Guards.** Refused unless the pane runs a known agent whose manifest has an
+5. **A step lands when the top of the view moves.** A redraw alone does not
+   end a step: a busy agent redraws its spinner, and a jump from the top of a
+   160-row transcript took ~110 ms to draw (found live: the first build ended
+   a step on an early redraw and aligned on an older turn). A step that has
+   not moved the top half of the view in 300 ms did not move it.
+6. **Guards.** Refused unless the pane runs a known agent whose manifest has an
    `[answer_anchor]`, the screen is alternate, the agent is not blocked (a
    dialog would take the keys), and no other alternate-screen read or answer
    scroll runs on the terminal. A running one ends with `interrupted` when the
