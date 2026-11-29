@@ -333,7 +333,9 @@ todos, the old program), and changes nothing; repeating it does not confirm.
 process it stopped under `.result.stopped_process` (`pid`, `name`) and the todos
 the pane still carries under `.result.open_todos`. Like the closes above, it
 never puts a question on anyone's screen; respawning from the TUI still asks in
-a dialog. Use it to recover a wedged agent or dev server without losing the
+a dialog. For a suspended pane the dialog says the pane waits for its old program,
+warns that two copies may run, and offers the forced respawn as its own choice
+(`esc` keeps waiting). Use it to recover a wedged agent or dev server without losing the
 pane's place in the layout.
 
 `pane respawn --resume` brings the pane's agent back instead of a plain shell:
