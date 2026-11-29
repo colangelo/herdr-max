@@ -339,7 +339,11 @@ impl ClientShellState {
     }
 
     /// Acknowledge locally, then ask the server, so the JSON API agrees.
-    fn mark_seen(&mut self, workspace_id: Option<String>, outcome: &mut ClientShellInput) {
+    pub(super) fn mark_seen(
+        &mut self,
+        workspace_id: Option<String>,
+        outcome: &mut ClientShellInput,
+    ) {
         self.acknowledge_agents_locally(workspace_id.as_deref());
         self.push_endpoint_method(
             crate::api::schema::Method::PaneMarkSeen(crate::api::schema::PaneMarkSeenParams {

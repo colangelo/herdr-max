@@ -237,3 +237,23 @@ fn choosing_an_item_acknowledges_the_in_scope_agents_on_this_client() {
         assert_eq!(sent(&outcome).len(), 1, "{action:?} still asks the server");
     }
 }
+
+/// Fork issue 467: `prefix+shift+m` does what the "Mark all read" menu item does.
+#[test]
+fn the_mark_all_read_key_acknowledges_every_agent_and_sends_the_session_scope() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let press = |state: &mut ClientShellState, code: KeyCode, modifiers: KeyModifiers| {
+        state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+            code, modifiers,
+        ))])
+    };
+    let mut state = state_with("done", "done", advertised());
+    assert_eq!(statuses(&state), vec![AgentStatus::Done, AgentStatus::Done]);
+    press(&mut state, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    let outcome = press(&mut state, KeyCode::Char('M'), KeyModifiers::SHIFT);
+    assert_eq!(statuses(&state), vec![AgentStatus::Idle, AgentStatus::Idle]);
+    assert_eq!(
+        sent(&outcome),
+        vec![Method::PaneMarkSeen(Default::default())]
+    );
+}

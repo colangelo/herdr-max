@@ -224,6 +224,11 @@ pub(crate) fn command_table(
                     "pin / unpin agent",
                 ),
                 act(
+                    KeybindAction::MarkAllRead,
+                    binding_label(&keybinds.mark_all_read),
+                    "mark all read",
+                ),
+                act(
                     KeybindAction::NewWorktree,
                     binding_label(&keybinds.new_worktree),
                     "new worktree",
