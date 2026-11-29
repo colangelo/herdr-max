@@ -649,29 +649,43 @@ pub fn wait_for_client_shell_bootstrap(
     stream: &mut UnixStream,
     timeout: Duration,
 ) -> Result<(), String> {
+    wait_for_client_shell_bootstrap_snapshot(stream, timeout).map(|_| ())
+}
+
+/// Same wait as `wait_for_client_shell_bootstrap`, returning the snapshot the
+/// server sent as its decoded JSON (`workspaces`, `tabs`, ...).
+pub fn wait_for_client_shell_bootstrap_snapshot(
+    stream: &mut UnixStream,
+    timeout: Duration,
+) -> Result<serde_json::Value, String> {
     stream
         .set_read_timeout(Some(Duration::from_millis(200)))
         .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + must_arrive_within(timeout);
-    let mut saw_snapshot = false;
+    let mut snapshot = None;
     while Instant::now() < deadline {
         match read_server_message(stream) {
             Ok((SERVER_MESSAGE_ENDPOINT_CONTROL, payload)) => {
                 let mut offset = 0;
                 if decode_string(&payload, &mut offset).as_deref() == Ok("shell.snapshot.v1") {
-                    saw_snapshot = true;
+                    let data = decode_string(&payload, &mut offset)?;
+                    snapshot = Some(
+                        serde_json::from_str(&data)
+                            .map_err(|e| format!("decode client shell snapshot: {e}"))?,
+                    );
                 }
             }
-            Ok((SERVER_MESSAGE_PANE_SURFACE, _)) if saw_snapshot => return Ok(()),
             Ok((SERVER_MESSAGE_PANE_SURFACE, _)) => {
-                return Err("client shell pane surface arrived before its snapshot".into());
+                return snapshot.ok_or_else(|| {
+                    "client shell pane surface arrived before its snapshot".to_string()
+                });
             }
             Ok(_) | Err(_) => {}
         }
     }
     Err(format!(
         "timed out waiting for client shell {}",
-        if saw_snapshot {
+        if snapshot.is_some() {
             "pane surface"
         } else {
             "snapshot"

@@ -444,6 +444,112 @@ fn reattach_after_detach_shows_current_state() {
 }
 
 #[test]
+fn reattaching_client_snapshot_shows_state_changed_while_detached() {
+    // The snapshot a reattaching client receives holds the server's current
+    // workspaces and tabs, not what the previous client last saw.
+    let _lock = test_lock();
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let api_socket = runtime_dir.join("herdr.sock");
+    let client_socket = runtime_dir.join("herdr-client.sock");
+
+    let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
+
+    let created = workspace_create(&api_socket, "before-detach");
+    let workspace_id = created["result"]["workspace"]["workspace_id"]
+        .as_str()
+        .expect("workspace.create should return the workspace id")
+        .to_string();
+
+    // Client A sees the state as it is now, then detaches.
+    let mut stream_a = UnixStream::connect(&client_socket).expect("client A should connect");
+    let (_, error) = client_shell_handshake(&mut stream_a, CURRENT_PROTOCOL, 80, 24)
+        .expect("handshake should succeed");
+    assert!(error.is_none(), "{:?}", error);
+    let snapshot_a =
+        support::wait_for_client_shell_bootstrap_snapshot(&mut stream_a, Duration::from_secs(5))
+            .expect("client A bootstrap");
+    assert!(
+        snapshot_labels(&snapshot_a, "workspaces").contains(&"before-detach".to_string()),
+        "client A should start from the current state: {snapshot_a}"
+    );
+    send_detach(&mut stream_a).expect("send detach");
+    assert!(
+        wait_until(Duration::from_secs(2), Duration::from_millis(25), || {
+            ping_socket(&api_socket).contains("pong")
+        }),
+        "server should persist after detach"
+    );
+
+    // Change state while nobody is attached: rename the workspace and its
+    // tab, and add a second workspace.
+    let renamed = send_json_request(
+        &api_socket,
+        &format!(
+            r#"{{"id":"rename_ws","method":"workspace.rename","params":{{"workspace_id":"{workspace_id}","label":"renamed-while-detached"}}}}"#
+        ),
+    );
+    assert!(renamed["error"].is_null(), "{renamed}");
+    let tabs = send_json_request(
+        &api_socket,
+        &format!(
+            r#"{{"id":"tab_list","method":"tab.list","params":{{"workspace_id":"{workspace_id}"}}}}"#
+        ),
+    );
+    let tab_id = tabs["result"]["tabs"][0]["tab_id"]
+        .as_str()
+        .expect("workspace should have a tab")
+        .to_string();
+    let tab_renamed = send_json_request(
+        &api_socket,
+        &format!(
+            r#"{{"id":"rename_tab","method":"tab.rename","params":{{"tab_id":"{tab_id}","label":"tab-renamed-while-detached"}}}}"#
+        ),
+    );
+    assert!(tab_renamed["error"].is_null(), "{tab_renamed}");
+    let added = workspace_create(&api_socket, "added-while-detached");
+    assert!(added["error"].is_null(), "{added}");
+
+    // Client B reattaches and its bootstrap snapshot shows the new state.
+    let mut stream_b = UnixStream::connect(&client_socket).expect("client B should connect");
+    let (_, error) = client_shell_handshake(&mut stream_b, CURRENT_PROTOCOL, 80, 24)
+        .expect("handshake should succeed");
+    assert!(error.is_none(), "{:?}", error);
+    let snapshot_b =
+        support::wait_for_client_shell_bootstrap_snapshot(&mut stream_b, Duration::from_secs(5))
+            .expect("client B bootstrap");
+
+    let workspaces = snapshot_labels(&snapshot_b, "workspaces");
+    assert!(
+        workspaces.contains(&"renamed-while-detached".to_string())
+            && workspaces.contains(&"added-while-detached".to_string()),
+        "reattached snapshot should list the workspaces as they are now: {snapshot_b}"
+    );
+    assert!(
+        !workspaces.contains(&"before-detach".to_string()),
+        "reattached snapshot must not keep the label from before the detach: {snapshot_b}"
+    );
+    assert!(
+        snapshot_labels(&snapshot_b, "tabs").contains(&"tab-renamed-while-detached".to_string()),
+        "reattached snapshot should show the tab label as it is now: {snapshot_b}"
+    );
+
+    cleanup_spawned_herdr(spawned, base);
+}
+
+fn snapshot_labels(snapshot: &Value, field: &str) -> Vec<String> {
+    snapshot[field]
+        .as_array()
+        .unwrap_or_else(|| panic!("snapshot should carry a {field} array: {snapshot}"))
+        .iter()
+        .filter_map(|entry| entry["label"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
 fn processes_survive_during_and_after_detach() {
     // PTY processes continue running during and after detach.
     //
