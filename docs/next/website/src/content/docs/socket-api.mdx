@@ -446,8 +446,9 @@ re-identifies whatever comes back:
 ```
 
 The response is `type: "ok"`. A pane that still holds live work — a running
-child process or outstanding todos — fails with `confirmation_required`, the
-message naming the process and the todos, and is left untouched; no dialog opens
+child process or outstanding todos — or a suspended pane whose old program may
+still run fails with `confirmation_required`, the message naming the process,
+the todos and the old program, and is left untouched; no dialog opens
 on any client, and repeating the request gets the same answer. With
 `"force": true` the respawn goes ahead and the result is
 `{"type": "respawned", "stopped_process": {"pid": ..., "name": ...}, "open_todos": [...]}`:

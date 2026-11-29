@@ -326,8 +326,9 @@ with a command re-runs that command, and a plain shell pane gets a fresh shell.
 The replacement starts in the pane's current directory, not the one the pane was
 launched in, and the respawn never moves focus.
 When the pane still holds live work — a running child process or outstanding
-todos — the command returns `confirmation_required`, says which (the process
-name and pid, the todos), and changes nothing; repeating it does not confirm.
+todos — or is suspended while the program it ran may still run, the command
+returns `confirmation_required`, says which (the process name and pid, the
+todos, the old program), and changes nothing; repeating it does not confirm.
 `--force` respawns anyway, and the JSON result (`type: "respawned"`) names the
 process it stopped under `.result.stopped_process` (`pid`, `name`) and the todos
 the pane still carries under `.result.open_todos`. Like the closes above, it
