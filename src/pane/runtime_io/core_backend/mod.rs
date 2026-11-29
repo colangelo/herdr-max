@@ -616,8 +616,8 @@ fn kill_and_sweep(
     // program's, so no sweep (security review M2): core's own kill still runs.
     let unknown = core_pids.is_empty();
     let guarded = unknown || sweep_would_reach_core(child_pid, &core_pids);
-    let pids = if guarded {
-        Vec::new()
+    let listed = if guarded {
+        super::pty::ListedSession::default()
     } else {
         super::pty::session_pids(child_pid, child_wait_completed)
     };
@@ -641,8 +641,8 @@ fn kill_and_sweep(
     // The kill's own read found another program there: the listed session
     // is not that program's to sweep (fork issue 320).
     let sweep_unconfirmed = sweep_unconfirmed && !matches!(outcome, KillOutcome::Replaced);
-    if !pids.is_empty() && (sweep_unconfirmed || outcome.ended()) {
-        super::pty::signal_session(pane_id, child_pid, &pids, child_wait_completed);
+    if !listed.is_empty() && (sweep_unconfirmed || outcome.ended()) {
+        super::pty::signal_session(pane_id, child_pid, &listed, child_wait_completed);
     }
     outcome
 }
@@ -677,8 +677,8 @@ pub(crate) fn end_checked_program(
     let core_pids = core.core_pids_by(deadline);
     let unknown = core_pids.is_empty();
     let guarded = unknown || sweep_would_reach_core(child_pid, &core_pids);
-    let pids = if guarded {
-        Vec::new()
+    let listed = if guarded {
+        super::pty::ListedSession::default()
     } else {
         super::pty::session_pids(child_pid, child_wait_completed)
     };
@@ -696,8 +696,8 @@ pub(crate) fn end_checked_program(
             pid = child_pid,
             "herdr-core did not say which processes are its own, or shares the program's session; not sweeping it"
         );
-    } else if !pids.is_empty() {
-        super::pty::signal_session(pane_id, child_pid, &pids, child_wait_completed);
+    } else if !listed.is_empty() {
+        super::pty::signal_session(pane_id, child_pid, &listed, child_wait_completed);
     }
     Ok(())
 }

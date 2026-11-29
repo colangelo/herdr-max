@@ -228,21 +228,114 @@ pub(super) fn shutdown_pane_processes(
     child_pid: u32,
     child_wait_completed: Option<&AtomicBool>,
 ) {
-    let pids = session_pids(child_pid, child_wait_completed);
-    signal_session(pane_id, child_pid, &pids, child_wait_completed);
+    let listed = session_pids(child_pid, child_wait_completed);
+    signal_session(pane_id, child_pid, &listed, child_wait_completed);
+}
+
+/// How a close reads the process table. Tests pass a fake one.
+#[derive(Clone, Copy)]
+struct SessionProbe {
+    exists: fn(u32) -> bool,
+    /// The processes in the session of a pid.
+    members: fn(u32) -> Vec<u32>,
+    /// The session a pid is in.
+    #[cfg(unix)]
+    session_of: fn(u32) -> Option<u32>,
+    start: crate::platform::StartTokenLookup,
+}
+
+impl SessionProbe {
+    fn live() -> Self {
+        Self {
+            exists: crate::platform::process_exists,
+            members: crate::platform::session_processes,
+            #[cfg(unix)]
+            session_of: crate::platform::process_session,
+            start: crate::platform::process_start,
+        }
+    }
+}
+
+/// A pane's session as it was listed, before anything ended its leader
+/// (fork issue 409): the session's id and each process with its start token.
+/// Once the leader is gone its session can no longer be read through it, so
+/// every signal is checked against this record instead: a pid freed and
+/// reused after the listing is never signalled, whether the leader still
+/// runs or not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ListedSession {
+    /// `None` when the session could not be read: then nothing is listed.
+    #[cfg(unix)]
+    session: Option<u32>,
+    processes: Vec<crate::platform::ProgramIdentity>,
+}
+
+impl ListedSession {
+    pub(super) fn is_empty(&self) -> bool {
+        self.processes.is_empty()
+    }
+
+    /// The listed processes that are still the ones listed: the same start
+    /// token, and on unix the same session. A process either check cannot
+    /// confirm is left alone.
+    fn still_listed(&self, probe: SessionProbe) -> Vec<u32> {
+        self.processes
+            .iter()
+            .filter(|process| {
+                crate::platform::ProgramIdentity::liveness(Some(**process), probe.start)
+                    == crate::platform::ProgramLiveness::Runs
+                    && self.in_session(process.pid, probe)
+            })
+            .map(|process| process.pid)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn in_session(&self, pid: u32, probe: SessionProbe) -> bool {
+        self.session
+            .is_some_and(|session| (probe.session_of)(pid) == Some(session))
+    }
+
+    // Windows has no process sessions: the start token alone tells the
+    // listed process from a later one with its pid.
+    #[cfg(not(unix))]
+    fn in_session(&self, _pid: u32, _probe: SessionProbe) -> bool {
+        true
+    }
 }
 
 /// The program's session, the program included, to end on close. Taken before
 /// anything ends the session leader: once it is gone, its session can no
 /// longer be looked up.
-pub(super) fn session_pids(child_pid: u32, child_wait_completed: Option<&AtomicBool>) -> Vec<u32> {
+pub(super) fn session_pids(
+    child_pid: u32,
+    child_wait_completed: Option<&AtomicBool>,
+) -> ListedSession {
     let exited = child_wait_completed.is_some_and(|done| done.load(Ordering::Acquire));
-    sweep_targets(
-        child_pid,
-        exited,
-        crate::platform::process_exists,
-        crate::platform::session_processes,
-    )
+    list_session(child_pid, exited, SessionProbe::live())
+}
+
+/// The sweep's targets (`sweep_targets`), each recorded with its start token
+/// and, on unix, checked to be in the leader's session; nothing when that
+/// session cannot be read. The session is read before the members, and each
+/// member's session after its token, so a pid reused in between is either
+/// left out or recorded with a token the new process does not have.
+fn list_session(child_pid: u32, exited: bool, probe: SessionProbe) -> ListedSession {
+    #[cfg(unix)]
+    let Some(session) = (probe.session_of)(child_pid) else {
+        return ListedSession::default();
+    };
+    let mut listed = ListedSession {
+        #[cfg(unix)]
+        session: Some(session),
+        processes: Vec::new(),
+    };
+    listed.processes = sweep_targets(child_pid, exited, probe.exists, probe.members)
+        .into_iter()
+        .filter_map(|pid| crate::platform::ProgramIdentity::of(pid, probe.start))
+        .filter(|process| listed.in_session(process.pid, probe))
+        .collect();
+    listed
 }
 
 /// Whether `pid` may be signalled at all: never 0 or 1, and never a value that
@@ -277,66 +370,78 @@ fn sweep_targets(
     pids
 }
 
-/// Hangup, then terminate, then kill `pids`, stopping as soon as all are gone.
+/// How a sweep of a listed session ended.
+#[derive(Debug, PartialEq, Eq)]
+enum SweepEnd {
+    /// Every target was gone after this signal.
+    Gone(crate::platform::Signal),
+    /// No listed process was still the one listed, so nothing was left to signal.
+    NoneLeft,
+    /// These were still alive after the kill.
+    Alive(Vec<u32>),
+}
+
+/// Hangup, then terminate, then kill the listed session, stopping as soon as
+/// all are gone.
 pub(super) fn signal_session(
     pane_id: PaneId,
     child_pid: u32,
-    pids: &[u32],
+    listed: &ListedSession,
     child_wait_completed: Option<&AtomicBool>,
 ) {
-    // Mutable only where targets are rechecked by session (unix).
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut pids: Vec<u32> = pids
-        .iter()
-        .copied()
-        .filter(|pid| signallable(*pid))
-        .collect();
-    if pids.is_empty() {
+    if listed.is_empty() {
         return;
     }
-    // Recheck before each signal that every target is still in the session it
-    // was listed in, so a pid freed and reused between stages is left alone.
-    #[cfg(unix)]
-    let session = crate::platform::process_session(child_pid);
-    for (signal, grace) in [
-        (
-            crate::platform::Signal::Hangup,
-            std::time::Duration::from_millis(250),
-        ),
-        (
-            crate::platform::Signal::Terminate,
-            std::time::Duration::from_millis(250),
-        ),
-        (
-            crate::platform::Signal::Kill,
-            std::time::Duration::from_millis(250),
-        ),
-    ] {
-        #[cfg(unix)]
-        if let Some(session) = session {
-            pids.retain(|pid| crate::platform::process_session(*pid) == Some(session));
-            if pids.is_empty() {
-                return;
-            }
-        }
-        crate::platform::signal_processes(&pids, signal);
-        if wait_for_processes_to_exit(&pids, child_pid, child_wait_completed, grace) {
-            info!(
-                pane = pane_id.raw(),
-                pid = child_pid,
-                ?signal,
-                "pane session terminated"
-            );
-            return;
-        }
-    }
-
-    warn!(
-        pane = pane_id.raw(),
-        pid = child_pid,
-        pids = ?pids,
-        "pane session still alive after forced shutdown"
+    let end = sweep_listed(
+        listed,
+        SessionProbe::live(),
+        crate::platform::signal_processes,
+        |pids, grace| wait_for_processes_to_exit(pids, child_pid, child_wait_completed, grace),
     );
+    match end {
+        SweepEnd::Gone(signal) => info!(
+            pane = pane_id.raw(),
+            pid = child_pid,
+            ?signal,
+            "pane session terminated"
+        ),
+        SweepEnd::NoneLeft => {}
+        SweepEnd::Alive(pids) => warn!(
+            pane = pane_id.raw(),
+            pid = child_pid,
+            pids = ?pids,
+            "pane session still alive after forced shutdown"
+        ),
+    }
+}
+
+/// The stages of `signal_session`. Before each signal, the targets are the
+/// listed processes that are still the ones listed (`still_listed`), read
+/// again, so a pid freed and reused before or between stages is left alone.
+fn sweep_listed(
+    listed: &ListedSession,
+    probe: SessionProbe,
+    mut signal: impl FnMut(&[u32], crate::platform::Signal),
+    mut all_gone: impl FnMut(&[u32], std::time::Duration) -> bool,
+) -> SweepEnd {
+    let grace = std::time::Duration::from_millis(250);
+    let mut alive = Vec::new();
+    for stage in [
+        crate::platform::Signal::Hangup,
+        crate::platform::Signal::Terminate,
+        crate::platform::Signal::Kill,
+    ] {
+        let pids = listed.still_listed(probe);
+        if pids.is_empty() {
+            return SweepEnd::NoneLeft;
+        }
+        signal(&pids, stage);
+        if all_gone(&pids, grace) {
+            return SweepEnd::Gone(stage);
+        }
+        alive = pids;
+    }
+    SweepEnd::Alive(alive)
 }
 
 #[cfg(test)]
