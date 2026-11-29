@@ -1732,6 +1732,28 @@ mod tests {
         }
     }
 
+    // Fork issues 302 and 351: a cancel clears only the marks its move set.
+    // A second-exit mark an earlier move left stays, since the move that
+    // found it did not insert it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancel_leaves_a_second_exit_mark_the_move_did_not_set() {
+        let (mut app, pane) = pty_pane();
+        app.moved_second_exit.insert(pane);
+        app.respawn_replaced_runtimes.insert(pane);
+        app.clear_move_marks(pane, true, false);
+        assert!(
+            app.moved_second_exit.contains(&pane),
+            "the cancel cleared a mark an earlier move left"
+        );
+        assert!(!app.respawn_replaced_runtimes.contains(&pane));
+        app.clear_move_marks(pane, false, true);
+        assert!(!app.moved_second_exit.contains(&pane), "its own mark goes");
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
     // Fork issue 302: a runtime that is not the one the plan was made for is
     // left alone, and the move answers not_movable without killing it.
     #[cfg(unix)]
