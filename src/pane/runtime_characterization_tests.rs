@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub(super) const WAIT: Duration = Duration::from_secs(10);
+/// The 20 000-line ordering run, which a loaded host can slow past `WAIT`.
+const V5_DEADLINE: Duration = Duration::from_secs(60);
 
 pub(super) struct Scratch(pub(super) PathBuf);
 
@@ -414,17 +416,17 @@ async fn v5_output_reaches_the_parser_in_order() {
         16 * 1024 * 1024,
     );
 
-    let text = tokio::time::timeout(WAIT, async {
-        loop {
-            let text = runtime.recent_text_snapshot(LINES + 100).text;
-            if text.contains("SEAM-DONE") {
-                break text;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    // The test proves order, not speed: a loaded host may take far longer than
+    // WAIT to print 20 000 lines. Poll a small tail for the marker, and take
+    // the full snapshot once at the end.
+    tokio::time::timeout(V5_DEADLINE, async {
+        while !runtime.recent_text_snapshot(30).text.contains("SEAM-DONE") {
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     })
     .await
     .expect("the program finished printing");
+    let text = runtime.recent_text_snapshot(LINES + 100).text;
     runtime.shutdown();
 
     let numbers: Vec<usize> = text
