@@ -40,6 +40,10 @@ const MIN_CLIENT_ROWS: u16 = 1;
 /// within the 5-second deadline, even with OS timer slack, thread scheduling,
 /// and cleanup overhead.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
+const _: () = assert!(
+    HANDSHAKE_TIMEOUT.as_secs() < 5,
+    "a silent client must be closed within the 5-second deadline"
+);
 
 #[cfg(unix)]
 const OBSERVER_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -816,10 +820,28 @@ fn set_client_recv_timeout(
 /// Reads the `TerminalHello` or `ClientShellHello` message, validates the version,
 /// sends `Welcome`, and then enters a read loop forwarding messages to the server event channel.
 pub(crate) fn handle_client_handshake(
+    stream: LocalStream,
+    client_id: u64,
+    server_event_tx: &mpsc::Sender<ServerEvent>,
+    should_quit: &Arc<AtomicBool>,
+) -> io::Result<()> {
+    handle_client_handshake_within(
+        stream,
+        client_id,
+        server_event_tx,
+        should_quit,
+        HANDSHAKE_TIMEOUT,
+    )
+}
+
+/// [`handle_client_handshake`] with the time a silent client is given named by
+/// the caller, so a test need not wait out the real one.
+fn handle_client_handshake_within(
     mut stream: LocalStream,
     client_id: u64,
     server_event_tx: &mpsc::Sender<ServerEvent>,
     should_quit: &Arc<AtomicBool>,
+    handshake_timeout: Duration,
 ) -> io::Result<()> {
     if should_quit.load(Ordering::Acquire) {
         return Ok(());
@@ -831,7 +853,7 @@ pub(crate) fn handle_client_handshake(
 
     set_client_recv_timeout(
         &stream,
-        Some(HANDSHAKE_TIMEOUT),
+        Some(handshake_timeout),
         "client handshake read timeout unavailable",
         client_id,
     )?;
@@ -2908,15 +2930,40 @@ mod tests {
     }
 
     #[test]
-    fn handshake_timeout_is_within_five_second_deadline() {
-        // The handshake timeout must be short enough that
-        // the connection is guaranteed to close within 5 seconds even with
-        // OS overhead (thread scheduling, timer slack, cleanup).
+    fn a_client_that_sends_no_hello_is_closed_when_the_handshake_time_is_up() {
+        let (mut client_stream, server_stream, _path) =
+            local_stream_pair("client-handshake-silent");
+        let (server_event_tx, _server_event_rx) = mpsc::channel(4);
+        let should_quit = Arc::new(AtomicBool::new(false));
+        let handle = std::thread::spawn(move || {
+            handle_client_handshake_within(
+                server_stream,
+                44,
+                &server_event_tx,
+                &should_quit,
+                Duration::from_millis(150),
+            )
+        });
+        client_stream
+            .set_recv_timeout(Some(Duration::from_secs(10)))
+            .expect("recv timeout");
+
+        let started = std::time::Instant::now();
+        let read: Result<ServerMessage, _> =
+            protocol::read_message(&mut client_stream, MAX_FRAME_SIZE);
+
         assert!(
-            HANDSHAKE_TIMEOUT < Duration::from_secs(5),
-            "HANDSHAKE_TIMEOUT ({:?}) must be less than 5 seconds to guarantee \
-             connection close within the 5-second deadline",
-            HANDSHAKE_TIMEOUT
+            matches!(read, Err(protocol::FramingError::UnexpectedEof)),
+            "the server closes the connection of a client that never said hello: {read:?}"
         );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the server closed the connection, not our read timeout: {:?}",
+            started.elapsed()
+        );
+        handle
+            .join()
+            .unwrap()
+            .expect("a silent client is not a server error");
     }
 }
