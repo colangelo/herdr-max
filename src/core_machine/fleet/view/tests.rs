@@ -760,3 +760,60 @@ fn the_commit_runs_only_where_the_request_is_sent() {
     assert_eq!(execs(&core).len(), 1);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// Fork issue 377: the confirmation is spent for the request, so core's own
+// refusal of it (nothing ran there) gives it back; a request that may have
+// run keeps it spent.
+#[test]
+fn a_refusal_by_core_gives_the_spent_confirmation_back() {
+    let (root, _dir) = added("view-core-refuses");
+    let spent_now = || {
+        let held = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (Arc::clone(&held), held)
+    };
+    let refusing = |kind: &'static str| {
+        FakeCore::start_with(move |config| {
+            config.exec_error = Some(json!({"code": -32000, "message": "no",
+                "data": {"kind": kind, "hint": ""}}))
+        })
+    };
+
+    let core = refusing("invalid_params");
+    core.set_machine("loop", "connected");
+    let (counter, held) = spent_now();
+    let err = send(
+        &route(&core, &root),
+        &machine(),
+        &tab_create("view:26"),
+        soon(),
+        fine(),
+        counted(&counter),
+    )
+    .expect_err("core refuses");
+    assert!(err.contains("refused the request"), "{err}");
+    assert_eq!(execs(&core).len(), 1, "core was asked");
+    assert_eq!(
+        held.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a refused request spends nothing"
+    );
+
+    let core = refusing("unavailable");
+    core.set_machine("loop", "connected");
+    let (counter, held) = spent_now();
+    send(
+        &route(&core, &root),
+        &machine(),
+        &tab_create("view:27"),
+        soon(),
+        fine(),
+        counted(&counter),
+    )
+    .expect_err("the line was lost during the call");
+    assert_eq!(
+        held.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a request that may have run stays spent"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
