@@ -797,3 +797,43 @@ fn a_target_picked_while_the_link_is_quietly_away_is_activated_once_it_is_back()
     assert_eq!(endpoint_id, remote);
     assert_eq!(target, picked, "on the picked pane");
 }
+
+// Fork issue 309: one stdin read is one input event, so a reconnect that
+// begins between two events of a pasted or typed line cannot cut the line
+// in two. Whatever the far side gets of a read is all of it or none of it.
+#[cfg(unix)]
+#[test]
+fn one_stdin_read_reaches_the_far_side_whole_or_not_at_all_across_a_reconnect() {
+    let line = "printf 'a b'\n";
+    let mut framer = crate::raw_input::RawInputByteFramer::for_host_input();
+    let (chunks, held_escape_alt) = framer.push_noting_held_escape(line.replace('\n', "\r").as_bytes());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    assert!(crate::client::input::send_unix_input_chunks(
+        chunks,
+        held_escape_alt,
+        &tx,
+        &mut Vec::new(),
+        false,
+        None,
+    ));
+    let mut reads = Vec::new();
+    while let Ok(ClientLoopEvent::StdinInput { data, .. }) = rx.try_recv() {
+        reads.push(data);
+    }
+    for flip_before in 0..=reads.len() {
+        let mut client = Client::showing_a_saved_machine();
+        for (index, data) in reads.iter().enumerate() {
+            if index == flip_before {
+                // The link is gone: the surface no longer takes input.
+                client.endpoints.set_surface_active(&client.remote, false);
+            }
+            client.host_input(crate::raw_input::parse_framed_input(data));
+        }
+        let got = typed_text(&client.far.received());
+        assert!(
+            got.is_empty() || got == line,
+            "flip before event {flip_before} of {}: the far side got the fragment {got:?}",
+            reads.len()
+        );
+    }
+}

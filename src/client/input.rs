@@ -324,7 +324,7 @@ fn filter_direct_input(
 /// Send framed chunks to the client loop. `held_escape_alt`: the first chunk is a legacy Alt key
 /// joined from an ESC held from the previous read
 /// ([`crate::raw_input::RawInputByteFramer::push_noting_held_escape`]).
-fn send_unix_input_chunks(
+pub(super) fn send_unix_input_chunks(
     chunks: Vec<Vec<u8>>,
     held_escape_alt: bool,
     event_tx: &mpsc::Sender<ClientLoopEvent>,
