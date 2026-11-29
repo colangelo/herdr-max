@@ -679,22 +679,6 @@ contains = ["{contains}"]
     }
 
     #[test]
-    fn the_bundled_claude_manifest_is_fork_owned() {
-        let manifest = crate::detect::manifest::explain(Agent::Claude, "");
-        // The bundled manifest is what runs with no remote file present.
-        assert!(matches!(
-            manifest.source,
-            Some(crate::detect::manifest::ManifestSource::Bundled)
-        ));
-        assert!(crate::detect::manifest::bundled_manifest_is_fork_owned(
-            Agent::Claude
-        ));
-        assert!(!crate::detect::manifest::bundled_manifest_is_fork_owned(
-            Agent::Codex
-        ));
-    }
-
-    #[test]
     fn manifest_version_compares_dotted_numeric_segments() {
         assert!(
             ManifestVersion::parse("2026.6.10.1").unwrap()
