@@ -159,6 +159,12 @@ impl App {
         }
 
         #[cfg(unix)]
+        if let AppEvent::CoreOrphanFound(found) = ev {
+            self.handle_core_orphan_found(*found);
+            return Vec::new();
+        }
+
+        #[cfg(unix)]
         if let AppEvent::View(event) = ev {
             self.handle_view_event(event);
             return Vec::new();
@@ -1839,12 +1845,12 @@ impl App {
             Method::PaneRenameIfTerminal(params) => {
                 return self.handle_pane_rename_if_terminal(request.id, params)
             }
-            Method::PaneOrphanList(_) => return self.handle_pane_orphan_list(request.id),
-            Method::PaneOrphanAdopt(params) => {
-                return self.handle_pane_orphan_adopt(request.id, params)
-            }
-            Method::PaneOrphanEnd(params) => {
-                return self.handle_pane_orphan_end(request.id, params)
+            Method::PaneOrphanList(_) | Method::PaneOrphanAdopt(_) | Method::PaneOrphanEnd(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "pane.orphan requests are handled asynchronously by the app runtime",
+                );
             }
             Method::PopupClose(_) => {
                 return if self.close_popup_pane() {

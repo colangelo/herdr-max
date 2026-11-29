@@ -3120,6 +3120,18 @@ impl HeadlessServer {
                 .handle_deferred_agent_api_request(msg.request, msg.respond_to);
             return changed | deferred_changed;
         }
+        // Each asks every core session; a worker does, off this loop (fork
+        // issue 347).
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::PaneOrphanList(_)
+                | api::schema::Method::PaneOrphanAdopt(_)
+                | api::schema::Method::PaneOrphanEnd(_)
+        ) {
+            self.app
+                .handle_deferred_orphan_api_request(msg.request, msg.respond_to);
+            return changed;
+        }
         if matches!(
             &msg.request.method,
             api::schema::Method::PaneRespawnIfIdle(_)

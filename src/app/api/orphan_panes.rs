@@ -2,152 +2,131 @@
 //! into a new pane, or ended (fork issue 347). The startup check leaves such
 //! an orphan running, since it may hold someone's work; these give a person
 //! the way to see it and act on it, never a silent kill.
+//!
+//! Each request asks every known core session, a session up to two lists
+//! with 5 s timeouts each, so none of it runs on the server loop: as a
+//! worktree read does, a worker thread looks and answers a list or an end
+//! itself. An adopt's worker hands what it found back to the loop
+//! (`AppEvent::CoreOrphanFound`), which adds the pane.
 
-use crate::api::schema::{PaneOrphanInfo, PaneOrphanParams, ResponseResult};
+use crate::api::schema::{Method, PaneOrphanInfo, PaneOrphanParams, Request, ResponseResult};
 use crate::app::App;
+use crate::events::AppEvent;
+use crate::pane::UnclaimedCoreTerminal;
 
 use super::responses::{encode_error, encode_success};
 
 /// The code of an orphan request whose terminal is not an orphan (now).
 const ORPHAN_NOT_FOUND: &str = "orphan_not_found";
 
+/// What a worker does for one `pane.orphan.*` request.
+enum OrphanJob {
+    List,
+    End(PaneOrphanParams),
+    Adopt(PaneOrphanParams),
+}
+
 impl App {
-    /// This session's core terminals no pane shows, whether or not this
-    /// server uses core now: a person asking sees every one a core that
-    /// answers holds.
-    fn orphan_core_terminals(&self) -> Vec<crate::pane::UnclaimedCoreTerminal> {
-        crate::pane::orphan_core_terminals(&self.core_terminal_claims())
-    }
-
-    /// `pane.orphan.list`.
-    pub(super) fn handle_pane_orphan_list(&self, id: String) -> String {
-        let orphans = self
-            .orphan_core_terminals()
-            .into_iter()
-            .map(|terminal| PaneOrphanInfo {
-                on_machine: crate::app::core_terminals::on_machine(&terminal.address),
-                core_session: terminal.session,
-                terminal: terminal.address,
-                pane_id: terminal.pane_id,
-            })
-            .collect();
-        encode_success(id, ResponseResult::PaneOrphanList { orphans })
-    }
-
-    /// The one orphan `params` names, still one now, of this Mac's core.
-    /// `Err` is the encoded refusal.
-    fn named_orphan(
-        &self,
-        id: &str,
-        params: &PaneOrphanParams,
-    ) -> Result<crate::pane::UnclaimedCoreTerminal, String> {
-        let mut found: Vec<_> = self
-            .orphan_core_terminals()
-            .into_iter()
-            .filter(|terminal| terminal.address == params.terminal)
-            .filter(|terminal| {
-                params
-                    .core_session
-                    .as_ref()
-                    .is_none_or(|session| *session == terminal.session)
-            })
-            .collect();
-        let orphan = match found.len() {
-            0 => {
-                return Err(encode_error(
-                    id.to_string(),
-                    ORPHAN_NOT_FOUND,
-                    format!(
-                        "terminal {} is not a herdr-core program of this session without a pane; see pane.orphan.list",
-                        params.terminal
-                    ),
-                ))
+    /// `pane.orphan.list`, `pane.orphan.adopt` and `pane.orphan.end`, off
+    /// the server loop: the loop only notes which terminals its panes claim.
+    /// Returns false for any other request.
+    pub(crate) fn handle_deferred_orphan_api_request(
+        &mut self,
+        request: Request,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) -> bool {
+        let id = request.id;
+        let job = match request.method {
+            Method::PaneOrphanList(_) => OrphanJob::List,
+            Method::PaneOrphanEnd(params) => OrphanJob::End(params),
+            Method::PaneOrphanAdopt(params) => {
+                if let Some(workspace_id) = params.workspace_id.as_deref() {
+                    if self.parse_workspace_id(workspace_id).is_none() {
+                        let _ = respond_to.send(workspace_not_found(id, workspace_id));
+                        return true;
+                    }
+                }
+                OrphanJob::Adopt(params)
             }
-            1 => found.remove(0),
-            _ => {
-                return Err(encode_error(
-                    id.to_string(),
-                    "orphan_ambiguous",
-                    format!(
-                        "several core sessions have an orphan terminal {}; name one with core_session",
-                        params.terminal
-                    ),
-                ))
-            }
+            _ => return false,
         };
-        if crate::app::core_terminals::on_machine(&orphan.address) {
-            return Err(encode_error(
-                id.to_string(),
-                "orphan_on_machine",
-                format!(
-                    "terminal {} runs on a core machine; only its machine's rules end or attach it",
-                    orphan.address
-                ),
+        let claimed = self.core_terminal_claims();
+        let events = self.event_tx.clone();
+        let refusal = (id.clone(), respond_to.clone());
+        let worker = std::thread::Builder::new()
+            .name("herdr-core-orphans".into())
+            .spawn(move || run_orphan_job(id, job, &claimed, respond_to, events));
+        if let Err(err) = worker {
+            tracing::warn!(err = %err, "could not start the look for herdr-core programs with no pane");
+            let (id, respond_to) = refusal;
+            let _ = respond_to.send(encode_error(
+                id,
+                "orphan_unavailable",
+                format!("could not look for herdr-core programs: {err}"),
             ));
         }
-        Ok(orphan)
+        true
     }
 
-    /// `pane.orphan.end`: `terminal.kill` of one orphan, as its pane's close
-    /// would have done.
-    pub(super) fn handle_pane_orphan_end(&self, id: String, params: PaneOrphanParams) -> String {
-        let orphan = match self.named_orphan(&id, &params) {
-            Ok(orphan) => orphan,
-            Err(response) => return response,
-        };
-        match end_orphan(&orphan) {
-            Ok(()) => {
-                tracing::info!(session = %orphan.session, terminal = %orphan.address, "ended a herdr-core program that had no pane");
-                encode_success(id, ResponseResult::Ok {})
-            }
-            Err(why) => encode_error(
-                id,
-                "program_not_ended",
-                format!("Herdr Core did not confirm the program ended: {why}"),
-            ),
-        }
+    /// An adopt's worker found its orphan: a new pane, in a new tab of the
+    /// named workspace or a new workspace, shows its program.
+    #[cfg(unix)]
+    pub(crate) fn handle_core_orphan_found(&mut self, found: crate::events::CoreOrphanFound) {
+        let crate::events::CoreOrphanFound {
+            id,
+            workspace_id,
+            orphan,
+            found,
+            respond_to,
+        } = found;
+        let response = self.adopt_found_orphan(id, workspace_id, orphan, found);
+        let _ = respond_to.send(response);
     }
 
-    /// `pane.orphan.adopt`: a new pane, in a new tab of `workspace_id` or a
-    /// new workspace, that shows the orphan's program. Nothing is started:
-    /// a pane whose attach fails is removed again and the orphan runs on.
-    pub(super) fn handle_pane_orphan_adopt(
+    #[cfg(unix)]
+    fn adopt_found_orphan(
         &mut self,
         id: String,
-        params: PaneOrphanParams,
+        workspace_id: Option<String>,
+        orphan: UnclaimedCoreTerminal,
+        found: Result<(crate::pane::CoreTerminalLink, Option<std::path::PathBuf>), String>,
     ) -> String {
-        let target_ws_idx = match params.workspace_id.as_deref() {
+        // The layout may have changed while the worker looked.
+        let target_ws_idx = match workspace_id.as_deref() {
             None => None,
             Some(workspace_id) => match self.parse_workspace_id(workspace_id) {
                 Some(ws_idx) => Some(ws_idx),
-                None => {
-                    return encode_error(
-                        id,
-                        "workspace_not_found",
-                        format!("workspace {workspace_id} not found"),
-                    )
-                }
+                None => return workspace_not_found(id, workspace_id),
             },
         };
-        let orphan = match self.named_orphan(&id, &params) {
-            Ok(orphan) => orphan,
-            Err(response) => return response,
+        let (link, cwd) = match found {
+            Ok(found) => found,
+            Err(why) => return encode_error(id, ORPHAN_NOT_FOUND, why),
         };
-        self.adopt_orphan(id, orphan, target_ws_idx)
+        // Another adopt may have given it a pane meanwhile.
+        let claim = (orphan.session.clone(), orphan.address.clone());
+        if self.core_terminal_claims().contains(&claim) {
+            return encode_error(
+                id,
+                ORPHAN_NOT_FOUND,
+                format!("terminal {} is shown by a pane now", orphan.address),
+            );
+        }
+        self.adopt_orphan(id, orphan, link, cwd, target_ws_idx)
     }
 
+    /// The pane that shows `orphan`. Nothing is started: a pane whose
+    /// attach fails is removed again and the orphan runs on.
     #[cfg(unix)]
     fn adopt_orphan(
         &mut self,
         id: String,
-        orphan: crate::pane::UnclaimedCoreTerminal,
+        orphan: UnclaimedCoreTerminal,
+        link: crate::pane::CoreTerminalLink,
+        cwd: Option<std::path::PathBuf>,
         target_ws_idx: Option<usize>,
     ) -> String {
         use crate::api::schema::{EventData, EventEnvelope, EventKind};
-        let (link, cwd) = match crate::pane::orphan_core_link(&orphan.session, &orphan.address) {
-            Ok(found) => found,
-            Err(why) => return encode_error(id, ORPHAN_NOT_FOUND, why),
-        };
         let cwd = cwd
             .filter(|cwd| cwd.is_dir())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
@@ -248,29 +227,170 @@ impl App {
             None => encode_error(id, "pane_not_found", "the adopted pane is unavailable"),
         }
     }
+}
 
+fn workspace_not_found(id: String, workspace_id: &str) -> String {
+    encode_error(
+        id,
+        "workspace_not_found",
+        format!("workspace {workspace_id} not found"),
+    )
+}
+
+/// A worker's look through every core session that answers, and its
+/// answer, sent to `respond_to`; an adopt's goes to the loop first.
+fn run_orphan_job(
+    id: String,
+    job: OrphanJob,
+    claimed: &[(String, String)],
+    respond_to: std::sync::mpsc::Sender<String>,
+    events: tokio::sync::mpsc::Sender<AppEvent>,
+) {
+    let orphans = crate::pane::orphan_core_terminals(claimed);
+    let response = match job {
+        OrphanJob::List => {
+            let orphans = orphans
+                .into_iter()
+                .map(|terminal| PaneOrphanInfo {
+                    on_machine: crate::app::core_terminals::on_machine(&terminal.address),
+                    core_session: terminal.session,
+                    terminal: terminal.address,
+                    pane_id: terminal.pane_id,
+                })
+                .collect();
+            encode_success(id, ResponseResult::PaneOrphanList { orphans })
+        }
+        OrphanJob::End(params) => match named_orphan(&id, &params, orphans) {
+            Err(refusal) => refusal,
+            Ok(orphan) => end_response(id, &orphan),
+        },
+        OrphanJob::Adopt(params) => match named_orphan(&id, &params, orphans) {
+            Err(refusal) => refusal,
+            #[cfg(unix)]
+            Ok(orphan) => {
+                hand_to_loop(id, params.workspace_id, orphan, respond_to, &events);
+                return;
+            }
+            #[cfg(not(unix))]
+            Ok(_) => encode_error(
+                id,
+                ORPHAN_NOT_FOUND,
+                "Herdr Core runs only on macOS and Linux",
+            ),
+        },
+    };
     #[cfg(not(unix))]
-    fn adopt_orphan(
-        &mut self,
-        id: String,
-        _orphan: crate::pane::UnclaimedCoreTerminal,
-        _target_ws_idx: Option<usize>,
-    ) -> String {
-        encode_error(
+    let _ = events;
+    let _ = respond_to.send(response);
+}
+
+/// Reads the orphan's record for its link and folder, then hands both to
+/// the server loop, which adds the pane and answers.
+#[cfg(unix)]
+fn hand_to_loop(
+    id: String,
+    workspace_id: Option<String>,
+    orphan: UnclaimedCoreTerminal,
+    respond_to: std::sync::mpsc::Sender<String>,
+    events: &tokio::sync::mpsc::Sender<AppEvent>,
+) {
+    let found = crate::pane::orphan_core_link(&orphan.session, &orphan.address);
+    let found = Box::new(crate::events::CoreOrphanFound {
+        id,
+        workspace_id,
+        orphan,
+        found,
+        respond_to,
+    });
+    // The loop has stopped: nothing adds the pane, so say so from here.
+    if let Err(tokio::sync::mpsc::error::SendError(AppEvent::CoreOrphanFound(found))) =
+        events.blocking_send(AppEvent::CoreOrphanFound(found))
+    {
+        let found = *found;
+        let _ = found.respond_to.send(encode_error(
+            found.id,
+            "orphan_not_attached",
+            "the server is stopping; the program runs on with no pane",
+        ));
+    }
+}
+
+/// The one orphan `params` names among `orphans`, of this Mac's core.
+/// `Err` is the encoded refusal.
+fn named_orphan(
+    id: &str,
+    params: &PaneOrphanParams,
+    orphans: Vec<UnclaimedCoreTerminal>,
+) -> Result<UnclaimedCoreTerminal, String> {
+    let mut found: Vec<_> = orphans
+        .into_iter()
+        .filter(|terminal| terminal.address == params.terminal)
+        .filter(|terminal| {
+            params
+                .core_session
+                .as_ref()
+                .is_none_or(|session| *session == terminal.session)
+        })
+        .collect();
+    let orphan = match found.len() {
+        0 => {
+            return Err(encode_error(
+                id.to_string(),
+                ORPHAN_NOT_FOUND,
+                format!(
+                    "terminal {} is not a herdr-core program of this session without a pane; see pane.orphan.list",
+                    params.terminal
+                ),
+            ))
+        }
+        1 => found.remove(0),
+        _ => {
+            return Err(encode_error(
+                id.to_string(),
+                "orphan_ambiguous",
+                format!(
+                    "several core sessions have an orphan terminal {}; name one with core_session",
+                    params.terminal
+                ),
+            ))
+        }
+    };
+    if crate::app::core_terminals::on_machine(&orphan.address) {
+        return Err(encode_error(
+            id.to_string(),
+            "orphan_on_machine",
+            format!(
+                "terminal {} runs on a core machine; only its machine's rules end or attach it",
+                orphan.address
+            ),
+        ));
+    }
+    Ok(orphan)
+}
+
+/// `pane.orphan.end`'s answer: the orphan ended as its pane's close would
+/// have ended it.
+fn end_response(id: String, orphan: &UnclaimedCoreTerminal) -> String {
+    match end_orphan(orphan) {
+        Ok(()) => {
+            tracing::info!(session = %orphan.session, terminal = %orphan.address, "ended a herdr-core program that had no pane");
+            encode_success(id, ResponseResult::Ok {})
+        }
+        Err(why) => encode_error(
             id,
-            ORPHAN_NOT_FOUND,
-            "Herdr Core runs only on macOS and Linux",
-        )
+            "program_not_ended",
+            format!("Herdr Core did not confirm the program ended: {why}"),
+        ),
     }
 }
 
 #[cfg(unix)]
-fn end_orphan(orphan: &crate::pane::UnclaimedCoreTerminal) -> Result<(), String> {
+fn end_orphan(orphan: &UnclaimedCoreTerminal) -> Result<(), String> {
     crate::pane::end_orphan_core_terminal(&orphan.session, &orphan.address)
 }
 
 #[cfg(not(unix))]
-fn end_orphan(_orphan: &crate::pane::UnclaimedCoreTerminal) -> Result<(), String> {
+fn end_orphan(_orphan: &UnclaimedCoreTerminal) -> Result<(), String> {
     Err("Herdr Core runs only on macOS and Linux".into())
 }
 
@@ -333,7 +453,31 @@ mod tests {
             let request: Request =
                 serde_json::from_value(json!({"id": "t:1", "method": method, "params": params}))
                     .expect("a request");
+            if method.starts_with("pane.orphan.") {
+                return self.call_deferred(request);
+            }
             serde_json::from_str(&self.app.handle_api_request(request)).expect("json")
+        }
+
+        /// A `pane.orphan.*` request as the server runs it: handed to its
+        /// worker, with the loop's events handled until the answer comes.
+        fn call_deferred(&mut self, request: Request) -> Value {
+            let (respond_to, answers) = std::sync::mpsc::channel();
+            assert!(self
+                .app
+                .handle_deferred_orphan_api_request(request, respond_to));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                if let Ok(answer) = answers.try_recv() {
+                    return serde_json::from_str(&answer).expect("json");
+                }
+                if let Ok(event) = self.app.event_rx.try_recv() {
+                    self.app.handle_internal_event(event);
+                    continue;
+                }
+                assert!(std::time::Instant::now() < deadline, "no answer");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
         }
 
         fn pane_id(&self, nth: usize) -> String {
@@ -603,7 +747,10 @@ mod tests {
         let mut session = session_on(|config| config.failing = vec!["terminal.label"]);
         orphan(&session.core, "t8", "w9:p2", "L8");
         let adopted = session.call("pane.orphan.adopt", json!({"terminal": "t8"}));
-        assert!(adopted["result"]["pane"]["pane_id"].is_string(), "{adopted}");
+        assert!(
+            adopted["result"]["pane"]["pane_id"].is_string(),
+            "{adopted}"
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !session.core.methods().iter().any(|m| m == "terminal.label") {
             assert!(std::time::Instant::now() < deadline, "no relabel tried");
@@ -711,7 +858,11 @@ mod tests {
             let closed = session.call("workspace.close", json!({"workspace_id": workspace}));
             assert!(closed["result"].is_object(), "{closed}");
         }
-        assert_eq!(session.app.terminal_runtimes.len(), 0, "no core pane is left");
+        assert_eq!(
+            session.app.terminal_runtimes.len(),
+            0,
+            "no core pane is left"
+        );
         let listed = session.call("pane.orphan.list", json!({}));
         let terminals: Vec<&str> = listed["result"]["orphans"]
             .as_array()
@@ -722,7 +873,10 @@ mod tests {
         assert_eq!(terminals, ["t1", "t2", "t3"], "{listed}");
 
         let adopted = session.call("pane.orphan.adopt", json!({"terminal": "t2"}));
-        assert!(adopted["result"]["pane"]["pane_id"].is_string(), "{adopted}");
+        assert!(
+            adopted["result"]["pane"]["pane_id"].is_string(),
+            "{adopted}"
+        );
         assert_eq!(session.state("t2"), "live");
     }
 
@@ -759,8 +913,7 @@ mod tests {
     async fn ending_an_orphan_sweeps_its_session_and_its_detached_jobs() {
         use std::io::BufRead;
         let mut session = session();
-        let mut shell =
-            in_its_own_session("nohup sleep 300 >/dev/null 2>&1 & echo $!; wait");
+        let mut shell = in_its_own_session("nohup sleep 300 >/dev/null 2>&1 & echo $!; wait");
         let mut line = String::new();
         std::io::BufReader::new(shell.stdout.take().expect("stdout"))
             .read_line(&mut line)
@@ -782,6 +935,51 @@ mod tests {
                 panic!("the sweep did not end the shell and its detached job");
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    // Review P2 (fork issue 347): an orphan request asks every known core
+    // session, each up to two lists with 5 s timeouts, so it never runs on
+    // the server loop. With a core that answers slowly, the loop is free at
+    // once, and the worker answers when core does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_core_never_holds_the_server_loop_for_an_orphan_request() {
+        let mut session = session();
+        orphan(&session.core, "t8", "w9:p2", "L8");
+        session
+            .core
+            .slow_down(vec!["terminal.list"], std::time::Duration::from_secs(2));
+        for (method, params) in [
+            ("pane.orphan.list", json!({})),
+            ("pane.orphan.end", json!({"terminal": "t1"})),
+            ("pane.orphan.adopt", json!({"terminal": "t1"})),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id": "t:1", "method": method, "params": params}))
+                    .expect("a request");
+            let (respond_to, answers) = std::sync::mpsc::channel();
+            let started = std::time::Instant::now();
+            assert!(session
+                .app
+                .handle_deferred_orphan_api_request(request, respond_to));
+            assert!(
+                started.elapsed() < std::time::Duration::from_millis(500),
+                "{method} held the loop {:?}",
+                started.elapsed()
+            );
+            assert!(answers.try_recv().is_err(), "{method} answered on the loop");
+            let answer: Value = serde_json::from_str(
+                &answers
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("the worker's answer"),
+            )
+            .expect("json");
+            if method == "pane.orphan.list" {
+                assert_eq!(answer["result"]["orphans"][0]["terminal"], "t8", "{answer}");
+            } else {
+                // A pane's own program is no orphan.
+                assert_eq!(answer["error"]["code"], "orphan_not_found", "{answer}");
+            }
         }
     }
 }

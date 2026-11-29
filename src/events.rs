@@ -64,6 +64,19 @@ pub struct WorktreeReadResult {
     pub(crate) respond_to: std::sync::mpsc::Sender<String>,
 }
 
+/// A `pane.orphan.adopt` request whose worker found its orphan (fork issue
+/// 347): `found` is the link a new pane attaches with and the orphan's
+/// folder, or why it is not adopted.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct CoreOrphanFound {
+    pub(crate) id: String,
+    pub(crate) workspace_id: Option<String>,
+    pub(crate) orphan: crate::pane::UnclaimedCoreTerminal,
+    pub(crate) found: Result<(crate::pane::CoreTerminalLink, Option<std::path::PathBuf>), String>,
+    pub(crate) respond_to: std::sync::mpsc::Sender<String>,
+}
+
 #[derive(Debug)]
 pub(crate) struct WorktreeReadData {
     pub source_checkout_path: std::path::PathBuf,
@@ -260,6 +273,10 @@ pub enum AppEvent {
     /// (core-phase3 D1b).
     #[cfg(unix)]
     CoreSessionsAnswered { sessions: Vec<String> },
+    /// What a `pane.orphan.adopt` worker found (fork issue 347): the loop
+    /// adds the pane that shows it and answers the request.
+    #[cfg(unix)]
+    CoreOrphanFound(Box<CoreOrphanFound>),
     /// What the server's poll, or a dialer of its own, found of the core
     /// machines its panes run on (core-phase5 D5).
     #[cfg(unix)]
