@@ -9,9 +9,11 @@
 //! Mods need Claude Code 2.1.287 or later: below that, or with no `claude` on
 //! `PATH`, the mod is skipped and the settings hooks work as before.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::version::extract_version_triple;
 use super::INSTALL_WARNING_PREFIX;
@@ -65,30 +67,49 @@ pub(crate) enum ClaudeModOutcome {
 
 /// The part of the `claude` CLI the install needs, so tests can stand in.
 pub(crate) trait ClaudeCli {
-    /// The output of `claude --version`, or `None` when it cannot run.
-    fn version(&self) -> Option<String>;
+    /// The output of `claude --version`, `Ok(None)` when it cannot run, and
+    /// an error when it hangs past the timeout.
+    fn version(&self) -> io::Result<Option<String>>;
     /// Run `claude <args>`: whether it succeeded, and its output.
     fn run(&self, args: &[&str]) -> io::Result<(bool, String)>;
 }
 
-struct SystemClaude;
+/// The longest a single `claude` call may run before it is stopped.
+const CLAUDE_CALL_TIMEOUT: Duration = Duration::from_secs(15);
+
+struct SystemClaude {
+    program: OsString,
+    timeout: Duration,
+}
+
+impl SystemClaude {
+    fn new() -> Self {
+        Self {
+            program: OsString::from("claude"),
+            timeout: CLAUDE_CALL_TIMEOUT,
+        }
+    }
+
+    fn output(&self, args: &[&str]) -> io::Result<std::process::Output> {
+        let mut command = crate::noninteractive_process::command(&self.program);
+        command.args(args);
+        crate::noninteractive_process::output_with_timeout(&mut command, self.timeout)
+    }
+}
 
 impl ClaudeCli for SystemClaude {
-    fn version(&self) -> Option<String> {
-        let output = crate::noninteractive_process::command("claude")
-            .arg("--version")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())?;
-        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    fn version(&self) -> io::Result<Option<String>> {
+        match self.output(&["--version"]) {
+            Ok(output) if output.status.success() => {
+                Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
+            }
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => Err(err),
+            _ => Ok(None),
+        }
     }
 
     fn run(&self, args: &[&str]) -> io::Result<(bool, String)> {
-        let output = crate::noninteractive_process::command("claude")
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .output()?;
+        let output = self.output(args)?;
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&output.stderr));
         Ok((output.status.success(), text))
@@ -108,14 +129,14 @@ pub(crate) fn install_claude_mod() -> io::Result<ClaudeModOutcome> {
             "{INSTALL_WARNING_PREFIX} the claude mod is not installed under test"
         )));
     }
-    install_with(&SystemClaude, &mod_root())
+    install_with(&SystemClaude::new(), &mod_root())
 }
 
 pub(crate) fn uninstall_claude_mod() -> io::Result<Vec<String>> {
     if cfg!(test) {
         return Ok(Vec::new());
     }
-    uninstall_with(&SystemClaude, &mod_root())
+    uninstall_with(&SystemClaude::new(), &mod_root())
 }
 
 fn install_with(cli: &dyn ClaudeCli, root: &Path) -> io::Result<ClaudeModOutcome> {
@@ -124,7 +145,7 @@ fn install_with(cli: &dyn ClaudeCli, root: &Path) -> io::Result<ClaudeModOutcome
             "{INSTALL_WARNING_PREFIX} the claude mod needs a POSIX shell and python3; not installed on windows"
         )));
     }
-    let Some(version_text) = cli.version() else {
+    let Some(version_text) = cli.version()? else {
         return Ok(ClaudeModOutcome::Skipped(format!(
             "{INSTALL_WARNING_PREFIX} claude is not on PATH, so the claude mod was not installed; run the install again once it is"
         )));
@@ -176,7 +197,7 @@ fn install_with(cli: &dyn ClaudeCli, root: &Path) -> io::Result<ClaudeModOutcome
 
 fn uninstall_with(cli: &dyn ClaudeCli, root: &Path) -> io::Result<Vec<String>> {
     let mut messages = Vec::new();
-    if cli.version().is_some() {
+    if cli.version()?.is_some() {
         // A plugin or marketplace that is already gone is not a failure.
         let (_, _) = cli.run(&[
             "plugin",
@@ -251,8 +272,8 @@ mod tests {
     }
 
     impl ClaudeCli for FakeClaude {
-        fn version(&self) -> Option<String> {
-            self.version.clone()
+        fn version(&self) -> io::Result<Option<String>> {
+            Ok(self.version.clone())
         }
         fn run(&self, args: &[&str]) -> io::Result<(bool, String)> {
             self.calls
@@ -279,6 +300,29 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_that_hangs_is_stopped_and_the_install_and_uninstall_report_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_root("hang");
+        fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("claude");
+        fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = SystemClaude {
+            program: fake.clone().into_os_string(),
+            timeout: Duration::from_millis(300),
+        };
+        let started = std::time::Instant::now();
+        let err = install_with(&cli, &dir.join("root")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(err.to_string().contains("claude"), "{err}");
+        let err = uninstall_with(&cli, &dir.join("root")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
