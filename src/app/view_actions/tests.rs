@@ -507,7 +507,9 @@ fn a_forced_close_answers_only_the_prompt_it_names() {
         .confirmed_close(forced(&app), &first)
         .expect_err("an earlier prompt");
     assert!(err.contains("close it again"), "{err}");
-    assert!(!close_asked.spend(CLIENT, &aimed, Instant::now(), Some("client-shell:1")));
+    assert!(close_asked
+        .spend(CLIENT, &aimed, Instant::now(), Some("client-shell:1"))
+        .is_none());
     let second = sender(CLIENT, "client-shell:4", Some("client-shell:2"));
     app.confirmed_close(forced(&app), &second)
         .expect("the prompt answered");
@@ -1572,13 +1574,19 @@ fn a_confirmation_expires() {
     close_asked.mint(CLIENT, &aimed, then, ASKED);
     assert!(close_asked.was_asked(CLIENT, &aimed, then + CONFIRM_FOR / 2, Some(ASKED)));
     assert!(!close_asked.was_asked(CLIENT, &aimed, then + CONFIRM_FOR, Some(ASKED)));
-    assert!(!close_asked.spend(CLIENT, &aimed, then + CONFIRM_FOR, Some(ASKED)));
+    assert!(close_asked
+        .spend(CLIENT, &aimed, then + CONFIRM_FOR, Some(ASKED))
+        .is_none());
     assert!(
-        close_asked.spend(CLIENT, &aimed, then, Some(ASKED)),
+        close_asked
+            .spend(CLIENT, &aimed, then, Some(ASKED))
+            .is_some(),
         "still there, then spent"
     );
     assert!(
-        !close_asked.spend(CLIENT, &aimed, then, Some(ASKED)),
+        close_asked
+            .spend(CLIENT, &aimed, then, Some(ASKED))
+            .is_none(),
         "once"
     );
 }
@@ -1603,7 +1611,9 @@ fn a_confirmation_is_spent_only_by_the_client_who_was_asked() {
         .expect_err("another client's close");
     assert!(err.contains("close it again"), "{err}");
     let close_asked = app.view.as_ref().unwrap().close_asked.clone();
-    assert!(!close_asked.spend(other, &aimed, Instant::now(), Some(ASKED)));
+    assert!(close_asked
+        .spend(other, &aimed, Instant::now(), Some(ASKED))
+        .is_none());
     assert!(close_asked.was_asked(CLIENT, &aimed, Instant::now(), Some(ASKED)));
     let forced = app
         .view_far_action(&close("w3:p2", true), &from_tab(FIRST_TAB))
