@@ -107,7 +107,7 @@ Raw socket method names use dot notation:
 | Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.pin`, `workspace.unpin`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
 | Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
 | Tab | `tab.create`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.sync`, `tab.move`, `tab.close` |
-| Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.sync`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_hint`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.clear`, `pane.clear_scrollback`, `pane.mark_seen`, `pane.close`, `pane.close_if_terminal`, `pane.split_if_terminal`, `pane.rename_if_terminal`, `pane.respawn`, `pane.respawn_agent`, `pane.wait_for_output`, `pane.orphan.list`, `pane.orphan.adopt`, `pane.orphan.end` |
+| Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.sync`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_hint`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.clear`, `pane.clear_scrollback`, `pane.mark_seen`, `pane.close`, `pane.close_if_terminal`, `pane.split_if_terminal`, `pane.rename_if_terminal`, `pane.respawn`, `pane.respawn_agent`, `pane.respawn_if_idle`, `pane.wait_for_output`, `pane.orphan.list`, `pane.orphan.adopt`, `pane.orphan.end` |
 | Popup | `popup.close`, `plugin.popup.close` |
 | Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio`, `layout.balance`, `layout.set_preset`, `layout.apply_preset` |
 | Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.message`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.pin`, `agent.unpin`, `agent.start`, `agent.view.set`, `agent.view.clear` |
@@ -470,6 +470,12 @@ without it answers with an unknown-method error rather than a plain respawn:
 
 ```json
 {"id":"req_resume","method":"pane.respawn_agent","params":{"pane_id":"w1:p1","force":true}}
+```
+
+`pane.respawn_if_idle` moves a pane's program onto the primary Herdr Core session, but only while the pane is idle. The server decides from what it sees in one request. `pane_id` names the pane. With `"check_only": true` nothing moves and the answer only says whether the pane would. The result is `{"type": "pane_respawn_if_idle", "moved": ..., "refusals": [...]}`. `moved` is `true` only when the pane moved. `refusals` lists every reason it did not move, and is empty when the pane moved or, with `check_only`, would move. The reasons are the codes in the table under [Moving idle panes onto Herdr Core](/docs/session-state/#moving-idle-panes-onto-herdr-core). An unknown pane id fails with `pane_not_found`. A server without the method answers with an unknown-method error and changes nothing:
+
+```json
+{"id":"req_idle","method":"pane.respawn_if_idle","params":{"pane_id":"w1:p1","check_only":true}}
 ```
 
 The CLI wrapper for `notification.show` is:
