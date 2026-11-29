@@ -1181,6 +1181,64 @@ mod tests {
 
         assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
     }
+
+    // A pane on the core backend has no PTY master in this process: a live
+    // handoff refuses its fd as unsupported, reports no foreground group and
+    // treats begin/pause/release as no-ops, because core keeps the PTY across
+    // the handoff. Driven through a real core pane on a fake core, not the
+    // `TestChannel` stand-in.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_core_pane_has_no_master_fd_and_its_handoff_steps_are_no_ops() {
+        let core = FakeCore::start();
+        std::env::set_var("HC_SOCKET", &core.socket);
+        set_preferred_runtime(true);
+        let (events, _events_rx) = mpsc::channel(64);
+        let runtime = super::super::PaneRuntime::spawn_argv_command(
+            crate::layout::PaneId::alloc(),
+            24,
+            80,
+            std::env::temp_dir(),
+            &["/bin/sh".to_string()],
+            &super::super::PaneLaunchEnv::default(),
+            super::super::AgentDetection::Disabled,
+            super::super::RuntimeChoice::Preferred,
+            0,
+            crate::terminal_theme::TerminalTheme::default(),
+            None,
+            events,
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            std::sync::Arc::new(crate::render_signal::RenderSignal::new()),
+        )
+        .expect("spawn a pane on the fake core");
+        assert!(
+            matches!(runtime.io, PaneIo::Core(_)),
+            "the pane runs on the core backend"
+        );
+
+        let err = runtime
+            .io
+            .duplicate_handoff_fd()
+            .expect_err("a core pane has no fd to hand off");
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(runtime.io.foreground_process_group_id(), None);
+        runtime
+            .io
+            .begin_handoff(std::time::Duration::from_secs(1))
+            .expect("begin is a no-op on core");
+        runtime
+            .io
+            .set_handoff_paused(true)
+            .expect("pause is a no-op on core");
+        runtime
+            .io
+            .set_handoff_paused(false)
+            .expect("resume is a no-op on core");
+        runtime
+            .io
+            .release_after_commit()
+            .expect("release is a no-op on core");
+        runtime.shutdown();
+    }
 }
 
 /// A pane runtime whose backend is an existing PTY actor, for tests that drive
