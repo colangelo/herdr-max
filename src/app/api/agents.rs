@@ -1111,8 +1111,30 @@ mod tests {
 
         let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(error.error.code, "agent_prompt_failed");
-        std::thread::sleep(AGENT_PROMPT_SUBMIT_DELAY * 2);
-        assert!(rx.try_recv().is_err(), "a failed prompt must not be sent");
+        // Barrier instead of a sleep: a prompt sent after the failed one returns
+        // only once its own text and submit reached the pane, and the failed
+        // prompt would have been delivered before it.
+        let follow_up = run_deferred_agent_prompt(
+            &mut app,
+            "req-follow-up",
+            AgentPromptParams {
+                target: "reviewer".into(),
+                text: "follow-up".into(),
+                wait: None,
+            },
+        );
+        let follow_up: SuccessResponse = serde_json::from_str(&follow_up).unwrap();
+        assert!(matches!(
+            follow_up.result,
+            ResponseResult::AgentPrompted { .. }
+        ));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Bytes::from_static(b"follow-up"),
+            "a failed prompt must not be sent"
+        );
+        assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"\r"));
+        assert!(rx.try_recv().is_err(), "nothing else was sent");
     }
 
     #[tokio::test]

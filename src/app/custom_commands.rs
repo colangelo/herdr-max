@@ -765,7 +765,25 @@ mod tests {
                 .execute_custom_command_binding(&command, None)
                 .expect_err("refused in a view");
             assert!(error.to_string().contains("view of loop"), "{error}");
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            // Barrier instead of a sleep: a shell command run after the refusal
+            // from an app that is not a view has finished, so a command the
+            // view wrongly started would have written its file by now too.
+            let sentinel = std::path::PathBuf::from(format!("{}-sentinel", path.display()));
+            let _ = std::fs::remove_file(&sentinel);
+            let mut plain = binding(crate::config::CustomCommandAction::Shell);
+            plain.command = format!("printf ran > {}", sentinel.display());
+            test_app()
+                .execute_custom_command_binding(&plain, None)
+                .expect("the sentinel command runs outside a view");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::fs::read_to_string(&sentinel).unwrap_or_default() != "ran" {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the sentinel command never ran"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let _ = std::fs::remove_file(&sentinel);
             assert!(!path.exists(), "{action:?} ran");
         }
     }

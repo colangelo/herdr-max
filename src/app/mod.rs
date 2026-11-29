@@ -1807,7 +1807,35 @@ mod tests {
         );
         assert_eq!(app.next_tab_bar_status_deadline(), None, "none is due");
         app.handle_tab_bar_status_tasks(Instant::now() + Duration::from_secs(10));
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        // Barrier instead of a sleep: the same status command from an app that
+        // is not a view must run and write its marker, so one the view wrongly
+        // started would have written its own by then.
+        let sentinel = std::path::PathBuf::from(format!("{}-sentinel", marker.display()));
+        let _ = std::fs::remove_file(&sentinel);
+        let mut plain = test_app();
+        let mut near = Workspace::test_new("near");
+        near.identity_cwd = std::env::temp_dir();
+        plain.state.workspaces.push(near);
+        plain.state.ensure_test_terminals();
+        plain.state.active = Some(0);
+        plain.configure_tab_bar_status(
+            &[crate::config::TabBarRightEntryConfig::Command {
+                command: format!("printf ran > {}", sentinel.display()),
+                interval_seconds: 1,
+                timeout_seconds: 2,
+            }],
+            " ",
+        );
+        plain.handle_tab_bar_status_tasks(Instant::now() + Duration::from_secs(10));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_to_string(&sentinel).unwrap_or_default() != "ran" {
+            assert!(
+                Instant::now() < deadline,
+                "the sentinel status command never ran outside a view"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = std::fs::remove_file(&sentinel);
         assert!(!marker.exists(), "a status command ran in a view");
     }
 
