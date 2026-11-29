@@ -17,13 +17,11 @@ use crate::client::endpoint::{
 use crate::client::endpoint_commands::EndpointCommands;
 use crate::client::events::ClientLoopEvent;
 use crate::client::quiet_reconnect::{
-    end_quiet_link_on_failure, handle_transport_failures, hold_activation_for_quiet_link,
+    handle_endpoint_status, handle_transport_failures, hold_activation_for_quiet_link,
     settle_quiet_links, tick_remote_dormancy, wake_remotes, DormantLinkPolicy,
 };
 use crate::client::shell::ClientEndpointFocusTarget;
-use crate::client::shell_runtime::{
-    finish_client_shell_input, present_endpoint_connection_failure, selected_endpoint_activation,
-};
+use crate::client::shell_runtime::{finish_client_shell_input, selected_endpoint_activation};
 use crate::client::state::ClientState;
 use crate::client::ClientError;
 use crate::core_machine::presence::ClientPresence;
@@ -551,13 +549,19 @@ fn a_failed_reconnect_after_dormancy_shows_the_usual_error() {
         .unwrap();
     client.type_keys("l");
     let remote = client.remote.clone();
-    assert!(end_quiet_link_on_failure(&mut client.state, &remote));
-    present_endpoint_connection_failure(
+    // The loop's own answer to the supervisor's failed attempt.
+    handle_endpoint_status(
         &mut client.state,
-        &remote,
+        &mut client.supervisors,
+        remote.clone(),
+        client.generation,
         ClientEndpointStatus::Reconnecting,
         "connection refused".into(),
-    );
+        client.now(),
+        true,
+        false,
+    )
+    .expect("a federated client keeps the tab");
     let shell = client.state.shell.as_ref().unwrap();
     assert_eq!(
         shell
@@ -677,6 +681,37 @@ fn a_remote_launcher_tab_survives_a_dormant_loss_and_reconnects_on_input() {
     // A server that cannot take a fresh surface ends the tab, as before.
     let (result, _, _, _) = remote_launcher_client(None);
     assert!(matches!(result, Err(ClientError::ConnectionLost(_))));
+}
+
+// The same launcher client, once its quiet reconnect itself fails: the status
+// the supervisor reports ends the tab (a client that does not reconnect Local
+// by itself), while a federated client keeps it and shows the usual error.
+#[test]
+fn a_failed_quiet_reconnect_of_a_remote_launcher_local_ends_the_tab() {
+    let path = std::path::PathBuf::from("herdr-remote-forwarded.sock");
+    let local = ClientEndpointId::Local;
+    for (federated, ends) in [(false, true), (true, false)] {
+        let (result, mut state, mut supervisors, now) = remote_launcher_client(Some(&path));
+        assert!(result.is_ok());
+        assert!(state.quiet_links.is_lost(&local));
+        supervisors.add_local(path.clone(), Some(9), now);
+        let outcome = handle_endpoint_status(
+            &mut state,
+            &mut supervisors,
+            local.clone(),
+            9,
+            ClientEndpointStatus::Reconnecting,
+            "connection refused".into(),
+            now,
+            federated,
+            false,
+        );
+        assert_eq!(
+            matches!(outcome, Err(ClientError::ConnectionLost(_))),
+            ends,
+            "federated={federated}"
+        );
+    }
 }
 
 fn visible_notice(client: &Client) -> Option<String> {

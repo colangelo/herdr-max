@@ -1648,28 +1648,17 @@ async fn run_client_loop(
                     status,
                     message,
                 } => {
-                    if !supervisors.record_status(&endpoint_id, generation, status, now) {
-                        continue;
-                    }
-                    if handoff::federated_local_follows_handoff(
-                        endpoint_id.is_local(),
+                    handle_endpoint_status(
+                        &mut state,
+                        &mut supervisors,
+                        endpoint_id,
+                        generation,
                         status,
+                        message,
+                        now,
+                        federated,
                         local_handed_off,
-                    ) {
-                        warn!(error = %message, "Local refused this client after a live handoff; following the server's build");
-                        return Err(handoff::federated_handoff_exit());
-                    }
-                    if end_quiet_link_on_failure(&mut state, &endpoint_id) {
-                        warn!(endpoint = %endpoint_id.storage_key(), generation, error = %message, "reconnect after dormancy failed");
-                        if !federated && endpoint_id.is_local() {
-                            // As a lost Local without the quiet reconnect: the tab ends.
-                            return Err(ClientError::ConnectionLost(io::Error::other(message)));
-                        }
-                    }
-                    if status == endpoint::ClientEndpointStatus::Attention {
-                        warn!(endpoint = %endpoint_id.storage_key(), generation, error = %message, "endpoint needs attention");
-                    }
-                    present_endpoint_connection_failure(&mut state, &endpoint_id, status, message);
+                    )?;
                 }
                 endpoint::EndpointSupervisorEvent::Connected {
                     endpoint_id,

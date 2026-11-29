@@ -320,6 +320,45 @@ fn held_input_dropped_notice(label: &str, rejoin: &endpoint::Rejoin) -> String {
     }
 }
 
+/// An endpoint supervisor reported `status` for `endpoint_id`'s `generation`:
+/// the client loop's whole answer to it. A report for a stale generation is
+/// ignored. Returns `Err` when the tab must end: a Local that refused this
+/// client after a live handoff (it follows the server's build), or a quiet
+/// Local link whose reconnect failed in a client that does not reconnect Local
+/// itself.
+#[allow(clippy::too_many_arguments)] // the client loop's own state, borrowed as it is
+pub(super) fn handle_endpoint_status(
+    state: &mut ClientState,
+    supervisors: &mut endpoint::EndpointSupervisors,
+    endpoint_id: endpoint::ClientEndpointId,
+    generation: u64,
+    status: endpoint::ClientEndpointStatus,
+    message: String,
+    now: std::time::Instant,
+    federated: bool,
+    local_handed_off: bool,
+) -> Result<(), ClientError> {
+    if !supervisors.record_status(&endpoint_id, generation, status, now) {
+        return Ok(());
+    }
+    if handoff::federated_local_follows_handoff(endpoint_id.is_local(), status, local_handed_off) {
+        warn!(error = %message, "Local refused this client after a live handoff; following the server's build");
+        return Err(handoff::federated_handoff_exit());
+    }
+    if end_quiet_link_on_failure(state, &endpoint_id) {
+        warn!(endpoint = %endpoint_id.storage_key(), generation, error = %message, "reconnect after dormancy failed");
+        if !federated && endpoint_id.is_local() {
+            // As a lost Local without the quiet reconnect: the tab ends.
+            return Err(ClientError::ConnectionLost(io::Error::other(message)));
+        }
+    }
+    if status == endpoint::ClientEndpointStatus::Attention {
+        warn!(endpoint = %endpoint_id.storage_key(), generation, error = %message, "endpoint needs attention");
+    }
+    present_endpoint_connection_failure(state, &endpoint_id, status, message);
+    Ok(())
+}
+
 /// A connection attempt for `endpoint_id` failed. When its link was quietly
 /// away, shows what the loss would have shown, so the failure reads as it
 /// does today. Returns whether the link was quietly away.
