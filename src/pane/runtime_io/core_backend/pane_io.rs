@@ -4585,4 +4585,243 @@ mod tests {
         );
         pane.shutdown();
     }
+
+    /// One connection every pane shares, made anew once it closes, as the
+    /// server's own connector does (sessions.rs).
+    fn shared_connection(core: &FakeCore) -> Connector {
+        let socket = core.socket.clone();
+        let current: Arc<Mutex<Option<CoreClient>>> = Arc::default();
+        Arc::new(move || {
+            let mut current = lock(&current);
+            if let Some(client) = current.as_ref().filter(|client| !client.is_closed()) {
+                return Ok(client.clone());
+            }
+            let fresh = CoreClient::connect(&socket, None);
+            if let Ok(client) = &fresh {
+                *current = Some(client.clone());
+            }
+            fresh
+        })
+    }
+
+    /// The fake core's program (pid 4242) runs, as far as the pane can tell.
+    fn runs_as_4242(pid: u32) -> crate::platform::ProcessStart {
+        crate::platform::ProcessStart::table((pid == 4242).then_some(7))
+    }
+
+    /// A started pane for `pane`, and everything it has read so far.
+    fn reading_pane(pane: &str, connector: Connector) -> (CorePaneIo, Arc<Mutex<Vec<u8>>>) {
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&read);
+        let pid = AtomicU32::new(0);
+        let pane =
+            StartedCore::start_with(spawn_for(pane), &pid, connector, short_policy(runs_as_4242))
+                .expect("start")
+                .into_pane(
+                    Box::new(move |bytes: &[u8]| {
+                        lock(&seen).extend_from_slice(bytes);
+                        PtyReadResult {
+                            terminal_responses: Vec::new(),
+                        }
+                    }),
+                    Box::new(|_| {}),
+                    Box::new(|_| {}),
+                    Arc::new(AtomicBool::new(false)),
+                )
+                .expect("pane");
+        (pane, read)
+    }
+
+    /// Whether `bytes` were sent to the pane's stream (a submission with
+    /// an empty Enter): false while the pane has no stream, and then
+    /// nothing was sent.
+    fn sent(pane: &CorePaneIo, bytes: &'static [u8]) -> bool {
+        pane.queue_user_input_submission(Bytes::from_static(bytes), Bytes::new(), Duration::ZERO)
+            .ok()
+            .and_then(|reply| reply.recv_timeout(Duration::from_secs(5)).ok())
+            .is_some_and(|sent| sent.is_ok())
+    }
+
+    /// Pane A (`t1`) and pane B (`t2`) on one shared connection, on
+    /// channels 1 and 2; then core restarts. On the new connection core
+    /// does not find A's terminal while A's program runs, so A waits with
+    /// no stream, and B attaches first and gets channel 1, A's old number.
+    /// Returns A, B and B's reads.
+    fn reconnect_with_a_waiting(core: &FakeCore) -> (CorePaneIo, CorePaneIo, Arc<Mutex<Vec<u8>>>) {
+        let connector = shared_connection(core);
+        let (a, _) = reading_pane("w1-p6", Arc::clone(&connector));
+        let (b, b_read) = reading_pane("w1-p7", connector);
+        assert_eq!(
+            (core.channel_of(1, "t1"), core.channel_of(1, "t2")),
+            (Some(1), Some(2)),
+            "A and B on the first connection"
+        );
+        core.lose_track_of("t1", true);
+        core.hang_up();
+        wait_for("B attached on the new connection", || {
+            core.channel_of(2, "t2").is_some()
+        });
+        assert_eq!(
+            core.channel_of(2, "t2"),
+            Some(1),
+            "the new connection gives B the number A had"
+        );
+        // A asks again only once its old stream has ended and it holds the
+        // new connection.
+        wait_for("A asked core for its terminal again", || {
+            core.requests().iter().any(|request| {
+                request["method"] == "terminal.get" && request["params"]["terminal"] == "t1"
+            })
+        });
+        (a, b, b_read)
+    }
+
+    // Fork issue 408: after a core reconnect, core numbers the streams anew
+    // on the new connection, so a pane's old number can be another pane's.
+    // A pane with no stream there yet sends nothing (its keys, replies and
+    // resize reach no other pane); once it attaches again, its keys reach
+    // its own stream only, and its resize is the size it attached at.
+    #[test]
+    fn after_a_core_reconnect_a_panes_input_reaches_only_its_own_terminal() {
+        let core = FakeCore::start_with(|config| config.distinct_addresses = true);
+        let (a, b, _) = reconnect_with_a_waiting(&core);
+
+        let _ = a.try_send_bytes(Bytes::from_static(b"a-while-waiting"));
+        a.write_terminal_response(|| Some(Bytes::from_static(b"a-reply")));
+        a.resize(30, 100, 8, 16, vec![Bytes::from_static(b"a-resize-report")]);
+        // The writer takes commands in order: this answer comes after all
+        // of the above was handled.
+        let waiting = a
+            .queue_user_input_submission(
+                Bytes::from_static(b"a-submit"),
+                Bytes::from_static(b"\r"),
+                Duration::ZERO,
+            )
+            .expect("queued")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("answer");
+        assert!(waiting.is_err(), "a pane with no stream sends nothing");
+
+        core.lose_track_of("t1", false);
+        wait_for("A attached on the new connection", || {
+            core.channel_of(2, "t1").is_some()
+        });
+        assert_eq!(core.channel_of(2, "t1"), Some(2), "B's old number");
+        let reattach = core
+            .requests()
+            .into_iter()
+            .rev()
+            .find(|request| {
+                request["method"] == "terminal.attach" && request["params"]["terminal"] == "t1"
+            })
+            .expect("A's attach");
+        assert_eq!(
+            (
+                reattach["params"]["rows"].as_u64(),
+                reattach["params"]["cols"].as_u64()
+            ),
+            (Some(30), Some(100)),
+            "the resize made while A waited is the size it attaches at"
+        );
+
+        // Core gave the stream before the pane took its answer: a key is
+        // sent once the pane holds it.
+        wait_for("A typed on its new stream", || sent(&a, b"a-key"));
+        wait_for("B typed on its stream", || sent(&b, b"b-key"));
+        wait_for("both keys reached core", || {
+            let frames = core.received_on(2);
+            frames.iter().any(|frame| frame.payload == b"a-key")
+                && frames.iter().any(|frame| frame.payload == b"b-key")
+        });
+        let frames = core.received_on(2);
+        let carrying = |bytes: &[u8]| -> Vec<(u32, u8)> {
+            frames
+                .iter()
+                .filter(|frame| frame.payload == bytes)
+                .map(|frame| (frame.channel, frame.kind))
+                .collect()
+        };
+        assert_eq!(carrying(b"a-key"), [(2, kind::DATA)], "A's key, A's stream");
+        assert_eq!(carrying(b"b-key"), [(1, kind::DATA)], "B's key, B's stream");
+        let waited: [&[u8]; 4] = [
+            b"a-while-waiting",
+            b"a-reply",
+            b"a-resize-report",
+            b"a-submit",
+        ];
+        for bytes in waited {
+            assert!(
+                core.received().iter().all(|frame| frame.payload != bytes),
+                "{} reached core",
+                String::from_utf8_lossy(bytes)
+            );
+        }
+        assert!(
+            frames
+                .iter()
+                .filter(|frame| frame.channel == 1)
+                .all(|frame| frame.kind != kind::RESIZE && frame.kind != kind::FACTS),
+            "nothing of A's resize reached B: {frames:?}"
+        );
+        a.shutdown();
+        b.shutdown();
+    }
+
+    // Fork issue 408, F5: closing a pane that has no stream on the new
+    // connection yet detaches nothing: the other pane that holds its old
+    // number keeps its stream, in core and in the client's routes.
+    #[test]
+    fn after_a_core_reconnect_closing_a_pane_leaves_the_other_panes_stream_flowing() {
+        let core = FakeCore::start_with(|config| config.distinct_addresses = true);
+        let (a, b, b_read) = reconnect_with_a_waiting(&core);
+
+        a.shutdown();
+        core.send(Frame::new(1, kind::DATA, b"b-output".to_vec()));
+        wait_for("B read its output", || lock(&b_read).ends_with(b"b-output"));
+        let frames = core.received_on(2);
+        assert!(
+            frames
+                .iter()
+                .all(|frame| !(frame.channel == 1 && frame.kind == kind::CLOSE)),
+            "A's close detached nothing of B's: {frames:?}"
+        );
+        b.shutdown();
+    }
+
+    // Fork issue 408, F6: a pane opened on a terminal that had finished at
+    // attach has no stream (channel 0 is core's JSON-RPC): its keys,
+    // replies and resizes are not sent at all.
+    #[test]
+    fn a_pane_on_a_finished_terminal_sends_nothing() {
+        let core = FakeCore::start_with(|config| config.attach_answers_finished = true);
+        let (pane, exits, _unreachable) = pane_on(connector_to(&core), ReattachPolicy::default());
+        assert_eq!(
+            exits.recv_timeout(Duration::from_secs(5)).ok(),
+            Some(ChildExitReason::Exited),
+            "the pane reports its program's end"
+        );
+
+        let _ = pane.try_send_bytes(Bytes::from_static(b"typed"));
+        pane.write_terminal_response(|| Some(Bytes::from_static(b"\x1b[0n")));
+        pane.resize(30, 100, 8, 16, vec![Bytes::from_static(b"report")]);
+        let submitted = pane
+            .queue_user_input_submission(
+                Bytes::from_static(b"line"),
+                Bytes::from_static(b"\r"),
+                Duration::ZERO,
+            )
+            .expect("queued")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("answer");
+        assert!(submitted.is_err(), "nothing sent");
+        pane.shutdown();
+        let frames = core.received();
+        assert!(
+            frames.iter().all(|frame| frame.channel == 0
+                && frame.kind == kind::DATA
+                && serde_json::from_slice::<Value>(&frame.payload)
+                    .is_ok_and(|request| request["method"].is_string())),
+            "only JSON-RPC requests: {frames:?}"
+        );
+    }
 }
