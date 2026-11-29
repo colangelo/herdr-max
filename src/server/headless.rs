@@ -987,6 +987,22 @@ impl HeadlessServer {
         );
     }
 
+    /// The diagnostic a client shell is sent: the config summary and what
+    /// startup could not restore, one per line, neither replacing the other
+    /// (fork issue 417).
+    fn shell_config_diagnostic(&self, endpoint_keybindings: bool) -> Option<String> {
+        let config = if endpoint_keybindings {
+            self.server_config_diagnostic.clone()
+        } else {
+            self.server_config_diagnostic_without_keybindings.clone()
+        };
+        match (config, self.app.restore_notice.as_deref()) {
+            (Some(config), Some(notice)) => Some(format!("{config}\n{notice}")),
+            (config, None) => config,
+            (None, Some(notice)) => Some(notice.to_owned()),
+        }
+    }
+
     fn sync_visible_server_config_diagnostic(&mut self, uses_local_keybindings: bool) {
         let visible = if uses_local_keybindings {
             &self.server_config_diagnostic_without_keybindings
@@ -2101,11 +2117,8 @@ impl HeadlessServer {
                     .render_state
                     .enable_surface_scroll(surface_scroll);
                 connection.shell_projection_revision = 1;
-                let config_diagnostic = if endpoint_keybindings {
-                    self.server_config_diagnostic.as_deref()
-                } else {
-                    self.server_config_diagnostic_without_keybindings.as_deref()
-                };
+                let config_diagnostic = self.shell_config_diagnostic(endpoint_keybindings);
+                let config_diagnostic = config_diagnostic.as_deref();
                 let (seed_snapshot, completion_projection) = client_shell_snapshot(
                     &self.app,
                     &self.client_shell_boot_id,

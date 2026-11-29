@@ -12,42 +12,118 @@ pub(super) fn session_path() -> PathBuf {
     crate::session::data_dir().join("session.json")
 }
 
-/// Move a session file that cannot be used out of the way, under a
-/// timestamped name, and say so.
+/// Whether the original of a saved file is safe from the next save.
 ///
-/// Renaming rather than copying is the point: a copy leaves the original
-/// sitting at the path the next save writes to, so the protection would depend
-/// on ordering. A rename preserves the file and removes it from harm in one
-/// act, and the next start finds no session file rather than the same
-/// unusable one.
-///
-/// Nothing deletes these. Each is the last copy of a session someone lost —
-/// panes, working directories, and todos that exist nowhere else.
-fn preserve_unusable_session(path: &Path, reason: &str) {
-    let target = unused_aside_path(path);
-    match std::fs::rename(path, &target) {
-        Ok(()) => warn!(
-            reason,
-            preserved = %target.display(),
-            "file could not be used; preserved it rather than letting the next save overwrite it"
-        ),
-        Err(err) => warn!(
-            reason,
-            err = %err,
-            "file could not be used and could not be preserved"
-        ),
+/// Decided when the file is loaded, apart from whether a layout was restored:
+/// the writer refuses to replace or delete a file whose status is `Failed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Preserved {
+    /// The file is absent, was read whole, or is deliberately being dropped.
+    NotNeeded,
+    /// A durable copy exists (or the file was moved aside whole).
+    Done,
+    /// The file is neither known good nor safely kept; do not touch it.
+    Failed,
+}
+
+/// What loading the saved session found.
+pub(crate) struct LoadedSession {
+    pub(crate) snapshot: Option<SessionSnapshot>,
+    /// A one-line notice for the user when part of it could not be restored.
+    pub(crate) notice: Option<String>,
+    pub(crate) session: Preserved,
+    /// The history file's original must be kept aside before any save: the
+    /// restored layout differs from the saved one, so the history no longer
+    /// matches it, or the session file was left unread in place.
+    pub(crate) keep_history: bool,
+}
+
+impl LoadedSession {
+    /// Nothing was loaded and nothing needs keeping (restore is off).
+    pub(crate) fn none() -> Self {
+        unloaded(None, Preserved::NotNeeded, false)
     }
 }
 
-/// A timestamped `.bak.json` name beside `path` that nothing occupies yet,
-/// named after the file (`session.…` or `session-history.…`).
-fn unused_aside_path(path: &Path) -> PathBuf {
+/// What loading the saved pane history found.
+pub(crate) struct LoadedHistory {
+    pub(crate) history: Option<SessionHistorySnapshot>,
+    pub(crate) preserved: Preserved,
+}
+
+impl LoadedHistory {
+    /// Nothing was loaded and nothing needs keeping (history is off).
+    pub(crate) fn none() -> Self {
+        Self {
+            history: None,
+            preserved: Preserved::NotNeeded,
+        }
+    }
+}
+
+/// Move a file that cannot be used out of the way, under a timestamped name,
+/// and say so.
+///
+/// Renaming rather than copying is the point: a copy leaves the original
+/// sitting at the path the next save writes to, so the protection would depend
+/// on ordering. When the move itself fails (a sharing lock on Windows) a
+/// durable copy is made instead; when that fails too the result is `Failed`
+/// and the writer leaves the file alone.
+///
+/// Nothing deletes these. Each is the last copy of a session someone lost —
+/// panes, working directories, and todos that exist nowhere else.
+fn preserve_unusable_session(path: &Path, reason: &str) -> Preserved {
+    let (target, reserved) = match reserve_aside(path, &aside_name(path)) {
+        Ok(reserved) => reserved,
+        Err(err) => {
+            warn!(reason, err = %err, "file could not be used and could not be preserved");
+            return Preserved::Failed;
+        }
+    };
+    drop(reserved);
+    match std::fs::rename(path, &target) {
+        Ok(()) => {
+            if let Some(parent) = target.parent() {
+                let _ = crate::platform::sync_parent_directory(parent);
+            }
+            warn!(
+                reason,
+                preserved = %target.display(),
+                "file could not be used; preserved it rather than letting the next save overwrite it"
+            );
+            Preserved::Done
+        }
+        Err(rename_err) => {
+            let _ = std::fs::remove_file(&target);
+            match std::fs::read(path).and_then(|bytes| write_aside_copy(path, &bytes)) {
+                Ok(copy) => {
+                    warn!(
+                        reason, preserved = %copy.display(),
+                        "file could not be used or moved; kept a copy of it"
+                    );
+                    Preserved::Done
+                }
+                Err(err) => {
+                    warn!(
+                        reason, rename_err = %rename_err, err = %err,
+                        "file could not be used and could not be preserved"
+                    );
+                    Preserved::Failed
+                }
+            }
+        }
+    }
+}
+
+/// A timestamped `.bak.json` name, named after the file (`session.…` or
+/// `session-history.…`).
+fn aside_name(path: &Path) -> String {
     let stamp = time::OffsetDateTime::now_utc();
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("session");
-    let name = format!(
+    format!(
         "{stem}.{:04}{:02}{:02}-{:02}{:02}{:02}Z.bak.json",
         stamp.year(),
         u8::from(stamp.month()),
@@ -55,31 +131,62 @@ fn unused_aside_path(path: &Path) -> PathBuf {
         stamp.hour(),
         stamp.minute(),
         stamp.second()
-    );
-    // A second-resolution stamp can repeat, and a repeat would let the second
-    // failure destroy what the first preserved — the same bug one level up.
-    let mut target = path.with_file_name(&name);
-    for n in 2..100 {
-        if !target.exists() {
-            break;
-        }
-        target = path.with_file_name(name.replace(".bak.json", &format!("-{n}.bak.json")));
-    }
-    target
+    )
 }
 
-/// Keep a byte-exact copy of a session file whose good parts were loaded
-/// anyway. A copy, not a move: the file stays where it is, and the entries
-/// that could not be read stay recoverable in the copy. Returns where the
-/// copy is, or None when it could not be written.
-fn keep_copy_of_partly_unusable_session(path: &Path, content: &str) -> Option<PathBuf> {
-    let target = unused_aside_path(path);
-    match std::fs::write(&target, content) {
-        Ok(()) => Some(target),
-        Err(err) => {
-            warn!(err = %err, "could not keep a copy of a partly unreadable session file");
-            None
+/// Claim a `.bak.json` name beside `path` with an exclusive create, so an
+/// earlier preserved file is never replaced, whoever else is allocating. A
+/// second-resolution stamp can repeat, and a repeat would let the second
+/// failure destroy what the first preserved. Fails when every name is taken.
+fn reserve_aside(path: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    for n in 1..=99 {
+        let candidate = if n == 1 {
+            name.to_string()
+        } else {
+            name.replace(".bak.json", &format!("-{n}.bak.json"))
+        };
+        let target = path.with_file_name(candidate);
+        match crate::platform::create_config_temporary(&target, true) {
+            Ok(file) => return Ok((target, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
         }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no unused name is left for a preserved copy",
+    ))
+}
+
+/// Write `bytes` to a new `.bak.json` beside `path`, durably: contents synced,
+/// then the directory. A failure removes the half-made copy and is an error.
+fn write_aside_copy(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let (target, mut file) = reserve_aside(path, &aside_name(path))?;
+    let result = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            crate::platform::sync_parent_directory(
+                target.parent().unwrap_or_else(|| Path::new(".")),
+            )
+        });
+    match result {
+        Ok(()) => Ok(target),
+        Err(err) => {
+            let _ = std::fs::remove_file(&target);
+            Err(err)
+        }
+    }
+}
+
+/// Keep a durable, byte-exact copy of a file that stays in place. Returns the
+/// copy's path, or None when the file is absent.
+pub(super) fn keep_copy_of(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    match std::fs::read(path) {
+        Ok(bytes) => write_aside_copy(path, &bytes).map(Some),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
@@ -162,19 +269,53 @@ pub fn clear_history() {
     }
 }
 
-/// The session without the notice; see [`load_with_notice`].
-#[cfg_attr(not(test), allow(dead_code))] // startup uses load_with_notice
+/// The saved session, for tests and callers that need nothing else.
+#[cfg_attr(not(test), allow(dead_code))] // startup uses load_saved
 pub fn load() -> Option<SessionSnapshot> {
-    load_with_notice().0
+    load_from_path(&session_path()).snapshot
 }
 
-/// Load the saved session, plus a one-line notice for the user when part of it
-/// could not be restored.
-pub fn load_with_notice() -> (Option<SessionSnapshot>, Option<String>) {
-    load_from_path(&session_path())
+impl LoadedSession {
+    /// The writer must copy the file at the session path before its first
+    /// save or clear: no layout loaded, or the copy made at load failed.
+    /// The writer then refuses to touch the file until the copy exists.
+    pub(crate) fn protect_session(&self) -> bool {
+        self.snapshot.is_none() || self.session == Preserved::Failed
+    }
 }
 
-fn load_from_path(path: &Path) -> (Option<SessionSnapshot>, Option<String>) {
+/// Load the saved session and, when `history_enabled`, the pane history.
+/// The history is classified on its own path, whether or not a layout
+/// loaded: a newer build's history must be set aside even when its session
+/// was.
+pub(crate) fn load_saved(history_enabled: bool) -> (LoadedSession, LoadedHistory) {
+    load_saved_from(&session_path(), &session_history_path(), history_enabled)
+}
+
+fn load_saved_from(
+    session: &Path,
+    history: &Path,
+    history_enabled: bool,
+) -> (LoadedSession, LoadedHistory) {
+    let loaded = load_from_path(session);
+    let loaded_history = if history_enabled {
+        load_history_from_path(history, loaded.keep_history)
+    } else {
+        LoadedHistory::none()
+    };
+    (loaded, loaded_history)
+}
+
+fn unloaded(notice: Option<String>, session: Preserved, keep_history: bool) -> LoadedSession {
+    LoadedSession {
+        snapshot: None,
+        notice,
+        session,
+        keep_history,
+    }
+}
+
+pub(super) fn load_from_path(path: &Path) -> LoadedSession {
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -182,7 +323,7 @@ fn load_from_path(path: &Path) -> (Option<SessionSnapshot>, Option<String>) {
                 event = "persist.restore", subsystem = "persist", outcome = "missing",
                 path = %path.display(), "session file is missing"
             );
-            return (None, None);
+            return unloaded(None, Preserved::NotNeeded, false);
         }
         Err(err) => {
             // The file may be perfectly good (too many open files, a wrong
@@ -196,19 +337,25 @@ fn load_from_path(path: &Path) -> (Option<SessionSnapshot>, Option<String>) {
                 path = %path.display(), err = %err,
                 "failed to read session file, leaving it in place"
             );
-            return (
-                None,
+            return unloaded(
                 Some(format!(
                     "Could not read the saved session ({err}); it was left untouched at {}",
                     path.display()
                 )),
+                Preserved::Failed,
+                true,
             );
         }
     };
     match parse_snapshot_partial(&content) {
         Ok((snapshot, rejected)) => {
             if rejected.is_empty() {
-                return (Some(snapshot), None);
+                return LoadedSession {
+                    snapshot: Some(snapshot),
+                    notice: None,
+                    session: Preserved::NotNeeded,
+                    keep_history: false,
+                };
             }
             let first = rejected.first().map(|r| r.error.as_str()).unwrap_or("");
             warn!(
@@ -218,19 +365,36 @@ fn load_from_path(path: &Path) -> (Option<SessionSnapshot>, Option<String>) {
                 first_error = first,
                 "some workspaces in the session file could not be read, skipping them"
             );
-            let kept = keep_copy_of_partly_unusable_session(path, &content);
-            let notice = match kept {
-                Some(kept) => format!(
-                    "{} saved workspace(s) could not be restored and were skipped; the original session is kept at {}",
-                    rejected.len(),
-                    kept.display()
+            let kept = write_aside_copy(path, content.as_bytes());
+            let (notice, session) = match kept {
+                Ok(kept) => (
+                    format!(
+                        "{} saved workspace(s) could not be restored and were skipped; the original session is kept at {}",
+                        rejected.len(),
+                        kept.display()
+                    ),
+                    Preserved::Done,
                 ),
-                None => format!(
-                    "{} saved workspace(s) could not be restored and were skipped",
-                    rejected.len()
-                ),
+                Err(err) => {
+                    warn!(err = %err, "could not keep a copy of a partly unreadable session file");
+                    (
+                        format!(
+                            "{} saved workspace(s) could not be restored and were skipped; saving is paused until a copy of the original can be kept",
+                            rejected.len()
+                        ),
+                        Preserved::Failed,
+                    )
+                }
             };
-            (Some(snapshot), Some(notice))
+            LoadedSession {
+                snapshot: Some(snapshot),
+                notice: Some(notice),
+                session,
+                // The history was saved against the full layout; with
+                // workspaces skipped it no longer matches and would be
+                // replaced by the next save.
+                keep_history: true,
+            }
         }
         Err(err) => {
             if let Some(version) = snapshot_file_version(&content) {
@@ -244,55 +408,91 @@ fn load_from_path(path: &Path) -> (Option<SessionSnapshot>, Option<String>) {
                     // as a failure: the save that follows would overwrite it,
                     // so running an older herdr once would destroy the newer
                     // session it politely refused to read.
-                    preserve_unusable_session(path, "newer snapshot version");
-                    return (None, None);
+                    let session = preserve_unusable_session(path, "newer snapshot version");
+                    return unloaded(None, session, false);
                 }
             }
             warn!(
                 event = "persist.restore", subsystem = "persist", outcome = "parse_error",
                 path = %path.display(), err = %err, "failed to parse session file, ignoring"
             );
-            preserve_unusable_session(path, "unparseable");
-            (None, None)
+            let session = preserve_unusable_session(path, "unparseable");
+            unloaded(None, session, false)
         }
     }
 }
 
-pub fn load_history() -> Option<SessionHistorySnapshot> {
-    load_history_from_path(&session_history_path())
-}
-
-fn load_history_from_path(path: &Path) -> Option<SessionHistorySnapshot> {
-    let content = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+/// Load the saved pane history. `keep_copy` also keeps a durable copy of a
+/// readable file, for when the restored layout no longer matches it.
+pub(super) fn load_history_from_path(path: &Path, keep_copy: bool) -> LoadedHistory {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return LoadedHistory {
+                history: None,
+                preserved: Preserved::NotNeeded,
+            }
+        }
         Err(err) => {
             // Left in place, as for the session file: a read error says
-            // nothing about the content.
+            // nothing about the content. Nothing could be copied either, so
+            // the writer must not replace it.
             warn!(err = %err, "failed to read session history file, leaving it in place");
-            return None;
+            return LoadedHistory {
+                history: None,
+                preserved: Preserved::Failed,
+            };
         }
     };
-    match parse_history_snapshot(&content) {
-        Ok(snapshot) => Some(snapshot),
+    let parsed = std::str::from_utf8(&bytes)
+        .map_err(|err| err.to_string())
+        .and_then(parse_history_snapshot);
+    match parsed {
+        Ok(history) => {
+            let preserved = if keep_copy {
+                match write_aside_copy(path, &bytes) {
+                    Ok(copy) => {
+                        warn!(
+                            preserved = %copy.display(),
+                            "kept a copy of the pane history that no longer matches the restored layout"
+                        );
+                        Preserved::Done
+                    }
+                    Err(err) => {
+                        warn!(err = %err, "could not keep a copy of the pane history");
+                        Preserved::Failed
+                    }
+                }
+            } else {
+                Preserved::NotNeeded
+            };
+            LoadedHistory {
+                history: Some(history),
+                preserved,
+            }
+        }
         Err(err) => {
             // The next save rewrites this file, so an unusable one is moved
             // aside first, newer-build history included: a downgrade must not
             // cost the saved scrollback.
-            if let Some(version) = snapshot_file_version(&content) {
-                if version > SNAPSHOT_VERSION {
-                    warn!(
-                        file_version = version,
-                        supported = SNAPSHOT_VERSION,
-                        "session history file is from a newer herdr version, ignoring"
-                    );
-                    preserve_unusable_session(path, "newer snapshot version");
-                    return None;
-                }
+            let newer = std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(snapshot_file_version)
+                .is_some_and(|version| version > SNAPSHOT_VERSION);
+            let reason = if newer {
+                warn!(
+                    supported = SNAPSHOT_VERSION,
+                    "session history file is from a newer herdr version, ignoring"
+                );
+                "newer snapshot version"
+            } else {
+                warn!(err = %err, "failed to parse session history file, ignoring");
+                "unparseable"
+            };
+            LoadedHistory {
+                history: None,
+                preserved: preserve_unusable_session(path, reason),
             }
-            warn!(err = %err, "failed to parse session history file, ignoring");
-            preserve_unusable_session(path, "unparseable");
-            None
         }
     }
 }
@@ -331,7 +531,9 @@ mod tests {
         ],"active":2,"selected":1}"#;
         std::fs::write(&path, content).expect("write");
 
-        let (snapshot, notice) = load_from_path(&path);
+        let loaded = load_from_path(&path);
+        let (snapshot, notice) = (loaded.snapshot, loaded.notice);
+        assert_eq!(loaded.session, Preserved::Done);
 
         let snapshot = snapshot.expect("the good workspaces load");
         let names: Vec<_> = snapshot
@@ -366,10 +568,11 @@ mod tests {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         save_to_path(&path, &empty_snapshot()).expect("save");
 
-        let (snapshot, notice) = load_from_path(&path);
+        let loaded = load_from_path(&path);
 
-        assert!(snapshot.is_some());
-        assert!(notice.is_none());
+        assert!(loaded.snapshot.is_some());
+        assert!(loaded.notice.is_none());
+        assert_eq!(loaded.session, Preserved::NotNeeded);
         assert!(backups_in(path.parent().expect("parent"), "session.").is_empty());
     }
 
@@ -383,10 +586,11 @@ mod tests {
         let path = temp_session_path("read-error");
         std::fs::create_dir_all(&path).expect("directory at the session path");
 
-        let (snapshot, notice) = load_from_path(&path);
+        let loaded = load_from_path(&path);
 
-        assert!(snapshot.is_none());
-        assert!(notice.is_some(), "the user is told it was not read");
+        assert!(loaded.snapshot.is_none());
+        assert!(loaded.notice.is_some(), "the user is told it was not read");
+        assert!(loaded.protect_session(), "the writer copies it first");
         assert!(path.is_dir(), "still at its path");
         assert!(backups_in(path.parent().expect("parent"), "session.").is_empty());
     }
@@ -404,7 +608,7 @@ mod tests {
             std::fs::create_dir_all(session.parent().expect("parent")).expect("dir");
             std::fs::write(&history, body).expect("write");
 
-            assert!(load_history_from_path(&history).is_none());
+            assert!(load_history_from_path(&history, false).history.is_none());
 
             assert!(!history.exists(), "{name}: the save path is clear");
             let kept = backups_in(history.parent().expect("parent"), "session-history.");
@@ -419,9 +623,10 @@ mod tests {
         let (session, history) = temp_session_paths("history-read-error");
         std::fs::create_dir_all(&history).expect("directory at the history path");
 
-        assert!(load_history_from_path(&history).is_none());
+        assert!(load_history_from_path(&history, false).history.is_none());
 
         assert!(history.is_dir());
+        assert!(load_history_from_path(&history, false).preserved == Preserved::Failed);
         assert!(backups_in(session.parent().expect("parent"), "session-history.").is_empty());
     }
 
@@ -478,6 +683,107 @@ mod tests {
             .collect();
         bodies.sort();
         assert_eq!(bodies, vec![b"first".to_vec(), b"second".to_vec()]);
+    }
+
+    const PARTLY_BAD: &str = r#"{"version":3,"workspaces":[
+        {"custom_name":"first","identity_cwd":"/tmp","tabs":[]},
+        {"custom_name":"BROKEN-MARKER","identity_cwd":"/tmp","tabs":"not a list"}
+    ]}"#;
+
+    /// Fork issue 417 P1b. History that is not valid UTF-8 is moved aside
+    /// like any other unusable history. Fails without reading bytes in
+    /// `load_history_from_path` (`read_to_string` took the read-error path
+    /// and left it for the next save).
+    #[test]
+    fn history_that_is_not_utf8_is_preserved() {
+        let (session, history) = temp_session_paths("history-not-utf8");
+        std::fs::create_dir_all(session.parent().expect("parent")).expect("dir");
+        std::fs::write(&history, b"\xff\xfe not text").expect("write");
+
+        let loaded = load_history_from_path(&history, false);
+
+        assert!(loaded.history.is_none());
+        assert_eq!(loaded.preserved, Preserved::Done);
+        assert!(!history.exists());
+        let kept = backups_in(history.parent().expect("parent"), "session-history.");
+        assert_eq!(std::fs::read(&kept[0]).expect("read"), b"\xff\xfe not text");
+    }
+
+    /// Fork issue 417 P1c. A downgrade: session and history both from a newer
+    /// build. Both are set aside, the history too although no layout loaded.
+    /// Fails without `load_saved_from` loading history independently of the
+    /// session (the history was never looked at).
+    #[test]
+    fn newer_build_session_and_history_are_both_preserved() {
+        let (session, history) = temp_session_paths("both-newer");
+        std::fs::create_dir_all(session.parent().expect("parent")).expect("dir");
+        std::fs::write(&session, r#"{"version":999,"workspaces":[]}"#).expect("write");
+        std::fs::write(&history, r#"{"version":999,"workspaces":[]}"#).expect("write");
+
+        let (loaded, loaded_history) = load_saved_from(&session, &history, true);
+
+        assert!(loaded.snapshot.is_none());
+        assert_eq!(loaded.session, Preserved::Done);
+        assert_eq!(loaded_history.preserved, Preserved::Done);
+        assert!(!session.exists() && !history.exists());
+        let dir = session.parent().expect("parent");
+        assert_eq!(backups_in(dir, "session.").len(), 1);
+        assert_eq!(backups_in(dir, "session-history.").len(), 1);
+    }
+
+    /// Fork issue 417 P1d. With a workspace skipped, the saved history no
+    /// longer matches the restored layout; the original is kept aside before
+    /// any save can replace it. Fails without `keep_history` /
+    /// `keep_copy` (the readable history was never copied).
+    #[test]
+    fn partial_restore_keeps_the_original_history_aside() {
+        let (session, history) = temp_session_paths("partial-history");
+        std::fs::create_dir_all(session.parent().expect("parent")).expect("dir");
+        std::fs::write(&session, PARTLY_BAD).expect("write");
+        let body = serde_json::to_string(&history_snapshot("scrollback-marker")).expect("json");
+        std::fs::write(&history, &body).expect("write");
+
+        let (loaded, loaded_history) = load_saved_from(&session, &history, true);
+
+        assert!(loaded.keep_history);
+        assert_eq!(loaded_history.preserved, Preserved::Done);
+        let kept = backups_in(session.parent().expect("parent"), "session-history.");
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(std::fs::read_to_string(&kept[0]).expect("read"), body);
+        assert_eq!(std::fs::read_to_string(&history).expect("kept"), body);
+    }
+
+    /// Fork issue 417 P2b. The allocator never hands out an occupied name:
+    /// it moves to the next suffix, and fails when every name is taken
+    /// instead of returning the last one. Fails without the exclusive create
+    /// in `reserve_aside`.
+    #[test]
+    fn the_allocator_never_overwrites_an_existing_copy() {
+        let path = temp_session_path("allocator");
+        let dir = path.parent().expect("parent").to_path_buf();
+        std::fs::create_dir_all(&dir).expect("dir");
+        let name = "session.20260101-000000Z.bak.json";
+        std::fs::write(dir.join(name), b"first").expect("write");
+
+        let (second, _) = reserve_aside(&path, name).expect("next name");
+        assert_eq!(
+            second.file_name().and_then(|n| n.to_str()),
+            Some("session.20260101-000000Z-2.bak.json")
+        );
+
+        for n in 3..=99 {
+            std::fs::write(
+                dir.join(name.replace(".bak.json", &format!("-{n}.bak.json"))),
+                format!("copy {n}"),
+            )
+            .expect("write");
+        }
+        assert!(reserve_aside(&path, name).is_err(), "exhausted is an error");
+        assert_eq!(std::fs::read(dir.join(name)).expect("read"), b"first");
+        assert_eq!(
+            std::fs::read(dir.join(name.replace(".bak.json", "-99.bak.json"))).expect("read"),
+            b"copy 99"
+        );
     }
 
     fn temp_session_path(name: &str) -> PathBuf {

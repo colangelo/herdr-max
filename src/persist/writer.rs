@@ -3,20 +3,44 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::io::Preserved;
 use super::{SessionHistorySnapshot, SessionSnapshot};
 
 /// Shared by autosave, pane-exit checkpoints, and shutdown.
 pub(crate) struct SessionWriter {
     path: PathBuf,
     protect_unloaded: bool,
+    /// Whether the history file found at startup is safe from replacement.
+    /// `Failed` keeps the writer's hands off it until a copy can be made.
+    history: Preserved,
 }
 
 impl SessionWriter {
-    pub(crate) fn new(protect_unloaded: bool) -> Self {
+    pub(crate) fn new(protect_unloaded: bool, history: Preserved) -> Self {
         Self {
             path: super::io::session_path(),
             protect_unloaded,
+            history,
         }
+    }
+
+    /// Whether the history file may be replaced or deleted now. While its
+    /// original is not preserved, retry keeping a copy; if that still fails,
+    /// leave the file alone.
+    fn history_writable(&mut self, history_path: &Path) -> bool {
+        if self.history == Preserved::Failed {
+            match super::io::keep_copy_of(history_path) {
+                Ok(_) => self.history = Preserved::Done,
+                Err(err) => {
+                    crate::logging::session_save_failed(
+                        history_path,
+                        &format!("the saved history could not be preserved first: {err}"),
+                    );
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn preserve_unloaded(&mut self) -> io::Result<()> {
@@ -52,8 +76,10 @@ impl SessionWriter {
         self.protect_unloaded = false;
         self.preserve_snapshot_history();
         let history_path = self.path.with_file_name("session-history.json");
-        if let Err(err) = super::io::save_history_to_path(&history_path, history) {
-            crate::logging::session_save_failed(&history_path, &err.to_string());
+        if self.history_writable(&history_path) {
+            if let Err(err) = super::io::save_history_to_path(&history_path, history) {
+                crate::logging::session_save_failed(&history_path, &err.to_string());
+            }
         }
         crate::logging::session_saved(&self.path, snapshot.workspaces.len());
     }
@@ -68,8 +94,10 @@ impl SessionWriter {
             return;
         }
         let history_path = self.path.with_file_name("session-history.json");
-        if let Err(err) = super::io::clear_path(&history_path) {
-            crate::logging::session_clear_failed(&history_path, &err.to_string());
+        if self.history_writable(&history_path) {
+            if let Err(err) = super::io::clear_path(&history_path) {
+                crate::logging::session_clear_failed(&history_path, &err.to_string());
+            }
         }
         crate::logging::session_cleared(&self.path);
     }
@@ -285,6 +313,7 @@ mod tests {
         SessionWriter {
             path: directory.join("session.json"),
             protect_unloaded,
+            history: Preserved::NotNeeded,
         }
     }
 
@@ -330,6 +359,7 @@ mod tests {
             writer = SessionWriter {
                 path: writer.path.clone(),
                 protect_unloaded: false,
+                history: Preserved::NotNeeded,
             };
         }
         writer.clear();
@@ -413,6 +443,7 @@ mod tests {
         writer = SessionWriter {
             path: writer.path.clone(),
             protect_unloaded: false,
+            history: Preserved::NotNeeded,
         };
         changed.workspaces[0].custom_name = Some("after restart".into());
         writer.save(&changed, None);
@@ -672,5 +703,94 @@ mod tests {
             assert!(target.exists());
             std::fs::remove_dir_all(writer.path.parent().unwrap()).unwrap();
         }
+    }
+    const PARTLY_BAD: &str = r#"{"version":3,"workspaces":[
+        {"custom_name":"first","identity_cwd":"/tmp","tabs":[]},
+        {"custom_name":"BROKEN-MARKER","identity_cwd":"/tmp","tabs":"not a list"}
+    ]}"#;
+
+    /// Fork issue 417 P1a. When the copy of a partly unreadable session
+    /// cannot be made, the writer is told to copy the original itself and
+    /// refuses to save or clear until it has. Fails without
+    /// `Preserved::Failed` in `protect_session`: the later save replaced the
+    /// original with no copy anywhere. A read-only directory makes the copy
+    /// fail; skipped where permissions do not bind (root).
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_blocks_save_and_clear_until_the_original_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut writer = writer(false);
+        let dir = writer.path.parent().unwrap().to_path_buf();
+        std::fs::write(&writer.path, PARTLY_BAD).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::write(dir.join("probe"), b"x").is_ok() {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+
+        let loaded = super::super::io::load_from_path(&writer.path);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(loaded.snapshot.is_some(), "the good workspace still loads");
+        assert_eq!(loaded.session, Preserved::Failed);
+        writer.protect_unloaded = loaded.protect_session();
+        // Block the writer's own copy too: it must refuse, not save over.
+        std::fs::write(dir.join("session-backups"), b"blocks the copy").unwrap();
+        writer.save(&snapshot(), None);
+        writer.clear();
+        assert_eq!(std::fs::read_to_string(&writer.path).unwrap(), PARTLY_BAD);
+
+        std::fs::remove_file(dir.join("session-backups")).unwrap();
+        writer.save(&snapshot(), None);
+        assert_eq!(backups(&writer), vec![PARTLY_BAD.as_bytes().to_vec()]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Fork issue 417 P1b. History that cannot be read is neither replaced
+    /// nor deleted by a save; once it can be read, a copy is kept first.
+    /// Fails without the `history_writable` guard (the first save replaced
+    /// it). Skipped where permissions do not bind (root).
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_history_is_not_replaced_until_a_copy_exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut writer = writer(false);
+        let dir = writer.path.parent().unwrap().to_path_buf();
+        let history = dir.join("session-history.json");
+        std::fs::write(&history, b"ORIGINAL-HISTORY").unwrap();
+        std::fs::set_permissions(&history, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&history).is_ok() {
+            return;
+        }
+        let loaded = super::super::io::load_history_from_path(&history, false);
+        assert_eq!(loaded.preserved, Preserved::Failed);
+        writer.history = loaded.preserved;
+        let replacement = SessionHistorySnapshot {
+            version: super::super::snapshot::SNAPSHOT_VERSION,
+            layout_fingerprint: None,
+            workspaces: Vec::new(),
+        };
+
+        writer.save(&snapshot(), Some(&replacement));
+        writer.clear();
+        std::fs::set_permissions(&history, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(std::fs::read(&history).unwrap(), b"ORIGINAL-HISTORY");
+
+        writer.save(&snapshot(), Some(&replacement));
+        assert_ne!(std::fs::read(&history).unwrap(), b"ORIGINAL-HISTORY");
+        let copies: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with("session-history.") && name.ends_with(".bak.json")
+                    })
+            })
+            .collect();
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), b"ORIGINAL-HISTORY");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -639,11 +639,8 @@ impl HeadlessServer {
                     None,
                     location.as_ref(),
                 );
-                candidate.config_diagnostic = if client.shell_uses_endpoint_keybindings {
-                    self.server_config_diagnostic.clone()
-                } else {
-                    self.server_config_diagnostic_without_keybindings.clone()
-                };
+                candidate.config_diagnostic =
+                    self.shell_config_diagnostic(client.shell_uses_endpoint_keybindings);
                 // A view's notice goes beside the config diagnostic, never
                 // in its place (core-phase5 D6).
                 #[cfg(unix)]

@@ -2080,6 +2080,43 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
     shutdown_test_runtimes(&mut server);
 }
 
+/// Fork issue 417 P2c. What startup could not restore reaches a client
+/// shell, beside the config diagnostic. Fails without
+/// `shell_config_diagnostic` merging `restore_notice` (the server's
+/// config-only summary replaced it).
+#[tokio::test]
+async fn client_shell_shows_the_restore_notice_beside_config_diagnostics() {
+    let mut server = test_headless_server();
+    server.server_config_diagnostic = Some("theme warning".into());
+    server.app.restore_notice = Some("1 saved workspace(s) were skipped".into());
+
+    let (writer, control, _render) = test_client_writer();
+    assert!(
+        server.handle_server_event(ServerEvent::ClientShellConnected {
+            surface_reuse: false,
+            surface_delta: false,
+            surface_scroll: false,
+            client_id: 15,
+            surface_cols: 80,
+            surface_rows: 23,
+            cell_width_px: 0,
+            cell_height_px: 0,
+            pixel_mouse: false,
+            direct_graphics: false,
+            endpoint_keybindings: true,
+            mouse_capture: false,
+            surface_active: true,
+            writer,
+        })
+    );
+    assert_eq!(
+        client_shell_snapshot(&control).config_diagnostic.as_deref(),
+        Some("theme warning\n1 saved workspace(s) were skipped")
+    );
+
+    shutdown_test_runtimes(&mut server);
+}
+
 #[tokio::test]
 async fn client_shell_tab_focus_changes_only_the_source_connection() {
     let mut server = test_headless_server();

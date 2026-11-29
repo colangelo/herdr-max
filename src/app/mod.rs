@@ -221,6 +221,9 @@ pub struct App {
     pub(crate) session_save_deadline: Option<Instant>,
     pub(crate) session_save_thread: Option<std::thread::JoinHandle<()>>,
     session_writer: Arc<std::sync::Mutex<crate::persist::SessionWriter>>,
+    /// What startup could not restore, kept apart from `config_diagnostic`
+    /// because a server replaces that field with config-only summaries.
+    pub(crate) restore_notice: Option<String>,
     pane_exit_checkpoint_pending: bool,
     server_hangup_probe: fn() -> bool,
     /// When suspended panes start again (fork issue 288).
@@ -663,14 +666,24 @@ impl App {
         // Try to restore previous session
         let mut restored_terminals = std::collections::HashMap::new();
         let mut restored_terminal_runtimes = crate::terminal::TerminalRuntimeRegistry::new();
-        let (snapshot, restore_notice) = if policy.restore_session {
-            crate::persist::load_with_notice()
+        let (loaded, loaded_history) = if policy.restore_session {
+            crate::persist::load_saved(config.experimental.pane_history)
         } else {
-            (None, None)
+            (
+                crate::persist::LoadedSession::none(),
+                crate::persist::LoadedHistory::none(),
+            )
         };
+        let protect_session = loaded.protect_session();
+        let history_preserved = loaded_history.preserved;
+        let history = loaded_history.history;
+        let snapshot = loaded.snapshot;
+        let restore_notice = loaded.notice;
         // Part of the saved session could not be restored: say so at startup
-        // rather than let the user think the workspaces are gone.
-        if let Some(notice) = restore_notice {
+        // rather than let the user think the workspaces are gone. A client
+        // shell shows it from `restore_notice`, which the server merges into
+        // the diagnostic it sends.
+        if let Some(notice) = restore_notice.clone() {
             config_diagnostic = Some(match config_diagnostic {
                 Some(existing) => format!("{notice}; {existing}"),
                 None => notice,
@@ -694,16 +707,12 @@ impl App {
             );
         }
         let session_writer = Arc::new(std::sync::Mutex::new(crate::persist::SessionWriter::new(
-            policy.restore_session && snapshot.is_none(),
+            policy.restore_session && protect_session,
+            history_preserved,
         )));
         let mut restored_last_client_size = None;
         let mut restored_former_public_ids = std::collections::HashMap::new();
         let (workspaces, active, selected) = if let Some(snap) = snapshot {
-            let history = config
-                .experimental
-                .pane_history
-                .then(crate::persist::load_history)
-                .flatten();
             let (ws, terminals, terminal_runtimes) = crate::persist::restore(
                 &snap,
                 history.as_ref(),
@@ -969,6 +978,7 @@ impl App {
             session_save_deadline: None,
             session_save_thread: None,
             session_writer,
+            restore_notice,
             pane_exit_checkpoint_pending: false,
             #[cfg(not(test))]
             server_hangup_probe: crate::platform::server_hangup_is_recent,
