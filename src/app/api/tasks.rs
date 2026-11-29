@@ -899,9 +899,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::api::schema::{
-        EventData, EventKind, Method, Request, TaskAddParams, TaskBindParams, TaskConflictChoice,
-        TaskListParams, TaskMoveStatusParams, TaskOutcomeInfo, TaskResolveConflictParams,
-        TaskTarget, TaskUpdateParams,
+        EventKind, Method, Request, TaskAddParams, TaskBindParams, TaskConflictChoice,
+        TaskListParams, TaskMoveStatusParams, TaskResolveConflictParams, TaskTarget,
+        TaskUpdateParams,
     };
     use crate::app::App;
     use crate::config::Config;
