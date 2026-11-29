@@ -320,6 +320,11 @@ pub enum TaskOutcomeInfo {
     Unknown {
         message: String,
     },
+    /// A status a newer server added. Not `Unknown`: that one is a real
+    /// outcome (the write may have landed), this one is a status this build
+    /// cannot read, so a reader must not act on it.
+    #[serde(other)]
+    Unrecognized,
 }
 
 /// How a `task.resolve_conflict` ended, in `task.changed`.
@@ -340,6 +345,9 @@ pub enum TaskResolutionInfo {
     Failed {
         message: String,
     },
+    /// A resolution a newer server added; this build cannot read it.
+    #[serde(other)]
+    Unrecognized,
 }
 
 /// Params for `issue.list`: the forge issues worklink mirrors.
