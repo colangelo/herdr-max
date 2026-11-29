@@ -26,6 +26,9 @@ const SETTLE: Duration = Duration::from_secs(5);
 const SETTLE_AFTER_BURST: Duration = Duration::from_secs(30);
 /// How often to look again while launchd accepts no pane jobs (logged out).
 const RETRY_EVERY: Duration = Duration::from_secs(10);
+/// The longest wait between checks of a pane whose old program could not be
+/// confirmed gone: the wait doubles from `RETRY_EVERY` up to this.
+const UNCONFIRMED_RETRY_MAX: Duration = Duration::from_secs(300);
 
 /// When suspended panes start again, the burst count, and the notices a
 /// burst raises (core-phase3 D2). Pure: the clock is passed in.
@@ -37,6 +40,8 @@ pub(crate) struct PaneSuspensions {
     /// the burst is over.
     notices: Vec<(CoreNotice, usize)>,
     notice_at: Option<Instant>,
+    /// Checks in a row that could not confirm an old program gone.
+    unconfirmed_rounds: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -172,6 +177,21 @@ impl PaneSuspensions {
     /// asked for an earlier time.
     pub(crate) fn retry_later(&mut self, now: Instant) {
         let retry = now + RETRY_EVERY;
+        self.resume_at = Some(match self.resume_at {
+            Some(at) if at > now => at.min(retry),
+            _ => retry,
+        });
+    }
+
+    /// A check could not confirm an old program gone: look again later, a
+    /// wait that doubles each time up to `UNCONFIRMED_RETRY_MAX`, so the pane
+    /// resumes by itself once the probe answers again (fork issue 369).
+    pub(crate) fn retry_unconfirmed(&mut self, now: Instant) {
+        let wait = RETRY_EVERY
+            .saturating_mul(1 << self.unconfirmed_rounds.min(8))
+            .min(UNCONFIRMED_RETRY_MAX);
+        self.unconfirmed_rounds = self.unconfirmed_rounds.saturating_add(1);
+        let retry = now + wait;
         self.resume_at = Some(match self.resume_at {
             Some(at) if at > now => at.min(retry),
             _ => retry,
@@ -360,6 +380,7 @@ impl App {
             .collect();
         if panes.is_empty() {
             self.pane_suspensions.done();
+            self.pane_suspensions.unconfirmed_rounds = 0;
             return noticed;
         }
         // A pane excluded from core resumes on the PTY even with core on
@@ -412,6 +433,11 @@ impl App {
             failed, still_running, unconfirmed, "suspended panes checked for a resume"
         );
         self.pane_suspensions.done();
+        if unconfirmed > 0 {
+            self.pane_suspensions.retry_unconfirmed(now);
+        } else {
+            self.pane_suspensions.unconfirmed_rounds = 0;
+        }
         if still_running > 0 {
             self.resume_queue.ask_retry();
         }
@@ -977,7 +1003,7 @@ mod tests {
 
     // V35 through the app: a pane whose old program still runs is not
     // resumed and says so, then resumes once it is gone; one never recorded
-    // is not resumed automatically.
+    // is not resumed, only checked again later (fork issue 369).
     #[cfg(unix)]
     #[tokio::test]
     async fn a_suspended_pane_resumes_only_after_its_old_program_is_gone() {
@@ -1025,7 +1051,11 @@ mod tests {
         set_program(&mut app, None);
         assert!(app.resume_suspended_panes_if_due(now + RETRY_EVERY));
         assert!(app.state.terminals[&terminal_id].is_suspended(), "may run");
-        assert_eq!(app.suspended_pane_resume_deadline(), None, "not retried");
+        assert_eq!(
+            app.suspended_pane_resume_deadline(),
+            Some(now + RETRY_EVERY * 2),
+            "checked again later"
+        );
 
         set_program(&mut app, Some(PROGRAM));
         app.program_start_token = |_| crate::platform::ProcessStart::table(None);
@@ -1037,6 +1067,80 @@ mod tests {
         );
         assert!(app.terminal_runtimes.get(&terminal_id).is_some());
         shutdown_runtimes(&mut app);
+    }
+
+    /// Fork issue 369: a pane whose check cannot confirm its old program
+    /// gone (a failed probe) is checked again by itself, at a wait that
+    /// doubles up to a bound, and resumes in place once the probe answers
+    /// and the program is gone. No event is needed to ask again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pane_whose_probe_failed_resumes_by_itself_once_probing_recovers() {
+        let (mut app, pane_id, terminal_id) = app_with_one_pane(false);
+        app.handle_internal_event(AppEvent::PaneDied {
+            pane_id,
+            exit_reason: ChildExitReason::Suspended(SuspendCause::PaneJobEnded),
+        });
+        let Some(crate::terminal::state::PaneHold::Suspended(suspension)) = app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .hold
+            .as_mut()
+        else {
+            panic!("suspended");
+        };
+        suspension.program = Some(PROGRAM);
+        app.program_start_token = |_| crate::platform::ProcessStart::Unknown;
+
+        let mut now = Instant::now() + SETTLE;
+        let mut wait = RETRY_EVERY;
+        for _ in 0..3 {
+            assert!(app.resume_suspended_panes_if_due(now));
+            assert!(app.state.terminals[&terminal_id].is_suspended());
+            assert!(
+                app.terminal_runtimes.get(&terminal_id).is_none(),
+                "no second copy"
+            );
+            assert_eq!(
+                app.pane_suspension(pane_id).and_then(|held| held.blocked),
+                Some(ResumeBlock::CannotConfirm)
+            );
+            assert_eq!(
+                app.suspended_pane_resume_deadline(),
+                Some(now + wait),
+                "checked again by itself"
+            );
+            now += wait;
+            wait *= 2;
+        }
+
+        // The probe answers again and the program is gone: the next check,
+        // still on its own clock, resumes the pane in place.
+        app.program_start_token = |_| crate::platform::ProcessStart::NoSuchProcess;
+        assert!(resume_and_wait(&mut app, now).await);
+        assert!(!app.state.terminals[&terminal_id].is_suspended());
+        assert!(app.terminal_runtimes.get(&terminal_id).is_some());
+        assert_eq!(app.suspended_pane_resume_deadline(), None);
+        shutdown_runtimes(&mut app);
+    }
+
+    #[test]
+    fn an_unconfirmed_check_waits_longer_each_time_up_to_a_bound() {
+        let mut suspensions = PaneSuspensions::default();
+        let now = Instant::now();
+        let waits: Vec<Duration> = (0..12)
+            .map(|_| {
+                suspensions.done();
+                suspensions.retry_unconfirmed(now);
+                suspensions.deadline().unwrap() - now
+            })
+            .collect();
+        assert_eq!(waits[0], RETRY_EVERY);
+        assert_eq!(waits[1], RETRY_EVERY * 2);
+        assert!(waits.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(waits.last(), Some(&UNCONFIRMED_RETRY_MAX));
     }
 
     /// Collects what a `tracing` subscriber writes.
