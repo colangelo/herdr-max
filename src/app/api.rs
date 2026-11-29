@@ -47,6 +47,15 @@ pub(crate) enum RespawnTarget {
     Shell,
 }
 
+/// The pane that keeps an agent session another pane would resume
+/// (fork issue 426).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentSessionHolder {
+    pub(crate) public_pane_id: String,
+    /// It is suspended rather than running the agent.
+    pub(crate) suspended: bool,
+}
+
 impl App {
     pub(crate) fn handle_internal_event_with_render_impact(&mut self, ev: AppEvent) -> bool {
         match ev {
@@ -954,6 +963,53 @@ impl App {
             argv: crate::agent_resume::argv_with_live_footer(&plan.agent, &plan.argv, &footer),
             ..plan
         })
+    }
+
+    /// Another pane that runs or holds the agent session this pane would
+    /// resume (fork issue 426), found on demand from the panes' recorded
+    /// sessions: the same key a restore reserves a session by
+    /// (`AgentResumePlan::dedupe_key`), so no second registry can drift.
+    /// A pane holds a session while its agent runs, while its resume is
+    /// starting, and, with `count_suspended`, while it is suspended (the
+    /// agent it ran may still run). A suspended pane resuming itself passes
+    /// `false`, so two suspended panes never block each other.
+    pub(crate) fn agent_session_holder(
+        &self,
+        pane_id: crate::layout::PaneId,
+        count_suspended: bool,
+    ) -> Option<AgentSessionHolder> {
+        let key = self.pane_agent_resume_plan(pane_id)?.dedupe_key;
+        let own_terminal = self.find_pane(pane_id)?.1.attached_terminal_id.clone();
+        self.state
+            .workspaces
+            .iter()
+            .enumerate()
+            .flat_map(|(ws_idx, ws)| {
+                ws.tabs.iter().flat_map(move |tab| {
+                    tab.panes
+                        .iter()
+                        .map(move |(other, pane)| (ws_idx, *other, &pane.attached_terminal_id))
+                })
+            })
+            .filter(|(_, other, terminal_id)| *other != pane_id && **terminal_id != own_terminal)
+            .find_map(|(ws_idx, other, terminal_id)| {
+                let terminal = self.state.terminals.get(terminal_id)?;
+                let suspended = terminal.is_suspended();
+                let holds = if suspended {
+                    count_suspended
+                } else {
+                    terminal.detected_agent.is_some()
+                        || terminal.pending_agent_resume_plan.is_some()
+                };
+                (holds && terminal.restore_plan_preview()?.dedupe_key == key).then(|| {
+                    AgentSessionHolder {
+                        public_pane_id: self
+                            .public_pane_id(ws_idx, other)
+                            .unwrap_or_else(|| format!("pane {}", other.raw())),
+                        suspended,
+                    }
+                })
+            })
     }
 
     /// Restart a pane's process onto this server and resume its agent the way
@@ -3122,6 +3178,156 @@ mod tests {
             "the agent's records stay, so a later restore resumes it too"
         );
 
+        shutdown_test_runtimes(&mut app);
+    }
+
+    /// Two panes in one tab that both record the agent session `sid-426`,
+    /// in the same directory so a restore would key them alike. Returns the
+    /// app, the first pane and the second pane, with their terminals.
+    fn app_with_two_panes_on_one_session() -> (
+        App,
+        (crate::layout::PaneId, crate::terminal::TerminalId),
+        (crate::layout::PaneId, crate::terminal::TerminalId),
+    ) {
+        let (mut app, first, first_terminal) = app_with_single_pane_workspace();
+        let second = app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+        app.state.ensure_test_terminals();
+        let second_terminal = app.state.workspaces[0]
+            .terminal_id(second)
+            .cloned()
+            .expect("split pane should have a terminal");
+        for terminal_id in [&first_terminal, &second_terminal] {
+            let terminal = app
+                .state
+                .terminals
+                .get_mut(terminal_id)
+                .expect("test terminal should exist");
+            terminal.cwd = std::path::PathBuf::from("/herdr-test-426");
+            terminal.restore_reported_resume(crate::agent_resume::ReportedAgentResume {
+                source: "herdr-test".into(),
+                agent: "claude".into(),
+                argv: vec![
+                    "herdr-respawn-resume-426".into(),
+                    "--resume".into(),
+                    "sid-426".into(),
+                ],
+            });
+        }
+        (app, (first, first_terminal), (second, second_terminal))
+    }
+
+    fn respawn_resume(app: &mut App, pane_id: crate::layout::PaneId, force: bool) -> String {
+        app.handle_pane_respawn(
+            "req".into(),
+            crate::api::schema::PaneRespawnParams {
+                pane_id: app.public_pane_id(0, pane_id).expect("public pane id"),
+                force,
+            },
+            true,
+        )
+    }
+
+    fn run_claude_in(app: &mut App, terminal_id: &crate::terminal::TerminalId) {
+        let _ = app
+            .state
+            .terminals
+            .get_mut(terminal_id)
+            .expect("test terminal should exist")
+            .set_detected_state_with_screen_signals_at(
+                Some(crate::detect::Agent::Claude),
+                crate::detect::AgentState::Working,
+                false,
+                false,
+                false,
+                false,
+                Instant::now(),
+            );
+    }
+
+    // Fork issue 426: the refusal comes from the guard in `handle_pane_respawn`.
+    #[tokio::test]
+    async fn resume_is_refused_while_another_pane_runs_the_session() {
+        let (mut app, (first, first_terminal), (second, second_terminal)) =
+            app_with_two_panes_on_one_session();
+        run_claude_in(&mut app, &first_terminal);
+        let first_public = app.public_pane_id(0, first).expect("public pane id");
+
+        let response = respawn_resume(&mut app, second, false);
+
+        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "agent_session_held");
+        assert!(
+            error
+                .error
+                .message
+                .contains(&format!("pane {first_public} runs it")),
+            "the refusal names the other pane: {}",
+            error.error.message
+        );
+        assert!(app.terminal_runtimes.get(&second_terminal).is_none());
+    }
+
+    // Fork issue 426: the same guard, for a pane that holds the session suspended.
+    #[tokio::test]
+    async fn resume_is_refused_while_a_suspended_pane_holds_the_session() {
+        let (mut app, (first, first_terminal), (second, second_terminal)) =
+            app_with_two_panes_on_one_session();
+        app.state
+            .terminals
+            .get_mut(&first_terminal)
+            .expect("test terminal should exist")
+            .suspend(
+                Instant::now(),
+                crate::terminal::state::Suspension::new(
+                    crate::platform::SuspendCause::PaneJobEnded,
+                ),
+            );
+        let first_public = app.public_pane_id(0, first).expect("public pane id");
+
+        let response = respawn_resume(&mut app, second, false);
+
+        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "agent_session_held");
+        assert!(
+            error
+                .error
+                .message
+                .contains(&format!("pane {first_public} holds it suspended")),
+            "the refusal names the suspended pane: {}",
+            error.error.message
+        );
+        assert!(app.terminal_runtimes.get(&second_terminal).is_none());
+        // A suspended pane resuming itself does not count its own kind.
+        assert_eq!(app.agent_session_holder(first, false), None);
+    }
+
+    #[tokio::test]
+    async fn a_pane_that_no_longer_runs_the_session_does_not_hold_it() {
+        let (app, (_, _), (second, _)) = app_with_two_panes_on_one_session();
+
+        // The first pane records the session but its agent is gone and it is
+        // not suspended: nothing runs it.
+        assert_eq!(app.agent_session_holder(second, true), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_forced_resume_starts_even_while_another_pane_runs_the_session() {
+        let (mut app, (_, first_terminal), (second, second_terminal)) =
+            app_with_two_panes_on_one_session();
+        app.state.default_shell = "/bin/cat".into();
+        run_claude_in(&mut app, &first_terminal);
+
+        let response = respawn_resume(&mut app, second, true);
+
+        assert!(
+            !response.contains("agent_session_held"),
+            "force resumes it anyway: {response}"
+        );
+        assert!(
+            app.terminal_runtimes.get(&second_terminal).is_some(),
+            "the forced resume started the pane"
+        );
         shutdown_test_runtimes(&mut app);
     }
 

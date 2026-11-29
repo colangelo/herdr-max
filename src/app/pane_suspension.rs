@@ -485,7 +485,10 @@ impl App {
     /// pane that cannot start says so and stops waiting.
     #[cfg(unix)]
     pub(super) fn resume_suspended_pane(&mut self, pane_id: PaneId) -> bool {
-        if self.respawn_pane_agent(pane_id).is_some()
+        // A pane that runs the same agent session keeps it (fork issue 426):
+        // this one comes back with its launch command instead.
+        let session_taken = self.agent_session_holder(pane_id, false).is_some();
+        if (!session_taken && self.respawn_pane_agent(pane_id).is_some())
             || self.respawn_pane_runtime(pane_id, super::api::RespawnTarget::LaunchArgv)
         {
             return true;

@@ -2423,6 +2423,25 @@ impl App {
                 ),
             );
         }
+        // One agent session runs in one pane (fork issue 426): another pane
+        // that runs it, or holds it suspended, blocks a resume unless forced.
+        if resume_agent && !params.force {
+            if let Some(holder) = self.agent_session_holder(pane_id, true) {
+                let state = if holder.suspended {
+                    "holds it suspended"
+                } else {
+                    "runs it"
+                };
+                return encode_error(
+                    id,
+                    "agent_session_held",
+                    format!(
+                        "pane {} would resume an agent session that pane {} {state}; pass --force (force=true) to resume it here anyway",
+                        params.pane_id, holder.public_pane_id
+                    ),
+                );
+            }
+        }
         let has_live_child = self.pane_has_live_child(ws_idx, pane_id);
         let stopped_process = has_live_child
             .then(|| self.pane_live_process(ws_idx, pane_id))
