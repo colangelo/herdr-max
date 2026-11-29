@@ -150,6 +150,17 @@ pub(crate) struct UnclaimedCoreTerminal {
     pub pane_id: Option<String>,
 }
 
+/// A herdr-core program a pane's close could not confirm ended (fork issue
+/// 347): it may run on with no pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix-only core backend reports one
+pub(crate) struct UnendedCoreProgram {
+    pub session: String,
+    pub address: String,
+    /// What core answered, or why it did not.
+    pub why: String,
+}
+
 /// Live herdr-core terminals labelled for this session that no pane claimed,
 /// in every core session herdr knows. `claimed` holds `(session, address)`
 /// pairs (core-phase3 D5, D6). Empty without a core.
@@ -995,15 +1006,17 @@ impl PaneIo {
 
     /// Ends the pane's program and everything in its session. Callers stop
     /// I/O first (`shutdown`); a pane preserved for a handoff never calls it.
+    /// `Some` names a herdr-core program core did not confirm ended.
     pub(super) fn terminate_session(
         &self,
         pane_id: crate::layout::PaneId,
         child_pid: u32,
         child_wait_completed: Option<&std::sync::atomic::AtomicBool>,
-    ) {
+    ) -> Option<UnendedCoreProgram> {
         match self {
             PaneIo::Actor(_) => {
-                pty::shutdown_pane_processes(pane_id, child_pid, child_wait_completed)
+                pty::shutdown_pane_processes(pane_id, child_pid, child_wait_completed);
+                None
             }
             #[cfg(unix)]
             PaneIo::Core(core) => {
@@ -1011,9 +1024,21 @@ impl PaneIo {
             }
             #[cfg(test)]
             PaneIo::TestChannel { .. } => {
-                pty::shutdown_pane_processes(pane_id, child_pid, child_wait_completed)
+                pty::shutdown_pane_processes(pane_id, child_pid, child_wait_completed);
+                None
             }
         }
+    }
+
+    /// Labels a core pane's terminal for the pane's public id now (fork
+    /// issue 347). No effect on any other pane.
+    pub(super) fn relabel_core_pane_id(&self, public_pane_id: &str) {
+        #[cfg(unix)]
+        if let PaneIo::Core(core) = self {
+            core.relabel_pane_id(public_pane_id);
+        }
+        #[cfg(not(unix))]
+        let _ = public_pane_id;
     }
 
     /// Ends the pane's program for the idle move (core-phase3 D9) with its

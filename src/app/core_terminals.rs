@@ -18,21 +18,7 @@ impl App {
     /// restored pane attached to stay running (they may hold an agent's
     /// work), each logged at warn and all named in one notice.
     pub(crate) fn report_unclaimed_core_terminals(&mut self) {
-        // Claims are `(session, address)`: addresses are per core session
-        // (core-phase3 D6). A pane waiting for its core claims its terminal
-        // too, in case that core answers by now.
-        let waiting = self
-            .core_waiting_panes()
-            .into_iter()
-            .map(|(_, waiting)| waiting.link);
-        let claimed: Vec<(String, String)> = self
-            .terminal_runtimes
-            .values()
-            .filter_map(|runtime| runtime.core_terminal())
-            .chain(waiting)
-            .map(|link| (link.session, link.address))
-            .collect();
-        let unclaimed = crate::pane::unclaimed_core_terminals(&claimed);
+        let unclaimed = self.unclaimed_core_terminals();
         if unclaimed.is_empty() {
             return;
         }
@@ -61,15 +47,69 @@ impl App {
     }
 }
 
+impl App {
+    /// A close whose herdr-core program core did not confirm ended (fork
+    /// issue 347): the pane is gone, so a notice says the program may run on
+    /// and where to find it. The core backend logged it at warn.
+    pub(crate) fn report_unended_core_program(
+        &mut self,
+        unended: Option<crate::pane::UnendedCoreProgram>,
+    ) {
+        let Some(program) = unended else {
+            return;
+        };
+        let previous = self.state.toast.clone();
+        self.state.post_notification(ToastNotification {
+            kind: ToastKind::NeedsAttention,
+            title: "A closed pane's herdr-core program may still run".into(),
+            context: format!(
+                "Terminal {} in core session {}: {}. {ORPHANS_HINT}",
+                program.address, program.session, program.why
+            ),
+            position: None,
+            target: None,
+            anchor_pane: None,
+        });
+        self.sync_toast_deadline(previous);
+    }
+}
+
+/// Where a person adopts or ends a herdr-core program no pane shows (fork
+/// issue 347).
+pub(crate) const ORPHANS_HINT: &str = "Adopt or end one: herdr pane orphans";
+
+impl App {
+    /// Live core terminals labelled for this session that no pane shows, now
+    /// (D10 "Orphans"; `pane.orphan.list`, fork issue 347). Asks each known
+    /// core session on the server loop, as the startup check does.
+    pub(crate) fn unclaimed_core_terminals(&self) -> Vec<crate::pane::UnclaimedCoreTerminal> {
+        // Claims are `(session, address)`: addresses are per core session
+        // (core-phase3 D6). A pane waiting for its core claims its terminal
+        // too, in case that core answers by now.
+        let waiting = self
+            .core_waiting_panes()
+            .into_iter()
+            .map(|(_, waiting)| waiting.link);
+        let claimed: Vec<(String, String)> = self
+            .terminal_runtimes
+            .values()
+            .filter_map(|runtime| runtime.core_terminal())
+            .chain(waiting)
+            .map(|link| (link.session, link.address))
+            .collect();
+        crate::pane::unclaimed_core_terminals(&claimed)
+    }
+}
+
 /// Whether a core address names a terminal on a core machine.
 #[cfg(unix)]
-fn on_machine(address: &str) -> bool {
+pub(crate) fn on_machine(address: &str) -> bool {
     super::core_machine_panes::machine_of(address).is_some()
 }
 
 /// Without the core backend there are no machines.
 #[cfg(not(unix))]
-fn on_machine(_address: &str) -> bool {
+pub(crate) fn on_machine(_address: &str) -> bool {
     false
 }
 
@@ -89,7 +129,10 @@ fn unclaimed_notice_context(
         .iter()
         .map(|session| format!("HC_SESSION={session} hc ls --label herdr.session={label}"))
         .collect();
-    format!("Left running. See them: {}", commands.join("; "))
+    format!(
+        "Left running. See them: {}. {ORPHANS_HINT}",
+        commands.join("; ")
+    )
 }
 
 impl App {
@@ -133,8 +176,23 @@ impl App {
     /// stop, a logout included, ends this Mac's and leaves those on a core
     /// machine running, which only a person's close of the pane ends; the
     /// saved link attaches them again (core-phase5 D5).
+    ///
+    /// Only a pane's program is kept: the next server finds only what the
+    /// session saves, so a popup's program, which no save holds, would run
+    /// on with no pane (fork issue 347). It ends as any other stop's does.
     pub(crate) fn keep_core_programs_for_stop(&self, restart: bool) {
-        for runtime in self.terminal_runtimes.values() {
+        let in_panes: std::collections::HashSet<&crate::terminal::TerminalId> = self
+            .state
+            .workspaces
+            .iter()
+            .flat_map(|ws| ws.tabs.iter())
+            .flat_map(|tab| tab.panes.values())
+            .map(|pane| &pane.attached_terminal_id)
+            .collect();
+        for (terminal_id, runtime) in self.terminal_runtimes.iter() {
+            if !in_panes.contains(terminal_id) {
+                continue;
+            }
             let on_machine = runtime
                 .core_terminal()
                 .is_some_and(|link| link.machine().is_some());
@@ -398,7 +456,8 @@ mod tests {
                 "herdr"
             ),
             "Left running. See them: HC_SESSION=herdr hc ls --label herdr.session=herdr; \
-             HC_SESSION=default hc ls --label herdr.session=herdr"
+             HC_SESSION=default hc ls --label herdr.session=herdr. \
+             Adopt or end one: herdr pane orphans"
         );
     }
 }

@@ -405,6 +405,9 @@ enum WriteCmd {
         cell: (u32, u32),
         replies: Vec<Bytes>,
     },
+    /// Labels merged into the terminal's own (`terminal.label`), off the
+    /// server loop: a moved pane's `herdr.pane_id` (fork issue 347).
+    Label(Value),
 }
 
 struct Shared {
@@ -1480,6 +1483,23 @@ impl CorePaneIo {
         }
     }
 
+    /// Labels the terminal for the pane's public id now (fork issue 347): a
+    /// pane moved to another workspace gets another id, and a terminal still
+    /// labelled for the old one is not attached again by the next server's
+    /// restore. This Mac's terminals only: a view's far herdr and a machine
+    /// pane's own rules keep theirs.
+    pub(crate) fn relabel_pane_id(&self, public_pane_id: &str) {
+        if self.is_view() || self.shared.host != Host::Local {
+            return;
+        }
+        let _ = self.queue(WriteCmd::Label(json!({"herdr.pane_id": public_pane_id})));
+    }
+
+    /// The core session and address of the pane's terminal.
+    pub(crate) fn location(&self) -> (&str, &str) {
+        (&self.shared.session, &self.shared.address)
+    }
+
     /// Whether dropping the pane leaves the program running (D10).
     pub(crate) fn set_keep_on_drop(&self, keep: bool) {
         self.shared.keep_on_drop.store(keep, Ordering::Release);
@@ -1768,6 +1788,18 @@ fn spawn_writer(
                             let _ = shared.send(reply_kind, reply.to_vec());
                         }
                     }
+                    // Another program at the address keeps its labels.
+                    WriteCmd::Label(_) if replaced => {}
+                    WriteCmd::Label(labels) => {
+                        let answer = shared.client().call(
+                            "terminal.label",
+                            json!({"terminal": shared.address, "labels": labels}),
+                            CALL_TIMEOUT,
+                        );
+                        if let Err(err) = answer {
+                            warn!(pane = shared.pane_id.raw(), terminal = %shared.address, err = %err, "could not relabel the pane's herdr-core terminal");
+                        }
+                    }
                 }
             }
         })
@@ -1797,7 +1829,8 @@ fn view_writer(shared: &Shared, view: &ViewIo, mut rx: mpsc::Receiver<WriteCmd>)
     while let Some(cmd) = rx.blocking_recv() {
         match cmd {
             WriteCmd::User(bytes) => typed(&bytes),
-            WriteCmd::Reply(_) => {}
+            // The far herdr labels its own terminals.
+            WriteCmd::Reply(_) | WriteCmd::Label(_) => {}
             WriteCmd::Submit {
                 text,
                 enter,

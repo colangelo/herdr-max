@@ -867,7 +867,10 @@ fn restore_tab(
                 rows,
                 cols,
                 &saved.link(),
-                public_pane_id,
+                PaneIds {
+                    current: public_pane_id,
+                    former: saved_pane.map_or(&[], |pane| pane.former_public_ids.as_slice()),
+                },
                 runtime_context,
                 crate::platform::process_start,
             ),
@@ -1253,6 +1256,16 @@ pub(crate) fn search_outcome(search: crate::pane::PaneCoreSearch) -> SearchOutco
     }
 }
 
+/// The public ids a restored pane's terminal may be labelled for: the
+/// pane's own, and those a move to another workspace left behind, which a
+/// terminal moved before its relabel still carries (fork issue 347).
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct PaneIds<'a> {
+    current: Option<&'a str>,
+    former: &'a [String],
+}
+
 /// Attaches a restored pane to the herdr-core terminal its link names, or
 /// decides what else to do by the D1b table: never a fresh start while the
 /// program may run, and never before the known-session search.
@@ -1262,16 +1275,34 @@ fn restore_core_pane(
     rows: u16,
     cols: u16,
     link: &crate::pane::CoreTerminalLink,
-    public_pane_id: Option<&str>,
+    ids: PaneIds<'_>,
     runtime_context: &RestoreRuntimeContext<'_>,
     lookup: crate::platform::StartTokenLookup,
 ) -> CoreRestore {
     use crate::terminal::state::{CoreWaitReason, CoreWaiting};
-    let failure = match attach_core_link(pane_id, rows, cols, link, public_pane_id, runtime_context)
-    {
-        Ok(runtime) => return CoreRestore::Attached(Box::new(runtime)),
-        Err(failure) => failure,
-    };
+    let public_pane_id = ids.current;
+    let mut failure =
+        match attach_core_link(pane_id, rows, cols, link, public_pane_id, runtime_context) {
+            Ok(runtime) => return CoreRestore::Attached(Box::new(runtime)),
+            Err(failure) => failure,
+        };
+    // Labelled for an id the pane had before a move: still the pane's own
+    // terminal, which takes the id the pane has now (fork issue 347).
+    // Without this the pane would start fresh and leave it running unseen.
+    for former in ids.former {
+        if failure != crate::pane::CoreAttachFailure::NotOurs {
+            break;
+        }
+        match attach_core_link(pane_id, rows, cols, link, Some(former), runtime_context) {
+            Ok(runtime) => {
+                if let Some(current) = public_pane_id {
+                    runtime.relabel_core_pane_id(current);
+                }
+                return CoreRestore::Attached(Box::new(runtime));
+            }
+            Err(next) => failure = next,
+        }
+    }
     let waiting = |link: &crate::pane::CoreTerminalLink, why| {
         CoreRestore::Waiting(Box::new(CoreWaiting {
             link: link.clone(),
@@ -4076,7 +4107,10 @@ mod core_restore_tests {
             24,
             80,
             link,
-            Some(pane),
+            PaneIds {
+                current: Some(pane),
+                former: &[],
+            },
             &context(events),
             crate::platform::process_start,
         )
@@ -4415,7 +4449,10 @@ mod core_restore_tests {
             24,
             80,
             link,
-            Some(pane),
+            PaneIds {
+                current: Some(pane),
+                former: &[],
+            },
             &context(events),
             lookup,
         )

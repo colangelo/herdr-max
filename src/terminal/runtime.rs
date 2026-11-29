@@ -38,8 +38,16 @@ impl TerminalRuntime {
         self.0.has_input_identity(&identity.0)
     }
 
-    pub fn shutdown(self) {
-        self.0.shutdown();
+    /// Stops the runtime and ends its program. `Some` names a herdr-core
+    /// program core did not confirm ended (fork issue 347).
+    pub fn shutdown(self) -> Option<crate::pane::UnendedCoreProgram> {
+        self.0.shutdown()
+    }
+
+    /// Labels a core pane's terminal for the pane's public id now (fork
+    /// issue 347).
+    pub fn relabel_core_pane_id(&self, public_pane_id: &str) {
+        self.0.relabel_core_pane_id(public_pane_id);
     }
 
     pub fn end_program_for_move(&self) -> Result<(), crate::pane::UnconfirmedKill> {

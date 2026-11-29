@@ -30,7 +30,8 @@ impl App {
     pub(crate) fn shutdown_terminal_runtime(&mut self, terminal_id: crate::terminal::TerminalId) {
         self.cancel_idle_moves_of(&terminal_id);
         if let Some(runtime) = self.terminal_runtimes.remove(&terminal_id) {
-            runtime.shutdown();
+            let unended = runtime.shutdown();
+            self.report_unended_core_program(unended);
         }
     }
 
