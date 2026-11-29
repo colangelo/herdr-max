@@ -889,6 +889,18 @@ fn recv_fds(stream: &UnixStream, expected: usize) -> io::Result<Vec<RawFd>> {
                 ),
             ));
         }
+        // Close-on-exec at once: a program spawned while the session restores
+        // (a pending agent resume) must not inherit the masters of panes whose
+        // actors have not started yet. The vendored portable-pty child closes
+        // stray descriptors, but other spawns do not.
+        if let Err(err) = batch
+            .iter()
+            .try_for_each(|fd| crate::server::instance_lock::set_cloexec(*fd))
+        {
+            close_raw_fds(&batch);
+            close_raw_fds(&out);
+            return Err(err);
+        }
         out.extend(batch);
     }
     Ok(out)
@@ -1428,6 +1440,26 @@ mod tests {
         )
         .expect("new to new moves every batch");
         assert_eq!(moved, panes);
+    }
+
+    /// Fork issue 384: a received pane master is close-on-exec before any
+    /// pane actor starts, so a program spawned during restore does not inherit it.
+    #[test]
+    fn received_pane_descriptors_are_close_on_exec() {
+        let (sender, receiver) = UnixStream::pair().expect("socket pair");
+        let fds = dev_null_fds(3);
+        // The senders' descriptors are plain; only the receiver sets the flag.
+        send_fds(&sender, &fds, FdTransport::Batches).expect("send");
+        let received = recv_fds(&receiver, fds.len()).expect("receive");
+        close_raw_fds(&fds);
+        assert_eq!(received.len(), 3);
+        for fd in &received {
+            // SAFETY: fcntl on a descriptor this test owns.
+            let flags = unsafe { libc::fcntl(*fd, libc::F_GETFD) };
+            assert!(flags >= 0, "fd {fd} is open");
+            assert_ne!(flags & libc::FD_CLOEXEC, 0, "fd {fd} flags {flags:#x}");
+        }
+        close_raw_fds(&received);
     }
 
     #[test]
