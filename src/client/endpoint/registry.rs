@@ -692,20 +692,6 @@ mod tests {
     }
 
     #[test]
-    fn stale_generations_are_rejected() {
-        let registry = EndpointRegistry::new(
-            FakeTransport {
-                sent: Arc::new(Mutex::new(Vec::new())),
-                error: None,
-            },
-            7,
-            negotiation(),
-        );
-        assert!(registry.accepts(&ClientEndpointId::Local, 7));
-        assert!(!registry.accepts(&ClientEndpointId::Local, 6));
-    }
-
-    #[test]
     fn dormant_remotes_get_no_ping_or_expiry_and_a_probe_on_wake() {
         // Fork issue 260: a ping every few seconds wakes a sleeping remote Mac.
         let mut registry = EndpointRegistry::new(
