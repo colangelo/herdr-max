@@ -1,0 +1,364 @@
+//! Where a turn starts on an agent's own screen, for the scroll to the last
+//! answer (fork issue 325,
+//! https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/325).
+//!
+//! A manifest's optional `[answer_anchor]` table says how a submitted prompt
+//! and the first line of an answer look, which rows the app pins at its top
+//! while scrolled, and which key takes it to its bottom. This module only
+//! reads screens; the scrolling lives in `server::answer_scroll`.
+
+use regex::Regex;
+use serde::Deserialize;
+
+use crate::api::schema::PaneApplicationScrollIntent;
+
+const MAX_ANCHOR_REGEXES: usize = 8;
+const MAX_ANCHOR_REGEX_CHARS: usize = 512;
+const MAX_PINNED_TOP_ROWS: usize = 8;
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManifestAnswerAnchor {
+    /// The rows that scroll: `above_prompt_box` (the screen above the input
+    /// box's two rules) or `whole_recent`. Both start at row 0, so row
+    /// numbers stay screen rows.
+    #[serde(default = "default_anchor_region")]
+    region: String,
+    /// A submitted prompt's first row matches one of these.
+    prompt_line_regex: Vec<String>,
+    /// An answer block's first row matches one of these.
+    answer_line_regex: Vec<String>,
+    /// Rows the app draws over the top of the scrolled transcript (Claude
+    /// Code pins the current turn's prompt there). They are never taken as
+    /// a prompt, and the answer belongs right under them.
+    #[serde(default)]
+    pinned_top_rows: usize,
+    /// The key that takes the app to its bottom.
+    #[serde(default)]
+    bottom: AnchorBottomKey,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum AnchorBottomKey {
+    #[default]
+    End,
+    CtrlEnd,
+}
+
+fn default_anchor_region() -> String {
+    "above_prompt_box".to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnchorRegion {
+    AbovePromptBox,
+    WholeRecent,
+}
+
+/// A compiled `[answer_anchor]`.
+#[derive(Debug, Clone)]
+pub(crate) struct AnswerAnchor {
+    region: AnchorRegion,
+    prompt: Vec<Regex>,
+    answer: Vec<Regex>,
+    pinned_top_rows: usize,
+    bottom: PaneApplicationScrollIntent,
+}
+
+/// The last turn found on one screen: its prompt row and, when it is on the
+/// screen, the row of the first answer line after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LastTurn {
+    pub(crate) prompt_row: usize,
+    pub(crate) answer_row: Option<usize>,
+}
+
+impl ManifestAnswerAnchor {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        region_of(&self.region)?;
+        for (name, list) in [
+            ("prompt_line_regex", &self.prompt_line_regex),
+            ("answer_line_regex", &self.answer_line_regex),
+        ] {
+            if list.is_empty() {
+                return Err(format!("answer_anchor.{name} must not be empty"));
+            }
+            if list.len() > MAX_ANCHOR_REGEXES {
+                return Err(format!(
+                    "answer_anchor.{name} has {} entries, max is {MAX_ANCHOR_REGEXES}",
+                    list.len()
+                ));
+            }
+            if let Some(long) = list
+                .iter()
+                .find(|value| value.chars().count() > MAX_ANCHOR_REGEX_CHARS)
+            {
+                return Err(format!(
+                    "answer_anchor.{name} entry exceeds max length {MAX_ANCHOR_REGEX_CHARS}: {long}"
+                ));
+            }
+        }
+        if self.pinned_top_rows > MAX_PINNED_TOP_ROWS {
+            return Err(format!(
+                "answer_anchor.pinned_top_rows is {}, max is {MAX_PINNED_TOP_ROWS}",
+                self.pinned_top_rows
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn compile(&self) -> Result<AnswerAnchor, String> {
+        let compile = |name: &str, list: &[String]| {
+            list.iter()
+                .map(|pattern| {
+                    Regex::new(pattern)
+                        .map_err(|err| format!("answer_anchor.{name} {pattern:?}: {err}"))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        Ok(AnswerAnchor {
+            region: region_of(&self.region)?,
+            prompt: compile("prompt_line_regex", &self.prompt_line_regex)?,
+            answer: compile("answer_line_regex", &self.answer_line_regex)?,
+            pinned_top_rows: self.pinned_top_rows,
+            bottom: match self.bottom {
+                AnchorBottomKey::End => PaneApplicationScrollIntent::End,
+                AnchorBottomKey::CtrlEnd => PaneApplicationScrollIntent::CtrlEnd,
+            },
+        })
+    }
+}
+
+fn region_of(name: &str) -> Result<AnchorRegion, String> {
+    match name.trim() {
+        "above_prompt_box" => Ok(AnchorRegion::AbovePromptBox),
+        "whole_recent" => Ok(AnchorRegion::WholeRecent),
+        other => Err(format!(
+            "answer_anchor.region {other:?} is not above_prompt_box or whole_recent"
+        )),
+    }
+}
+
+impl AnswerAnchor {
+    /// An anchor over the whole screen with one prompt and one answer
+    /// pattern, for tests of the scroll that use made-up screens.
+    #[cfg(test)]
+    pub(crate) fn test_new(prompt: &str, answer: &str, pinned_top_rows: usize) -> Self {
+        ManifestAnswerAnchor {
+            region: "above_prompt_box".into(),
+            prompt_line_regex: vec![prompt.into()],
+            answer_line_regex: vec![answer.into()],
+            pinned_top_rows,
+            bottom: AnchorBottomKey::CtrlEnd,
+        }
+        .compile()
+        .expect("test anchor compiles")
+    }
+
+    pub(crate) fn pinned_top_rows(&self) -> usize {
+        self.pinned_top_rows
+    }
+
+    pub(crate) fn bottom_intent(&self) -> PaneApplicationScrollIntent {
+        self.bottom
+    }
+
+    /// The scrolling rows of a detection screen, row 0 first.
+    pub(crate) fn content_rows<'a>(&self, screen: &'a str) -> Vec<&'a str> {
+        let region = match self.region {
+            AnchorRegion::AbovePromptBox => super::manifest::above_prompt_box(screen),
+            AnchorRegion::WholeRecent => screen,
+        };
+        region.lines().collect()
+    }
+
+    fn is_prompt(&self, row: &str) -> bool {
+        self.prompt.iter().any(|regex| regex.is_match(row))
+    }
+
+    fn is_answer(&self, row: &str) -> bool {
+        self.answer.iter().any(|regex| regex.is_match(row))
+    }
+
+    /// The lowest prompt row on the screen and the first answer row below
+    /// it. The pinned rows are skipped unless `include_pinned` (the top of
+    /// the transcript, where nothing is pinned): a pinned prompt can be the
+    /// last one while the screen is in the middle of its answer, where the
+    /// next answer row would be a later block, not the start.
+    pub(crate) fn last_turn(&self, rows: &[&str], include_pinned: bool) -> Option<LastTurn> {
+        let first = if include_pinned {
+            0
+        } else {
+            self.pinned_top_rows
+        };
+        let prompt_row = (first..rows.len())
+            .rev()
+            .find(|&index| self.is_prompt(rows[index]))?;
+        Some(LastTurn {
+            prompt_row,
+            answer_row: self.answer_after(rows, prompt_row),
+        })
+    }
+
+    /// The first answer row below `prompt_row`.
+    pub(crate) fn answer_after(&self, rows: &[&str], prompt_row: usize) -> Option<usize> {
+        (prompt_row + 1..rows.len()).find(|&index| self.is_answer(rows[index]))
+    }
+
+    /// Where the row whose [`row_key`] is `key` is now. The screen moved
+    /// `towards_top` (content up, a scroll down) or the other way, so the
+    /// copy that can be the same row is the lowest one not below `previous`
+    /// or the highest one not above it. Pinned rows never count.
+    pub(crate) fn follow_row(
+        &self,
+        rows: &[&str],
+        key: &str,
+        previous: usize,
+        towards_top: bool,
+    ) -> Option<usize> {
+        let is_copy = |index: &usize| row_key(rows[*index]) == key;
+        if towards_top {
+            let end = previous.saturating_add(1).min(rows.len());
+            (self.pinned_top_rows..end).rev().find(is_copy)
+        } else {
+            (previous.max(self.pinned_top_rows)..rows.len()).find(is_copy)
+        }
+    }
+}
+
+/// A row as text that stays the same while it scrolls: trailing blanks go,
+/// and so does anything after a gap of three or more spaces, where an app
+/// overlays a hint on its last row (Claude Code's `Jump to bottom` pill).
+pub(crate) fn row_key(row: &str) -> String {
+    let row = row.trim_end();
+    let start = row.len() - row.trim_start().len();
+    let body = &row[start..];
+    let cut = body.find("   ").map_or(body.len(), |index| index);
+    row[..start + cut].trim_end().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn anchor(pinned: usize) -> AnswerAnchor {
+        ManifestAnswerAnchor {
+            region: "whole_recent".into(),
+            prompt_line_regex: vec!["^> \\S".into()],
+            answer_line_regex: vec!["^\\* ".into()],
+            pinned_top_rows: pinned,
+            bottom: AnchorBottomKey::CtrlEnd,
+        }
+        .compile()
+        .expect("anchor compiles")
+    }
+
+    #[test]
+    fn last_turn_takes_the_lowest_prompt_and_the_first_answer_after_it() {
+        let rows = [
+            "> old question",
+            "* old answer",
+            "> new question",
+            "  wrapped",
+            "* first block",
+            "  text",
+            "* tool block",
+        ];
+        assert_eq!(
+            anchor(0).last_turn(&rows, false),
+            Some(LastTurn {
+                prompt_row: 2,
+                answer_row: Some(4)
+            })
+        );
+    }
+
+    #[test]
+    fn a_pinned_prompt_is_not_a_turn_start_unless_asked() {
+        let rows = ["> new question", "  text", "* tool block"];
+        assert_eq!(anchor(1).last_turn(&rows, false), None);
+        assert_eq!(
+            anchor(1).last_turn(&rows, true),
+            Some(LastTurn {
+                prompt_row: 0,
+                answer_row: Some(2)
+            })
+        );
+    }
+
+    #[test]
+    fn a_prompt_without_its_answer_on_screen_has_no_answer_row() {
+        let rows = ["  text", "> question", "  more prompt"];
+        assert_eq!(
+            anchor(0).last_turn(&rows, false),
+            Some(LastTurn {
+                prompt_row: 1,
+                answer_row: None
+            })
+        );
+    }
+
+    #[test]
+    fn row_key_drops_an_overlaid_hint_and_keeps_indentation() {
+        assert_eq!(
+            row_key("  8. row 8: gamma        Jump to bottom ↓  "),
+            "  8. row 8: gamma"
+        );
+        assert_eq!(
+            row_key("* the answer, two  spaces"),
+            "* the answer, two  spaces"
+        );
+        assert_eq!(row_key("   "), "");
+    }
+
+    #[test]
+    fn follow_row_picks_the_copy_the_scroll_can_have_moved_to() {
+        let rows = ["> pinned", "* same", "x", "* same", "y", "* same"];
+        let anchor = anchor(1);
+        assert_eq!(anchor.follow_row(&rows, "* same", 4, true), Some(3));
+        assert_eq!(anchor.follow_row(&rows, "* same", 0, true), None);
+        assert_eq!(anchor.follow_row(&rows, "* same", 2, false), Some(3));
+        assert_eq!(anchor.follow_row(&rows, "> pinned", 3, true), None);
+    }
+
+    #[test]
+    fn above_prompt_box_region_stops_at_the_input_box() {
+        let anchor = ManifestAnswerAnchor {
+            region: "above_prompt_box".into(),
+            prompt_line_regex: vec!["^> ".into()],
+            answer_line_regex: vec!["^\\* ".into()],
+            pinned_top_rows: 0,
+            bottom: AnchorBottomKey::End,
+        }
+        .compile()
+        .expect("anchor compiles");
+        let screen = "> asked\n* answer\n──────\n> typed\n──────\nfooter";
+        assert_eq!(anchor.content_rows(screen), vec!["> asked", "* answer"]);
+        assert_eq!(anchor.bottom_intent(), PaneApplicationScrollIntent::End);
+    }
+
+    #[test]
+    fn validation_refuses_empty_lists_bad_regions_and_bad_regexes() {
+        let base = ManifestAnswerAnchor {
+            region: "whole_recent".into(),
+            prompt_line_regex: vec!["^> ".into()],
+            answer_line_regex: vec!["^\\* ".into()],
+            pinned_top_rows: 0,
+            bottom: AnchorBottomKey::End,
+        };
+        let mut empty = base.clone();
+        empty.answer_line_regex.clear();
+        assert!(empty.validate().unwrap_err().contains("answer_line_regex"));
+        let mut region = base.clone();
+        region.region = "after_last_horizontal_rule".into();
+        assert!(region.validate().unwrap_err().contains("region"));
+        let mut pinned = base.clone();
+        pinned.pinned_top_rows = 99;
+        assert!(pinned.validate().is_err());
+        let mut regex = base;
+        regex.prompt_line_regex = vec!["(".into()];
+        assert!(regex.validate().is_ok());
+        assert!(regex.compile().unwrap_err().contains("prompt_line_regex"));
+    }
+}

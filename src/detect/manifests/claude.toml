@@ -1,7 +1,7 @@
 id = "claude"
-version = "2026.11.14.1"
+version = "2026.11.28.1"
 min_engine_version = 4
-updated_at = "2026-11-14T00:00:00Z"
+updated_at = "2026-11-28T00:00:00Z"
 aliases = ["claude-code"]
 # This fork's rules (ask_user_question_dialog, blocked_reason, named-session fix)
 # live only here: a downloaded claude manifest never replaces it.
@@ -304,3 +304,15 @@ state = "idle"
 priority = 250
 region = "osc_progress"
 regex = ['^4;0']
+
+# Where the last answer starts, for pane.scroll_to_last_answer (fork issue
+# 325). Measured on Claude Code 2.1.332 fullscreen: a submitted prompt row
+# starts "❯ " at column 0, every answer block starts "⏺ " (● in some builds),
+# a scrolled transcript pins the current turn's prompt on row 0, and
+# scroll:bottom is ctrl+end.
+[answer_anchor]
+region = "above_prompt_box"
+prompt_line_regex = ['^❯\s+\S']
+answer_line_regex = ['^[⏺●]\s+\S']
+pinned_top_rows = 1
+bottom = "ctrl_end"

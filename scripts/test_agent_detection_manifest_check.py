@@ -118,6 +118,28 @@ class AgentDetectionManifestCheckTests(unittest.TestCase):
             with self.assertRaisesRegex(check.CheckError, "fork must be a boolean"):
                 check.validate_manifest(path, engine_version=1)
 
+    def test_answer_anchor_is_fork_only_and_checked(self):
+        anchor = (
+            "\n[answer_anchor]\nprompt_line_regex = ['^> ']\n"
+            "answer_line_regex = ['^\\\\* ']\npinned_top_rows = 1\nbottom = \"ctrl_end\"\n"
+        )
+        fork = 'updated_at = "2026-06-10T00:00:00Z"\nfork = true\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "codex.toml"
+            base = manifest("codex", "2026.06.10.1")
+            path.write_text(base + anchor)
+            with self.assertRaisesRegex(check.CheckError, "fork-owned"):
+                check.validate_manifest(path, engine_version=1)
+            forked = base.replace('updated_at = "2026-06-10T00:00:00Z"\n', fork)
+            path.write_text(forked + anchor)
+            check.validate_manifest(path, engine_version=1)
+            path.write_text(forked + anchor.replace('"ctrl_end"', '"home"'))
+            with self.assertRaisesRegex(check.CheckError, "bottom"):
+                check.validate_manifest(path, engine_version=1)
+            path.write_text(forked + anchor + "extra = 1\n")
+            with self.assertRaisesRegex(check.CheckError, "unknown field"):
+                check.validate_manifest(path, engine_version=1)
+
     def test_blocked_reason_must_name_a_known_reason_on_a_blocked_rule(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "codex.toml"
