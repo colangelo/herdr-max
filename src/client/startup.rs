@@ -3,7 +3,11 @@ use super::*;
 /// Runs the thin client and enters the main event loop. After a live handoff
 /// the app client waits for the new server and attaches again (fork issue 94).
 pub fn run_client() -> io::Result<()> {
+    // A client re-exec'd onto the new build during a live handoff starts as a
+    // reconnect, not as a first-time client (fork issue 446).
+    let reexecd = handoff::started_by_reexec(std::env::var_os(reexec::REEXEC_ENV_VAR).as_deref());
     handoff::run_following_handoffs(
+        reexecd,
         |reconnecting| {
             let log_message = if reconnecting {
                 "reconnecting to server after a live update"
