@@ -348,6 +348,38 @@ P2 (terminal instance under the act's lock):
   `holder.rs:187`, and the core does not read `welcome.version`); `api::GENERATION` `api.rs:16`;
   `api::FEATURES` `api.rs:17-27`, sent in `hello` at `api.rs:209`.
 
+**P2 as built (2026-11-29, https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/343).**
+
+- **A new id beside `scope`, not derived from it.** `instance` is `platform::random_hex()` (128 bits), made by the
+  core when it sends a spawn (`api/run.rs` `start`, `kept.rs` `recover_kept`) and stored on `Terminal`. Why not
+  `scope`: it is crash-cleanup state (`PRIVATE`, never shown), it is put into every program's environment as
+  `HC_SCOPE` and matched by the sweep, and it carries a timestamp prefix. Publishing it would tie a cleanup token
+  to a public identity, and an upstream reviewer would have to reason about both. A separate field costs one
+  string.
+- **Held by the holder.** `Spawn`, `Spawned` and `HeldTerminal` gain an optional `instance` (`#[serde(default)]`,
+  omitted when absent; holder `VERSION` stays 1). The holder keeps it in `Term` and reports it in every welcome
+  and in a repeated `SPAWNED`. On `adopt` the core takes the holder's value; a holder that cannot say (upstream's)
+  keeps the saved one, and a program with none (started by an upstream core) gets one then. The record is also
+  saved in `terminals.json`, which upstream cores ignore.
+- **Lock windows guarded.** send and keys: `type_in` checks `if_instance` in the same critical section as
+  `check_program` and `prepare`, and again under the lock of every later write (`FirstTask`, `Write`,
+  `EndDraft`); a change stops typing, drops the keys a person typed meanwhile and returns `instance_mismatch`
+  (`send_message` also refuses before `settle`). kill: one critical section checks liveness and the instance and
+  inserts into `killing`; `recover_kept` now skips terminals in `killing`, so no new program can start between the
+  check and the signals. attach (typing and resize): checked under `Core::attach`'s one lock; a program's end drops
+  its viewers, so a stream never reaches the next one. Without `if_instance` every path behaves as upstream's.
+- **Forwarding.** `Line::call_into`, which every machine and peer call and every (re)attach goes through, refuses a
+  call carrying `if_instance` with `needs_update` when the far line lacks `max.instance`; otherwise the param
+  travels unchanged and the far core checks it.
+- **API.** Feature `max.instance`; `instance` on the public terminal record (run, get, list, attach, events);
+  `if_instance` on `terminal.send`, `terminal.keys`, `terminal.kill` (now `KillParams`, same fields plus this one)
+  and `terminal.attach` (API only); CLI `--if-instance` on send, keys and kill; error kind `instance_mismatch`
+  (message names the observed instance, CLI exit code 1).
+- **Limits.** The core makes the id, the holder echoes it, so "made at spawn" means when the core sends the spawn.
+  An `instance_mismatch` carries the observed instance only in its message (RPC errors have no data field beyond
+  kind and hint). Upstream holders adopted after the install get an id from the core, kept only in
+  `terminals.json`.
+
 Order of building: P0 → P1 probe → P2 → P1 → P3. P2 is built before P1's code because it needs no GUI and closes an
 open bug; the first installed release (0.10.0) carries P0, P2 and, if its probe passed, P1.
 
