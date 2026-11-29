@@ -901,6 +901,88 @@ fn live_handoff_preserves_named_session_socket_paths() {
     cleanup_test_base(&base);
 }
 
+/// `ServerMessage::WindowTitle` in the wire enum (after Welcome, Terminal,
+/// Graphics, ServerShutdown, Notify and Clipboard).
+const SERVER_MESSAGE_WINDOW_TITLE: u32 = 6;
+
+#[test]
+fn live_handoff_carries_the_api_set_window_title_to_the_replacement_server() {
+    let _lock = test_lock();
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let api_socket = runtime_dir.join("herdr.sock");
+    let client_socket = runtime_dir.join("herdr-client.sock");
+    let title = "handoff-carried-title";
+
+    let spawned = spawn_server(&config_home, &runtime_dir, &api_socket);
+    wait_for_socket(&api_socket);
+    register_runtime_dir(&runtime_dir);
+    assert_ok(request(
+        &api_socket,
+        serde_json::json!({
+            "id": "test:workspace:create",
+            "method": "workspace.create",
+            "params": {"cwd": "/tmp", "focus": true}
+        }),
+    ));
+    // No client is attached, so nothing is sent: the server only remembers it.
+    assert_ok(request(
+        &api_socket,
+        serde_json::json!({
+            "id": "test:title:set",
+            "method": "client.window_title.set",
+            "params": {"title": title}
+        }),
+    ));
+
+    assert_ok(request(
+        &api_socket,
+        serde_json::json!({"id":"test:handoff","method":"server.live_handoff","params":{}}),
+    ));
+    drop(spawned);
+    wait_for_api(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&client_socket);
+
+    // The first client to attach to the replacement server is told the title
+    // the old server held, not the default one.
+    let mut client_stream = UnixStream::connect(&client_socket).unwrap();
+    let (_, error) = client_shell_handshake(
+        &mut client_stream,
+        support::CURRENT_ENDPOINT_PROTOCOL_GENERATION,
+        54,
+        23,
+    )
+    .unwrap();
+    assert!(error.is_none(), "client shell handshake failed: {error:?}");
+    client_stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut titles = Vec::new();
+    let mut carried = false;
+    while Instant::now() < deadline && !carried {
+        if let Ok((SERVER_MESSAGE_WINDOW_TITLE, payload)) =
+            support::read_server_message(&mut client_stream)
+        {
+            carried = payload
+                .windows(title.len())
+                .any(|window| window == title.as_bytes());
+            titles.push(payload);
+        }
+    }
+    assert!(
+        carried,
+        "the replacement server should send the carried window title; window title payloads seen: {titles:?}"
+    );
+
+    let _ = request(
+        &api_socket,
+        serde_json::json!({"id":"test:stop","method":"server.stop","params":{}}),
+    );
+    cleanup_test_base(&base);
+}
+
 #[test]
 fn live_handoff_ignores_leaked_default_socket_env_for_named_session() {
     let _lock = test_lock();
