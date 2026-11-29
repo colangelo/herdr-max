@@ -177,7 +177,11 @@ async fn a_suspended_core_pane_saves_its_link_and_waits_while_its_program_may_ru
     let mut held = suspension(SuspendCause::HolderLost, own_program(), None);
     held.core_link = Some(link.clone());
     let snapshot = capture(&suspended_session(held, true));
-    let pane = &snapshot.workspaces[0].tabs[0].panes.values().next().unwrap();
+    let pane = &snapshot.workspaces[0].tabs[0]
+        .panes
+        .values()
+        .next()
+        .unwrap();
     assert_eq!(
         pane.core_terminal.as_ref().map(|saved| saved.link()),
         Some(link.clone()),
@@ -187,7 +191,10 @@ async fn a_suspended_core_pane_saves_its_link_and_waits_while_its_program_may_ru
     for restored in [restart(&snapshot, true), live_handoff(&snapshot)] {
         assert!(!restored.started(), "nothing started");
         assert_eq!(
-            restored.terminal().core_waiting().map(|waiting| &waiting.link),
+            restored
+                .terminal()
+                .core_waiting()
+                .map(|waiting| &waiting.link),
             Some(&link),
             "the pane holds its link"
         );
@@ -205,7 +212,11 @@ async fn a_suspended_agent_pane_whose_program_is_gone_restores_by_its_plan() {
         true,
     );
     let snapshot = capture(&state);
-    let pane = snapshot.workspaces[0].tabs[0].panes.values().next().unwrap();
+    let pane = snapshot.workspaces[0].tabs[0]
+        .panes
+        .values()
+        .next()
+        .unwrap();
     assert_eq!(pane.cwd, state.workspaces[0].identity_cwd);
     assert_eq!(pane.label.as_deref(), Some("kept"));
     assert_eq!(pane.launch_argv, Some(vec!["/bin/sh".to_string()]));
@@ -241,6 +252,201 @@ async fn a_suspended_shell_pane_whose_program_is_gone_restores_as_a_shell() {
     for restored in [restart(&snapshot, false), live_handoff(&snapshot)] {
         assert!(restored.started(), "a fresh shell");
         assert!(!restored.terminal().is_suspended());
+        restored.shutdown();
+    }
+}
+
+// Fork issue 369: a suspended pane saves its cause and the programs its
+// resume waits for; a core pane's link carries them instead; files without
+// the record, or with parts of it, still load.
+#[test]
+fn a_suspended_pane_saves_its_cause_and_programs_and_older_files_still_load() {
+    let program = ProgramIdentity {
+        pid: 4100,
+        started: 1,
+    };
+    let agent = ProgramIdentity {
+        pid: 4101,
+        started: 2,
+    };
+    let saved = suspension(SuspendCause::TerminalGone, Some(program), Some(agent));
+    let json = serde_json::to_string(&capture(&suspended_session(saved.clone(), true))).unwrap();
+    assert!(
+        json.contains(
+            r#""suspension":{"cause":"terminal_gone","pid":4100,"pid_started":1,"agent_pid":4101,"agent_pid_started":2}"#
+        ),
+        "{json}"
+    );
+    let snapshot: SessionSnapshot = serde_json::from_str(&json).unwrap();
+    let pane = snapshot.workspaces[0].tabs[0]
+        .panes
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(
+        pane.suspension.as_ref().map(|saved| saved.suspension()),
+        Some(saved)
+    );
+
+    let mut on_core = suspension(SuspendCause::HolderLost, Some(program), None);
+    on_core.core_link = Some(crate::pane::CoreTerminalLink {
+        session: "herdr".into(),
+        address: "t7".into(),
+        program: Some(program),
+        agent: None,
+        launch: None,
+        far_pid: None,
+        machine_cwd: None,
+    });
+    let snapshot = capture(&suspended_session(on_core, false));
+    let pane = snapshot.workspaces[0].tabs[0]
+        .panes
+        .values()
+        .next()
+        .unwrap();
+    assert!(pane.core_terminal.is_some());
+    assert_eq!(pane.suspension, None, "its link carries its programs");
+
+    let load = |json: &str| -> super::super::snapshot::PaneSnapshot {
+        serde_json::from_str(json).expect("the pane loads")
+    };
+    assert_eq!(load(r#"{"cwd":"/tmp"}"#).suspension, None, "an older file");
+    let empty = load(r#"{"cwd":"/tmp","suspension":{}}"#)
+        .suspension
+        .expect("a record")
+        .suspension();
+    assert_eq!(
+        (empty.cause, empty.program, empty.agent),
+        (SuspendCause::PaneJobEnded, None, None),
+        "no identity: a program that may run"
+    );
+    let newer = load(
+        r#"{"cwd":"/tmp","suspension":{"cause":"from_a_newer_build","pid":7,"pid_started":3}}"#,
+    )
+    .suspension
+    .expect("a record")
+    .suspension();
+    assert_eq!(
+        (newer.cause, newer.program),
+        (
+            SuspendCause::PaneJobEnded,
+            Some(ProgramIdentity { pid: 7, started: 3 })
+        )
+    );
+}
+
+fn blocked(restored: &Restored) -> Option<crate::terminal::state::ResumeBlock> {
+    restored
+        .terminal()
+        .suspension()
+        .expect("the pane comes back suspended")
+        .blocked
+}
+
+// Fork issue 369: a restart while the old program, or the agent detection
+// saw in the pane, still runs brings the pane back suspended, with its
+// cause, reason and resume plan, and starts nothing; the next save keeps it
+// suspended.
+#[tokio::test]
+async fn a_restart_keeps_a_pane_suspended_while_its_old_program_runs() {
+    let own = own_program().expect("this process has an identity");
+    for (program, agent) in [(Some(own), None), (gone_program(), Some(own))] {
+        let snapshot = capture(&suspended_session(
+            suspension(SuspendCause::PaneJobEnded, program, agent),
+            true,
+        ));
+        let restored = restart(&snapshot, true);
+        assert!(!restored.started(), "no second copy");
+        assert_eq!(
+            blocked(&restored),
+            Some(crate::terminal::state::ResumeBlock::StillRuns(own.pid))
+        );
+        let terminal = restored.terminal();
+        assert_eq!(
+            terminal.suspension().map(|held| held.cause),
+            Some(SuspendCause::PaneJobEnded)
+        );
+        assert_eq!(terminal.pending_agent_resume_plan, None, "nothing typed");
+        assert_eq!(terminal.manual_label.as_deref(), Some("kept"));
+        assert_eq!(
+            terminal.restore_plan_preview().map(|plan| plan.argv),
+            Some(RESUME_ARGV.iter().map(|arg| arg.to_string()).collect()),
+            "it resumes by its plan once the program is gone"
+        );
+        assert_eq!(terminal.state, crate::detect::AgentState::Idle);
+
+        let again = capture(&restored.state);
+        let pane = again.workspaces[0].tabs[0].panes.values().next().unwrap();
+        assert_eq!(
+            pane.suspension
+                .as_ref()
+                .map(|saved| saved.suspension().program),
+            Some(program),
+            "saved again"
+        );
+        restored.shutdown();
+    }
+}
+
+// Fork issue 369: a pane whose old program cannot be confirmed gone (no
+// identity recorded) comes back suspended and starts nothing.
+#[tokio::test]
+async fn a_restart_keeps_a_pane_suspended_when_its_old_program_cannot_be_confirmed_gone() {
+    let snapshot = capture(&suspended_session(
+        suspension(SuspendCause::PaneJobEnded, None, None),
+        false,
+    ));
+    let restored = restart(&snapshot, false);
+    assert!(!restored.started(), "no second copy");
+    assert_eq!(
+        blocked(&restored),
+        Some(crate::terminal::state::ResumeBlock::CannotConfirm)
+    );
+    restored.shutdown();
+}
+
+// Fork issue 369, the older-file rule: a session saved before the record
+// existed says nothing about suspension, so its pane restores as before; a
+// core pane is decided by its link, as before.
+#[tokio::test]
+async fn a_session_saved_without_the_record_restores_its_pane_as_before() {
+    let mut snapshot = capture(&suspended_session(
+        suspension(SuspendCause::PaneJobEnded, own_program(), None),
+        false,
+    ));
+    for pane in snapshot.workspaces[0].tabs[0].panes.values_mut() {
+        pane.suspension = None;
+    }
+    assert!(!serde_json::to_string(&snapshot)
+        .unwrap()
+        .contains("suspension"));
+    let restored = restart(&snapshot, false);
+    assert!(restored.started(), "a fresh shell, as before");
+    assert!(!restored.terminal().is_suspended());
+    restored.shutdown();
+}
+
+// Fork issue 369 (review item 22): a live handoff never starts a suspended
+// pane's program twice: the importing server keeps the pane suspended while
+// its old program runs, or may.
+#[tokio::test]
+async fn a_live_handoff_keeps_a_pane_suspended_while_its_old_program_may_run() {
+    let own = own_program().expect("this process has an identity");
+    for (program, want) in [
+        (
+            Some(own),
+            crate::terminal::state::ResumeBlock::StillRuns(own.pid),
+        ),
+        (None, crate::terminal::state::ResumeBlock::CannotConfirm),
+    ] {
+        let snapshot = capture(&suspended_session(
+            suspension(SuspendCause::PaneJobEnded, program, None),
+            true,
+        ));
+        let restored = live_handoff(&snapshot);
+        assert!(!restored.started(), "no second copy");
+        assert_eq!(blocked(&restored), Some(want));
+        assert_eq!(restored.terminal().pending_agent_resume_plan, None);
         restored.shutdown();
     }
 }
