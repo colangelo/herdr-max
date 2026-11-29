@@ -7957,121 +7957,98 @@ fn update_notification_is_semantic_for_system_delivery() {
 
 #[test]
 fn notification_show_api_forwards_one_semantic_client_notification() {
-    let mut server = test_headless_server();
-    let (client_tx, client_control_rx, _client_rx) = test_client_writer();
-
-    server.clients.insert(
-        1,
-        ClientConnection::new(
-            (80, 24),
-            crate::kitty_graphics::HostCellSize::default(),
-            1,
-            RenderEncoding::SemanticFrame,
-            Some(client_tx),
+    use api::schema::NotificationShowSound as Sound;
+    // (title, body, position, sound, delivery, expected forwarded sound)
+    let cases = [
+        (
+            "build failed",
+            Some("api workspace"),
+            Some(crate::config::ToastHerdrPosition::TopLeft),
+            Sound::Request,
+            crate::config::ToastDelivery::System,
+            Some(protocol::SemanticNotificationSound::Request),
         ),
-    );
-    server.foreground_client_id = Some(1);
-    server.app.state.toast_config.delivery = crate::config::ToastDelivery::System;
-
-    let (respond_to, response_rx) = std::sync::mpsc::channel();
-    let changed = server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
-        request: api::schema::Request {
-            id: "notify".into(),
-            method: api::schema::Method::NotificationShow(api::schema::NotificationShowParams {
-                title: "build failed".into(),
-                body: Some("api workspace".into()),
-                position: Some(crate::config::ToastHerdrPosition::TopLeft),
-                sound: api::schema::NotificationShowSound::Request,
-            }),
-        },
-        respond_to,
-        response_write_complete: None,
-    });
-
-    assert!(changed);
-    let response = response_rx
-        .recv_timeout(Duration::from_millis(100))
-        .unwrap();
-    let parsed: api::schema::SuccessResponse = serde_json::from_str(&response).unwrap();
-    assert_eq!(
-        parsed.result,
-        api::schema::ResponseResult::NotificationShow {
-            shown: true,
-            reason: api::schema::NotificationShowReason::Shown,
-        }
-    );
-    match read_server_message(
-        client_control_rx
-            .recv_timeout(Duration::from_millis(100))
-            .expect("semantic api notification"),
-    ) {
-        ServerMessage::SemanticNotification(notification) => {
-            assert_eq!(notification.title, "build failed");
-            assert_eq!(notification.body.as_deref(), Some("api workspace"));
-            assert_eq!(
-                notification.sound,
-                Some(protocol::SemanticNotificationSound::Request)
-            );
-        }
-        other => panic!("expected semantic api notification, got {other:?}"),
-    }
-}
-
-#[test]
-fn notification_show_api_preserves_colon_in_forwarded_title() {
-    let mut server = test_headless_server();
-    let (client_tx, client_control_rx, _client_rx) = test_client_writer();
-
-    server.clients.insert(
-        1,
-        ClientConnection::new(
-            (80, 24),
-            crate::kitty_graphics::HostCellSize::default(),
-            1,
-            RenderEncoding::SemanticFrame,
-            Some(client_tx),
+        // A colon in the title survives forwarding.
+        (
+            "build: failed",
+            Some("api workspace"),
+            None,
+            Sound::None,
+            crate::config::ToastDelivery::System,
+            None,
         ),
-    );
-    server.foreground_client_id = Some(1);
-    server.app.state.toast_config.delivery = crate::config::ToastDelivery::System;
+        // The sound reaches the semantic event under herdr delivery too.
+        (
+            "build failed",
+            None,
+            None,
+            Sound::Done,
+            crate::config::ToastDelivery::Herdr,
+            Some(protocol::SemanticNotificationSound::Done),
+        ),
+    ];
+    for (title, body, position, sound, delivery, expected_sound) in cases {
+        let mut server = test_headless_server();
+        let (client_tx, client_control_rx, _client_rx) = test_client_writer();
 
-    let (respond_to, response_rx) = std::sync::mpsc::channel();
-    let changed = server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
-        request: api::schema::Request {
-            id: "notify".into(),
-            method: api::schema::Method::NotificationShow(api::schema::NotificationShowParams {
-                title: "build: failed".into(),
-                body: Some("api workspace".into()),
-                position: None,
-                sound: api::schema::NotificationShowSound::None,
-            }),
-        },
-        respond_to,
-        response_write_complete: None,
-    });
+        server.clients.insert(
+            1,
+            ClientConnection::new(
+                (80, 24),
+                crate::kitty_graphics::HostCellSize::default(),
+                1,
+                RenderEncoding::SemanticFrame,
+                Some(client_tx),
+            ),
+        );
+        server.foreground_client_id = Some(1);
+        server.app.state.toast_config.delivery = delivery;
 
-    assert!(changed);
-    let response = response_rx
-        .recv_timeout(Duration::from_millis(100))
-        .unwrap();
-    let parsed: api::schema::SuccessResponse = serde_json::from_str(&response).unwrap();
-    assert_eq!(
-        parsed.result,
-        api::schema::ResponseResult::NotificationShow {
-            shown: true,
-            reason: api::schema::NotificationShowReason::Shown,
-        }
-    );
-    match read_server_message(
-        client_control_rx
+        let (respond_to, response_rx) = std::sync::mpsc::channel();
+        let changed = server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
+            request: api::schema::Request {
+                id: "notify".into(),
+                method: api::schema::Method::NotificationShow(
+                    api::schema::NotificationShowParams {
+                        title: title.into(),
+                        body: body.map(Into::into),
+                        position,
+                        sound,
+                    },
+                ),
+            },
+            respond_to,
+            response_write_complete: None,
+        });
+
+        assert!(changed, "{title}");
+        let response = response_rx
             .recv_timeout(Duration::from_millis(100))
-            .expect("semantic api notification"),
-    ) {
-        ServerMessage::SemanticNotification(notification) => {
-            assert_eq!(notification.title, "build: failed");
-            assert_eq!(notification.body.as_deref(), Some("api workspace"));
+            .unwrap();
+        let parsed: api::schema::SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(
+            parsed.result,
+            api::schema::ResponseResult::NotificationShow {
+                shown: true,
+                reason: api::schema::NotificationShowReason::Shown,
+            }
+        );
+        match read_server_message(
+            client_control_rx
+                .recv_timeout(Duration::from_millis(100))
+                .expect("semantic api notification"),
+        ) {
+            ServerMessage::SemanticNotification(notification) => {
+                assert_eq!(notification.title, title);
+                if let Some(body) = body {
+                    assert_eq!(notification.body.as_deref(), Some(body));
+                }
+                if expected_sound.is_some() {
+                    assert_eq!(notification.sound, expected_sound);
+                }
+            }
+            other => panic!("expected semantic api notification, got {other:?}"),
         }
-        other => panic!("expected semantic api notification, got {other:?}"),
     }
 }
 
@@ -8137,70 +8114,6 @@ fn notification_show_api_reports_no_foreground_client() {
             reason: api::schema::NotificationShowReason::NoForegroundClient,
         }
     );
-}
-
-#[test]
-fn notification_show_api_includes_sound_in_semantic_event() {
-    let mut server = test_headless_server();
-    let (client_tx, client_control_rx, _client_rx) = test_client_writer();
-
-    server.clients.insert(
-        1,
-        ClientConnection::new(
-            (80, 24),
-            crate::kitty_graphics::HostCellSize::default(),
-            1,
-            RenderEncoding::SemanticFrame,
-            Some(client_tx),
-        ),
-    );
-    server.foreground_client_id = Some(1);
-    server.app.state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
-
-    let (respond_to, response_rx) = std::sync::mpsc::channel();
-    assert!(
-        server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
-            request: api::schema::Request {
-                id: "notify".into(),
-                method: api::schema::Method::NotificationShow(
-                    api::schema::NotificationShowParams {
-                        title: "build failed".into(),
-                        body: None,
-                        position: None,
-                        sound: api::schema::NotificationShowSound::Done,
-                    },
-                ),
-            },
-            respond_to,
-            response_write_complete: None,
-        })
-    );
-
-    let response = response_rx
-        .recv_timeout(Duration::from_millis(100))
-        .unwrap();
-    let parsed: api::schema::SuccessResponse = serde_json::from_str(&response).unwrap();
-    assert_eq!(
-        parsed.result,
-        api::schema::ResponseResult::NotificationShow {
-            shown: true,
-            reason: api::schema::NotificationShowReason::Shown,
-        }
-    );
-    match read_server_message(
-        client_control_rx
-            .recv_timeout(Duration::from_millis(100))
-            .expect("semantic api notification"),
-    ) {
-        ServerMessage::SemanticNotification(notification) => {
-            assert_eq!(notification.title, "build failed");
-            assert_eq!(
-                notification.sound,
-                Some(protocol::SemanticNotificationSound::Done)
-            );
-        }
-        other => panic!("expected semantic api notification, got {other:?}"),
-    }
 }
 
 fn completion_guard_server(writer: ClientWriter) -> (HeadlessServer, crate::layout::PaneId) {
