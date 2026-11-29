@@ -821,6 +821,11 @@ pub(super) fn capture_node(node: &Node) -> LayoutSnapshot {
     }
 }
 
+/// Whether this build can read a snapshot of `version`: the same or older.
+pub fn snapshot_version_supported(version: u32) -> bool {
+    version <= SNAPSHOT_VERSION
+}
+
 pub(super) fn parse_snapshot(content: &str) -> Result<SessionSnapshot, String> {
     let raw = serde_json::from_str::<RawSessionSnapshot>(content).map_err(|e| e.to_string())?;
     if raw.version > SNAPSHOT_VERSION {
