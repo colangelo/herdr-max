@@ -1835,3 +1835,65 @@ fn process_info_line_empty_is_optional_and_absent_when_unknown() {
     let required = property["required"].as_array().cloned().unwrap_or_default();
     assert!(!required.iter().any(|name| name == "line_empty"));
 }
+
+// Fork issue 394: the task module promises an `Unknown` fallback on every plain
+// enum, so an older client reads a newer server's status, priority or choice.
+#[test]
+fn an_unknown_task_enum_string_reads_as_unknown() {
+    fn read<T: serde::de::DeserializeOwned>(value: &str) -> T {
+        serde_json::from_value(serde_json::json!(value)).unwrap()
+    }
+    const NEWER: &str = "a_value_from_a_newer_server";
+
+    assert_eq!(read::<TaskStatusInfo>(NEWER), TaskStatusInfo::Unknown);
+    assert_eq!(read::<TaskShownInfo>(NEWER), TaskShownInfo::Unknown);
+    assert_eq!(read::<TaskPriorityInfo>(NEWER), TaskPriorityInfo::Unknown);
+    assert_eq!(
+        read::<TaskConflictChoice>(NEWER),
+        TaskConflictChoice::Unknown
+    );
+
+    // The fallback never swallows a value the type knows.
+    assert_eq!(read::<TaskStatusInfo>("dropped"), TaskStatusInfo::Dropped);
+    assert_eq!(
+        read::<TaskShownInfo>("run_unknown"),
+        TaskShownInfo::RunUnknown
+    );
+    assert_eq!(read::<TaskPriorityInfo>("high"), TaskPriorityInfo::High);
+    assert_eq!(
+        read::<TaskConflictChoice>("merged"),
+        TaskConflictChoice::Merged
+    );
+
+    // What an old client writes back for a value it did not understand.
+    assert_eq!(
+        serde_json::to_value(TaskStatusInfo::Unknown).unwrap(),
+        serde_json::json!("unknown")
+    );
+    assert_eq!(
+        serde_json::to_value(TaskShownInfo::Unknown).unwrap(),
+        serde_json::json!("unknown")
+    );
+    assert_eq!(
+        serde_json::to_value(TaskPriorityInfo::Unknown).unwrap(),
+        serde_json::json!("unknown")
+    );
+    assert_eq!(
+        serde_json::to_value(TaskConflictChoice::Unknown).unwrap(),
+        serde_json::json!("unknown")
+    );
+}
+
+// The fallback holds inside the structs that carry the enums, not only bare.
+#[test]
+fn a_task_conflict_request_with_a_newer_choice_still_parses() {
+    let params: TaskResolveConflictParams = serde_json::from_value(serde_json::json!({
+        "key": "task.m4m.1",
+        "write_id": "w1",
+        "choice": "a_value_from_a_newer_server",
+        "expected_rev": 3,
+    }))
+    .unwrap();
+    assert_eq!(params.choice, TaskConflictChoice::Unknown);
+    assert_eq!(params.expected_rev, 3);
+}
