@@ -4851,4 +4851,62 @@ mod tests {
             "only JSON-RPC requests: {frames:?}"
         );
     }
+
+    /// The sizes (cols, rows) the client sent as RESIZE on stream `channel`
+    /// of its `connection`th connection, in order.
+    fn resizes_on(core: &FakeCore, connection: usize, channel: u32) -> Vec<(u16, u16)> {
+        core.received_on(connection)
+            .iter()
+            .filter(|frame| frame.channel == channel && frame.kind == kind::RESIZE)
+            .map(|frame| {
+                (
+                    u16::from_le_bytes([frame.payload[0], frame.payload[1]]),
+                    u16::from_le_bytes([frame.payload[2], frame.payload[3]]),
+                )
+            })
+            .collect()
+    }
+
+    // Fork issue 408 (review P2): a resize made while the pane's attach on
+    // the new connection is in flight finds no stream, and the writer drops
+    // it; once attached, the pane sends that size on its new stream. A
+    // later resize is the size core keeps.
+    #[test]
+    fn a_resize_made_while_a_pane_reattaches_reaches_its_new_stream() {
+        let core = FakeCore::start();
+        let connector = shared_connection(&core);
+        let (pane, _) = reading_pane("w1-p6", Arc::clone(&connector));
+        core.hold_replies(vec!["terminal.attach"]);
+        core.hang_up();
+        wait_for("the pane asked to attach on the new connection", || {
+            core.channel_of(2, "t1").is_some()
+        });
+        pane.resize(40, 120, 8, 16, Vec::new());
+        // The writer takes commands in order: this answer comes after it
+        // handled the resize, with no stream to send it on.
+        assert!(
+            !sent(&pane, b"while-attaching"),
+            "the pane has no stream while its attach is in flight"
+        );
+        core.release_replies();
+        let channel = core.channel_of(2, "t1").expect("the pane's new channel");
+        wait_for("the size made while attaching reached the new stream", || {
+            resizes_on(&core, 2, channel).last() == Some(&(120, 40))
+        });
+
+        pane.resize(50, 130, 8, 16, Vec::new());
+        // The writer sent the resize before this key, and core's answer to
+        // a later call shows it read both.
+        assert!(sent(&pane, b"after-attach"), "the pane holds its stream");
+        connector()
+            .expect("the connection")
+            .call("server.status", json!({}), CALL_TIMEOUT)
+            .expect("core answers");
+        assert_eq!(
+            resizes_on(&core, 2, channel).last(),
+            Some(&(130, 50)),
+            "the later resize is the size core keeps"
+        );
+        pane.shutdown();
+    }
 }
