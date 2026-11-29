@@ -48,9 +48,10 @@ impl App {
 }
 
 impl App {
-    /// A close whose herdr-core program core did not confirm ended (fork
-    /// issue 347): the pane is gone, so a notice says the program may run on
-    /// and where to find it. The core backend logged it at warn.
+    /// A close or respawn whose herdr-core program core did not confirm
+    /// ended (fork issue 347): no pane shows it now, so a notice says the
+    /// program may run on and where to find it. The core backend logged it
+    /// at warn.
     pub(crate) fn report_unended_core_program(
         &mut self,
         unended: Option<crate::pane::UnendedCoreProgram>,
@@ -61,7 +62,7 @@ impl App {
         let previous = self.state.toast.clone();
         self.state.post_notification(ToastNotification {
             kind: ToastKind::NeedsAttention,
-            title: "A closed pane's herdr-core program may still run".into(),
+            title: "A herdr-core program may still run with no pane".into(),
             context: format!(
                 "Terminal {} in core session {}: {}. {ORPHANS_HINT}",
                 program.address, program.session, program.why

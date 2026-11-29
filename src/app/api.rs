@@ -904,7 +904,8 @@ impl App {
             if replaced.child_pid().is_some() {
                 self.respawn_replaced_runtimes.insert(pane_id);
             }
-            replaced.shutdown();
+            let unended = replaced.shutdown();
+            self.report_unended_core_program(unended);
         }
         if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
             // The pane is genuinely rooted here now, so the recorded cwd
@@ -987,7 +988,8 @@ impl App {
             if replaced.child_pid().is_some() {
                 self.respawn_replaced_runtimes.insert(pane_id);
             }
-            replaced.shutdown();
+            let unended = replaced.shutdown();
+            self.report_unended_core_program(unended);
         }
         let agent = plan.agent.clone();
         let terminal = self.mark_agent_respawned(&terminal_id, cwd, &agent)?;
