@@ -408,6 +408,14 @@ enum WriteCmd {
     /// Labels merged into the terminal's own (`terminal.label`), off the
     /// server loop: a moved pane's `herdr.pane_id` (fork issue 347).
     Label(Value),
+    /// The pane attached a new stream at `size` (rows, cols). The writer
+    /// dropped any resize it took while the pane had no stream, so it sends
+    /// the pane's size now when that is another (fork issue 408). Only the
+    /// writer decides and sends a pane's resize, in the order the sizes
+    /// came, so an older size never follows a newer one.
+    Attached {
+        size: (u16, u16),
+    },
 }
 
 struct Shared {
@@ -1858,8 +1866,8 @@ fn spawn_writer(
                         replies,
                     } => {
                         // With no stream, the size waits in `size` for the
-                        // next attach: it asks for it, or sends it after
-                        // when it came in flight (`resize_since_attach`).
+                        // next attach: it asks for it, or the writer sends
+                        // it after, when it came in flight (`Attached`).
                         if let Some((client, channel)) = shared.stream() {
                             let _ = client.send(&Frame::resize(channel, cols, rows));
                             if cell.0 > 0 && cell.1 > 0 {
@@ -1881,6 +1889,14 @@ fn spawn_writer(
                         );
                         if let Err(err) = answer {
                             warn!(pane = shared.pane_id.raw(), terminal = %shared.address, err = %err, "could not relabel the pane's herdr-core terminal");
+                        }
+                    }
+                    WriteCmd::Attached { size } => {
+                        let (rows, cols) = *lock(&shared.size);
+                        if (rows, cols) != size {
+                            if let Some((client, channel)) = shared.stream() {
+                                let _ = client.send(&Frame::resize(channel, cols, rows));
+                            }
                         }
                     }
                 }
@@ -1944,16 +1960,33 @@ fn view_writer(shared: &Shared, view: &ViewIo, mut rx: mpsc::Receiver<WriteCmd>)
                 cols,
                 cell: _,
                 replies: _,
-            } => {
-                let changed = {
-                    let mut sent = lock(&view.sent);
-                    std::mem::replace(&mut *sent, (rows, cols)) != (rows, cols)
-                };
-                if let Some((client, channel)) = shared.stream().filter(|_| changed) {
-                    let _ = client.send(&Frame::resize(channel, cols, rows));
-                }
+            } => send_view_size(shared, view, (rows, cols)),
+            // Core has the size the new stream attached at; the far size
+            // the view follows now goes after it when it differs.
+            WriteCmd::Attached { size } => {
+                *lock(&view.sent) = size;
+                let now = *lock(&shared.size);
+                send_view_size(shared, view, now);
             }
         }
+    }
+}
+
+/// Sends `size` (rows, cols) as the view's RESIZE when it differs from the
+/// last one sent. Only the view's writer calls it, in the order the sizes
+/// came, so no older size follows a newer one. A size taken with no stream
+/// is recorded but not sent; the next attach's `Attached` records what core
+/// has then.
+fn send_view_size(shared: &Shared, view: &ViewIo, (rows, cols): (u16, u16)) {
+    let changed = {
+        let mut sent = lock(&view.sent);
+        std::mem::replace(&mut *sent, (rows, cols)) != (rows, cols)
+    };
+    if !changed {
+        return;
+    }
+    if let Some((client, channel)) = shared.stream() {
+        let _ = client.send(&Frame::resize(channel, cols, rows));
     }
 }
 
@@ -2094,7 +2127,7 @@ fn spawn_parser(
                         if shared.closing.load(Ordering::Acquire) {
                             return;
                         }
-                        if let Some(exit) = reattach(&shared, &mut on_unreachable) {
+                        if let Some(exit) = reattach(&shared, &writer, &mut on_unreachable) {
                             finish(exit, true);
                             return;
                         }
@@ -2116,7 +2149,7 @@ fn spawn_parser(
                         {
                             let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
                         }
-                        if let Some(exit) = reattach(&shared, &mut on_unreachable) {
+                        if let Some(exit) = reattach(&shared, &writer, &mut on_unreachable) {
                             finish(exit, true);
                             return;
                         }
@@ -2220,7 +2253,11 @@ fn unix_ms_now() -> u64 {
 /// `Some(reason)`: the program is gone, report it. `None`: reattached, or the
 /// pane is closing. An unreachable core never ends the pane: after the
 /// policy's limit the pane is told, and retries go on (core-phase3 D1a).
-fn reattach(shared: &Shared, on_unreachable: &mut UnreachableCallback) -> Option<ChildExitReason> {
+fn reattach(
+    shared: &Shared,
+    writer: &mpsc::Sender<WriteCmd>,
+    on_unreachable: &mut UnreachableCallback,
+) -> Option<ChildExitReason> {
     let started = Instant::now();
     let mut backoff = Duration::from_millis(50);
     let mut reported = false;
@@ -2228,7 +2265,7 @@ fn reattach(shared: &Shared, on_unreachable: &mut UnreachableCallback) -> Option
         if shared.closing.load(Ordering::Acquire) {
             return None;
         }
-        match try_reattach(shared) {
+        match try_reattach(shared, writer) {
             ReattachOutcome::Reattached => {
                 if reported {
                     on_unreachable(None);
@@ -2271,7 +2308,7 @@ fn sleep_unless_closing(shared: &Shared, pause: Duration) {
     }
 }
 
-fn try_reattach(shared: &Shared) -> ReattachOutcome {
+fn try_reattach(shared: &Shared, writer: &mpsc::Sender<WriteCmd>) -> ReattachOutcome {
     let client = {
         let current = shared.client();
         if current.is_closed() {
@@ -2291,7 +2328,7 @@ fn try_reattach(shared: &Shared) -> ReattachOutcome {
     };
     if let Host::Machine(machine) = &shared.host {
         return machine_reattach_check(shared, &client, machine)
-            .unwrap_or_else(|| attach_again(shared, &client));
+            .unwrap_or_else(|| attach_again(shared, &client, writer));
     }
     let answered = match client.call(
         "terminal.get",
@@ -2333,7 +2370,7 @@ fn try_reattach(shared: &Shared) -> ReattachOutcome {
             }
         };
     }
-    attach_again(shared, &client)
+    attach_again(shared, &client, writer)
 }
 
 /// For a pane on a machine (core-phase5 D5, positive evidence): `None` when
@@ -2413,7 +2450,11 @@ fn view_replaced(shared: &Shared, record: &Value) -> bool {
 /// (a first paint, a CLOSE), so none of another program's output or end
 /// reaches the pane's parser, even once its own program attaches later
 /// (fork issue 320, review P2).
-fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
+fn attach_again(
+    shared: &Shared,
+    client: &CoreClient,
+    writer: &mpsc::Sender<WriteCmd>,
+) -> ReattachOutcome {
     let (rows, cols) = *lock(&shared.size);
     let mut params =
         json!({"terminal": shared.address, "cols": cols, "rows": rows, "resumed": true});
@@ -2457,10 +2498,9 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
                 detach(client, channel, &shared.sink);
                 return ReattachOutcome::Closing;
             }
-            if let Some(view) = &shared.view {
-                *lock(&view.sent) = (rows, cols);
-            }
-            resize_since_attach(shared, (rows, cols));
+            // The writer sends a size the pane took while the attach was in
+            // flight, after any resize it took before (`WriteCmd::Attached`).
+            let _ = writer.blocking_send(WriteCmd::Attached { size: (rows, cols) });
             debug!(pane = shared.pane_id.raw(), terminal = %shared.address, "herdr-core stream reattached");
             ReattachOutcome::Reattached
         }
@@ -2468,31 +2508,6 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
             debug!(pane = shared.pane_id.raw(), err = %err, "herdr-core reattach failed; retrying");
             ReattachOutcome::Unreachable
         }
-    }
-}
-
-/// Sends the pane's size on its new stream when it changed while the
-/// attach, which asked for `asked`, was in flight: the writer dropped any
-/// resize made then, since the pane had no stream (fork issue 408). It
-/// sends again until the size it sent last is still the pane's size after
-/// the send, so it never follows a later resize, which the writer sends on
-/// the new stream, with an older size.
-fn resize_since_attach(shared: &Shared, asked: (u16, u16)) {
-    let mut sent = asked;
-    loop {
-        let size = *lock(&shared.size);
-        if size == sent {
-            return;
-        }
-        let Some((client, channel)) = shared.stream() else {
-            return;
-        };
-        if let Some(view) = &shared.view {
-            *lock(&view.sent) = size;
-        }
-        let (rows, cols) = size;
-        let _ = client.send(&Frame::resize(channel, cols, rows));
-        sent = size;
     }
 }
 
@@ -4919,9 +4934,10 @@ mod tests {
         );
         core.release_replies();
         let channel = core.channel_of(2, "t1").expect("the pane's new channel");
-        wait_for("the size made while attaching reached the new stream", || {
-            resizes_on(&core, 2, channel).last() == Some(&(120, 40))
-        });
+        wait_for(
+            "the size made while attaching reached the new stream",
+            || resizes_on(&core, 2, channel).last() == Some(&(120, 40)),
+        );
 
         pane.resize(50, 130, 8, 16, Vec::new());
         // The writer sent the resize before this key, and core's answer to
