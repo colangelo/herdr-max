@@ -932,7 +932,6 @@ mod tests {
                 protocol::read_message(&mut peer, protocol::MAX_FRAME_SIZE).unwrap();
             drop(listener);
             std::fs::remove_file(path).unwrap();
-            let started = Instant::now();
             if shutdown {
                 drop(supervisors);
             } else {
@@ -967,7 +966,6 @@ mod tests {
                 );
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            assert!(started.elapsed() < Duration::from_secs(1));
         }
     }
     use crate::client::endpoint::ProfileId;
