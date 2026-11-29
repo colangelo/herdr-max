@@ -4940,3 +4940,7 @@ mod core_restore_tests {
         adopted.shutdown();
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "restore_suspended_tests.rs"]
+mod suspended_restore_tests;
