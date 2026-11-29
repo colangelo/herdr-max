@@ -27,6 +27,21 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_DETACH_WRITERS: usize = 4;
 /// The longest a connect waits for core's hello, and for its version.
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(5);
+// Dead-connection policy (fork issue 410). A timed-out call proves nothing:
+// a forwarded call can be slow while every pane streams, and recycling a
+// healthy connection reattaches every pane on it. So a timeout only starts
+// one probe episode per connection, on a thread of its own: `PROBE_COUNT`
+// `server.status` calls (core answers it itself), each with its own
+// `PROBE_WAIT`. The connection is declared dead only when every probe was
+// written whole, none was answered, and `Inner.reads` did not move over the
+// whole episode. Any read, any reply, any probe that could not be written
+// (zero bytes before its deadline, or no writer lock) or a connection
+// already closed ends the episode with no shutdown. Request timeouts are
+// untouched.
+/// Probes in one episode.
+const PROBE_COUNT: u32 = 3;
+/// How long each probe waits for core's answer.
+const PROBE_WAIT: Duration = Duration::from_secs(2);
 /// The longest `hello` reply line this client reads.
 const HELLO_LIMIT: u64 = 64 * 1024;
 
@@ -190,6 +205,13 @@ struct Inner {
     detaching: AtomicUsize,
     next_id: AtomicU64,
     closed: AtomicBool,
+    /// Socket reads that brought bytes; the liveness probe's evidence that
+    /// core is still talking (fork issue 410).
+    reads: AtomicU64,
+    /// A probe episode runs; at most one per connection.
+    probing: AtomicBool,
+    /// `PROBE_WAIT` in milliseconds; a field so tests can shorten it.
+    probe_wait_ms: AtomicU64,
     automatic_input: bool,
     /// This core's own id (`hello.core.id`), the owner part of a machine
     /// pane's session label (core-phase5 D5); `None` when it gave none.
@@ -315,6 +337,9 @@ impl CoreClient {
             detaching: AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            reads: AtomicU64::new(0),
+            probing: AtomicBool::new(false),
+            probe_wait_ms: AtomicU64::new(PROBE_WAIT.as_millis() as u64),
             automatic_input,
             core_id,
             on_event,
@@ -418,6 +443,30 @@ impl CoreClient {
         max_reply: usize,
         deadline: Option<Instant>,
     ) -> Reply {
+        let reply = self.call_raw(method, params, timeout, stream, max_reply, deadline, false);
+        // A timeout alone proves nothing about the link: a forwarded call can
+        // be slow while every other pane streams. See the policy at
+        // `PROBE_COUNT`.
+        if matches!(reply, Err(CoreError::Timeout(_))) {
+            self.probe_after_timeout();
+        }
+        reply
+    }
+
+    /// One call, with a timeout reported as `Timeout` and nothing more.
+    /// `probe`: the write never shuts the socket unless it left a partial
+    /// frame (see `send_frame`).
+    #[allow(clippy::too_many_arguments)] // one more flag, for the probe's write
+    fn call_raw(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        stream: Option<StreamSink>,
+        max_reply: usize,
+        deadline: Option<Instant>,
+        probe: bool,
+    ) -> Reply {
         if self.is_closed() {
             return Err(CoreError::Closed);
         }
@@ -441,7 +490,7 @@ impl CoreClient {
             kind: "encode".into(),
             message: err.to_string(),
         })?;
-        if let Err(err) = self.send_by(&Frame::new(0, kind::DATA, payload), deadline) {
+        if let Err(err) = self.send_frame(&Frame::new(0, kind::DATA, payload), deadline, probe) {
             lock(&self.inner.pending).remove(&id);
             return Err(err);
         }
@@ -474,6 +523,60 @@ impl CoreClient {
         }
     }
 
+    /// After a call timed out: starts one probe episode (see `PROBE_COUNT`)
+    /// on a thread of its own; a second timeout during one starts nothing.
+    /// The episode never runs under the writer lock.
+    fn probe_after_timeout(&self) {
+        if self.inner.probing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // Cleared on every way out: the end, a panic, a failed spawn (the
+        // closure, and the guard with it, is dropped then).
+        let guard = ProbingGuard(Arc::clone(&self.inner));
+        let client = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("herdr-core-probe".into())
+            .spawn(move || {
+                let _guard = guard;
+                client.probe_episode();
+            });
+        if let Err(err) = spawned {
+            debug!(err = %err, "no thread for the core liveness probe");
+        }
+    }
+
+    /// The probe episode: shuts the connection only on sustained, complete
+    /// silence (see `PROBE_COUNT`).
+    fn probe_episode(&self) {
+        let wait = Duration::from_millis(self.inner.probe_wait_ms.load(Ordering::Relaxed));
+        let seen = self.inner.reads.load(Ordering::Acquire);
+        for _ in 0..PROBE_COUNT {
+            let reply = self.call_raw(
+                "server.status",
+                json!({}),
+                wait,
+                None,
+                SMALL_REPLY,
+                Some(Instant::now() + wait),
+                true,
+            );
+            // Only a probe written whole and left unanswered is silence.
+            // Anything else (a reply of any kind, `Unavailable` for a probe
+            // not written, `Closed`) ends the episode with no shutdown.
+            if !matches!(reply, Err(CoreError::Timeout(_))) {
+                return;
+            }
+            // Any bytes read since the episode began (the timed-out call's
+            // own late reply, a stream's data) show core is talking.
+            if self.inner.reads.load(Ordering::Acquire) != seen {
+                return;
+            }
+        }
+        warn!("herdr-core answers nothing; closing the connection");
+        self.inner.closed.store(true, Ordering::Release);
+        let _ = self._handle.0.shutdown(std::net::Shutdown::Both);
+    }
+
     /// Writes one frame. Frames are written whole under the writer lock, so
     /// streams interleave only at frame boundaries. A failed or stalled write
     /// (core not reading for `WRITE_TIMEOUT`) may have sent part of a frame,
@@ -488,6 +591,19 @@ impl CoreClient {
     /// can hold for its own `WRITE_TIMEOUT`, ends by the deadline too (fork
     /// issue 321, review P2).
     fn send_by(&self, frame: &Frame, deadline: Option<Instant>) -> Result<(), CoreError> {
+        self.send_frame(frame, deadline, false)
+    }
+
+    /// `send_by`. With `probe`, a write that wrote nothing before its
+    /// deadline is `Unavailable` and leaves the socket alone (core may just
+    /// not be reading; the stream is intact); one that wrote part of the
+    /// frame, or failed otherwise, shuts the connection as any write does.
+    fn send_frame(
+        &self,
+        frame: &Frame,
+        deadline: Option<Instant>,
+        probe: bool,
+    ) -> Result<(), CoreError> {
         let mut bytes = Vec::new();
         frame
             .encode_into(&mut bytes)
@@ -516,11 +632,26 @@ impl CoreClient {
                 .set_write_timeout(Some(wait))
                 .map_err(|err| CoreError::Unavailable(err.to_string()))?;
         }
-        let written = writer.write_all(&bytes);
+        let mut sent = 0;
+        let written = if probe {
+            let limit = deadline.unwrap_or_else(|| Instant::now() + WRITE_TIMEOUT);
+            write_counting(&mut writer, &bytes, &mut sent, limit)
+        } else {
+            writer.write_all(&bytes)
+        };
         if wait.is_some() {
             let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
         }
         written.map_err(|err| {
+            if probe
+                && sent == 0
+                && matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                )
+            {
+                return CoreError::Unavailable("herdr-core did not take the probe".into());
+            }
             warn!(err = %err, "herdr-core write failed; closing the connection");
             let _ = writer.shutdown(std::net::Shutdown::Both);
             CoreError::Closed
@@ -589,6 +720,45 @@ impl CoreClient {
             streams.remove(&channel);
         }
     }
+}
+
+/// Clears `probing` when the episode ends, however it ends.
+struct ProbingGuard(Arc<Inner>);
+
+impl Drop for ProbingGuard {
+    fn drop(&mut self) {
+        self.0.probing.store(false, Ordering::Release);
+    }
+}
+
+/// `write_all`, with the bytes written so far kept in `sent`, and the whole
+/// of it (interrupted and short writes included) over by `deadline`: the
+/// socket's write timeout is set to what is left before every attempt, and
+/// an expired deadline is `TimedOut`, so the caller still tells a probe that
+/// wrote nothing (`sent == 0`) from one that wrote a prefix.
+fn write_counting(
+    writer: &mut UnixStream,
+    mut bytes: &[u8],
+    sent: &mut usize,
+    deadline: Instant,
+) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        writer.set_write_timeout(Some(left.min(WRITE_TIMEOUT)))?;
+        match writer.write(bytes) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                *sent += n;
+                bytes = &bytes[n..];
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
 }
 
 /// Connects to the Unix socket `socket` by `deadline` (fork issue 317 M6):
@@ -718,7 +888,10 @@ fn read_loop(inner: Arc<Inner>, mut socket: UnixStream, leftover: Vec<u8>) {
         }
         match socket.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => decoder.push(&buf[..n]),
+            Ok(n) => {
+                inner.reads.fetch_add(1, Ordering::Release);
+                decoder.push(&buf[..n]);
+            }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err) => {
                 debug!(err = %err, "herdr-core read failed");
@@ -1753,6 +1926,334 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Polls `done` for up to five seconds: a bounded wait for another
+    /// thread, never a measure of how long anything took.
+    fn wait_until(done: impl Fn() -> bool) -> bool {
+        let limit = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < limit {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    }
+
+    fn requests_of(core: &FakeCore, method: &str) -> usize {
+        core.methods().iter().filter(|m| *m == method).count()
+    }
+
+    /// Sets `flag` when dropped, so a panic inside a scope still stops the
+    /// worker the scope would otherwise wait for.
+    struct StopOnDrop<'a>(&'a AtomicBool);
+
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    fn short_probes(client: &CoreClient) {
+        client.inner.probe_wait_ms.store(150, Ordering::Relaxed);
+    }
+
+    // Fork issue 410: a forwarded call that times out while core still
+    // answers `server.status` is a slow call, not a dead link. Fails if a
+    // timeout shuts the connection itself (a4ff0937's shape), or if a
+    // probe's reply is not taken as alive.
+    #[test]
+    fn a_slow_call_on_a_live_connection_keeps_it_and_its_streams() {
+        let core = FakeCore::start_with(|config| config.first_paint = b"paint".to_vec());
+        let client = CoreClient::connect(&core.socket, None).expect("connect");
+        short_probes(&client);
+        let (sink, events) = stream_channel();
+        let reply = client
+            .attach(json!({"terminal": "t1"}), sink, Duration::from_secs(5))
+            .expect("attach");
+        let channel = reply["channel"].as_u64().expect("channel") as u32;
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)),
+            Ok(StreamEvent::Data(b"paint".to_vec()))
+        );
+        core.hold_replies(vec!["terminal.get"]);
+        let slow = client.call(
+            "terminal.get",
+            json!({"terminal": "t1"}),
+            Duration::from_millis(200),
+        );
+        assert!(matches!(slow, Err(CoreError::Timeout(_))), "{slow:?}");
+        // At least one probe (a late status reply may let a second go).
+        assert!(wait_until(|| requests_of(&core, "server.status") >= 1));
+        assert!(wait_until(|| !client.inner.probing.load(Ordering::Acquire)));
+        assert!(!client.is_closed(), "a slow call cut a healthy connection");
+        core.send(Frame::new(channel, kind::DATA, b"more".to_vec()));
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)),
+            Ok(StreamEvent::Data(b"more".to_vec()))
+        );
+        let ok = client.call("server.status", json!({}), Duration::from_secs(5));
+        assert!(ok.is_ok(), "{ok:?}");
+    }
+
+    // Fork issue 410 (a): the status reply never comes, but stream data keeps
+    // arriving the whole time: core is talking, so the connection stays.
+    // Fails if the `reads` comparison in `probe_episode` is removed (all
+    // probes go unanswered, so the episode ends in a shutdown and `closed`).
+    #[test]
+    fn a_connection_that_keeps_streaming_is_not_shut_for_a_silent_probe() {
+        let core = FakeCore::start_with(|config| config.first_paint = b"paint".to_vec());
+        let client = CoreClient::connect(&core.socket, None).expect("connect");
+        short_probes(&client);
+        let (sink, events) = stream_channel();
+        let reply = client
+            .attach(json!({"terminal": "t1"}), sink, Duration::from_secs(5))
+            .expect("attach");
+        let channel = reply["channel"].as_u64().expect("channel") as u32;
+        core.hold_replies(vec!["terminal.get", "server.status"]);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            // Bounded as well: 20 s at most, whatever the main thread does.
+            scope.spawn(|| {
+                for _ in 0..2000 {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    core.send(Frame::new(channel, kind::DATA, b"tick".to_vec()));
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            });
+            let _stop_on_unwind = StopOnDrop(&stop);
+            let slow = client.call(
+                "terminal.get",
+                json!({"terminal": "t1"}),
+                Duration::from_millis(200),
+            );
+            assert!(matches!(slow, Err(CoreError::Timeout(_))), "{slow:?}");
+            // The episode ends (data was read), and nothing was shut.
+            assert!(wait_until(|| !client.inner.probing.load(Ordering::Acquire)));
+        });
+        assert!(!client.is_closed(), "a streaming connection was shut");
+        assert!(!core.client_hung_up());
+        drop(events);
+    }
+
+    // Fork issue 410 (b): nothing is answered and nothing arrives, probe
+    // after probe: the connection is shut for real. The peer sees the
+    // hang-up, streams get ConnectionLost, another pending call ends
+    // `Closed`, and a later call is `Closed` and sends nothing. Fails if the
+    // `shutdown` at the end of `probe_episode` is deleted (no hang-up, no
+    // ConnectionLost, the other call keeps waiting).
+    #[test]
+    fn a_connection_core_does_not_answer_on_is_shut_and_its_users_told() {
+        let core = FakeCore::start_with(|config| config.first_paint = b"paint".to_vec());
+        let client = CoreClient::connect(&core.socket, None).expect("connect");
+        short_probes(&client);
+        let (sink, events) = stream_channel();
+        client
+            .attach(json!({"terminal": "t1"}), sink, Duration::from_secs(5))
+            .expect("attach");
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)),
+            Ok(StreamEvent::Data(b"paint".to_vec()))
+        );
+        core.hold_replies(vec!["terminal.get", "terminal.list", "server.status"]);
+        let other = {
+            let client = client.clone();
+            std::thread::spawn(move || {
+                client.call("terminal.list", json!({}), Duration::from_secs(30))
+            })
+        };
+        assert!(wait_until(|| requests_of(&core, "terminal.list") == 1));
+        let first = client.call(
+            "terminal.get",
+            json!({"terminal": "t1"}),
+            Duration::from_millis(200),
+        );
+        assert!(matches!(first, Err(CoreError::Timeout(_))), "{first:?}");
+        assert!(wait_until(|| client.is_closed()), "never closed");
+        assert!(
+            wait_until(|| core.client_hung_up()),
+            "the socket stayed open"
+        );
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)),
+            Ok(StreamEvent::ConnectionLost)
+        );
+        assert_eq!(other.join().expect("other call"), Err(CoreError::Closed));
+        let sent = core.methods();
+        let next = client.call("terminal.get", json!({}), Duration::from_secs(5));
+        assert_eq!(next, Err(CoreError::Closed));
+        assert_eq!(core.methods(), sent, "a call was sent after the shutdown");
+        // The policy itself, not its constant: three probes (`PROBE_COUNT`).
+        assert_eq!(
+            requests_of(&core, "server.status"),
+            3,
+            "every probe of the episode, and no more"
+        );
+    }
+
+    // Fork issue 410 (c): a timeout that lands inside a running probe
+    // episode starts no second one. The probes are held and each waits 30 s,
+    // so the episode is still running whenever the second call times out,
+    // however the threads are scheduled; the fake's request record says when
+    // the first probe and the second call were seen, and core hanging up
+    // ends the episode at the end. Fails if the `probing.swap` guard in
+    // `probe_after_timeout` is removed (the second timeout sends a second
+    // probe).
+    #[test]
+    fn timeouts_during_one_probe_episode_start_no_second_episode() {
+        let core = FakeCore::start();
+        let client = CoreClient::connect(&core.socket, None).expect("connect");
+        client.inner.probe_wait_ms.store(30_000, Ordering::Relaxed);
+        core.hold_replies(vec!["terminal.get", "server.status"]);
+        let first = client.call(
+            "terminal.get",
+            json!({"terminal": "t1"}),
+            Duration::from_millis(100),
+        );
+        assert!(matches!(first, Err(CoreError::Timeout(_))), "{first:?}");
+        assert!(wait_until(|| requests_of(&core, "server.status") == 1));
+        let second = client.call(
+            "terminal.get",
+            json!({"terminal": "t1"}),
+            Duration::from_millis(100),
+        );
+        assert!(matches!(second, Err(CoreError::Timeout(_))), "{second:?}");
+        assert_eq!(requests_of(&core, "terminal.get"), 2);
+        assert!(client.inner.probing.load(Ordering::Acquire));
+        // A second episode would send its probe within moments of that
+        // timeout; give it a bounded while to show itself.
+        assert!(
+            !wait_for(Duration::from_millis(300), || requests_of(
+                &core,
+                "server.status"
+            ) >= 2),
+            "a second timeout started a second episode"
+        );
+        core.hang_up();
+        assert!(wait_until(|| !client.inner.probing.load(Ordering::Acquire)));
+    }
+
+    /// Whether `done` became true within `span`.
+    fn wait_for(span: Duration, done: impl Fn() -> bool) -> bool {
+        let limit = Instant::now() + span;
+        while Instant::now() < limit {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    }
+
+    /// Fills the client's outbound socket until a write cannot go on, as a
+    /// core that stopped reading leaves it. The junk corrupts the frame
+    /// stream; the tests that use it never read the connection's answers.
+    fn fill_outbound(client: &CoreClient) {
+        let mut writer = lock(&client.inner.writer);
+        writer
+            .set_write_timeout(Some(Duration::from_millis(20)))
+            .expect("write timeout");
+        for chunk in [4096_usize, 1] {
+            let junk = vec![0_u8; chunk];
+            for _ in 0..200_000 {
+                if writer.write(&junk).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
+    }
+
+    // Fork issue 410 (d): core stopped reading while it may still write; the
+    // probe cannot write even one byte. That is inconclusive: no shutdown,
+    // no ConnectionLost. Fails if `send_frame` shuts the socket on a probe
+    // write that wrote nothing (the first rework's shape), because the
+    // stream would then see ConnectionLost.
+    #[test]
+    fn a_probe_that_cannot_be_written_does_not_shut_the_connection() {
+        let core = FakeCore::start();
+        let client = CoreClient::connect(&core.socket, None).expect("connect");
+        short_probes(&client);
+        let (sink, events) = stream_channel();
+        client
+            .attach(json!({"terminal": "t1"}), sink, Duration::from_secs(5))
+            .expect("attach");
+        core.stop_reading();
+        lock(&client.inner.writer).write_all(b"x").expect("write");
+        assert!(wait_until(|| core.reading_stopped()));
+        fill_outbound(&client);
+        let before = requests_of(&core, "server.status");
+        client.probe_episode();
+        assert!(!client.is_closed());
+        assert!(
+            events.recv_timeout(Duration::from_millis(500)).is_err(),
+            "the stream was told the connection was lost"
+        );
+        assert_eq!(requests_of(&core, "server.status"), before);
+    }
+
+    // Fork issue 410 (e): the probe wrote a prefix of its frame and then
+    // blocked: the rest cannot be written without corrupting the stream, so
+    // the connection IS shut, unlike the zero-byte case (d). The frame is
+    // far larger than any socket buffer, so a prefix goes out and the rest
+    // blocks, the fake having stopped reading. Fails if the `sent == 0`
+    // test in `send_frame` is removed (every timed-out probe write would be
+    // `Unavailable` and the half-written stream kept).
+    #[test]
+    fn a_probe_that_wrote_only_part_of_its_frame_shuts_the_connection() {
+        let core = FakeCore::start();
+        let client = CoreClient::connect(&core.socket, None).expect("connect");
+        let (sink, events) = stream_channel();
+        client
+            .attach(json!({"terminal": "t1"}), sink, Duration::from_secs(5))
+            .expect("attach");
+        core.stop_reading();
+        lock(&client.inner.writer).write_all(b"x").expect("write");
+        assert!(wait_until(|| core.reading_stopped()));
+        let big = Frame::new(0, kind::DATA, vec![0_u8; 8 * 1024 * 1024]);
+        let written = client.send_frame(
+            &big,
+            Some(Instant::now() + Duration::from_millis(300)),
+            true,
+        );
+        assert_eq!(written, Err(CoreError::Closed));
+        assert!(wait_until(|| client.is_closed()), "never closed");
+        // The fake no longer reads, so it cannot see the hang-up; the
+        // stream's ConnectionLost comes from the reader ending on the shut
+        // socket.
+        let mut lost = false;
+        while let Ok(event) = events.recv_timeout(Duration::from_secs(5)) {
+            if event == StreamEvent::ConnectionLost {
+                lost = true;
+                break;
+            }
+        }
+        assert!(lost, "the stream was not told the connection was lost");
+    }
+
+    // Fork issue 410 (d, second case): the writer lock is held elsewhere for
+    // the whole probe: it is never sent, which is inconclusive too. Fails if
+    // `Unavailable` from a probe is counted as silence.
+    #[test]
+    fn a_probe_that_cannot_get_the_writer_does_not_shut_the_connection() {
+        let core = FakeCore::start();
+        let client = CoreClient::connect(&core.socket, None).expect("connect");
+        short_probes(&client);
+        let (sink, events) = stream_channel();
+        client
+            .attach(json!({"terminal": "t1"}), sink, Duration::from_secs(5))
+            .expect("attach");
+        let held = lock(&client.inner.writer);
+        client.probe_episode();
+        drop(held);
+        assert!(!client.is_closed());
+        assert!(
+            events.recv_timeout(Duration::from_millis(500)).is_err(),
+            "the stream was told the connection was lost"
+        );
     }
 
     // Fork issue 317 M6: one absolute deadline through the hello, the
