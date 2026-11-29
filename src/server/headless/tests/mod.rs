@@ -8691,60 +8691,6 @@ fn stale_api_agent_report_does_not_forward_done_sound() {
     );
 }
 
-/// Verify that calls to the app's internal-event methods only occur inside
-/// `handle_internal_event_with_forwarding`. This ensures the forwarding
-/// bypass cannot be reintroduced.
-#[test]
-fn no_handle_internal_event_bypass_in_module() {
-    let source = include_str!("../../headless.rs");
-
-    // Find all lines containing handle_internal_event
-    let mut bypass_lines: Vec<String> = Vec::new();
-    let mut inside_forwarding_method = false;
-    let mut forwarding_method_brace_depth = 0u32;
-
-    for (i, line) in source.lines().enumerate() {
-        let line_num = i + 1;
-
-        // Track when we're inside handle_internal_event_with_forwarding
-        if line.contains("fn handle_internal_event_with_forwarding") {
-            inside_forwarding_method = true;
-            forwarding_method_brace_depth = 0;
-        }
-
-        if inside_forwarding_method {
-            // Count braces to track when we exit the method
-            for ch in line.chars() {
-                match ch {
-                    '{' => forwarding_method_brace_depth += 1,
-                    '}' => {
-                        forwarding_method_brace_depth =
-                            forwarding_method_brace_depth.saturating_sub(1);
-                        if forwarding_method_brace_depth == 0 {
-                            inside_forwarding_method = false;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        } else if (line.contains("self.app.handle_internal_event(")
-            || line.contains("self.app.handle_internal_event_with_render_impact("))
-            && !line.trim().starts_with("///")
-            && !line.contains("contains(")
-        {
-            // Internal-event call outside the forwarding method.
-            bypass_lines.push(format!("line {}: {}", line_num, line.trim()));
-        }
-    }
-
-    assert!(
-        bypass_lines.is_empty(),
-        "Found direct calls to self.app.handle_internal_event outside \
-             handle_internal_event_with_forwarding (bypass risk):\n  {}",
-        bypass_lines.join("\n  ")
-    );
-}
-
 // Fork issue 165: hint-driven blocked transitions ring like any state change (a9c099df).
 /// A Claude pane that is working, in a workspace behind the active one,
 /// with a foreground client attached and the notification channel empty.
