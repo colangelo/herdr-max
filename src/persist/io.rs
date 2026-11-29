@@ -86,23 +86,46 @@ fn preserve_unusable_session(path: &Path, reason: &str) -> Preserved {
     }
 }
 
-/// A timestamped `.bak.json` name, named after the file (`session.…` or
-/// `session-history.…`).
-fn aside_name(path: &Path) -> String {
-    let stamp = time::OffsetDateTime::now_utc();
+/// A `.bak.json` name for these contents, named after the file (`session.…`
+/// or `session-history.…`) and keyed by a hash and the length of the bytes, so
+/// the same contents always map to the same name.
+fn aside_name(path: &Path, bytes: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("session");
-    format!(
-        "{stem}.{:04}{:02}{:02}-{:02}{:02}{:02}Z.bak.json",
-        stamp.year(),
-        u8::from(stamp.month()),
-        stamp.day(),
-        stamp.hour(),
-        stamp.minute(),
-        stamp.second()
-    )
+    format!("{stem}.{:016x}-{}.bak.json", hasher.finish(), bytes.len())
+}
+
+/// The name `n` of a `.bak.json` family (1 is the name itself).
+fn aside_candidate(name: &str, n: u32) -> String {
+    if n == 1 {
+        name.to_string()
+    } else {
+        name.replace(".bak.json", &format!("-{n}.bak.json"))
+    }
+}
+
+/// An existing, complete copy of exactly `bytes` under this name family.
+/// Copies are published only after a sync, so a name that holds the full
+/// contents is durable; an empty reservation or a `.pending` file never
+/// matches. Empty contents are never reused (they cannot be told from a
+/// reservation).
+fn find_existing_copy(path: &Path, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    if bytes.is_empty() {
+        return None;
+    }
+    (1..=99).find_map(|n| {
+        let candidate = path.with_file_name(aside_candidate(name, n));
+        let meta = std::fs::symlink_metadata(&candidate).ok()?;
+        if !meta.is_file() || meta.len() != bytes.len() as u64 {
+            return None;
+        }
+        (std::fs::read(&candidate).ok()? == bytes).then_some(candidate)
+    })
 }
 
 /// Claim a `.bak.json` name beside `path` with an exclusive create, so an
@@ -110,13 +133,8 @@ fn aside_name(path: &Path) -> String {
 /// second-resolution stamp can repeat, and a repeat would let the second
 /// failure destroy what the first preserved. Fails when every name is taken.
 fn reserve_aside(path: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
-    for n in 1..=99 {
-        let candidate = if n == 1 {
-            name.to_string()
-        } else {
-            name.replace(".bak.json", &format!("-{n}.bak.json"))
-        };
-        let target = path.with_file_name(candidate);
+    for n in 1..=99u32 {
+        let target = path.with_file_name(aside_candidate(name, n));
         match crate::platform::create_config_temporary(&target, true) {
             Ok(file) => return Ok((target, file)),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -129,13 +147,19 @@ fn reserve_aside(path: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::
     ))
 }
 
-/// Write `bytes` to a new `.bak.json` beside `path`, durably: written to a
+/// Write `bytes` to a `.bak.json` beside `path` (or reuse the complete copy
+/// of the same contents already there), durably: written to a
 /// temporary file, synced, published over the reserved name through the
 /// platform's replacement (write-through on Windows), then the directory
 /// synced. Any failure removes what was made and is an error, so a name that
 /// exists holds a complete copy.
 fn write_aside_copy(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    let (target, reserved) = reserve_aside(path, &aside_name(path))?;
+    let name = aside_name(path, bytes);
+    // The same contents are kept once, however many starts see them.
+    if let Some(existing) = find_existing_copy(path, &name, bytes) {
+        return Ok(existing);
+    }
+    let (target, reserved) = reserve_aside(path, &name)?;
     drop(reserved);
     let pending = target.with_extension("pending");
     match publish_aside_copy(&pending, &target, bytes) {
@@ -252,6 +276,34 @@ impl LoadedSession {
     pub(crate) fn protect_session(&self) -> bool {
         self.snapshot.is_none() || self.session == Preserved::Failed
     }
+}
+
+/// Guards for a handoff replacement, which restores nothing from disk:
+/// whether the writer must protect the session file, and the history status,
+/// both classified against the layout the handoff brought.
+#[cfg(unix)]
+pub(crate) fn classify_for_handoff(
+    layout: &SessionSnapshot,
+    history_enabled: bool,
+) -> (bool, Preserved) {
+    classify_for_handoff_at(
+        &session_path(),
+        &session_history_path(),
+        layout,
+        history_enabled,
+    )
+}
+
+#[cfg(unix)]
+pub(super) fn classify_for_handoff_at(
+    session: &Path,
+    history: &Path,
+    layout: &SessionSnapshot,
+    history_enabled: bool,
+) -> (bool, Preserved) {
+    let loaded = load_from_path(session);
+    let history = classify_history(history, history_enabled, Some(layout));
+    (loaded.protect_session(), history.preserved)
 }
 
 /// Load the saved session and the pane history.
@@ -450,7 +502,7 @@ pub(super) fn classify_history(
         }
     };
     LoadedHistory {
-        history: if enabled { history } else { None },
+        history: if enabled && matched { history } else { None },
         preserved,
     }
 }
@@ -781,13 +833,13 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&kept[0]).expect("read"), body);
     }
 
-    /// Fork issue 417 round 3 P2. Copy failures are `Failed`, never `Done`,
+    /// Fork issue 417 round 3 P2 (allocation). Copy failures are `Failed`, never `Done`,
     /// and leave neither a partial copy nor the reservation behind. A
     /// read-only directory makes the publish fail; skipped where permissions
     /// do not bind (root).
     #[cfg(unix)]
     #[test]
-    fn a_failed_publish_is_failed_and_leaves_no_partial_copy() {
+    fn a_failed_allocation_is_failed_and_leaves_no_partial_copy() {
         use std::os::unix::fs::PermissionsExt;
         let (session, history) = temp_session_paths("publish-fails");
         let dir = session.parent().expect("parent").to_path_buf();
@@ -810,6 +862,54 @@ mod tests {
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
             .collect();
         assert!(names.iter().all(|n| !n.ends_with(".pending")), "{names:?}");
+    }
+
+    /// Fork issue 417 round 4 P3. A failure after the name is reserved (the
+    /// temporary path is taken by a directory) is `Failed`, and leaves
+    /// neither the reservation nor a pending file. Fails without the cleanup
+    /// in `write_aside_copy`.
+    #[test]
+    fn a_failure_after_reservation_is_failed_and_cleans_up() {
+        let (session, history) = temp_session_paths("publish-fails-late");
+        let dir = session.parent().expect("parent").to_path_buf();
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(&history, b"{ torn").expect("write");
+        let target = history.with_file_name(aside_name(&history, b"{ torn"));
+        let pending = target.with_extension("pending");
+        std::fs::create_dir(&pending).expect("block the temporary path");
+
+        let loaded = classify_history(&history, true, None);
+
+        assert_eq!(loaded.preserved, Preserved::Failed);
+        assert_eq!(std::fs::read(&history).expect("kept"), b"{ torn");
+        assert!(backups_in(&dir, "session-history.").is_empty());
+        assert!(pending.is_dir(), "only the blocker is left");
+    }
+
+    /// Fork issue 417 round 4 P2b. The same contents are kept once, however
+    /// many starts see them; an empty reservation is not a copy. Fails
+    /// without `find_existing_copy` (each start wrote another copy) and
+    /// without the content check (the empty reservation was taken as one).
+    #[test]
+    fn identical_contents_are_kept_once() {
+        let (session, history) = temp_session_paths("dedupe");
+        let dir = session.parent().expect("parent").to_path_buf();
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(&history, b"{ torn").expect("write");
+        let name = aside_name(&history, b"{ torn");
+        std::fs::write(dir.join(&name), b"").expect("an empty reservation");
+
+        for _ in 0..3 {
+            let loaded = classify_history(&history, true, None);
+            assert_eq!(loaded.preserved, Preserved::Done);
+        }
+
+        let mut kept = backups_in(&dir, "session-history.");
+        kept.sort();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(std::fs::read(dir.join(&name)).expect("empty"), b"");
+        let copy = kept.iter().find(|p| **p != dir.join(&name)).expect("copy");
+        assert_eq!(std::fs::read(copy).expect("copy"), b"{ torn");
     }
 
     /// Fork issue 417 P2b. The allocator never hands out an occupied name:

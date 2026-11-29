@@ -10,6 +10,8 @@ mod restore;
 mod snapshot;
 mod writer;
 
+#[cfg(unix)]
+pub(crate) use self::io::classify_for_handoff;
 pub use self::io::load;
 pub(crate) use self::io::{load_saved, LoadedHistory, LoadedSession, Preserved};
 

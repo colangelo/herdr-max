@@ -24,6 +24,15 @@ impl SessionWriter {
         }
     }
 
+    /// Replace the guards decided at construction. A handoff replacement
+    /// restores nothing from disk, so it classifies the saved files once its
+    /// layout has arrived, before any save.
+    #[cfg(unix)]
+    pub(crate) fn set_preservation(&mut self, protect_unloaded: bool, history: Preserved) {
+        self.protect_unloaded = protect_unloaded;
+        self.history = history;
+    }
+
     /// Whether the history file may be replaced or deleted now. While its
     /// original is not preserved, retry keeping a copy; if that still fails,
     /// leave the file alone.
@@ -244,7 +253,15 @@ fn copy_recovery(source: &mut impl io::Read, backup: &Path) -> io::Result<()> {
         io::copy(source, &mut output)?;
         output.sync_all()?;
         drop(output);
-        std::fs::rename(&pending, backup)?;
+        // Re-check just before publishing: the replacement below would
+        // overwrite a copy that appeared since the first check.
+        if std::fs::symlink_metadata(backup).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "recovery copy already exists",
+            ));
+        }
+        crate::platform::replace_file(&pending, backup)?;
         published = true;
         crate::platform::sync_parent_directory(directory)?;
         crate::platform::sync_parent_directory(directory.parent().unwrap_or_else(|| Path::new(".")))
@@ -824,6 +841,14 @@ mod tests {
             Some(history)
         }
 
+        /// Valid history bytes from a layout that is not the one restored.
+        fn history_snapshot_with_fingerprint(fingerprint: &str) -> SessionHistorySnapshot {
+            SessionHistorySnapshot {
+                layout_fingerprint: Some(fingerprint.to_string()),
+                ..empty_history()
+            }
+        }
+
         fn allow(history: &Path) {
             std::fs::set_permissions(history, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
@@ -858,7 +883,7 @@ mod tests {
         #[test]
         fn history_off_at_startup_does_not_delete_an_unreadable_history() {
             let mut writer = writer(false);
-            let Some(history) = denied(&writer) else {
+            let Some(history) = denied(&writer, b"ORIGINAL-HISTORY") else {
                 return;
             };
             let loaded = super::super::super::io::classify_history(&history, false, None);
@@ -873,6 +898,37 @@ mod tests {
             std::fs::remove_dir_all(writer.path.parent().unwrap()).unwrap();
         }
 
+        /// Fork issue 417 round 4 P1a. A handoff replacement restores nothing
+        /// from disk; its guards come from classifying the files against the
+        /// layout the handoff brought. Fails without that classification
+        /// (the guards stayed at `NotNeeded` and the first save replaced the
+        /// unreadable history).
+        #[test]
+        fn a_handoff_replacement_classifies_before_its_first_save() {
+            let mut writer = writer(false);
+            let Some(history) = denied(&writer, b"ORIGINAL-HISTORY") else {
+                return;
+            };
+            std::fs::write(&writer.path, b"{ torn").unwrap();
+
+            let (protect, preserved) = super::super::super::io::classify_for_handoff_at(
+                &writer.path,
+                &history,
+                &snapshot(),
+                true,
+            );
+            assert!(protect, "the unusable session is guarded");
+            assert_eq!(preserved, Preserved::Failed);
+            writer.set_preservation(protect, preserved);
+
+            writer.save(&snapshot(), Some(&empty_history()));
+
+            allow(&history);
+            assert_eq!(std::fs::read(&history).unwrap(), b"ORIGINAL-HISTORY");
+            assert_eq!(backups(&writer), vec![b"{ torn".to_vec()]);
+            std::fs::remove_dir_all(writer.path.parent().unwrap()).unwrap();
+        }
+
         /// Fork issue 417 round 3. A config reload that turns history off
         /// while the status is `Failed` must not delete the file. Fails
         /// without `SessionWriter::clear_history` (the reload called an
@@ -880,7 +936,7 @@ mod tests {
         #[test]
         fn reload_turning_history_off_is_refused_while_failed() {
             let mut writer = writer(false);
-            let Some(history) = denied(&writer) else {
+            let Some(history) = denied(&writer, b"ORIGINAL-HISTORY") else {
                 return;
             };
             writer.history = Preserved::Failed;
@@ -909,7 +965,9 @@ mod tests {
             ]}"#;
             let mut first = writer(false);
             let dir = first.path.parent().unwrap().to_path_buf();
-            let Some(history) = denied(&first) else {
+            let other = history_snapshot_with_fingerprint("a-different-layout");
+            let original = serde_json::to_vec(&other).unwrap();
+            let Some(history) = denied(&first, &original) else {
                 return;
             };
             std::fs::write(&first.path, PARTLY_BAD).unwrap();

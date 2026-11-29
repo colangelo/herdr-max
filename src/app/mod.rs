@@ -1108,6 +1108,19 @@ impl App {
         app.state.workspaces = workspaces;
         app.state.terminals = terminals;
         app.terminal_runtimes = runtimes.into();
+        // The replacement restored nothing from disk, so `try_new` assumed the
+        // saved files are safe. Classify them against the layout the handoff
+        // brought before any save can replace or delete them.
+        if app.policy.persist_session {
+            let (protect_session, history_preserved) =
+                crate::persist::classify_for_handoff(snapshot, config.experimental.pane_history);
+            match app.session_writer.lock() {
+                Ok(mut writer) => writer.set_preservation(protect_session, history_preserved),
+                Err(poisoned) => poisoned
+                    .into_inner()
+                    .set_preservation(protect_session, history_preserved),
+            }
+        }
         app.state.active = snapshot
             .active
             .filter(|&idx| idx < app.state.workspaces.len());
