@@ -6198,7 +6198,9 @@ fn a_client_typing_moves_the_human_input_stamp_and_a_mouse_report_does_not() {
         apply_client_pane_input_events(
             runtime,
             &[crate::protocol::ClientPaneInputEvent::Mouse {
-                kind: crate::protocol::ClientMouseKind::Down(crate::protocol::ClientMouseButton::Left),
+                kind: crate::protocol::ClientMouseKind::Down(
+                    crate::protocol::ClientMouseButton::Left,
+                ),
                 position: crate::protocol::ClientMousePosition::Cell { column: 1, row: 1 },
                 geometry: None,
                 modifiers: 0,
@@ -6207,7 +6209,11 @@ fn a_client_typing_moves_the_human_input_stamp_and_a_mouse_report_does_not() {
         )
         .expect("mouse input");
         assert!(runtime.last_input_at_ms().is_some());
-        assert_eq!(runtime.last_human_input_at_ms(), None, "a click is not typing");
+        assert_eq!(
+            runtime.last_human_input_at_ms(),
+            None,
+            "a click is not typing"
+        );
     });
 
     let typed: [Box<dyn Fn(&crate::terminal::TerminalRuntime)>; 3] = [
@@ -6221,7 +6227,9 @@ fn a_client_typing_moves_the_human_input_stamp_and_a_mouse_report_does_not() {
         Box::new(|runtime| {
             let _ = apply_client_pane_input_events(
                 runtime,
-                &[crate::protocol::ClientPaneInputEvent::Paste("pasted".into())],
+                &[crate::protocol::ClientPaneInputEvent::Paste(
+                    "pasted".into(),
+                )],
             );
         }),
     ];
