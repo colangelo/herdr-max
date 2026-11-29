@@ -615,7 +615,17 @@ fn workspace_list_and_create_round_trip() {
     );
     assert_eq!(send_enter["result"]["type"], "ok");
 
-    std::thread::sleep(Duration::from_millis(300));
+    // Wait for the command's own output: a line that is exactly `gamma`. The
+    // echoed command line also contains the word, so a substring would match
+    // before the output exists.
+    let output_ready = send_request(
+        &socket_path,
+        &format!(
+            r#"{{"id":"req_10b","method":"pane.wait_for_output","params":{{"pane_id":"{}","source":"recent","lines":50,"match":{{"type":"regex","value":"^gamma\\s*$"}},"timeout_ms":10000}}}}"#,
+            pane_id
+        ),
+    );
+    assert_eq!(output_ready["result"]["type"], "output_matched");
 
     let recent = send_request(
         &socket_path,
@@ -625,7 +635,13 @@ fn workspace_list_and_create_round_trip() {
         ),
     );
     let recent_text = recent["result"]["read"]["text"].as_str().unwrap();
-    assert!(recent_text.contains("beta") || recent_text.contains("gamma"));
+    let output_lines: Vec<&str> = recent_text.lines().map(str::trim_end).collect();
+    for word in ["alpha", "beta", "gamma"] {
+        assert!(
+            output_lines.contains(&word),
+            "the command did not print {word} on its own line: {recent_text:?}"
+        );
+    }
 
     for source in ["visible", "detection"] {
         let limited = send_request(
