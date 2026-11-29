@@ -11,9 +11,11 @@ mod ssh_agent;
 
 pub(crate) use args::*;
 pub(crate) use attach::*;
+#[cfg(test)]
+pub(crate) use far_text::is_hidden;
 #[cfg(unix)]
 pub(crate) use far_text::{far_line, far_text};
-pub(crate) use far_text::{json_line, visible_line};
+pub(crate) use far_text::{json_line, json_pretty, visible_line};
 pub(crate) use host::run_remote_client_bridge;
 pub(crate) use saved::*;
 

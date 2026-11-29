@@ -1146,7 +1146,11 @@ mod tests {
         let mut unbuilt = Vec::new();
         let mut silent = Vec::new();
         for (command, sub, printed) in machine_command_printers() {
-            if !matches!(printed, Printed::JsonOrQuiet) || NOT_DISPATCHED.contains(&(command, sub))
+            // `pane read` and `agent read` print pane text raw on success, by
+            // design; their error reply is JSON.
+            let raw_by_design = matches!(printed, Printed::RawByDesign);
+            if !(matches!(printed, Printed::JsonOrQuiet) || raw_by_design)
+                || NOT_DISPATCHED.contains(&(command, sub))
             {
                 continue;
             }
@@ -1170,6 +1174,9 @@ mod tests {
             // success still prints its error.
             let mut lines = Vec::new();
             for reply in [&far, &far_error] {
+                if raw_by_design && reply.get("error").is_none() {
+                    continue;
+                }
                 if reply.get("error").is_some() {
                     capture.queue_response(reply.clone());
                 } else {
@@ -1190,9 +1197,7 @@ mod tests {
                     "{argv:?} printed non-JSON: {line:?}"
                 );
                 assert!(
-                    !line.chars().any(|ch| ch.is_control()
-                        || ('\u{200e}'..='\u{200f}').contains(&ch)
-                        || ('\u{202a}'..='\u{202e}').contains(&ch)),
+                    !line.chars().any(crate::remote::is_hidden),
                     "{argv:?} printed a raw control: {line:?}"
                 );
             }
@@ -1206,6 +1211,54 @@ mod tests {
         assert!(
             dispatched > 40,
             "the walk dispatched only {dispatched} commands"
+        );
+    }
+
+    /// #315: the dispatch walk sees only the `print_json` helpers, so a direct
+    /// print of a JSON value would be invisible to it. No source under
+    /// `src/cli` prints one except through them.
+    #[test]
+    fn no_cli_source_prints_json_outside_the_helpers() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![root.join("cli.rs")];
+        sources(&root.join("cli"), &mut files);
+        // `{response}`-style prints of a Value, and serde's own writers.
+        let banned = [
+            "serde_json::to_string",
+            "serde_json::to_writer",
+            "println!(\"{response}\")",
+            "println!(\"{explain}\")",
+            "println!(\"{value}\")",
+        ];
+        let mut found = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let mut lines = text.lines().peekable();
+            while let Some(line) = lines.next() {
+                // Test modules may serialize freely.
+                if line.trim() == "#[cfg(test)]"
+                    && lines.peek().is_some_and(|next| next.contains("mod "))
+                {
+                    break;
+                }
+                if banned.iter().any(|pattern| line.contains(pattern)) {
+                    found.push(format!("{}: {}", file.display(), line.trim()));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "print JSON through cli::print_json, eprint_json or json_text: {found:#?}"
         );
     }
 
