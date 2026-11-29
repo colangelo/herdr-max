@@ -59,12 +59,13 @@ pub(super) struct AggregateAgentTarget {
 pub(super) fn aggregate_agent_rows<'a>(
     endpoints: &'a [ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
-    sort: crate::config::AgentPanelSortConfig,
+    sort: impl Into<super::agent_sidebar::AgentSort>,
     motion: Option<&super::sort_motion::SortMotion>,
 ) -> Vec<AggregateAgentRow<'a>> {
+    let sort = sort.into();
     let rows = sorted_aggregate_agent_rows(endpoints, active_endpoint_id, sort);
     match motion {
-        Some(motion) if sort == crate::config::AgentPanelSortConfig::Priority => {
+        Some(motion) if sort.mode == crate::config::AgentPanelSortConfig::Priority => {
             motion.project_aggregate(rows)
         }
         _ => rows,
@@ -74,7 +75,7 @@ pub(super) fn aggregate_agent_rows<'a>(
 fn sorted_aggregate_agent_rows<'a>(
     endpoints: &'a [ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
-    sort: crate::config::AgentPanelSortConfig,
+    sort: super::agent_sidebar::AgentSort,
 ) -> Vec<AggregateAgentRow<'a>> {
     let active_index = endpoints
         .iter()
@@ -194,15 +195,16 @@ fn order_pins(rows: &mut [AggregateAgentRow<'_>]) {
     });
 }
 
-fn sort_aggregate_rows(
-    rows: &mut [AggregateAgentRow<'_>],
-    sort: crate::config::AgentPanelSortConfig,
-) {
-    if sort == crate::config::AgentPanelSortConfig::Priority {
-        rows.sort_by_key(|row| {
+fn sort_aggregate_rows(rows: &mut [AggregateAgentRow<'_>], sort: super::agent_sidebar::AgentSort) {
+    if sort.mode == crate::config::AgentPanelSortConfig::Priority {
+        rows.sort_by_cached_key(|row| {
             (
                 row.endpoint.stale(),
-                std::cmp::Reverse(status_priority(row.agent.agent_status)),
+                super::state_presentation::agent_rank(
+                    &sort.order,
+                    row.endpoint.snapshot,
+                    row.agent,
+                ),
                 std::cmp::Reverse(row.recency),
             )
         });
@@ -301,7 +303,7 @@ impl crate::agent_view_eval::AgentViewEntry for ClientAgentViewEntry<'_> {
 pub(super) fn online_agent_targets(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
-    sort: crate::config::AgentPanelSortConfig,
+    sort: impl Into<super::agent_sidebar::AgentSort>,
     motion: Option<&super::sort_motion::SortMotion>,
 ) -> Vec<AggregateAgentTarget> {
     aggregate_agent_rows(endpoints, active_endpoint_id, sort, motion)

@@ -1184,7 +1184,7 @@ impl ClientShellState {
             KeybindAction::FocusAgent(index) => {
                 let agents = super::agent_sidebar::ordered_agent_pane_ids(
                     snapshot,
-                    self.config.agent_panel_sort,
+                    self.config.agent_sort(),
                     Some(&self.config.sort_motion),
                 );
                 Some(Method::PaneFocus(PaneTarget {
@@ -1194,7 +1194,7 @@ impl ClientShellState {
             KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
                 let agents = super::agent_sidebar::ordered_agent_pane_ids(
                     snapshot,
-                    self.config.agent_panel_sort,
+                    self.config.agent_sort(),
                     Some(&self.config.sort_motion),
                 );
                 if agents.is_empty() {

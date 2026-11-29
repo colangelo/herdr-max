@@ -23,14 +23,55 @@ pub(super) struct AgentRow {
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
 
+/// How the agent panel sorts: the mode, and under `priority` the slot order of
+/// `ui.agent_panel_order`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct AgentSort {
+    pub(super) mode: crate::config::AgentPanelSortConfig,
+    pub(super) order: crate::config::StatusOrder,
+}
+
+impl From<crate::config::AgentPanelSortConfig> for AgentSort {
+    fn from(mode: crate::config::AgentPanelSortConfig) -> Self {
+        Self {
+            mode,
+            order: crate::config::StatusOrder::default(),
+        }
+    }
+}
+
+impl ClientShellConfig {
+    pub(super) fn agent_sort(&self) -> AgentSort {
+        AgentSort {
+            mode: self.agent_panel_sort,
+            order: self.agent_panel_order,
+        }
+    }
+}
+
+/// The edge-row item of an agent row; a set `ui.agent_panel_order` decides which
+/// hidden urgent state the edge row names.
+pub(super) fn agent_edge_item(
+    row: &AgentRow,
+    config: &ClientShellConfig,
+) -> super::sidebar_overflow::EdgeItem {
+    let mut item = super::sidebar_overflow::item(row.status, row.pin_rank);
+    let order = &config.agent_panel_order;
+    if order.is_set() && config.agent_panel_sort == crate::config::AgentPanelSortConfig::Priority {
+        item.slot = Some(order.rank(row.status, row.background.active()));
+    }
+    item
+}
+
 /// The agent panel in drawn order. `motion` applies the bubble-motion
 /// projection to a priority sort; pass `None` only for the sorted target
 /// itself.
 pub(super) fn ordered_agent_pane_ids(
     snapshot: &ClientShellSnapshot,
-    sort: crate::config::AgentPanelSortConfig,
+    sort: impl Into<AgentSort>,
     motion: Option<&super::sort_motion::SortMotion>,
 ) -> Vec<String> {
+    let sort = sort.into();
     let mut ids = if snapshot.agent_view_label.is_some() {
         snapshot
             .agent_order
@@ -40,10 +81,10 @@ pub(super) fn ordered_agent_pane_ids(
             .collect::<Vec<_>>()
     } else {
         let mut agents = snapshot.agents.iter().collect::<Vec<_>>();
-        if sort == crate::config::AgentPanelSortConfig::Priority {
-            agents.sort_by_key(|agent| {
+        if sort.mode == crate::config::AgentPanelSortConfig::Priority {
+            agents.sort_by_cached_key(|agent| {
                 (
-                    std::cmp::Reverse(status_priority(agent.agent_status)),
+                    super::state_presentation::agent_rank(&sort.order, snapshot, agent),
                     std::cmp::Reverse(agent.state_change_seq),
                 )
             });
@@ -65,7 +106,7 @@ pub(super) fn ordered_agent_pane_ids(
         });
     }
     match motion {
-        Some(motion) if sort == crate::config::AgentPanelSortConfig::Priority => {
+        Some(motion) if sort.mode == crate::config::AgentPanelSortConfig::Priority => {
             motion.project_agents(&snapshot.boot_id, ids)
         }
         _ => ids,
@@ -104,7 +145,7 @@ pub(super) fn render_agent_panel(
         agent_scroll,
         hits,
         |row| row.rows.len(),
-        |row| super::sidebar_overflow::item(row.status, row.pin_rank),
+        |row| agent_edge_item(row, config),
         |row| row.focused,
         |buffer, rect, row, hits| {
             if row.pin_rank.is_some() {
@@ -324,7 +365,7 @@ pub(super) fn agent_rows(
     machine: Option<&str>,
 ) -> Vec<AgentRow> {
     let mut pin_rank = 0;
-    ordered_agent_pane_ids(snapshot, config.agent_panel_sort, Some(&config.sort_motion))
+    ordered_agent_pane_ids(snapshot, config.agent_sort(), Some(&config.sort_motion))
         .into_iter()
         .enumerate()
         .filter_map(|(index, pane_id)| {

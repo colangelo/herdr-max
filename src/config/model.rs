@@ -1542,6 +1542,9 @@ pub struct UiConfig {
     pub show_host: bool,
     /// Agent sidebar ordering. Saved values are "spaces" or "priority". Default: "spaces".
     pub agent_panel_sort: AgentPanelSortConfig,
+    /// Slot order of the agent panel under `agent_panel_sort = "priority"`: a comma
+    /// list of blocked, working, background, done, idle. Unset keeps the built-in order.
+    pub agent_panel_order: Option<String>,
     /// Retired setting that Herdr wrote before the workspace filter was removed.
     #[serde(rename = "agent_panel_scope")]
     _legacy_agent_panel_scope: Option<LegacyAgentPanelScopeConfig>,
@@ -1552,6 +1555,9 @@ pub struct UiConfig {
     /// Sidebar workspace list ordering. "manual" keeps the user's drag order,
     /// "priority" bubbles attention-needing workspaces to the top. Default: "manual".
     pub workspace_sort: WorkspaceSortConfig,
+    /// Slot order of the spaces list under `workspace_sort = "priority"`, same tokens as
+    /// `agent_panel_order`. A space ranks by its best agent. Unset keeps the built-in order.
+    pub workspace_order: Option<String>,
     /// How priority-sorted lists (spaces, agents panel) apply reorders.
     /// "bubble" holds a row in place for `sort_motion_settle_ms`, then moves
     /// it one position per `sort_motion_step_ms` so the list never teleports
@@ -2156,10 +2162,12 @@ impl Default for UiConfig {
             show_agent_numbers: false,
             show_host: true,
             agent_panel_sort: AgentPanelSortConfig::Spaces,
+            agent_panel_order: None,
             _legacy_agent_panel_scope: None,
             status_indicators: StatusIndicatorStyle::Dots,
             sidebar: SidebarConfig::default(),
             workspace_sort: WorkspaceSortConfig::Manual,
+            workspace_order: None,
             sort_motion: SortMotionConfig::Bubble,
             sort_motion_settle_ms: 2000,
             sort_motion_step_ms: 150,
@@ -2625,6 +2633,24 @@ agent_panel_scope = "current"
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.ui.workspace_sort, WorkspaceSortConfig::Manual);
+    }
+
+    #[test]
+    fn order_lines_default_to_unset_and_warn_on_bad_tokens() {
+        let defaults = Config::default();
+        assert_eq!(defaults.ui.agent_panel_order, None);
+        assert_eq!(defaults.ui.workspace_order, None);
+        assert!(defaults.collect_diagnostics().is_empty());
+
+        let config: Config = toml::from_str(
+            "[ui]\nagent_panel_order = \"working, bogus\"\nworkspace_order = \"idle, idle\"\n",
+        )
+        .unwrap();
+        let diagnostics = config.ui.status_order_diagnostics();
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+        assert!(diagnostics[0].contains("ui.agent_panel_order"));
+        assert!(diagnostics[1].contains("ui.workspace_order"));
+        assert!(config.ui.agent_panel_status_order().is_set());
     }
 
     #[test]

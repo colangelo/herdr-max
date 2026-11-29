@@ -93,6 +93,9 @@ pub(crate) struct EdgeItem {
     pub pin_rank: Option<usize>,
     pub state: AgentState,
     pub seen: bool,
+    /// The slot of `ui.agent_panel_order` when a line is set (lower is first); it
+    /// picks which urgent state an edge row names. `None` follows the built-in order.
+    pub slot: Option<u8>,
 }
 
 /// What the entries hidden past one edge add up to.
@@ -111,7 +114,12 @@ impl EdgeSummary {
         let most_urgent = items
             .iter()
             .filter(|item| attention_priority(item.state, item.seen) >= ATTENTION_FLOOR)
-            .max_by_key(|item| attention_priority(item.state, item.seen));
+            .max_by_key(|item| {
+                (
+                    u8::MAX - item.slot.unwrap_or(0),
+                    attention_priority(item.state, item.seen),
+                )
+            });
         let urgent = most_urgent.map(|top| {
             let count = items
                 .iter()
@@ -350,6 +358,7 @@ mod tests {
             pin_rank: pin,
             state,
             seen,
+            slot: None,
         }
     }
 
@@ -636,6 +645,7 @@ pub(super) fn item(status: crate::api::schema::AgentStatus, pin_rank: Option<usi
         state,
         seen,
         pin_rank,
+        slot: None,
     }
 }
 fn status(state: AgentState, seen: bool) -> crate::api::schema::AgentStatus {

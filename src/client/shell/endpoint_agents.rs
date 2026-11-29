@@ -81,7 +81,7 @@ pub(super) fn render_expanded(
         agent_scroll,
         hits,
         |row| row.agent.rows.len(),
-        |row| super::sidebar_overflow::item(row.agent.status, row.agent.pin_rank),
+        |row| super::agent_sidebar::agent_edge_item(&row.agent, config),
         |row| row.agent.focused,
         |buffer, rect, row, hits| {
             super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
@@ -184,7 +184,7 @@ fn agent_rows(
     super::aggregate_navigation::aggregate_agent_rows(
         endpoints,
         active_endpoint_id,
-        config.agent_panel_sort,
+        config.agent_sort(),
         Some(&config.sort_motion),
     )
     .into_iter()

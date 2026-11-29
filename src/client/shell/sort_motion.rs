@@ -29,6 +29,9 @@ pub(crate) struct SortMotion {
     aggregate: ListMotion<(String, String)>,
     /// When the next step is due, for the client timer.
     pub(super) deadline: Option<Instant>,
+    /// `ui.workspace_order`. It rides here because every drawn-order reader of the
+    /// space list already passes this value; the sorted target passes it explicitly.
+    pub(super) workspace_order: crate::config::StatusOrder,
 }
 
 fn timing_from_config(config: &Config) -> Option<ListMotionTiming> {
@@ -84,6 +87,7 @@ impl SortMotion {
     pub(super) fn from_config(config: &Config) -> Self {
         Self {
             timing: timing_from_config(config),
+            workspace_order: config.ui.workspace_status_order(),
             ..Self::default()
         }
     }
@@ -95,6 +99,7 @@ impl SortMotion {
             Some(timing) => self.timing = Some(timing),
             None => *self = Self::default(),
         }
+        self.workspace_order = config.ui.workspace_status_order();
     }
 
     /// Reorders the priority-sorted space list through its displayed order.
@@ -210,7 +215,12 @@ impl ClientShellState {
         let mut agent_targets = Vec::new();
         for snapshot in &snapshots {
             if workspace_priority_sort(snapshot) {
-                let entries = super::sidebar::workspace_entries(snapshot, &HashSet::new(), None);
+                let entries = super::sidebar::workspace_entries_in(
+                    snapshot,
+                    &HashSet::new(),
+                    None,
+                    self.config.sort_motion.workspace_order,
+                );
                 let grouped = super::sidebar::grouped_worktree_keys(snapshot);
                 let units = workspace_units(snapshot, &grouped, &entries);
                 workspace_targets.push((
@@ -223,7 +233,7 @@ impl ClientShellState {
                     snapshot.boot_id.clone(),
                     super::agent_sidebar::ordered_agent_pane_ids(
                         snapshot,
-                        self.config.agent_panel_sort,
+                        self.config.agent_sort(),
                         None,
                     ),
                 ));
@@ -235,7 +245,7 @@ impl ClientShellState {
             aggregate_keys(&super::aggregate_navigation::aggregate_agent_rows(
                 &self.endpoints,
                 &self.active_endpoint_id,
-                self.config.agent_panel_sort,
+                self.config.agent_sort(),
                 None,
             ))
         });
@@ -342,7 +352,7 @@ mod tests {
     fn drawn_agents(state: &ClientShellState) -> Vec<String> {
         super::super::agent_sidebar::ordered_agent_pane_ids(
             state.snapshot.as_deref().unwrap(),
-            state.config.agent_panel_sort,
+            state.config.agent_sort(),
             Some(&state.config.sort_motion),
         )
     }
