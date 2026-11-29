@@ -805,9 +805,38 @@ fn run_json_request(request: Result<Request, projection::ParseError>) -> std::io
 
 /// Prints a Clap diagnostic or help page and returns its exit code.
 pub(super) fn print_clap_error(error: &clap::Error) -> std::io::Result<i32> {
+    use std::io::Write;
     crate::platform::begin_cli_output();
-    error.print()?;
+    // As `clap::Error::print` (this build has no clap colour): help to stdout, errors to stderr.
+    let text = clap_error_text(crate::build_info::program_name(), error);
+    if error.use_stderr() {
+        std::io::stderr().lock().write_all(text.as_bytes())?;
+    } else {
+        std::io::stdout().lock().write_all(text.as_bytes())?;
+    }
     Ok(error.exit_code())
+}
+
+/// A parse error as clap renders it, its `Usage:` block naming `program` (fork issue 332).
+/// The usage lines are written as `herdr ...` in the command tree; the error line and the
+/// rest are left as they are, since they quote what was typed.
+pub(super) fn clap_error_text(program: &str, error: &clap::Error) -> String {
+    let rendered = error.render().to_string();
+    let mut text = String::with_capacity(rendered.len() + 8);
+    let mut in_usage = false;
+    for line in rendered.split_inclusive('\n') {
+        in_usage = if in_usage {
+            !line.trim().is_empty()
+        } else {
+            line.starts_with("Usage:")
+        };
+        if in_usage {
+            text.push_str(&crate::build_info::rename_program(program, line));
+        } else {
+            text.push_str(line);
+        }
+    }
+    text
 }
 
 pub(super) fn send_ok_request(method: Method) -> std::io::Result<i32> {

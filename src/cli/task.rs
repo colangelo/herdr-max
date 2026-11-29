@@ -718,6 +718,32 @@ mod tests {
         words.iter().map(|word| (*word).to_owned()).collect()
     }
 
+    // Fork issue 332: a parse error's usage names the running program; what was typed stays.
+    #[test]
+    fn a_parse_error_names_the_running_program_in_its_usage() {
+        let Err(ParseError::Clap(missing_title)) = plan(&args(&["add"]), None) else {
+            panic!("a task without a title is a parse error");
+        };
+        let max = crate::cli::clap_error_text("herdr-max", &missing_title);
+        assert!(
+            max.contains("Usage: herdr-max task add <TITLE> [OPTIONS]"),
+            "{max}"
+        );
+        assert!(!max.contains("herdr task"), "{max}");
+        let stable = crate::cli::clap_error_text("herdr", &missing_title);
+        assert!(
+            stable.contains("Usage: herdr task add <TITLE> [OPTIONS]"),
+            "{stable}"
+        );
+
+        let Err(ParseError::Clap(unexpected)) = plan(&args(&["list", "herdr"]), None) else {
+            panic!("a stray word is a parse error");
+        };
+        let max = crate::cli::clap_error_text("herdr-max", &unexpected);
+        assert!(max.contains("'herdr'"), "the typed word stays: {max}");
+        assert!(max.contains("Usage: herdr-max task list"), "{max}");
+    }
+
     fn method_json(plan: &Plan) -> Value {
         serde_json::to_value(&plan.request.method).unwrap()
     }
