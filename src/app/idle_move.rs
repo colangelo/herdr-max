@@ -1049,11 +1049,16 @@ mod tests {
         setup.app.program_start_token = |_| crate::platform::ProcessStart::table(None);
         assert_eq!(setup.app.move_pane(pane, false), Ok(()));
         handle_events_for(&mut setup.app, Duration::from_millis(500)).await;
-        assert!(setup.app.find_pane(pane).is_some(), "the first exit closed the pane");
-        setup.app.handle_internal_event(crate::events::AppEvent::PaneDied {
-            pane_id: pane,
-            exit_reason: crate::platform::ChildExitReason::Exited,
-        });
+        assert!(
+            setup.app.find_pane(pane).is_some(),
+            "the first exit closed the pane"
+        );
+        setup
+            .app
+            .handle_internal_event(crate::events::AppEvent::PaneDied {
+                pane_id: pane,
+                exit_reason: crate::platform::ChildExitReason::Exited,
+            });
         assert!(
             setup.app.find_pane(pane).is_some(),
             "a second exit of the old runtime closed the pane"
