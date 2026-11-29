@@ -29,6 +29,12 @@ const LOCK_FILE: &str = "herdr-server.lock";
 /// restart closes its sockets a moment before its process ends.
 pub(crate) const START_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a take that must not wait for another server still waits: a
+/// probe (`holder_at`, which clients run every 50 ms while they wait for a
+/// server) takes the lock itself for an instant, and a take that met one
+/// would see the lock held by nobody that runs (fork issue 350).
+pub(crate) const PROBE_GRACE: Duration = Duration::from_millis(250);
+
 /// The most of the owner record read (a pid).
 const RECORD_MAX: usize = 64;
 
@@ -146,19 +152,29 @@ pub(crate) fn hold_for_start() -> Start {
 /// older build, which holds no lock. Another server holding it fails the
 /// import before it commits, so the old server rolls back.
 pub(crate) fn hold_for_import() -> io::Result<()> {
-    let path = lock_path();
-    match take_at(&path, Duration::ZERO) {
-        Ok(Some(lock)) => match keep(lock) {
+    match take_for_import_at(&lock_path())? {
+        Some(lock) => match keep(lock) {
             Start::Held => Ok(()),
             _ => Err(io::Error::other("the server lock was already set")),
         },
+        None => Ok(()),
+    }
+}
+
+/// The importer's take of the lock at `path`: waits out a probe's instant
+/// (`PROBE_GRACE`), never a running server, which fails it with the holder
+/// named. `Ok(None)` where the lock cannot be taken here: the importer runs
+/// without one, as the old server did.
+fn take_for_import_at(path: &Path) -> io::Result<Option<ServerLock>> {
+    match take_at(path, PROBE_GRACE) {
+        Ok(Some(lock)) => Ok(Some(lock)),
         Ok(None) => Err(io::Error::other(format!(
             "{} already runs on this session",
-            holder_at(&path).unwrap_or(Holder { pid: None })
+            holder_at(path).unwrap_or(Holder { pid: None })
         ))),
         Err(err) => {
             warn!(path = %path.display(), %err, "running without the session's server lock");
-            Ok(())
+            Ok(None)
         }
     }
 }
@@ -284,6 +300,56 @@ mod tests {
         );
         drop(held);
         assert!(take_at(&path, Duration::ZERO).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Fork issue 350: a client's probe holds the lock for an instant. An
+    // importer from a build that passed no lock waits that out, so the
+    // handoff does not roll back for it.
+    #[test]
+    fn an_import_takes_the_lock_after_a_transient_hold() {
+        let dir = lock_dir("import-transient");
+        let path = dir.join(LOCK_FILE);
+        let (taken, held) = std::sync::mpsc::channel();
+        let prober = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let lock = take_at(&path, Duration::ZERO).unwrap().expect("probe");
+                taken.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+                drop(lock);
+            })
+        };
+        held.recv().unwrap();
+        let lock = take_for_import_at(&path).expect("the import is not refused");
+        assert!(lock.is_some(), "the importer holds the lock");
+        prober.join().unwrap();
+        assert!(
+            take_at(&path, Duration::ZERO).unwrap().is_none(),
+            "and keeps every other server out"
+        );
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Fork issue 350: a server that holds the lock all the while still
+    // fails the import, with that server named.
+    #[test]
+    fn an_import_fails_naming_the_server_that_keeps_the_lock() {
+        let dir = lock_dir("import-busy");
+        let path = dir.join(LOCK_FILE);
+        let running = take_at(&path, Duration::ZERO).unwrap().expect("a server");
+        let err = take_for_import_at(&path)
+            .err()
+            .expect("the import fails while a server runs");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "a herdr server (pid {}) already runs on this session",
+                std::process::id()
+            )
+        );
+        drop(running);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
