@@ -4438,6 +4438,68 @@ mod core_restore_tests {
         let _ = std::fs::remove_dir_all(runtime_dir);
     }
 
+    // Fork issue 347: a pane moved to another workspace has another public
+    // id, while its terminal may still be labelled for the old one (moved
+    // before the move relabelled it, or the relabel did not land). Its saved
+    // former id finds it: it attaches, and takes the pane's id now. Without
+    // it the pane did not attach, and with its program gone from the pane's
+    // view started fresh, leaving the terminal running with no pane.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_terminal_labelled_for_a_former_id_attaches_and_takes_the_new_one() {
+        use crate::platform::ProcessStart;
+        let core = FakeCore::start();
+        let mut record = labelled("t7", "w1-p2");
+        record["labels"]["herdr.launch"] = serde_json::json!("L7");
+        core.add_terminal(record);
+        std::env::set_var("HC_SOCKET", &core.socket);
+        let link = crate::pane::CoreTerminalLink {
+            session: crate::pane::core_session_name(),
+            address: "t7".into(),
+            launch: Some("L7".into()),
+            ..Default::default()
+        };
+        let (events, _rx) = mpsc::channel(64);
+        let restore = |former: &[String]| {
+            restore_core_pane(
+                PaneId::alloc(),
+                24,
+                80,
+                &link,
+                PaneIds {
+                    current: Some("w2-p1"),
+                    former,
+                },
+                &context(events.clone()),
+                |_| ProcessStart::NoSuchProcess,
+            )
+        };
+        assert!(
+            !matches!(restore(&[]), CoreRestore::Attached(_)),
+            "the old label alone is another pane's"
+        );
+        let CoreRestore::Attached(runtime) = restore(&["w1-p2".to_string()]) else {
+            panic!("its former id attaches it");
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while core.terminal("t7").expect("t7")["labels"]["herdr.pane_id"] != "w2-p1" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "not relabelled: {:?}",
+                core.terminal("t7")
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !core
+                .methods()
+                .iter()
+                .any(|method| method == "terminal.run" || method == "terminal.kill"),
+            "{:?}",
+            core.methods()
+        );
+        let _ = runtime.shutdown();
+    }
+
     fn restore_with(
         link: &crate::pane::CoreTerminalLink,
         pane: &str,

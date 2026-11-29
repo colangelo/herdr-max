@@ -1568,5 +1568,75 @@
         }
       }
     ]
+  },
+  {
+    "argv": [
+      "herdr",
+      "pane",
+      "orphans"
+    ],
+    "requests": [
+      {
+        "method": "pane.orphan.list",
+        "params": {}
+      }
+    ]
+  },
+  {
+    "argv": [
+      "herdr",
+      "pane",
+      "adopt",
+      "t7"
+    ],
+    "requests": [
+      {
+        "method": "pane.orphan.adopt",
+        "params": {
+          "terminal": "t7"
+        }
+      }
+    ]
+  },
+  {
+    "argv": [
+      "herdr",
+      "pane",
+      "adopt",
+      "t7",
+      "--core-session",
+      "default",
+      "--workspace",
+      "w2"
+    ],
+    "requests": [
+      {
+        "method": "pane.orphan.adopt",
+        "params": {
+          "core_session": "default",
+          "terminal": "t7",
+          "workspace_id": "w2"
+        }
+      }
+    ]
+  },
+  {
+    "argv": [
+      "herdr",
+      "pane",
+      "end-orphan",
+      "t7",
+      "--core-session",
+      "herdr"
+    ],
+    "requests": [
+      {
+        "method": "pane.orphan.end",
+        "params": {
+          "core_session": "herdr",
+          "terminal": "t7"
+        }
+      }
+    ]
   }
 ]
