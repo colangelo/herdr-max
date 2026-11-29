@@ -242,6 +242,7 @@ pub fn restore_handoff(
     scrollback_limit_bytes: usize,
     default_shell: &str,
     shell_mode: crate::config::ShellModeConfig,
+    resume_agents_on_restore: bool,
     imports: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
@@ -254,7 +255,7 @@ pub fn restore_handoff(
         80,
         scrollback_limit_bytes,
         crate::pane::PaneShellConfig::new(default_shell, shell_mode),
-        true,
+        resume_agents_on_restore,
         imports,
         events,
         render_notify,
@@ -3866,6 +3867,7 @@ mod tests {
             0,
             test_restore_shell(),
             crate::config::ShellModeConfig::NonLogin,
+            true,
             &mut imports,
             mpsc::channel(4).0,
             Arc::new(Notify::new()),
@@ -3884,6 +3886,28 @@ mod tests {
             handoff_runtimes.is_empty(),
             "handoff restore should not replace pending native agent resume with a shell runtime"
         );
+
+        // With `session.resume_agents_on_restore` off, a pane with no imported
+        // runtime must not start its agent again (fork issue 416).
+        let (_, no_resume_terminals, no_resume_runtimes) = restore_handoff(
+            &snapshot,
+            0,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            &mut HashMap::new(),
+            mpsc::channel(4).0,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        )
+        .expect("handoff restore with resume off");
+        assert!(
+            no_resume_terminals
+                .values()
+                .all(|terminal| terminal.pending_agent_resume_plan.is_none()),
+            "resume off must leave no pending agent resume"
+        );
+        drop(no_resume_runtimes);
     }
 
     #[tokio::test]
@@ -3951,6 +3975,7 @@ mod tests {
                 4096,
                 test_restore_shell(),
                 crate::config::ShellModeConfig::NonLogin,
+                true,
                 &mut imports,
                 events,
                 Arc::new(Notify::new()),
@@ -4041,6 +4066,7 @@ mod tests {
                 4096,
                 test_restore_shell(),
                 crate::config::ShellModeConfig::NonLogin,
+                true,
                 &mut imports,
                 events,
                 Arc::new(Notify::new()),
@@ -5099,6 +5125,7 @@ mod core_restore_tests {
             4096,
             "/bin/sh",
             crate::config::ShellModeConfig::NonLogin,
+            true,
             &mut imports,
             events,
             Arc::new(Notify::new()),

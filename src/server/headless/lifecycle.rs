@@ -408,6 +408,15 @@ impl HeadlessServer {
         Ok(())
     }
 
+    /// The old server stops saving once it hands off, so whatever it had not
+    /// saved yet (it waits up to the save debounce) is saved from here at once.
+    /// The manifest carries no save intent, so this is unconditional (fork
+    /// issue 416).
+    #[cfg(unix)]
+    pub(super) fn schedule_save_after_handoff_import(&mut self) {
+        self.app.state.mark_session_dirty_urgent();
+    }
+
     /// Main-loop tick for sockets a failed handoff could not restore.
     #[cfg(unix)]
     pub(super) fn tick_socket_restore(&mut self, now: Instant) {
