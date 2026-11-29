@@ -174,7 +174,7 @@ impl ClientShellState {
             let agents = super::aggregate_navigation::online_agent_targets(
                 &self.endpoints,
                 &self.active_endpoint_id,
-                self.config.agent_panel_sort,
+                self.config.agent_sort(),
                 Some(&self.config.sort_motion),
             );
             if agents.is_empty() {

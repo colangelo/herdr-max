@@ -50,6 +50,7 @@ pub(super) fn marker_color(rank: usize) -> Color {
 pub(super) fn order_workspaces(
     snapshot: &ClientShellSnapshot,
     grouped: &HashSet<&str>,
+    order: crate::config::StatusOrder,
     entries: &mut [WorkspaceEntry],
 ) {
     let priority = snapshot
@@ -65,12 +66,16 @@ pub(super) fn order_workspaces(
     if !priority && !has_pins {
         return;
     }
+    // A space's slot is its best agent's; a lower slot sorts first.
     let mut attention = HashMap::<&str, (u8, u64)>::new();
     for agent in &snapshot.agents {
-        let entry = attention.entry(&agent.workspace_id).or_default();
-        entry.0 = entry.0.max(status_priority(agent.agent_status));
+        let entry = attention.entry(&agent.workspace_id).or_insert((u8::MAX, 0));
+        entry.0 = entry.0.min(super::state_presentation::agent_rank(
+            &order, snapshot, agent,
+        ));
         entry.1 = entry.1.max(agent.state_change_seq);
     }
+    let no_agents = |status| order.rank(status, false);
     let mut group_ranks = HashMap::<&str, (Option<u64>, u8, u64)>::new();
     for workspace in &snapshot.workspaces {
         if let Some(worktree) = workspace
@@ -78,15 +83,17 @@ pub(super) fn order_workspaces(
             .as_ref()
             .filter(|w| grouped.contains(w.key.as_str()))
         {
-            let entry = group_ranks.entry(&worktree.key).or_default();
+            let entry = group_ranks
+                .entry(&worktree.key)
+                .or_insert((None, u8::MAX, 0));
             if let Some(pin) = workspace_pin(snapshot, &workspace.workspace_id) {
                 entry.0 = Some(entry.0.map_or(pin, |old| old.min(pin)));
             }
             let state = attention
                 .get(workspace.workspace_id.as_str())
                 .copied()
-                .unwrap_or((status_priority(workspace.agent_status), 0));
-            entry.1 = entry.1.max(state.0);
+                .unwrap_or((no_agents(workspace.agent_status), 0));
+            entry.1 = entry.1.min(state.0);
             entry.2 = entry.2.max(state.1);
         }
     }
@@ -102,13 +109,13 @@ pub(super) fn order_workspaces(
                 let (state, seq) = attention
                     .get(ws.workspace_id.as_str())
                     .copied()
-                    .unwrap_or((status_priority(ws.agent_status), 0));
+                    .unwrap_or((no_agents(ws.agent_status), 0));
                 (workspace_pin(snapshot, &ws.workspace_id), state, seq)
             });
         (
             rank.0.is_none(),
             rank.0.unwrap_or(u64::MAX),
-            std::cmp::Reverse(if priority { rank.1 } else { 0 }),
+            if priority { rank.1 } else { 0 },
             std::cmp::Reverse(if priority { rank.2 } else { 0 }),
         )
     });
@@ -408,5 +415,86 @@ mod tests {
         );
         let entries = render::workspace_entries(&snapshot, &HashSet::from(["repo".into()]), None);
         assert_eq!(snapshot.workspaces[entries[0].index].workspace_id, "parent");
+    }
+
+    fn agent_in(workspace: &str, pane: &str, status: &str) -> crate::protocol::ClientShellAgent {
+        serde_json::from_value(serde_json::json!({
+            "pane_id":pane,"workspace_id":workspace,"tab_id":"tab_1","name":null,"display_agent":null,"agent":null,"title":null,
+            "terminal_title":null,"terminal_title_stripped":null,"agent_status":status,"state_change_seq":0,"state_labels":[],"tokens":[],"focused":false
+        }))
+        .unwrap()
+    }
+
+    /// Three spaces, one agent each: `work` working, `bg` idle with background
+    /// activity, `block` blocked. Priority space sort.
+    fn order_snapshot() -> ClientShellSnapshot {
+        let mut snapshot = super::super::tests::snapshot();
+        let template = snapshot.workspaces[0].clone();
+        snapshot.workspaces.clear();
+        for id in ["work", "bg", "block"] {
+            let mut workspace = template.clone();
+            workspace.workspace_id = id.into();
+            snapshot.workspaces.push(workspace);
+        }
+        snapshot.agents = vec![
+            agent_in("work", "p_work", "working"),
+            agent_in("bg", "p_bg", "idle"),
+            agent_in("block", "p_block", "blocked"),
+        ];
+        snapshot.resource_facts = Some(crate::protocol::ClientShellResourceFacts {
+            workspace_sort: Some("priority".into()),
+            background_activity: Some([("p_bg".to_owned(), true)].into_iter().collect()),
+            ..Default::default()
+        });
+        snapshot
+    }
+
+    fn order_of(line: Option<&str>) -> crate::config::StatusOrder {
+        line.map_or_else(Default::default, |line| {
+            crate::config::StatusOrder::parse("order", line).0
+        })
+    }
+
+    #[test]
+    fn spaces_rank_by_their_best_agent_slot_in_the_order_line() {
+        let snapshot = order_snapshot();
+        let spaces = |line| {
+            super::super::sidebar::workspace_entries_in(
+                &snapshot,
+                &HashSet::new(),
+                None,
+                order_of(line),
+            )
+            .iter()
+            .map(|entry| snapshot.workspaces[entry.index].workspace_id.clone())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(spaces(None), ["block", "work", "bg"]);
+        assert_eq!(spaces(Some("background, working")), ["bg", "work", "block"]);
+        assert_eq!(spaces(Some("working, background")), ["work", "bg", "block"]);
+    }
+
+    #[test]
+    fn agents_rank_by_slot_and_an_unset_line_is_the_built_in_order() {
+        let snapshot = order_snapshot();
+        let panes = |line| {
+            super::super::agent_sidebar::ordered_agent_pane_ids(
+                &snapshot,
+                super::super::agent_sidebar::AgentSort {
+                    mode: crate::config::AgentPanelSortConfig::Priority,
+                    order: order_of(line),
+                },
+                None,
+            )
+        };
+        assert_eq!(panes(None), ["p_block", "p_work", "p_bg"]);
+        assert_eq!(
+            panes(Some("background, working")),
+            ["p_bg", "p_work", "p_block"]
+        );
+        assert_eq!(
+            panes(Some("working, background")),
+            ["p_work", "p_bg", "p_block"]
+        );
     }
 }

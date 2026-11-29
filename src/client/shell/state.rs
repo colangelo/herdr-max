@@ -53,6 +53,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
+    pub(super) agent_panel_order: crate::config::StatusOrder,
     pub(super) state_presentation: super::state_presentation::StatePresentation,
     pub(super) status_spinner: crate::config::StatusSpinnerConfig,
     pub(super) status_spinner_interval: std::time::Duration,

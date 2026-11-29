@@ -1328,6 +1328,7 @@ impl App {
             } else {
                 diagnostics.extend(config.ui.sound.diagnostics());
                 diagnostics.extend(config.ui.state_symbols.diagnostics());
+                diagnostics.extend(config.ui.status_order_diagnostics());
                 diagnostics.extend(crate::config::tab_bar_right_diagnostics(
                     &config.ui.tab_bar_right,
                 ));

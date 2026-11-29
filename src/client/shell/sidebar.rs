@@ -136,7 +136,7 @@ pub(crate) fn render_collapsed_sidebar(
         detail_area.height.saturating_sub(1),
     );
     for (index, pane_id) in
-        super::ordered_agent_pane_ids(snapshot, config.agent_panel_sort, Some(&config.sort_motion))
+        super::ordered_agent_pane_ids(snapshot, config.agent_sort(), Some(&config.sort_motion))
             .into_iter()
             .take(detail_content.height as usize)
             .enumerate()
@@ -549,6 +549,20 @@ pub(crate) fn workspace_entries(
     collapsed_groups: &HashSet<String>,
     motion: Option<&crate::client::shell::sort_motion::SortMotion>,
 ) -> Vec<WorkspaceEntry> {
+    let order = motion
+        .map(|motion| motion.workspace_order)
+        .unwrap_or_default();
+    workspace_entries_in(snapshot, collapsed_groups, motion, order)
+}
+
+/// [`workspace_entries`] under an explicit `ui.workspace_order`, for the sorted
+/// target, which passes no motion.
+pub(crate) fn workspace_entries_in(
+    snapshot: &ClientShellSnapshot,
+    collapsed_groups: &HashSet<String>,
+    motion: Option<&crate::client::shell::sort_motion::SortMotion>,
+    order: crate::config::StatusOrder,
+) -> Vec<WorkspaceEntry> {
     let mut members = HashMap::<&str, Vec<usize>>::new();
     for (index, workspace) in snapshot.workspaces.iter().enumerate() {
         if let Some(worktree) = &workspace.worktree {
@@ -636,7 +650,7 @@ pub(crate) fn workspace_entries(
             });
         }
     }
-    super::pins::order_workspaces(snapshot, &grouped, &mut entries);
+    super::pins::order_workspaces(snapshot, &grouped, order, &mut entries);
     if let Some(motion) = motion {
         motion.project_workspaces(snapshot, &grouped, &mut entries);
     }

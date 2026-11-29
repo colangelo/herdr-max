@@ -33,7 +33,24 @@ impl From<bool> for Background {
     }
 }
 
+/// An agent's slot in a priority order: its state and, when the order names
+/// `background`, whether it has background activity.
+pub(super) fn agent_rank(
+    order: &crate::config::StatusOrder,
+    snapshot: &ClientShellSnapshot,
+    agent: &crate::protocol::ClientShellAgent,
+) -> u8 {
+    let background =
+        order.wants_background() && Background::from_snapshot(snapshot, &agent.pane_id).active();
+    order.rank(agent.agent_status, background)
+}
+
 impl Background {
+    /// Whether the row has any background activity.
+    pub(super) fn active(self) -> bool {
+        self.work || self.count > 0
+    }
+
     pub(super) fn from_snapshot(snapshot: &ClientShellSnapshot, pane_id: &str) -> Self {
         let facts = snapshot.resource_facts.as_ref();
         Self {
