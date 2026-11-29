@@ -1138,13 +1138,13 @@ fn exec_timeout(request: &[u8]) -> Result<u64, String> {
 /// The argv that carries one request (D7, F6).
 fn bridge_argv(far: &FarHerdr, session: &str) -> Vec<String> {
     let mut argv = core::machine_env_wrapper();
-    argv.extend([
+    argv.extend(core::machine_program_words([
         far.path.clone(),
         "--session".into(),
         session.to_string(),
         "remote-api-bridge".into(),
         "--request".into(),
-    ]);
+    ]));
     argv
 }
 

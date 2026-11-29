@@ -79,6 +79,26 @@ pub(crate) fn machine_env_wrapper() -> Vec<String> {
     argv
 }
 
+/// `words` as they follow the wrapper's `--`. `env` reads a word with `=`
+/// in it as `NAME=VALUE` even after `--`, so a program word like that (an
+/// argv `FOO=1 claude`, a far path `/home/u/a=b/bin/herdr`) goes through
+/// `sh -c 'exec "$0" "$@"'`, which runs it as a program the way a local
+/// spawn does (`FOO=1` is then not found, not an assignment). Other
+/// programs are unchanged.
+pub(crate) fn machine_program_words(words: impl IntoIterator<Item = String>) -> Vec<String> {
+    let words: Vec<String> = words.into_iter().collect();
+    if !words.first().is_some_and(|first| first.contains('=')) {
+        return words;
+    }
+    let mut guarded = vec![
+        "/bin/sh".to_string(),
+        "-c".into(),
+        r#"exec "$0" "$@""#.into(),
+    ];
+    guarded.extend(words);
+    guarded
+}
+
 /// The argv `terminal.run` gets for `program` on a machine (D5).
 pub(crate) fn machine_argv(program: &MachineProgram) -> Vec<String> {
     let mut argv = machine_env_wrapper();
@@ -89,7 +109,9 @@ pub(crate) fn machine_argv(program: &MachineProgram) -> Vec<String> {
         MachineProgram::Line(line) => {
             argv.extend(["/bin/sh".into(), "-c".into(), line.clone()]);
         }
-        MachineProgram::Argv(program) => argv.extend(program.iter().cloned()),
+        MachineProgram::Argv(program) => {
+            argv.extend(machine_program_words(program.iter().cloned()));
+        }
     }
     argv
 }
@@ -275,5 +297,39 @@ mod tests {
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(!text.contains("HERDR_"), "{text}");
         assert!(text.contains("KEPT=1"), "{text}");
+    }
+
+    // #451: a program word with `=` is a program on a machine, as it is
+    // locally, never an assignment for `env`; the same for a far path.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_word_with_an_equals_sign_is_not_an_env_assignment() {
+        let run = |words: Vec<String>| {
+            let mut argv = machine_env_wrapper();
+            argv.extend(machine_program_words(words));
+            std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .output()
+                .expect("run the wrapper")
+        };
+        // Not found, as a local spawn of it is; `true` is not run.
+        let output = run(vec!["FOO=1".into(), "true".into()]);
+        assert!(!output.status.success(), "{output:?}");
+        // A far path with `=` runs as the program, with its arguments.
+        let dir = std::env::temp_dir().join(format!("herdr-451-{}=x", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let script = dir.join("prog");
+        std::fs::write(&script, "#!/bin/sh\necho \"ran $1\"\n").expect("script");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+        }
+        let output = run(vec![script.to_string_lossy().into_owned(), "arg".into()]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ran arg");
+        // A plain program is untouched.
+        assert_eq!(machine_program_words(vec!["claude".into()]), ["claude"]);
     }
 }
