@@ -790,6 +790,23 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     let mut collapsed: Vec<_> = snapshot.collapsed_space_keys.iter().collect();
     collapsed.sort_unstable();
     value["collapsed_space_keys"] = serde_json::to_value(collapsed).ok()?;
+    // A pane's suspension is left out: an older build drops it when it reads
+    // the session, so the fingerprint it computes would not match and it
+    // would discard every pane's history (fork issue 369). The layout it
+    // fingerprints is the same either way.
+    let panes = value
+        .get_mut("workspaces")
+        .and_then(serde_json::Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(|workspace| workspace.get_mut("tabs")?.as_array_mut())
+        .flatten()
+        .filter_map(|tab| tab.get_mut("panes")?.as_object_mut())
+        .flat_map(|panes| panes.values_mut())
+        .filter_map(serde_json::Value::as_object_mut);
+    for pane in panes {
+        pane.remove("suspension");
+    }
     let bytes = serde_json::to_vec(&value).ok()?;
     Some(format!("{:x}", Sha256::digest(bytes)))
 }
@@ -1072,6 +1089,51 @@ mod tests {
         assert_ne!(
             layout_fingerprint(&snapshot).as_deref(),
             Some(expected.as_str())
+        );
+    }
+
+    /// Fork issue 369: a pane's suspension leaves the history fingerprint as
+    /// it is, so an older build, which drops the field, computes the same one
+    /// and keeps the pane history.
+    #[test]
+    fn a_pane_suspension_leaves_the_history_fingerprint_as_it_is() {
+        let mut snapshot = parse_snapshot(include_str!(
+            "../../tests/fixtures/session/current-herdr-session.json"
+        ))
+        .unwrap();
+        let without = layout_fingerprint(&snapshot).unwrap();
+        let pane = snapshot.workspaces[0].tabs[0]
+            .panes
+            .values_mut()
+            .next()
+            .expect("a pane");
+        pane.suspension = Some(PaneSuspensionSnapshot {
+            cause: "pane_job_ended".into(),
+            pid: Some(4100),
+            pid_started: Some(1),
+            agent_pid: None,
+            agent_pid_started: None,
+        });
+        let json = serde_json::to_string(&snapshot).unwrap();
+        assert!(json.contains("\"suspension\""), "{json}");
+        assert_eq!(
+            layout_fingerprint(&snapshot).as_deref(),
+            Some(without.as_str())
+        );
+
+        // As an older build reads it: without the field.
+        let mut older: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for workspace in older["workspaces"].as_array_mut().unwrap() {
+            for tab in workspace["tabs"].as_array_mut().unwrap() {
+                for pane in tab["panes"].as_object_mut().unwrap().values_mut() {
+                    pane.as_object_mut().unwrap().remove("suspension");
+                }
+            }
+        }
+        let older = parse_snapshot(&older.to_string()).unwrap();
+        assert_eq!(
+            layout_fingerprint(&older).as_deref(),
+            Some(without.as_str())
         );
     }
 
