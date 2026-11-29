@@ -228,3 +228,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-29 0.14.0 (tap 0e7bbfe)
 - 2026-11-29 0.14.1 (tap a1107ab)
 - 2026-11-29 0.14.2 (tap e894994)
+- 2026-11-29 0.15.0 (tap eb9be5e)
