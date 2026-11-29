@@ -768,10 +768,7 @@ fn stop_agent(
     let Some(agent) = agent else {
         return;
     };
-    let runs = |identity: ProgramIdentity| {
-        ProgramIdentity::liveness(Some(identity), lookup) == ProgramLiveness::Runs
-    };
-    if !runs(agent) {
+    if ProgramIdentity::liveness(Some(agent), lookup) != ProgramLiveness::Runs {
         return;
     }
     // Recorded before the agent ends and they are reparented; by identity,
@@ -781,25 +778,57 @@ fn stop_agent(
             .into_iter()
             .filter_map(|pid| ProgramIdentity::of(pid, lookup))
             .collect();
-    let left = || -> Vec<u32> {
+    end_agent(
+        pane_id,
+        agent,
+        &tree,
+        lookup,
+        crate::platform::signal_listed_process,
+    );
+}
+
+/// The stages of `stop_agent`. Each process is checked against its start
+/// token right before its own signal, not once for the batch, so a pid freed
+/// and reused after the wait that listed it, or while the processes before
+/// it are signalled, is left alone. `signal` checks the token once more
+/// where the platform can bind the check to the signal
+/// (`crate::platform::signal_listed_process`).
+fn end_agent(
+    pane_id: PaneId,
+    agent: ProgramIdentity,
+    tree: &[ProgramIdentity],
+    lookup: crate::platform::StartTokenLookup,
+    mut signal: impl FnMut(ProgramIdentity, crate::platform::Signal),
+) {
+    let runs = |identity: ProgramIdentity| {
+        ProgramIdentity::liveness(Some(identity), lookup) == ProgramLiveness::Runs
+    };
+    let left = || -> Vec<ProgramIdentity> {
         tree.iter()
-            .filter(|process| runs(**process))
-            .map(|process| process.pid)
+            .copied()
+            .filter(|process| runs(*process))
             .collect()
     };
-    crate::platform::signal_processes(&[agent.pid], crate::platform::Signal::Terminate);
+    let mut send = |processes: &[ProgramIdentity], stage: crate::platform::Signal| {
+        for process in processes {
+            if runs(*process) {
+                signal(*process, stage);
+            }
+        }
+    };
+    send(&[agent], crate::platform::Signal::Terminate);
     if wait_until(AGENT_STOP_GRACE, || !runs(agent)) {
         let behind = left();
         if !behind.is_empty() {
-            crate::platform::signal_processes(&behind, crate::platform::Signal::Terminate);
+            send(&behind, crate::platform::Signal::Terminate);
             if !wait_until(LEFT_BEHIND_GRACE, || left().is_empty()) {
-                crate::platform::signal_processes(&left(), crate::platform::Signal::Kill);
+                send(&left(), crate::platform::Signal::Kill);
             }
         }
     } else {
         let mut targets = left();
         if runs(agent) {
-            targets.push(agent.pid);
+            targets.push(agent);
         }
         tracing::warn!(
             pane = pane_id.raw(),
@@ -807,7 +836,7 @@ fn stop_agent(
             processes = targets.len(),
             "the moved pane's agent outlived its SIGTERM; killing it"
         );
-        crate::platform::signal_processes(&targets, crate::platform::Signal::Kill);
+        send(&targets, crate::platform::Signal::Kill);
     }
     let _ = wait_until(KILL_SETTLE, || !runs(agent) && left().is_empty());
 }
