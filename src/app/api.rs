@@ -9,6 +9,7 @@ mod guarded_panes;
 pub(crate) use guarded_panes::test_app_on_fake_core;
 mod integrations;
 mod layouts;
+mod orphan_panes;
 mod panes;
 pub(crate) use panes::move_response;
 pub(crate) mod plugins;
@@ -1835,6 +1836,13 @@ impl App {
             }
             Method::PaneRenameIfTerminal(params) => {
                 return self.handle_pane_rename_if_terminal(request.id, params)
+            }
+            Method::PaneOrphanList(_) => return self.handle_pane_orphan_list(request.id),
+            Method::PaneOrphanAdopt(params) => {
+                return self.handle_pane_orphan_adopt(request.id, params)
+            }
+            Method::PaneOrphanEnd(params) => {
+                return self.handle_pane_orphan_end(request.id, params)
             }
             Method::PopupClose(_) => {
                 return if self.close_popup_pane() {

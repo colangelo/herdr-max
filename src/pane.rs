@@ -44,6 +44,8 @@ pub(crate) use runtime_io::{
     reset_core_loss_guard, set_core_events, set_core_pty_panes, stable_name, starts_on_core,
     unclaimed_core_terminals, RuntimeChoice, UnclaimedCoreTerminal, UnendedCoreProgram,
 };
+#[cfg(unix)]
+pub(crate) use runtime_io::{end_orphan_core_terminal, orphan_core_link};
 #[cfg(not(test))]
 pub(crate) use runtime_io::{publish_core_extras, publish_core_spaces};
 #[cfg(unix)]

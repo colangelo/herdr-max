@@ -394,6 +394,70 @@ fn unclaimed_in(session: &str, listed: &Value, claimed: &[&str]) -> Vec<Unclaime
         .collect()
 }
 
+/// An orphan's record, read now on its session's own connection (fork
+/// issue 347): only a live terminal of this Mac's core labelled for this
+/// herdr session is adopted or ended. `Err` says why not.
+fn orphan_record(session: &str, address: &str) -> Result<(client::CoreClient, Value), String> {
+    let client = existing_session_connector(session)()
+        .map_err(|err| format!("herdr-core session {session} does not answer: {err}"))?;
+    let record = client
+        .call(
+            "terminal.get",
+            serde_json::json!({"terminal": address}),
+            std::time::Duration::from_secs(5),
+        )
+        .map_err(|err| format!("terminal {address}: {err}"))?;
+    if address::local_address(&record).is_none() {
+        return Err(format!("terminal {address} is not one of this Mac's core"));
+    }
+    if record["state"] != "live" {
+        let state = record["state"].as_str().unwrap_or("unknown");
+        return Err(format!("terminal {address} is {state}, not live"));
+    }
+    if record["labels"]["herdr.session"].as_str() != Some(herdr_session_label().as_str()) {
+        return Err(format!(
+            "terminal {address} is not labelled for this herdr session"
+        ));
+    }
+    Ok((client, record))
+}
+
+/// The link a new pane attaches to an orphan with, and the orphan's folder
+/// (fork issue 347). The run's launch label names its program, so the
+/// attach takes that program only.
+pub(crate) fn orphan_link(
+    session: &str,
+    address: &str,
+) -> Result<(super::CoreTerminalLink, Option<std::path::PathBuf>), String> {
+    let (_, record) = orphan_record(session, address)?;
+    let link = super::CoreTerminalLink {
+        session: session.to_string(),
+        address: address.to_string(),
+        launch: record["labels"][crate::view::instance::LAUNCH_LABEL]
+            .as_str()
+            .map(str::to_string),
+        ..Default::default()
+    };
+    let cwd = record["cwd"].as_str().map(std::path::PathBuf::from);
+    Ok((link, cwd))
+}
+
+/// Ends an orphan in core (fork issue 347): `terminal.kill`, as a close of
+/// its pane would. `Err` says why core did not confirm it ended.
+pub(crate) fn end_orphan(session: &str, address: &str) -> Result<(), String> {
+    let (client, _) = orphan_record(session, address)?;
+    let outcome = KillOutcome::from_answer(client.call(
+        "terminal.kill",
+        serde_json::json!({"terminal": address}),
+        std::time::Duration::from_secs(5),
+    ));
+    if outcome.ended() {
+        Ok(())
+    } else {
+        Err(format!("terminal {address}: {outcome}"))
+    }
+}
+
 /// The labels that mark a core terminal as this herdr session's pane (D4,
 /// D10): set on `terminal.run`, checked before a reattach.
 pub(crate) fn pane_labels(public_pane_id: Option<&str>) -> Map<String, Value> {

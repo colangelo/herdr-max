@@ -3923,6 +3923,33 @@
           ],
           "type": "object"
         },
+        "PaneOrphanParams": {
+          "description": "`pane.orphan.adopt` and `pane.orphan.end`: one herdr-core terminal of\nthis herdr session that no pane shows, as `pane.orphan.list` names it\n(fork issue 347). Only a terminal that is still such an orphan, on this\nMac's core, is adopted or ended.",
+          "properties": {
+            "core_session": {
+              "description": "The core session it lives in; needed only when two list `terminal`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "terminal": {
+              "description": "The terminal's address in its core session (`t7`).",
+              "type": "string"
+            },
+            "workspace_id": {
+              "description": "`pane.orphan.adopt` only: the workspace that shows it in a new tab. A\nnew workspace when absent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "terminal"
+          ],
+          "type": "object"
+        },
         "PaneProcessInfoParams": {
           "properties": {
             "pane_id": {
@@ -9032,6 +9059,54 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.orphan.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.orphan.adopt",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneOrphanParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.orphan.end",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneOrphanParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -11888,6 +11963,33 @@
           ],
           "type": "object"
         },
+        "PaneOrphanInfo": {
+          "description": "A herdr-core terminal labelled for this herdr session that no pane\nshows (`pane.orphan.list`, fork issue 347).",
+          "properties": {
+            "core_session": {
+              "type": "string"
+            },
+            "on_machine": {
+              "description": "It runs on a core machine: listed, but only its machine's rules end it.",
+              "type": "boolean"
+            },
+            "pane_id": {
+              "description": "The pane it was started for (its `herdr.pane_id` label), when labelled.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "terminal": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "core_session",
+            "terminal"
+          ],
+          "type": "object"
+        },
         "PaneProcessInfo": {
           "properties": {
             "foreground_process_group_id": {
@@ -14116,6 +14218,26 @@
               "required": [
                 "type",
                 "closed_todos"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "`pane.orphan.list`: this session's herdr-core terminals no pane shows.",
+              "properties": {
+                "orphans": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PaneOrphanInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "pane_orphan_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "orphans"
               ],
               "type": "object"
             },

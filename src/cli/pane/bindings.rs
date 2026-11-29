@@ -9,6 +9,7 @@ use crate::api::schema::{
     PaneReportHintParams, PaneRespawnParams, PaneSyncParams, PaneTarget, PaneWaitForOutputParams,
     ReadFormat, ReadSource, Request, SplitDirection, SyncMode, READ_FORMATS, READ_SOURCES,
 };
+use crate::api::schema::{EmptyParams, PaneOrphanParams};
 pub(crate) use crate::cli::projection::parse_choice;
 use crate::cli::projection::{choices, choices_where, Choice};
 
@@ -389,6 +390,27 @@ cli_projection! { pub(crate) PaneTargetProjection for PaneTarget {
     pane_id => Field::new(String::new()).input(pane_id()),
 } }
 
+// Fork issue 347: herdr-core programs of this session that no pane shows.
+cli_projection! { pub(crate) PaneOrphanListProjection for EmptyParams {} }
+
+cli_projection! { pub(crate) PaneOrphanAdoptProjection for PaneOrphanParams {
+    terminal => Field::new(String::new()).input(Input::positional("terminal", 0, |slot, value| {
+        *slot = value.to_owned();
+        Ok(())
+    }).value_name("TERMINAL").required()),
+    core_session => Field::new(None).input(optional_text("core-session", "NAME").help("The core session the terminal lives in, when two list it")),
+    workspace_id => Field::new(None).input(optional_text("workspace", "ID").help("Show it in a new tab of this workspace instead of a new workspace")),
+} }
+
+cli_projection! { pub(crate) PaneOrphanEndProjection for PaneOrphanParams {
+    terminal => Field::new(String::new()).input(Input::positional("terminal", 0, |slot, value| {
+        *slot = value.to_owned();
+        Ok(())
+    }).value_name("TERMINAL").required()),
+    core_session => Field::new(None).input(optional_text("core-session", "NAME").help("The core session the terminal lives in, when two list it")),
+    workspace_id => Field::new(None::<String>),
+} }
+
 #[derive(Clone, Copy)]
 pub(super) enum Output {
     Json,
@@ -459,6 +481,32 @@ macro_rules! leaf {
 }
 
 pub(super) const LEAVES: &[Leaf] = &[
+    // Fork issue 347: a herdr-core program no pane shows, seen, adopted
+    // into a new pane, or ended.
+    leaf!(
+        "orphans",
+        "List this session's herdr-core programs that no pane shows",
+        "cli:pane:orphans",
+        Json,
+        PaneOrphanListProjection,
+        PaneOrphanList
+    ),
+    leaf!(
+        "adopt",
+        "Show a herdr-core program that no pane shows in a new pane",
+        "cli:pane:adopt",
+        Json,
+        PaneOrphanAdoptProjection,
+        PaneOrphanAdopt
+    ),
+    leaf!(
+        "end-orphan",
+        "End a herdr-core program that no pane shows",
+        "cli:pane:end-orphan",
+        Json,
+        PaneOrphanEndProjection,
+        PaneOrphanEnd
+    ),
     leaf!(
         "clear",
         "Clear a pane's saved scrollback",
