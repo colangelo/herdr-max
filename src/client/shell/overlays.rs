@@ -1614,12 +1614,33 @@ fn render_confirm_close_overlay(
             Style::default().fg(p.overlay0).bg(p.panel_bg),
         );
     }
+    // A suspended pane's respawn is its own choice: say what the forced
+    // choice does, and leave the safe one as the way out (fork issue 424).
+    let waits = c
+        .force
+        .as_ref()
+        .is_some_and(|force| force.waits_for_old_program);
+    if waits {
+        put_text(
+            b,
+            i.x,
+            i.y + 2,
+            i.width,
+            " Respawn anyway: two copies of the program may run.",
+            Style::default().fg(p.yellow).bg(p.panel_bg),
+        );
+    }
+    let (ok_label, cancel_label) = if waits {
+        ("respawn anyway", "keep waiting")
+    } else {
+        ("confirm", "cancel")
+    };
     let rects = render_button_row(
         b,
         i,
         &[
-            ModalButton::primary("↵", "confirm", p.red),
-            ModalButton::secondary("esc", "cancel"),
+            ModalButton::primary("↵", ok_label, p.red),
+            ModalButton::secondary("esc", cancel_label),
         ],
         BUTTON_GAP,
         3,

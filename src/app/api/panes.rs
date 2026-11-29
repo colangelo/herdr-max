@@ -2886,11 +2886,12 @@ fn respawn_refusal(
     match old_program {
         Some(OldProgramBlock::Suspended(crate::terminal::state::ResumeBlock::StillRuns(pid))) => {
             reasons.push(format!(
-                "is suspended and the program it ran still runs (pid {pid})"
+                "{} (pid {pid})",
+                crate::api::schema::RESPAWN_OLD_PROGRAM_STILL_RUNS
             ))
         }
         Some(OldProgramBlock::Suspended(crate::terminal::state::ResumeBlock::CannotConfirm)) => {
-            reasons.push("is suspended and the program it ran may still run".to_owned())
+            reasons.push(crate::api::schema::RESPAWN_OLD_PROGRAM_MAY_RUN.to_owned())
         }
         Some(OldProgramBlock::CoreWaiting) => reasons.push(
             "is waiting for Herdr Core and the program it ran may still run there".to_owned(),

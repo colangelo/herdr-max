@@ -19,6 +19,14 @@ pub mod todos;
 pub mod workspaces;
 pub mod worktrees;
 
+/// What a `pane.respawn` refusal says about a suspended pane whose old program
+/// is still there. One text for the server that words the refusal and the
+/// client shell that recognises it, so the confirmation it opens cannot drift
+/// from the reason (fork issue 424).
+pub const RESPAWN_OLD_PROGRAM_STILL_RUNS: &str = "is suspended and the program it ran still runs";
+/// As above, for an old program that cannot be confirmed gone.
+pub const RESPAWN_OLD_PROGRAM_MAY_RUN: &str = "is suspended and the program it ran may still run";
+
 pub use agents::*;
 pub use clients::*;
 pub use commands::*;

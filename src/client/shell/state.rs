@@ -727,6 +727,10 @@ pub(super) struct ClientForceConfirmation {
     /// The id of the refused request this answers: a view takes the forced
     /// close only as the answer to it (fork issue 317 M3).
     pub(super) confirms: String,
+    /// The refusal said the pane is suspended and its old program may still
+    /// run: the confirmation then offers the forced respawn as its own choice
+    /// and warns that two copies may run (fork issue 424).
+    pub(super) waits_for_old_program: bool,
 }
 
 #[derive(Debug)]
