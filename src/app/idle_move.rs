@@ -265,7 +265,7 @@ impl Drop for StopDone {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl PendingMove {
     /// A move that waits for nothing, for the handoff test.
     pub(crate) fn for_test(pane_id: PaneId) -> Self {
