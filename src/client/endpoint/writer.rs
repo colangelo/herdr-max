@@ -220,9 +220,18 @@ fn write_frame(
     mut frame: &[u8],
     stopped: &AtomicBool,
 ) -> io::Result<()> {
-    let deadline = Instant::now() + WRITE_TIMEOUT;
-    #[cfg(windows)]
-    let mut deadline = deadline;
+    write_frame_with_stall_timeout(writer, frame, stopped, WRITE_TIMEOUT)
+}
+
+/// `stall_timeout` is a stall deadline: it restarts whenever a write makes progress, so a slow
+/// but steady peer receives a large frame while a peer that stops reading still fails.
+fn write_frame_with_stall_timeout(
+    writer: &mut impl io::Write,
+    mut frame: &[u8],
+    stopped: &AtomicBool,
+    stall_timeout: Duration,
+) -> io::Result<()> {
+    let mut deadline = Instant::now() + stall_timeout;
     while !frame.is_empty() && !stopped.load(Ordering::Acquire) {
         // Match interprocess's 512-byte pipe buffer hint: larger nonblocking Windows
         // writes can make no progress when the peer polls instead of blocking on read.
@@ -234,10 +243,7 @@ fn write_frame(
             Ok(0) => {}
             Ok(written) => {
                 frame = &frame[written..];
-                #[cfg(windows)]
-                {
-                    deadline = Instant::now() + WRITE_TIMEOUT;
-                }
+                deadline = Instant::now() + stall_timeout;
                 continue;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -274,6 +280,71 @@ mod tests {
         let accepting = std::thread::spawn(move || listener.accept().unwrap());
         let client = crate::ipc::connect_local_stream(&path).unwrap();
         (client, accepting.join().unwrap(), path)
+    }
+
+    /// Accepts one byte per `interval` and reports `WouldBlock` in between, like a slow peer.
+    struct SlowWriter {
+        interval: Duration,
+        last: Option<Instant>,
+        received: Vec<u8>,
+        stalled: bool,
+    }
+
+    impl io::Write for SlowWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let ready =
+                !self.stalled && self.last.is_none_or(|last| last.elapsed() >= self.interval);
+            if !ready || buf.is_empty() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.last = Some(Instant::now());
+            self.received.push(buf[0]);
+            Ok(1)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_frame_survives_a_slow_peer_that_keeps_making_progress() {
+        // Total transfer time (8 bytes * 100 ms) far exceeds the stall timeout (300 ms), but no
+        // single gap does.
+        let mut writer = SlowWriter {
+            interval: Duration::from_millis(100),
+            last: None,
+            received: Vec::new(),
+            stalled: false,
+        };
+        let frame = [7u8; 8];
+        write_frame_with_stall_timeout(
+            &mut writer,
+            &frame,
+            &AtomicBool::new(false),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        assert_eq!(writer.received, frame);
+    }
+
+    #[test]
+    fn write_frame_times_out_when_the_peer_stops_reading() {
+        let mut writer = SlowWriter {
+            interval: Duration::from_millis(10),
+            last: None,
+            received: Vec::new(),
+            stalled: true,
+        };
+        let error = write_frame_with_stall_timeout(
+            &mut writer,
+            &[1u8; 8],
+            &AtomicBool::new(false),
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(writer.received.is_empty());
     }
 
     #[test]
