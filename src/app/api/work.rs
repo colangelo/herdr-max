@@ -1044,15 +1044,20 @@ mod tests {
     fn the_pane_repo_is_read_from_the_panes_known_directory_not_a_process_lookup() {
         let (mut app, _) = mirrored_issues();
         let pane = with_pane(&mut app);
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let log = std::sync::Arc::clone(&seen);
+        let known = std::path::PathBuf::from("/work/known-repo");
+        app.state.terminals.values_mut().next().unwrap().cwd = known.clone();
+        // Only the pane's known directory belongs to the mirrored repo; any
+        // other directory (such as one a process lookup would find) does not.
         app.repo_resolver = crate::tasks::RepoResolver::with_resolver(move |cwd| {
-            log.lock().unwrap().push(cwd.to_path_buf());
-            None
+            Some(if cwd == known {
+                remote("gitea.example", "AC/Worklink")
+            } else {
+                remote("gitea.example", "ac/other")
+            })
         });
-        let known = app.state.terminals.values().next().unwrap().cwd.clone();
-        resolved(&mut app, &pane, "all");
-        assert_eq!(*seen.lock().unwrap(), [known]);
+        let answer = resolved(&mut app, &pane, "all");
+        assert_eq!(answer["result"]["repo"]["path"], "AC/Worklink");
+        assert_eq!(answer["result"]["issues"].as_array().unwrap().len(), 3);
     }
 
     #[test]
