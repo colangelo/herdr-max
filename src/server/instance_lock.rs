@@ -40,7 +40,12 @@ const RECORD_MAX: usize = 64;
 
 /// The session lock's path for the active session.
 pub(crate) fn lock_path() -> PathBuf {
-    crate::session::data_dir().join(LOCK_FILE)
+    lock_path_in(&crate::session::data_dir())
+}
+
+/// The session lock's path inside a session data directory.
+pub(crate) fn lock_path_in(data_dir: &Path) -> PathBuf {
+    data_dir.join(LOCK_FILE)
 }
 
 /// The lock a server holds while it runs.
