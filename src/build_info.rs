@@ -83,28 +83,128 @@ const COMMAND_WORDS: &[&str] = &[
     "worktree",
 ];
 
+/// Renames `herdr` to `program` where it is the program word of a command, and nowhere else
+/// (fork issue 332): the first word of a line, the word after an opening backtick, quote or
+/// bracket, after a shell prompt (`$`), a separator (`;`, `&&`, `|`), a label (`usage:`,
+/// `next:`), env assignments (`HERDR_X=1 herdr ...`) or a lead-in verb (`run herdr update`).
+/// Arguments of a renamed command are never renamed: `herdr session stop herdr` stops the
+/// session named `herdr` on every channel. Prose about "the herdr server" stays as written.
 pub(crate) fn rename_program<'a>(program: &str, text: &'a str) -> std::borrow::Cow<'a, str> {
     if program == "herdr" || !text.contains("herdr") {
         return std::borrow::Cow::Borrowed(text);
     }
-    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len() + 8);
     let mut last = 0;
+    // Where the arguments of the last renamed command end.
+    let mut arguments_end = 0;
     for (at, _) in text.match_indices("herdr") {
-        let end = at + "herdr".len();
-        let before_ok = at == 0
-            || matches!(
-                bytes[at - 1],
-                b' ' | b'\t' | b'\n' | b'\'' | b'"' | b'`' | b'(' | b'['
-            );
-        if before_ok && is_program_use(&text[end..]) {
-            out.push_str(&text[last..at]);
-            out.push_str(program);
-            last = end;
+        if at < arguments_end {
+            continue;
         }
+        let end = at + "herdr".len();
+        let rest = &text[end..];
+        let Some(position) = command_position(&text[..at]) else {
+            continue;
+        };
+        let program_use = match position {
+            // A lead-in names a command, never a bare word: `session: herdr` is a name.
+            CommandPosition::LeadIn => rest.starts_with(' ') && is_program_use(rest),
+            _ => is_program_use(rest),
+        };
+        if !program_use {
+            continue;
+        }
+        out.push_str(&text[last..at]);
+        out.push_str(program);
+        last = end;
+        arguments_end = end + arguments_len(rest, position);
+    }
+    if last == 0 {
+        return std::borrow::Cow::Borrowed(text);
     }
     out.push_str(&text[last..]);
     std::borrow::Cow::Owned(out)
+}
+
+/// How the text before a `herdr` puts it where a command starts.
+#[derive(Clone, Copy)]
+enum CommandPosition {
+    /// The start of the text or of a line, a prompt or a separator.
+    LineStart,
+    /// After an opening backtick, quote or bracket: the command ends at its closing one.
+    Delimited(char),
+    /// After a label (`usage:`) or a verb that introduces a command (`run`).
+    LeadIn,
+}
+
+/// Verbs that introduce a command in a sentence, as in `run herdr update`.
+const LEAD_IN_WORDS: &[&str] = &["run", "rerun", "try", "type", "use", "with"];
+
+fn command_position(before: &str) -> Option<CommandPosition> {
+    let before = without_env_assignments(before);
+    match before.chars().next_back() {
+        None | Some('\n') => return Some(CommandPosition::LineStart),
+        Some(quote @ ('`' | '\'' | '"')) => return Some(CommandPosition::Delimited(quote)),
+        Some('(') => return Some(CommandPosition::Delimited(')')),
+        Some('[') => return Some(CommandPosition::Delimited(']')),
+        Some(' ' | '\t') => {}
+        Some(_) => return None,
+    }
+    let line = before.rsplit('\n').next().unwrap_or(before);
+    let head = line.trim_end_matches([' ', '\t']);
+    if head.is_empty() {
+        return Some(CommandPosition::LineStart);
+    }
+    let word = head.rsplit([' ', '\t']).next().unwrap_or(head);
+    if matches!(word, "$" | "&&" | "||" | "|") || head.ends_with(';') {
+        return Some(CommandPosition::LineStart);
+    }
+    let lead_in = head.ends_with(':')
+        || LEAD_IN_WORDS
+            .iter()
+            .any(|verb| word.eq_ignore_ascii_case(verb));
+    lead_in.then_some(CommandPosition::LeadIn)
+}
+
+/// `before` without the `NAME=value ` assignments that end it, as in `HERDR_X=1 herdr ...`.
+fn without_env_assignments(mut before: &str) -> &str {
+    while before.ends_with(' ') {
+        let head = before.trim_end_matches(' ');
+        let start = head
+            .rfind([' ', '\t', '\n', '`', '\'', '"', '(', '['])
+            .map_or(0, |index| index + 1);
+        let is_assignment = head[start..].split_once('=').is_some_and(|(name, _)| {
+            name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        });
+        if !is_assignment {
+            break;
+        }
+        before = &head[..start];
+    }
+    before
+}
+
+/// The length of the arguments after a renamed program word: to the closing delimiter, or
+/// to the end of the line, a shell separator or the end of a sentence.
+fn arguments_len(rest: &str, position: CommandPosition) -> usize {
+    let line_end = rest.find('\n').unwrap_or(rest.len());
+    if let CommandPosition::Delimited(close) = position {
+        return rest[..line_end].find(close).unwrap_or(line_end);
+    }
+    for (index, c) in rest[..line_end].char_indices() {
+        let sentence_end = matches!(c, ',' | '.')
+            && rest[index + 1..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace);
+        if sentence_end || matches!(c, ';' | '|' | '&' | '`') {
+            return index;
+        }
+    }
+    line_end
 }
 
 /// Whether the text after a `herdr` names the program being run or described.
@@ -276,6 +376,65 @@ mod tests {
             "herdr-max update",
         ] {
             assert_eq!(rename(same), same);
+        }
+    }
+
+    #[test]
+    fn only_the_program_word_is_renamed_never_an_argument() {
+        let rename = |text: &str| super::rename_program("herdr-max", text).into_owned();
+        for (from, to) in [
+            // A session, a host or a label named herdr stays herdr.
+            (
+                "herdr session stop herdr",
+                "herdr-max session stop herdr",
+            ),
+            (
+                "Run `herdr session stop herdr`, then run `herdr session attach herdr` when ready.",
+                "Run `herdr-max session stop herdr`, then run `herdr-max session attach herdr` when ready.",
+            ),
+            ("herdr --remote herdr", "herdr-max --remote herdr"),
+            (
+                "session herdr was replaced; reconnect clients with `herdr session attach herdr`.",
+                "session herdr was replaced; reconnect clients with `herdr-max session attach herdr`.",
+            ),
+            (
+                "herdr session stop 'herdr'",
+                "herdr-max session stop 'herdr'",
+            ),
+            (
+                "run herdr machine login herdr",
+                "run herdr-max machine login herdr",
+            ),
+            // A command already named for this build has no program word left to rename.
+            (
+                "Run `herdr-max session stop herdr` first.",
+                "Run `herdr-max session stop herdr` first.",
+            ),
+            // A label or a verb names a command, never a bare name.
+            ("no such session: herdr", "no such session: herdr"),
+            (
+                "next: herdr agent prompt <TARGET>",
+                "next: herdr-max agent prompt <TARGET>",
+            ),
+            // Each command of a text gets its own program word.
+            (
+                "herdr: no server, run herdr update",
+                "herdr-max: no server, run herdr-max update",
+            ),
+            (
+                "herdr server stop; herdr update",
+                "herdr-max server stop; herdr-max update",
+            ),
+            (
+                "  herdr agent list\n  herdr agent read herdr",
+                "  herdr-max agent list\n  herdr-max agent read herdr",
+            ),
+            ("$ herdr pane list", "$ herdr-max pane list"),
+            // Prose about the program is not a command.
+            ("Restart the herdr server?", "Restart the herdr server?"),
+            ("stop herdr update", "stop herdr update"),
+        ] {
+            assert_eq!(rename(from), to, "{from:?}");
         }
     }
 
