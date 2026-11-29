@@ -345,6 +345,10 @@ impl App {
         // The exit the killed program reports belongs to the old runtime.
         let absorbed =
             runtime.child_pid().is_some() && self.respawn_replaced_runtimes.insert(pane_id);
+        // A legacy core ends the stream and then reports the link's end too.
+        if absorbed && runtime.core_terminal().is_some() {
+            self.moved_second_exit.insert(pane_id);
+        }
         if agent {
             stop_agent(pane_id, agent_program, lookup);
         }
@@ -1032,6 +1036,31 @@ mod tests {
             move_refusals(&facts, MoveWindows::default()),
             [Refusal::AlreadyOnPrimary]
         );
+    }
+
+    // Fork issue 301: the legacy core reports a killed pane's end twice (the
+    // kill's exit, then the link ending). The move absorbs both; the second
+    // must not close the pane that now runs on the primary.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_exit_of_the_moved_runtime_does_not_close_the_pane() {
+        let mut setup = legacy_pane(Kill::Finished);
+        let pane = setup.pane;
+        setup.app.program_start_token = |_| crate::platform::ProcessStart::table(None);
+        assert_eq!(setup.app.move_pane(pane, false), Ok(()));
+        handle_events_for(&mut setup.app, Duration::from_millis(500)).await;
+        assert!(setup.app.find_pane(pane).is_some(), "the first exit closed the pane");
+        setup.app.handle_internal_event(crate::events::AppEvent::PaneDied {
+            pane_id: pane,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+        assert!(
+            setup.app.find_pane(pane).is_some(),
+            "a second exit of the old runtime closed the pane"
+        );
+        for (_, runtime) in setup.app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
     }
 
     /// A stand-in agent in a session of its own, as an agent behind a
