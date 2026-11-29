@@ -107,7 +107,7 @@ pub(super) fn print_read_response(
     requested_lines: Option<u32>,
 ) -> std::io::Result<i32> {
     if response.get("error").is_some() {
-        eprint_json_named(response);
+        eprint_json(response);
         return Ok(1);
     }
     if let Some(text) = response["result"]["read"]["text"].as_str() {
@@ -813,16 +813,8 @@ pub(super) fn print_json(value: &impl Serialize) {
     println!("{text}");
 }
 
-/// Prints `value` as a JSON line on stderr, with the program word named for
-/// this build as the other CLI messages are.
-pub(super) fn eprint_json_named(value: &impl Serialize) {
-    let text = json_text(value);
-    #[cfg(test)]
-    PRINTED_JSON.with_borrow_mut(|printed| printed.push(text.clone()));
-    named_eprintln!("{text}");
-}
-
-/// Prints `value` as a JSON line on stderr.
+/// Prints `value` as a JSON line on stderr. Never through `named_eprintln!`: the program-name
+/// rename would turn a value that is exactly `herdr` into `herdr-max`.
 pub(super) fn eprint_json(value: &impl Serialize) {
     let text = json_text(value);
     #[cfg(test)]
