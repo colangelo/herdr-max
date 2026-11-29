@@ -475,6 +475,22 @@ fn send_and_a_name_lists_the_sessions_with_their_state() {
     assert_eq!(palette(&state).labels(), ["builder"]);
 }
 
+// Fork issue 460: a query whose first five bytes end inside a multibyte
+// character used to panic the client while checking for `send `.
+#[test]
+fn a_query_that_starts_with_multibyte_characters_filters_without_a_crash() {
+    for query in ["èèè", "日本", "abc日"] {
+        let mut state = state_with_agents(Config::default());
+        open(&mut state);
+        type_text(&mut state, query);
+        assert!(state.overlay.is_some(), "{query}: the palette stays open");
+        assert!(
+            palette(&state).shown() < 40,
+            "{query}: the commands are filtered, not the session list"
+        );
+    }
+}
+
 #[test]
 fn esc_from_the_session_list_goes_back_to_the_commands() {
     let mut state = state_with_agents(Config::default());

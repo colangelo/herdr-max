@@ -994,10 +994,14 @@ impl ClientShellState {
         }
         if matches!(palette.stage, PaletteStage::Commands) {
             let typed = palette.query.text().to_owned();
-            if typed.len() >= SEND_WORD.len()
-                && typed[..SEND_WORD.len()].eq_ignore_ascii_case(SEND_WORD)
+            // `get` keeps a query whose first bytes end inside a multibyte
+            // character (`èèè`) from panicking: it is simply not `send `.
+            if let Some(rest) = typed
+                .get(..SEND_WORD.len())
+                .filter(|head| head.eq_ignore_ascii_case(SEND_WORD))
+                .map(|_| &typed[SEND_WORD.len()..])
             {
-                palette.enter_targets(typed[SEND_WORD.len()..].trim_start());
+                palette.enter_targets(rest.trim_start());
                 palette.reveal(visible);
                 return;
             }
