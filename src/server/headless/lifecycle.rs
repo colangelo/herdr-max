@@ -110,13 +110,21 @@ impl HeadlessServer {
             }
         }
 
-        let snapshot = crate::persist::capture(
+        let mut snapshot = crate::persist::capture(
             &self.app.state.workspaces,
             &self.app.state.terminals,
             &self.app.terminal_runtimes,
             self.app.state.active,
             self.app.state.selected,
             self.app.state.last_client_size,
+        );
+        // The importer restores the ids moves left behind as a session file
+        // does, and a core pane whose terminal is still labelled for one of
+        // them attaches to it (fork issue 347).
+        crate::persist::record_former_public_ids(
+            &mut snapshot,
+            &self.app.state.workspaces,
+            &self.app.state.public_pane_id_aliases,
         );
 
         let mut handoff_entries = Vec::new();

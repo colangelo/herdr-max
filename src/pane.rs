@@ -42,7 +42,7 @@ pub(crate) use runtime_io::{
 pub(crate) use runtime_io::{
     core_gave_up, core_session_answers, herdr_session_label, note_core_loss, primary_core_answers,
     reset_core_loss_guard, set_core_events, set_core_pty_panes, stable_name, starts_on_core,
-    unclaimed_core_terminals, RuntimeChoice, UnclaimedCoreTerminal,
+    unclaimed_core_terminals, RuntimeChoice, UnclaimedCoreTerminal, UnendedCoreProgram,
 };
 #[cfg(not(test))]
 pub(crate) use runtime_io::{publish_core_extras, publish_core_spaces};
@@ -2253,7 +2253,7 @@ impl Drop for PaneRuntime {
         self.compression.abort();
         self.io.shutdown();
         if !self.preserve_processes_on_drop {
-            self.io.terminate_session(
+            let _ = self.io.terminate_session(
                 self.pane_id,
                 self.child_pid.load(Ordering::Acquire),
                 self.child_wait_completed.as_deref(),
@@ -2752,18 +2752,21 @@ fn publish_reported_cwd(
 }
 
 impl PaneRuntime {
-    pub fn shutdown(mut self) {
+    /// Stops the pane and ends its program. `Some` names a herdr-core
+    /// program core did not confirm ended (fork issue 347).
+    pub fn shutdown(mut self) -> Option<UnendedCoreProgram> {
         if let Some(handle) = self.detect_handle.take() {
             handle.abort();
         }
         self.compression.abort();
         self.io.shutdown();
-        self.io.terminate_session(
+        let unended = self.io.terminate_session(
             self.pane_id,
             self.child_pid.load(Ordering::Acquire),
             self.child_wait_completed.as_deref(),
         );
         self.preserve_processes_on_drop = true;
+        unended
     }
 
     /// Ends the program for the idle move (core-phase3 D9), keeping the
@@ -3237,6 +3240,13 @@ impl PaneRuntime {
     /// effect on a PTY pane.
     pub fn set_keep_core_terminal(&self, keep: bool) {
         self.io.set_keep_core_terminal(keep);
+    }
+
+    /// Labels a core pane's terminal for the pane's public id now, as a
+    /// move to another workspace changes it (fork issue 347). No effect on a
+    /// PTY pane.
+    pub fn relabel_core_pane_id(&self, public_pane_id: &str) {
+        self.io.relabel_core_pane_id(public_pane_id);
     }
 
     /// Mirrors herdr's agent status into a core pane's terminal as OSC 7501

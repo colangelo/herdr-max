@@ -35,7 +35,7 @@ pub(crate) use sessions::{
     known_sessions, note_stopped_by_person, release_secondary, server_connector, view_connector,
 };
 
-use super::{CoreRunCheck, GuardedEndRefusal, UnclaimedCoreTerminal};
+use super::{CoreRunCheck, GuardedEndRefusal, UnclaimedCoreTerminal, UnendedCoreProgram};
 use crate::layout::PaneId;
 
 /// `[experimental] runtime = "core"` (design D1), set at startup and on reload.
@@ -408,17 +408,37 @@ pub(crate) fn pane_labels(public_pane_id: Option<&str>) -> Map<String, Value> {
 /// Closing a core pane (D8): list the program's session, kill the terminal,
 /// then run the same local sweep as the PTY backend over that list, unless the
 /// session is core's own.
+///
+/// `Some` names a program core did not confirm ended (fork issue 347): it
+/// may run on with no pane, so the caller says so. A kept program, a view's,
+/// and another program at the pane's address are not the close's to end.
 pub(crate) fn terminate_session(
     core: &CorePaneIo,
     pane_id: PaneId,
     child_pid: u32,
     child_wait_completed: Option<&AtomicBool>,
-) {
+) -> Option<UnendedCoreProgram> {
     // The next server takes the program over (`herdr server restart`, D10).
     if core.kept_on_drop() {
-        return;
+        return None;
     }
-    end_program(core, pane_id, child_pid, child_wait_completed, true);
+    let outcome = end_program(core, pane_id, child_pid, child_wait_completed, true);
+    if outcome.ended() || matches!(outcome, KillOutcome::Replaced) || core.is_view() {
+        return None;
+    }
+    let (session, address) = core.location();
+    warn!(
+        pane = pane_id.raw(),
+        %session,
+        terminal = %address,
+        %outcome,
+        "herdr-core did not confirm the closed pane's program ended; it may run with no pane (see `herdr pane orphans`)"
+    );
+    Some(UnendedCoreProgram {
+        session: session.to_string(),
+        address: address.to_string(),
+        why: outcome.to_string(),
+    })
 }
 
 /// The idle move's kill (core-phase3 D9): as a close, but the local sweep

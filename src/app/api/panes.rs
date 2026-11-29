@@ -1369,6 +1369,15 @@ impl App {
         let Some(pane) = self.pane_info(target_ws_idx, moved_pane_id) else {
             return encode_error(id, "pane_move_failed", "moved pane is unavailable");
         };
+        // A move to another workspace gives the pane another public id: its
+        // herdr-core terminal takes it too, or the next server's restore
+        // finds it labelled for another pane and starts the pane fresh,
+        // leaving the program running with no pane (fork issue 347).
+        if pane.pane_id != previous_pane_id {
+            if let Some(runtime) = self.terminal_runtimes.get(&source_terminal_id) {
+                runtime.relabel_core_pane_id(&pane.pane_id);
+            }
+        }
         let source_layout = if closed_workspace_id.is_none() {
             self.parse_tab_id(&previous_tab_id)
                 .and_then(|(ws_idx, tab_idx)| self.pane_layout_snapshot(ws_idx, tab_idx))
