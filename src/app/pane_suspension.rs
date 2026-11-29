@@ -1180,4 +1180,98 @@ mod tests {
         );
         shutdown_runtimes(&mut app);
     }
+
+    /// Fork issue 369: a pane restored suspended because its old program
+    /// still ran starts nothing while it runs, and resumes in place by its
+    /// plan once it is gone, as a pane suspended in this server does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restored_suspended_pane_resumes_in_place_once_its_old_program_is_gone() {
+        let (mut old, pane_id, terminal_id) = app_with_one_pane(true);
+        old.handle_internal_event(AppEvent::PaneDied {
+            pane_id,
+            exit_reason: ChildExitReason::Suspended(SuspendCause::PaneJobEnded),
+        });
+        let Some(crate::terminal::state::PaneHold::Suspended(suspension)) = old
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .hold
+            .as_mut()
+        else {
+            panic!("suspended");
+        };
+        // This test process stands in for an old program that still runs.
+        suspension.program =
+            ProgramIdentity::of(std::process::id(), crate::platform::process_start);
+        let snapshot = crate::persist::capture(
+            &old.state.workspaces,
+            &old.state.terminals,
+            &old.terminal_runtimes,
+            Some(0),
+            0,
+            None,
+        );
+        shutdown_runtimes(&mut old);
+
+        let (events, _rx) = tokio::sync::mpsc::channel(64);
+        let (workspaces, terminals, runtimes) = crate::persist::restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            "/bin/cat",
+            crate::config::ShellModeConfig::NonLogin,
+            true,
+            events,
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            std::sync::Arc::new(crate::render_signal::RenderSignal::new()),
+        );
+        let (mut app, _, _) = app_with_one_pane(false);
+        shutdown_runtimes(&mut app);
+        app.state.workspaces = workspaces;
+        app.state.terminals = terminals;
+        app.terminal_runtimes = runtimes.into();
+        app.state.active = Some(0);
+        app.pane_jobs_ready_probe = || true;
+        app.program_start_token = crate::platform::process_start;
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0]
+            .terminal_id(pane_id)
+            .cloned()
+            .unwrap();
+        app.state.assert_invariants_for_test();
+
+        let now = Instant::now();
+        app.request_suspended_pane_resume(now);
+        assert!(app.resume_suspended_panes_if_due(now));
+        assert!(app.state.terminals[&terminal_id].is_suspended());
+        assert!(
+            app.terminal_runtimes.get(&terminal_id).is_none(),
+            "no second copy"
+        );
+        assert!(matches!(
+            app.pane_suspension(pane_id).and_then(|held| held.blocked),
+            Some(ResumeBlock::StillRuns(pid)) if pid == std::process::id()
+        ));
+        assert_eq!(
+            app.suspended_pane_resume_deadline(),
+            Some(now + RETRY_EVERY)
+        );
+
+        // The old program is gone: the pane resumes in place by its plan.
+        app.program_start_token = |_| crate::platform::ProcessStart::NoSuchProcess;
+        let now = now + RETRY_EVERY;
+        assert!(resume_and_wait(&mut app, now).await);
+        assert!(!app.state.terminals[&terminal_id].is_suspended());
+        assert_eq!(
+            app.state.workspaces[0].terminal_id(pane_id),
+            Some(&terminal_id),
+            "the same pane, in place"
+        );
+        wait_for_screen(&app, &terminal_id, "herdr-suspend-288 --resume sid-288");
+        shutdown_runtimes(&mut app);
+    }
 }
