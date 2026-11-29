@@ -346,9 +346,8 @@ impl App {
         let absorbed =
             runtime.child_pid().is_some() && self.respawn_replaced_runtimes.insert(pane_id);
         // A legacy core ends the stream and then reports the link's end too.
-        if absorbed && runtime.core_terminal().is_some() {
-            self.moved_second_exit.insert(pane_id);
-        }
+        let marked =
+            absorbed && runtime.core_terminal().is_some() && self.moved_second_exit.insert(pane_id);
         if agent {
             stop_agent(pane_id, agent_program, lookup);
         }
@@ -356,8 +355,13 @@ impl App {
             Ok(()) => true,
             Err(kill) if !agent && !kill.maybe_ended => {
                 tracing::warn!(pane = pane_id.raw(), reason = %kill.reason, "pane not moved: herdr-core did not confirm its program ended");
+                // Nothing was replaced, so no exit is expected: a mark left
+                // here would absorb the program's real end (fork issue 351).
                 if absorbed {
                     self.respawn_replaced_runtimes.remove(&pane_id);
+                }
+                if marked {
+                    self.moved_second_exit.remove(&pane_id);
                 }
                 return Err(Refusal::CoreUnreachable);
             }
@@ -1063,6 +1067,56 @@ mod tests {
         assert!(
             setup.app.find_pane(pane).is_some(),
             "a second exit of the old runtime closed the pane"
+        );
+        for (_, runtime) in setup.app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
+    // Fork issue 351: a move core refused before any signal replaced no
+    // runtime, so it leaves no mark that could absorb the program's end.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_move_leaves_no_second_exit_mark() {
+        let mut setup = legacy_pane(Kill::StaysLive);
+        let pane = setup.pane;
+        assert_eq!(
+            setup.app.move_pane(pane, false),
+            Err(Refusal::CoreUnreachable)
+        );
+        assert!(
+            !setup.app.moved_second_exit.contains(&pane),
+            "the refused move left a second-exit mark"
+        );
+        for (_, runtime) in setup.app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
+    // Fork issue 351: after a refused move the pane still runs its old
+    // program, and that program's real end closes the pane as any exit does.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_real_exit_after_a_refused_move_closes_the_pane() {
+        let mut setup = legacy_pane(Kill::StaysLive);
+        let pane = setup.pane;
+        assert_eq!(
+            setup.app.move_pane(pane, false),
+            Err(Refusal::CoreUnreachable)
+        );
+        let _ = setup.program.kill();
+        let _ = setup.program.wait();
+        let finished = serde_json::json!({"address": "t7", "state": "finished",
+            "reason": "exited", "exit_code": 0,
+            "labels": {"herdr.session": crate::pane::herdr_session_label(), "herdr.pane_id": "w1-p1"}});
+        setup._legacy.add_terminal(finished.clone());
+        setup
+            ._legacy
+            .close_stream(1, finished.to_string().as_bytes());
+        handle_events_for(&mut setup.app, Duration::from_millis(500)).await;
+        assert!(
+            setup.app.find_pane(pane).is_none(),
+            "the program's end was swallowed"
         );
         for (_, runtime) in setup.app.terminal_runtimes.drain() {
             runtime.shutdown();
