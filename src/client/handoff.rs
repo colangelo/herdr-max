@@ -302,30 +302,7 @@ mod tests {
             Some(NEW),
             None
         ));
-        // Same build, unknown build, or already exec'd for this server build: stay.
-        assert!(!federated_local_follows_build(
-            true,
-            true,
-            NEW,
-            Some(NEW),
-            None
-        ));
-        assert!(!federated_local_follows_build(true, true, OLD, None, None));
-        assert!(!federated_local_follows_build(
-            true,
-            true,
-            OLD,
-            Some(NEW),
-            Some(NEW)
-        ));
-        // A guard for an earlier build does not block a later handoff.
-        assert!(federated_local_follows_build(
-            true,
-            true,
-            OLD,
-            Some(NEW),
-            Some("0.9.5-ac-beta.180-milik")
-        ));
+        // Which builds count as a differing server is `reexec::decide`'s table.
         // Only Local, and only after a live handoff: a reconnect after a network
         // drop or a saved machine's server never moves this client.
         assert!(!federated_local_follows_build(
