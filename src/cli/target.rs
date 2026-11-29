@@ -1242,6 +1242,9 @@ mod tests {
             "println!(\"{response}\")",
             "println!(\"{explain}\")",
             "println!(\"{value}\")",
+            // The program-name rename must never run over JSON (a value `herdr` stays `herdr`).
+            "named_eprintln!(\"{text}\")",
+            "named_println!(\"{text}\")",
         ];
         let mut found = Vec::new();
         for file in files {
