@@ -492,10 +492,10 @@ fn client_handshake_clamps_small_terminal_size() {
 }
 
 #[test]
-fn no_hello_client_closed_within_five_seconds() {
-    // Client connection that sends no Hello is closed within 5 seconds.
-    // The server sets a handshake timeout of 4 seconds to guarantee the connection
-    // is closed within the 5-second deadline even with OS overhead.
+fn a_client_that_sends_no_hello_is_closed_by_the_server() {
+    // A connection that sends no Hello is closed by the server itself, before
+    // this test's own read timeout. The exact handshake time is pinned in the
+    // unit test beside `handle_client_handshake_within`, not by wall clock here.
     let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
@@ -518,25 +518,23 @@ fn no_hello_client_closed_within_five_seconds() {
 
     let start = Instant::now();
 
-    // Try to read from the stream. The server should close the connection
-    // within 5 seconds, causing our read to return with an error (EOF or
-    // connection reset).
+    // The server should close the connection, so our read returns EOF or a
+    // reset; our own 6 s read timeout firing means the server never did.
     let mut buf = [0u8; 1024];
     let result = stream.read(&mut buf);
     let elapsed = start.elapsed();
 
-    // The read should fail (connection closed by server).
-    assert!(
-        result.is_err() || result.unwrap() == 0,
-        "server should close the connection when no Hello is sent"
-    );
-
-    // The connection should be closed within 5 seconds.
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "connection should be closed within 5 seconds, took {:?}",
-        elapsed
-    );
+    match result {
+        Ok(0) => {}
+        Ok(n) => panic!("server sent {n} bytes to a client that sent no Hello"),
+        Err(error) => assert!(
+            !matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+            "server did not close the connection before our read timeout ({elapsed:?}): {error}"
+        ),
+    }
 
     // Verify the server is still healthy — a proper client can still connect.
     let mut good_stream =
