@@ -506,9 +506,45 @@ fn catalog_url() -> String {
         .unwrap_or_else(|| DEFAULT_CATALOG_URL.to_string())
 }
 
+/// curl protocol pins for a catalog or manifest URL. The request itself is
+/// https-only except for a `file:` URL or a loopback `http:` URL (the
+/// `HERDR_AGENT_DETECTION_MANIFEST_CATALOG_URL` override, used for local
+/// catalogs and tests); every redirect is https-only in all cases, so a
+/// redirect can never downgrade to http or leave for another scheme.
+fn curl_protocol_args(url: &str) -> Result<[&'static str; 4], String> {
+    let lower = url.trim().to_ascii_lowercase();
+    let request_protocols = if lower.starts_with("https://") {
+        "=https"
+    } else if lower.starts_with("file://") {
+        "=file"
+    } else if is_loopback_http_url(&lower) {
+        "=http"
+    } else {
+        return Err(format!(
+            "refusing to fetch {url}: agent detection catalogs must use https"
+        ));
+    };
+    Ok(["--proto", request_protocols, "--proto-redir", "=https"])
+}
+
+fn is_loopback_http_url(lower_url: &str) -> bool {
+    let Some(rest) = lower_url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
 fn fetch_text(url: &str) -> Result<String, String> {
+    let protocol_args = curl_protocol_args(url)?;
     let max_fetch_bytes = MAX_FETCH_BYTES.to_string();
     let mut child = crate::noninteractive_process::curl_command()
+        .args(protocol_args)
         .args([
             "-sfL",
             "--retry",
@@ -1037,6 +1073,38 @@ path = "codex-2.toml"
 "#
         )
         .is_err());
+    }
+
+    // Fork issue 455: the request and every redirect are pinned to https.
+    #[test]
+    fn catalog_fetch_pins_https_for_the_request_and_every_redirect() {
+        assert_eq!(
+            curl_protocol_args("https://herdr.dev/agent-detection/index.toml").unwrap(),
+            ["--proto", "=https", "--proto-redir", "=https"]
+        );
+        for url in [
+            "file:///tmp/catalog/index.toml",
+            "http://127.0.0.1:8080/index.toml",
+            "http://localhost/index.toml",
+            "http://[::1]:9/index.toml",
+        ] {
+            let args = curl_protocol_args(url).unwrap();
+            assert_eq!(args[2..], ["--proto-redir", "=https"], "{url}");
+        }
+    }
+
+    #[test]
+    fn catalog_fetch_refuses_plain_http_and_other_schemes() {
+        for url in [
+            "http://herdr.dev/agent-detection/index.toml",
+            "http://localhost.evil.example/index.toml",
+            "http://127.0.0.1@evil.example/index.toml",
+            "ftp://herdr.dev/index.toml",
+            "herdr.dev/index.toml",
+        ] {
+            assert!(curl_protocol_args(url).is_err(), "{url}");
+            assert!(fetch_text(url).is_err(), "{url}");
+        }
     }
 
     #[test]
