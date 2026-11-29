@@ -1001,6 +1001,9 @@ mod tests {
                     "release-agent",
                     "report-metadata",
                     "report-hint",
+                    "orphans",
+                    "adopt",
+                    "end-orphan",
                 ],
             ),
             (

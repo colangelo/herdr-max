@@ -1185,6 +1185,22 @@ pub(in crate::cli) mod fork_regression_tests {
 // Fork-owned samples stay separate from the upstream literal matrix.
 #[cfg(test)]
 const FORK_PANE_REQUEST_CASES: &[(&str, &[&str], &str, &str, &str)] = &[
+    // Fork issue 347: herdr-core programs that no pane shows.
+    ("orphans", &[], "cli:pane:orphans", "pane.orphan.list", "{}"),
+    (
+        "adopt",
+        &["t7", "--workspace", "w2"],
+        "cli:pane:adopt",
+        "pane.orphan.adopt",
+        r#"{"terminal":"t7","workspace_id":"w2"}"#,
+    ),
+    (
+        "end-orphan",
+        &["t7", "--core-session", "herdr"],
+        "cli:pane:end-orphan",
+        "pane.orphan.end",
+        r#"{"terminal":"t7","core_session":"herdr"}"#,
+    ),
     (
         "clear",
         &["pane"],
