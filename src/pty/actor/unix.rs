@@ -837,6 +837,14 @@ impl PtyIoActorRunner {
             Ok(0) => false,
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => true,
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => true,
+            // Linux reports the closed slave of an ended child as EIO: an ordinary end.
+            Err(err) if is_slave_closed(&err) => {
+                debug!(
+                    pane = self.pane_id,
+                    "PTY reader reached the end of the slave"
+                );
+                false
+            }
             Err(err) => {
                 self.log_reader_failure("read", &err);
                 false
@@ -1044,6 +1052,11 @@ impl PtyIoActorRunner {
     }
 }
 
+/// Linux reports a read on the master after the slave closed as EIO: the pane ended, not a failure.
+fn is_slave_closed(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(libc::EIO)
+}
+
 fn input_submission_closed_error() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::BrokenPipe,
@@ -1053,6 +1066,16 @@ fn input_submission_closed_error() -> std::io::Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_read_error_of_a_closed_slave_is_an_ordinary_end() {
+        assert!(super::is_slave_closed(&std::io::Error::from_raw_os_error(
+            libc::EIO
+        )));
+        assert!(!super::is_slave_closed(&std::io::Error::from_raw_os_error(
+            libc::EBADF
+        )));
+    }
+
     use super::*;
     use std::{
         io::{Read, Write},
