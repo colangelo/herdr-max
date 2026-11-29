@@ -1526,4 +1526,55 @@ mod tests {
         assert!(app.terminal_runtimes.get(&terminal_id).is_some());
         shutdown_runtimes(&mut app);
     }
+
+    /// Fork issue 425: a pane waiting for its herdr-core has no runtime, yet
+    /// its program keeps running there, so `pane respawn` refuses it (with or
+    /// without `--resume`) and starts nothing until `--force`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_respawn_of_a_pane_waiting_for_its_core_is_refused_unless_forced() {
+        let (mut app, pane_id, terminal_id) = app_with_one_pane(true);
+        app.terminal_runtimes
+            .remove(&terminal_id)
+            .unwrap()
+            .shutdown();
+        app.state.terminals.get_mut(&terminal_id).unwrap().hold = Some(
+            crate::terminal::state::PaneHold::CoreWaiting(crate::terminal::state::CoreWaiting {
+                link: crate::pane::CoreTerminalLink {
+                    agent: None,
+                    session: "herdr".into(),
+                    address: "t7".into(),
+                    program: Some(PROGRAM),
+                    launch: None,
+                    far_pid: None,
+                    machine_cwd: None,
+                },
+                public_pane_id: None,
+                why: crate::terminal::state::CoreWaitReason::Unreachable,
+            }),
+        );
+        for agent in [false, true] {
+            let response = respawn(&mut app, pane_id, agent, false);
+            assert_eq!(
+                response["error"]["code"], "confirmation_required",
+                "{response}"
+            );
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("waiting for Herdr Core")),
+                "{response}"
+            );
+            assert!(app.state.terminals[&terminal_id].core_waiting().is_some());
+            assert!(
+                app.terminal_runtimes.get(&terminal_id).is_none(),
+                "no second copy"
+            );
+        }
+
+        let response = respawn(&mut app, pane_id, false, true);
+        assert!(response["error"].is_null(), "forced: {response}");
+        assert!(app.terminal_runtimes.get(&terminal_id).is_some());
+        shutdown_runtimes(&mut app);
+    }
 }
