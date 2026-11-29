@@ -85,6 +85,14 @@ fn type_in(server: &mut HeadlessServer, client_id: u64, pane_id: &str) {
     });
 }
 
+/// Waits for the clock to move on, so two inputs never share an `Instant`.
+fn tick() {
+    let before = Instant::now();
+    while Instant::now() <= before {
+        std::hint::spin_loop();
+    }
+}
+
 #[tokio::test]
 async fn client_list_is_empty_without_shell_clients() {
     let mut server = test_headless_server();
@@ -137,21 +145,24 @@ async fn input_resets_that_clients_age_and_makes_it_foreground() {
     );
 
     type_in(&mut fixture.server, 41, &first_pane);
-    std::thread::sleep(Duration::from_millis(40));
+    tick();
     type_in(&mut fixture.server, 42, &second_pane);
-    let clients = client_list(&mut fixture.server);
+    // Ask from a later injected `now`, so the ages differ without sleeping.
+    let later = Instant::now() + Duration::from_secs(90);
+    let clients = fixture.server.client_list_infos(later);
 
     // B typed last: it is foreground with the smaller age; A's age kept growing.
     let (a, b) = (client(&clients, 41), client(&clients, 42));
     assert!(b.foreground && !a.foreground, "{clients:?}");
     let (a_age, b_age) = (a.last_input_age_ms.unwrap(), b.last_input_age_ms.unwrap());
-    assert!(a_age >= 40, "A's age should have grown: {a_age} ms");
+    assert!(a_age >= 90_000, "A's age should have grown: {a_age} ms");
     assert!(b_age < a_age, "B typed after A: {b_age} < {a_age}");
 
     // Typing in A again flips both.
-    std::thread::sleep(Duration::from_millis(40));
+    tick();
     type_in(&mut fixture.server, 41, &first_pane);
-    let clients = client_list(&mut fixture.server);
+    let later = Instant::now() + Duration::from_secs(90);
+    let clients = fixture.server.client_list_infos(later);
     let (a, b) = (client(&clients, 41), client(&clients, 42));
     assert!(a.foreground && !b.foreground, "{clients:?}");
     assert!(a.last_input_age_ms.unwrap() < b.last_input_age_ms.unwrap());
