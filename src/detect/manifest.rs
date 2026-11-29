@@ -803,13 +803,6 @@ fn bundled_loaded_manifest(
     })
 }
 
-/// Whether the bundled manifest for `agent` carries fork rules, so no
-/// downloaded one may replace it.
-#[cfg(test)]
-pub(crate) fn bundled_manifest_is_fork_owned(agent: Agent) -> bool {
-    bundled_manifest(agent).is_some_and(|manifest| manifest.fork)
-}
-
 fn bundled_manifest(agent: Agent) -> Option<AgentManifest> {
     let id = agent_label(agent);
     BUNDLED_MANIFESTS

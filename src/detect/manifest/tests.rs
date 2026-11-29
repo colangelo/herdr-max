@@ -908,96 +908,67 @@ contains = ["active"]
     assert!(parse_manifest(manifest).is_err());
 }
 
+// Synthetic protocol: an idle prompt-box rule, a low-priority "background"
+// footer rule that reads working, a live-turn rule and a blocker rule.
 #[test]
-fn claude_idle_prompt_with_background_shell_is_idle() {
-    // Upstream 987b070f (fork decision 2026-10-09, issue 172): a Claude waiting
-    // at its prompt reads idle however many shells run; the sidebar mark shows
-    // them. Footer captured from Claude Code 2.1.251 (upstream issue 3414).
-    let screen = concat!(
-        "✻ Sautéed for 10s · 1 shell still running\n\n",
-        "──────────────────────────────────────────────────────── WINDOWS ─\n",
-        "❯\n",
-        "────────────────────────────────────────────────────────────────\n",
-        "  ⏵⏵ auto mode on · 1 shell · ← for agents                     /rc\n",
-    );
-    let result = explain(Agent::Claude, screen);
+fn prompt_box_idle_live_turn_and_blocker_outrank_a_background_footer() {
+    with_manifest_dirs("background-footer-priority", || {
+        write_local_codex(&rules_manifest(
+            r#"
+[[rules]]
+id = "background_footer"
+state = "working"
+priority = 100
+region = "whole_recent"
+regex = ['\d+ tasks?\b']
 
-    assert_eq!(result.state, AgentState::Idle);
-    assert_eq!(
-        result.matched_rule.as_ref().map(|rule| rule.id.as_str()),
-        Some("live_prompt_box")
-    );
-    assert!(result.visible_idle);
-    assert!(!result.visible_working);
-}
+[[rules]]
+id = "prompt_box_idle"
+state = "idle"
+priority = 500
+region = "prompt_box_body"
+line_regex = ['^\s*>']
 
-#[test]
-fn claude_idle_prompt_with_every_captured_background_footer_is_idle() {
-    for footer in [
-        "  ⏸ manual mode on · 1 shell · ← 1 agent",
-        "  ⏸ manual mode on · 2 shells · ← 1 agent",
-        "  ⏸ manual mode on · 3 shells, 1 monitor · ← 1 agent",
-        "  ⏸ manual mode on · 2 monitors · ← 1 agent",
-    ] {
-        let screen = format!("────────\n❯\n────────\n{footer}\n");
-        let result = explain(Agent::Claude, &screen);
-        assert_eq!(result.state, AgentState::Idle, "{footer:?}");
-    }
-}
+[[rules]]
+id = "live_turn"
+state = "working"
+priority = 600
+contains = ["interrupt-marker"]
 
-#[test]
-fn claude_background_shell_without_foreground_evidence_is_idle_fallback() {
-    let result = explain(
-        Agent::Claude,
-        "  ⏵⏵ auto mode on · 1 shell · ← for agents\n",
-    );
+[[rules]]
+id = "blocker"
+state = "blocked"
+priority = 700
+contains = ["confirm-marker"]
+"#,
+        ));
+        let rule_id = |screen: &str| {
+            let result = explain(Agent::Codex, screen);
+            (result.state, result.matched_rule.map(|rule| rule.id))
+        };
+        let boxed = |footer: &str| format!("──────\n>\n──────\n{footer}\n");
 
-    assert_eq!(result.state, AgentState::Idle);
-    assert_eq!(result.matched_rule, None);
-    assert_eq!(
-        result.fallback_reason.as_deref(),
-        Some(DEFAULT_KNOWN_AGENT_IDLE_FALLBACK)
-    );
-    assert!(!result.visible_working);
-}
-
-#[test]
-fn claude_live_turn_with_background_shell_remains_working() {
-    // Kept from upstream 987b070f: `esc to interrupt` is the live-turn rule and
-    // still wins over the shell count.
-    let screen = concat!(
-        "────────────────────────────────────────────────────────────────\n",
-        "❯\n",
-        "────────────────────────────────────────────────────────────────\n",
-        "  ⏵⏵ auto mode on · 1 shell · esc to interrupt\n",
-    );
-    let result = explain(Agent::Claude, screen);
-
-    assert_eq!(result.state, AgentState::Working);
-    assert_eq!(
-        result.matched_rule.as_ref().map(|rule| rule.id.as_str()),
-        Some("live_turn_working")
-    );
-}
-
-#[test]
-fn claude_blocker_with_background_shell_remains_blocked() {
-    // Kept from upstream 987b070f: a permission dialog outranks the shell rule.
-    let screen = concat!(
-        "do you want to proceed?\n",
-        "bash command: rm -rf /tmp/test\n",
-        "❯ 1. Yes\n",
-        "  2. No\n\n",
-        "Esc to cancel · Tab to amend · ctrl+e to explain\n",
-        "  ⏵⏵ auto mode on · 1 shell · ← for agents\n",
-    );
-    let result = explain(Agent::Claude, screen);
-
-    assert_eq!(result.state, AgentState::Blocked);
-    assert_eq!(
-        result.matched_rule.as_ref().map(|rule| rule.id.as_str()),
-        Some("bash_permission_prompt")
-    );
+        // The footer alone reads working by its own rule.
+        assert_eq!(
+            rule_id("footer: 2 tasks\n"),
+            (AgentState::Working, Some("background_footer".to_string()))
+        );
+        // An idle prompt box outranks the same footer.
+        assert_eq!(
+            rule_id(&boxed("footer: 2 tasks")),
+            (AgentState::Idle, Some("prompt_box_idle".to_string()))
+        );
+        // A live-turn marker outranks the idle prompt box and the footer.
+        assert_eq!(
+            rule_id(&boxed("footer: 2 tasks interrupt-marker")),
+            (AgentState::Working, Some("live_turn".to_string()))
+        );
+        // A blocker outranks everything.
+        assert_eq!(
+            rule_id(&format!("confirm-marker\n{}", boxed("footer: 2 tasks"))),
+            (AgentState::Blocked, Some("blocker".to_string()))
+        );
+    });
 }
 
 #[test]

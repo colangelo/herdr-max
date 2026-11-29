@@ -113,43 +113,18 @@ mod tests {
         format!("────────\n❯\n────────\n{footer}\n")
     }
 
-    // The footers below are the ones captured from Claude Code 2.1.295 in
-    // openspec/changes/background-work-mark/captures.
-
     #[test]
-    fn one_and_two_shells_count_one_and_two() {
-        assert_eq!(
-            count(&with_footer("  ⏸ manual mode on · 1 shell · ← 1 agent")),
-            1
-        );
-        assert_eq!(
-            count(&with_footer("  ⏸ manual mode on · 2 shells · ← 1 agent")),
-            2
-        );
-        assert_eq!(
-            count(&with_footer("  ⏵⏵ bypass permissions on · 2 shells")),
-            2
-        );
-    }
-
-    #[test]
-    fn a_comma_list_sums_every_kind() {
-        assert_eq!(
-            count(&with_footer(
-                "  ⏸ manual mode on · 3 shells, 1 monitor · ← 1 agent"
-            )),
-            4
-        );
-        assert_eq!(
-            count(&with_footer("  ⏸ manual mode on · 2 monitors · ← 1 agent")),
-            2
-        );
-    }
-
-    #[test]
-    fn the_standing_agent_entry_and_a_bare_footer_count_nothing() {
-        assert_eq!(count(&with_footer("  ⏸ manual mode on · ← 1 agent")), 0);
-        assert_eq!(count(&with_footer("  ⏸ manual mode on")), 0);
+    fn shells_and_monitors_in_the_footer_are_summed() {
+        for (footer, expected) in [
+            ("  ⏸ x · 1 shell · ← 1 agent", 1),
+            ("  ⏸ x · 2 shells", 2),
+            ("  ⏸ x · 3 shells, 1 monitor · ← 1 agent", 4),
+            ("  ⏸ x · 2 monitors", 2),
+            ("  ⏸ x · ← 1 agent", 0),
+            ("  ⏸ x", 0),
+        ] {
+            assert_eq!(count(&with_footer(footer)), expected, "{footer:?}");
+        }
         assert_eq!(count("❯\n"), 0);
     }
 
