@@ -397,6 +397,16 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
             "session {name} is running; stop it before deleting"
         ));
     }
+    // A live handoff removes the old server's sockets before the importer
+    // binds its own; the server lock is held across that gap, and the kernel
+    // frees it when the holder dies, so a dead server's stale file never blocks.
+    #[cfg(unix)]
+    {
+        use crate::server::instance_lock::{holder_at, lock_path_in};
+        if holder_at(&lock_path_in(&dir)).is_some() {
+            return Err(format!("session {name} is running or handing off; stop it first"));
+        }
+    }
     let info = session_info(Some(name));
     match std::fs::remove_dir_all(&dir) {
         Ok(()) => Ok(info),
@@ -1227,6 +1237,34 @@ mod tests {
     fn parse_default_target_name_maps_to_default_session() {
         assert_eq!(parse_target_name(DEFAULT_SESSION_NAME).unwrap(), None);
         assert_eq!(parse_target_name("work").unwrap(), Some("work".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_refuses_a_session_whose_server_lock_is_held() {
+        let _guard = env_lock().lock().unwrap();
+        let config_home = PathBuf::from(format!("/tmp/hs-del-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&config_home);
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        let dir = data_dir_for(Some("handoff"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock_path = crate::server::instance_lock::lock_path_in(&dir);
+        let lock = crate::server::instance_lock::take_at(&lock_path, Duration::ZERO)
+            .unwrap()
+            .expect("lock is free");
+
+        let err = delete_session("handoff").unwrap_err();
+        assert!(err.contains("running or handing off"), "{err}");
+        assert!(dir.exists());
+
+        // A stale lock file of a dead server does not block a delete.
+        drop(lock);
+        assert!(lock_path.exists());
+        delete_session("handoff").unwrap();
+        assert!(!dir.exists());
+
+        let _ = std::fs::remove_dir_all(&config_home);
+        std::env::remove_var("XDG_CONFIG_HOME");
     }
 
     #[test]
