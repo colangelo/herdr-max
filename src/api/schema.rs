@@ -215,6 +215,10 @@ operations::define_operations! {
     // Read-only views of the buckets worklink and the gestore fill (issue 241, 2.13).
     IssueList(IssueListParams) => "issue.list", false, true;
     AskList(AskListParams) => "ask.list", false, true;
+    // Fork: scroll an agent's own alternate-screen view to the start of its
+    // last answer, steering its scroll keys from the server
+    // (https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/325).
+    PaneScrollToLastAnswer(PaneTarget) => "pane.scroll_to_last_answer", true, true;
 }
 
 #[cfg(test)]

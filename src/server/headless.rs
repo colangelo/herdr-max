@@ -74,6 +74,7 @@ use crate::server::socket_paths::{
 };
 use crate::server::terminal_attach::paste_payload_for_runtime;
 
+mod answer_scroll;
 mod bootstrap;
 mod client_list;
 mod client_views;
@@ -253,6 +254,8 @@ pub struct HeadlessServer {
     pending_alt_screen_reads: Vec<crate::server::alt_screen_read::PendingAltScreenRead>,
     /// Reads waiting for an alternate-screen traversal of the same terminal to finish.
     deferred_alt_screen_reads: Vec<api::ApiRequestMessage>,
+    /// `pane.scroll_to_last_answer` runs steering an agent's own view (fork issue 325).
+    pending_answer_scrolls: Vec<crate::server::answer_scroll::PendingAnswerScroll>,
     /// Monotonic activity counter used to pick the most recently active client.
     next_activity_stamp: u64,
     /// The size a live handoff carried from the previous server, used ahead
@@ -438,6 +441,7 @@ impl HeadlessServer {
             terminal_attach_owners: HashMap::new(),
             pending_alt_screen_reads: Vec::new(),
             deferred_alt_screen_reads: Vec::new(),
+            pending_answer_scrolls: Vec::new(),
             next_activity_stamp: 1,
             handoff_client_size: None,
             effective_size: no_client_size,
@@ -614,6 +618,7 @@ impl HeadlessServer {
             }
 
             self.poll_pending_alt_screen_reads(now);
+            self.poll_pending_answer_scrolls(now);
             if self.process_deferred_alt_screen_reads() {
                 needs_render = true;
                 needs_full_render = true;
@@ -718,6 +723,11 @@ impl HeadlessServer {
                 .pending_alt_screen_reads
                 .iter()
                 .map(|pending| pending.next_deadline())
+                .chain(
+                    self.pending_answer_scrolls
+                        .iter()
+                        .map(|pending| pending.next_deadline()),
+                )
                 .fold(next_deadline, |deadline, pending| {
                     Some(deadline.map_or(pending, |current| current.min(pending)))
                 });
@@ -1891,6 +1901,7 @@ impl HeadlessServer {
             .pending_alt_screen_reads
             .iter()
             .any(|pending| pending.terminal_id == real_terminal_id)
+            || self.answer_scroll_pending_for(real_terminal_id.as_str())
         {
             self.send_to_client(
                 client_id,
@@ -2811,6 +2822,7 @@ impl HeadlessServer {
                 .pending_alt_screen_reads
                 .iter()
                 .any(|pending| pending.terminal_id.as_str() == target.terminal_id)
+            || self.answer_scroll_pending_for(&target.terminal_id)
         {
             return None;
         }
@@ -3092,6 +3104,13 @@ impl HeadlessServer {
             return changed;
         }
         let alt_screen_read_spec = self.alt_screen_read_spec(&msg.request);
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::PaneScrollToLastAnswer(_)
+        ) {
+            self.start_answer_scroll(msg);
+            return changed;
+        }
         if matches!(
             &msg.request.method,
             api::schema::Method::AgentPrompt(_) | api::schema::Method::AgentMessage(_)

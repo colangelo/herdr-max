@@ -526,6 +526,12 @@ mod tests {
                 "{method} changed shape"
             );
         }
+        // Fork issue 325: `pane.scroll_to_last_answer` is additive, advertised
+        // for the `scroll_to_last_answer` key.
+        assert_eq!(
+            actual.remove("pane.scroll_to_last_answer").as_deref(),
+            Some("155a4d25ad8aa604bb834156a7ca04be35be3afdec0632e1820cc7ae064d2b9b")
+        );
         let mut expected = expected;
         for method in [
             "pane.close",

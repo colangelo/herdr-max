@@ -47,6 +47,7 @@ pub(crate) fn classify(name: &str) -> Option<ViewMethod> {
         | "pane.zoom"
         | "pane.scroll"
         | "pane.scroll_application"
+        | "pane.scroll_to_last_answer"
         | "pane.clear"
         | "pane.clear_scrollback"
         | "pane.selection.read"
@@ -218,6 +219,7 @@ mod tests {
                 "pane.mark_seen",
                 "pane.scroll",
                 "pane.scroll_application",
+                "pane.scroll_to_last_answer",
                 "pane.selection.read",
                 "pane.zoom",
                 "server.reload_config",

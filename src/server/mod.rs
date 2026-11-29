@@ -1,4 +1,5 @@
 mod alt_screen_read;
+mod answer_scroll;
 pub mod autodetect;
 #[cfg(unix)]
 pub(crate) mod client_accept;
