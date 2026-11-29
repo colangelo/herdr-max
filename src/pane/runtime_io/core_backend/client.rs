@@ -4,7 +4,7 @@
 //! (JSON-RPC replies and notifications) and each attach stream's frames to the
 //! pane that owns the stream.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -173,6 +173,10 @@ struct Inner {
     writer: Mutex<UnixStream>,
     pending: Mutex<HashMap<u64, Pending>>,
     streams: Mutex<HashMap<u32, StreamSink>>,
+    /// Ids of stream calls (attach, subscribe) that timed out: a reply that
+    /// comes later has made core attach a channel nobody reads, so the
+    /// reader detaches it (fork issue 411).
+    abandoned: Mutex<HashSet<u64>>,
     next_id: AtomicU64,
     closed: AtomicBool,
     automatic_input: bool,
@@ -296,6 +300,7 @@ impl CoreClient {
             writer: Mutex::new(stream),
             pending: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
+            abandoned: Mutex::new(HashSet::new()),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             automatic_input,
@@ -435,7 +440,22 @@ impl CoreClient {
         match reply_rx.recv_timeout(timeout) {
             Ok(reply) => reply,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                lock(&self.inner.pending).remove(&id);
+                let gone = {
+                    let mut pending = lock(&self.inner.pending);
+                    let gone = pending.remove(&id);
+                    // Marked while `pending` is held, so a reply either
+                    // finds its call or finds this mark (fork issue 411).
+                    if gone.as_ref().is_some_and(|call| call.stream.is_some()) {
+                        lock(&self.inner.abandoned).insert(id);
+                    }
+                    gone
+                };
+                if gone.is_none() {
+                    // The reply came as the wait ended: take it.
+                    if let Ok(reply) = reply_rx.try_recv() {
+                        return reply;
+                    }
+                }
                 Err(CoreError::Timeout("a call"))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(CoreError::Closed),
@@ -756,6 +776,43 @@ fn message_id(payload: &[u8]) -> Option<u64> {
     serde_json::from_slice::<Head>(payload).ok()?.id?.as_u64()
 }
 
+/// Detaches the stream a late reply to an abandoned attach carries: its
+/// call timed out, so no pane reads the channel, and core would keep a
+/// viewer attached on it for the life of the connection. Nothing routes the
+/// channel, so its frames are dropped as they come (fork issue 411). A reply
+/// that is not an abandoned call's does nothing.
+fn detach_abandoned(inner: &Inner, payload: &[u8]) {
+    let Some(id) = message_id(payload) else {
+        return;
+    };
+    if !lock(&inner.abandoned).remove(&id) {
+        return;
+    }
+    let Ok(message) = serde_json::from_slice::<Value>(payload) else {
+        return;
+    };
+    let Some(channel) = message
+        .get("result")
+        .and_then(|result| result.get("channel"))
+        .and_then(Value::as_u64)
+        .filter(|channel| *channel != 0)
+    else {
+        return;
+    };
+    let mut bytes = Vec::new();
+    if Frame::new(channel as u32, kind::CLOSE, Vec::new())
+        .encode_into(&mut bytes)
+        .is_err()
+    {
+        return;
+    }
+    let mut writer = lock(&inner.writer);
+    if let Err(err) = writer.write_all(&bytes) {
+        warn!(err = %err, "herdr-core write failed; closing the connection");
+        let _ = writer.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 fn route_rpc(inner: &Inner, payload: &[u8]) {
     if payload.len() > SMALL_REPLY {
         if let Some(id) = message_id(payload) {
@@ -763,6 +820,10 @@ fn route_rpc(inner: &Inner, payload: &[u8]) {
             // A reply no call waits for: its call gave up (a deadline), so
             // its bound is gone with it. Dropped unparsed (review P2).
             if !pending.contains_key(&id) {
+                // An attach that timed out still needs its detach, however
+                // long its reply is (fork issue 411).
+                drop(pending);
+                detach_abandoned(inner, payload);
                 return;
             }
             if pending
@@ -789,6 +850,7 @@ fn route_rpc(inner: &Inner, payload: &[u8]) {
     };
     if let Some(id) = message.get("id").and_then(Value::as_u64) {
         let Some(pending) = lock(&inner.pending).remove(&id) else {
+            detach_abandoned(inner, payload);
             return;
         };
         let reply = match (message.get("result"), message.get("error")) {
