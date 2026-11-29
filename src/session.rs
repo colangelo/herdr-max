@@ -280,7 +280,6 @@ pub(crate) fn stop_active_server_for_restart() -> Result<RestartStop, String> {
             STOP_WAIT_TIMEOUT,
             "server",
             "server.stop_for_restart",
-            true,
         ),
         stop_active_server,
     )
@@ -323,7 +322,6 @@ fn stop_socket_with_timeout(
         timeout,
         label,
         "server.stop",
-        false,
     )
 }
 
@@ -333,7 +331,6 @@ fn stop_socket_with_method(
     timeout: Duration,
     label: &str,
     method: &str,
-    wait_for_exit: bool,
 ) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     let request = serde_json::json!({
@@ -367,9 +364,11 @@ fn stop_socket_with_method(
                 .join(", ")
         ));
     }
-    // The server saves its session after closing its sockets. A server started
-    // before that save ends would restore the previous one (fork issue 227).
-    if let Some(pid) = server_pid.filter(|_| wait_for_exit) {
+    // The server saves its session and holds its instance lock after closing
+    // its sockets. A server started before that save ends would restore the
+    // previous one (fork issue 227), and a delete would find the lock still
+    // held (fork issue 470), so a stop is done only once the process is gone.
+    if let Some(pid) = server_pid {
         while crate::platform::process_exists(pid) {
             if Instant::now() >= deadline {
                 return Err(format!(
@@ -599,6 +598,94 @@ mod tests {
 
     fn env_lock() -> &'static Mutex<()> {
         crate::config::test_config_env_lock()
+    }
+
+    /// Set only in the child that `a_stop_returns_only_once_the_server_process_is_gone`
+    /// starts: the socket that child serves.
+    #[cfg(unix)]
+    const LINGERING_SERVER_SOCKET: &str = "HERDR_TEST_LINGERING_SERVER_SOCKET";
+
+    /// A stand-in server in its own process: it answers `server.stop`, closes
+    /// its socket, then lingers before it exits, as a real server does while
+    /// it saves its session and holds its instance lock. Does nothing unless
+    /// started by the test below.
+    #[cfg(unix)]
+    #[test]
+    fn lingering_server_child() {
+        use std::io::Write as _;
+        let Some(socket_path) = std::env::var_os(LINGERING_SERVER_SOCKET) else {
+            return;
+        };
+        let socket_path = PathBuf::from(socket_path);
+        let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        // Probes that only check the socket answers send nothing; the stop
+        // request is the first connection with a line.
+        let mut stream = loop {
+            let (stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            let read = BufReader::new(stream.try_clone().unwrap()).read_line(&mut request);
+            if matches!(read, Ok(n) if n > 0) {
+                assert!(request.contains("server.stop"), "{request}");
+                break stream;
+            }
+        };
+        stream
+            .write_all(b"{\"id\":\"cli:session:stop\",\"result\":{}}\n")
+            .unwrap();
+        drop(stream);
+        drop(listener);
+        std::fs::remove_file(&socket_path).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    // Fork issue 470: a stop that says the server stopped must mean its
+    // process is gone, or a delete right after finds its lock still held.
+    // Fails when the stop returns once the sockets close.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_returns_only_once_the_server_process_is_gone() {
+        let dir = PathBuf::from(format!("/tmp/hs-stop-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket_path = dir.join("herdr.sock");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session::tests::lingering_server_child",
+                "--nocapture",
+            ])
+            .env(LINGERING_SERVER_SOCKET, &socket_path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        // Reap the child as soon as it exits, so a dead child is not a zombie
+        // that `process_exists` still sees.
+        let reaper = std::thread::spawn(move || child.wait().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !is_running_at(&socket_path) {
+            assert!(
+                Instant::now() < deadline,
+                "the stand-in server never listened"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        stop_socket_with_timeout(
+            socket_path.clone(),
+            vec![socket_path],
+            Duration::from_secs(10),
+            "test server",
+        )
+        .expect("the stand-in server stops");
+
+        assert!(
+            !crate::platform::process_exists(pid),
+            "the stop returned while the server process still ran"
+        );
+        assert!(reaper.join().unwrap().success());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]
