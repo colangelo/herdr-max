@@ -479,6 +479,13 @@ fn restore_with_imports_and_failures(
     let mut terminals = HashMap::new();
     let mut terminal_runtimes = HashMap::new();
     let mut resumed_agent_sessions = HashSet::new();
+    // Before any pane gets a resume plan (fork issue 369).
+    let held = held_suspended_panes(
+        snapshot,
+        imported_panes,
+        &mut resumed_agent_sessions,
+        crate::platform::process_start,
+    );
     let mut todo_links = TodoLinkRestore::default();
     let mut failed_imports = 0;
     for (idx, ws_snap) in snapshot.workspaces.iter().enumerate() {
@@ -497,6 +504,7 @@ fn restore_with_imports_and_failures(
             cols,
             &runtime_context,
             &mut resumed_agent_sessions,
+            held.get(idx).map(Vec::as_slice).unwrap_or_default(),
             imported_panes,
             &mut todo_links,
         );
@@ -523,6 +531,7 @@ fn restore_workspace(
     cols: u16,
     runtime_context: &RestoreRuntimeContext<'_>,
     resumed_agent_sessions: &mut HashSet<String>,
+    held: &[TabHolds],
     imported_panes: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
     todo_links: &mut TodoLinkRestore,
 ) -> RestoreFailures<Option<RestoredWorkspace>> {
@@ -566,6 +575,7 @@ fn restore_workspace(
         .unwrap_or(1)
         .max(snap.next_public_tab_number);
     let mut failed_imports = 0;
+    let no_holds = TabHolds::new();
 
     for (idx, tab_snap) in snap.tabs.iter().enumerate() {
         let tab_number = snap.public_tab_numbers.get(idx).copied().unwrap_or(idx + 1);
@@ -577,7 +587,10 @@ fn restore_workspace(
             rows,
             cols,
             runtime_context,
-            resumed_agent_sessions,
+            TabSessions {
+                resumed: resumed_agent_sessions,
+                held: held.get(idx).unwrap_or(&no_holds),
+            },
             imported_panes,
             &public_pane_ids_by_old_raw,
             todo_links,
@@ -655,30 +668,34 @@ fn unavailable_restored_terminal(
     todo_links: &mut TodoLinkRestore,
 ) -> TerminalState {
     warn!(cwd = %cwd.display(), reason = %reason, "preserving unavailable restored pane");
-    let mut terminal = held_restored_terminal(pane, cwd, todo_links);
+    let mut terminal = held_restored_terminal(pane, cwd, false, todo_links);
     terminal.restore_error = Some(reason);
     terminal
 }
 
 /// A restored pane that starts nothing now, with everything its saved
 /// record keeps: label, launch command, agent session, resume plan, agent
-/// name and the durable metadata.
+/// name and the durable metadata. A duplicate of a session another pane
+/// resumes keeps no agent session or resume plan, as any restored duplicate.
 fn held_restored_terminal(
     pane: Option<&super::snapshot::PaneSnapshot>,
     cwd: PathBuf,
+    duplicate_agent_session: bool,
     todo_links: &mut TodoLinkRestore,
 ) -> TerminalState {
     let mut terminal = TerminalState::new(TerminalId::alloc(), cwd);
     if let Some(pane) = pane {
         terminal.manual_label = pane.label.clone();
         terminal.launch_argv = pane.launch_argv.clone();
-        if let Some(session) = restored_terminal_agent_session(pane.agent_session.as_ref(), false) {
+        if let Some(session) =
+            restored_terminal_agent_session(pane.agent_session.as_ref(), duplicate_agent_session)
+        {
             terminal.set_persisted_agent_session(session);
         }
-        if let Some(resume) = saved_reported_resume(pane) {
+        if let Some(resume) = saved_reported_resume(pane).filter(|_| !duplicate_agent_session) {
             terminal.restore_reported_resume(reported_resume_from_snapshot(resume));
         }
-        if let Some(record) = saved_agent_launch(pane) {
+        if let Some(record) = saved_agent_launch(pane).filter(|_| !duplicate_agent_session) {
             terminal.restore_agent_launch(record);
         }
         match (
@@ -721,11 +738,15 @@ fn restore_tab(
     rows: u16,
     cols: u16,
     runtime_context: &RestoreRuntimeContext<'_>,
-    resumed_agent_sessions: &mut HashSet<String>,
+    sessions: TabSessions<'_>,
     imported_panes: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
     public_pane_ids_by_old_raw: &HashMap<u32, String>,
     todo_links: &mut TodoLinkRestore,
 ) -> RestoreFailures<Option<RestoredTab>> {
+    let TabSessions {
+        resumed: resumed_agent_sessions,
+        held,
+    } = sessions;
     let (node, id_map) = restore_node_remapped(&snap.layout);
     let reverse_id_map: HashMap<PaneId, u32> = id_map
         .iter()
@@ -768,16 +789,13 @@ fn restore_tab(
         // A pane suspended outside herdr-core whose old program may still
         // run starts nothing: it comes back suspended with its reason, and
         // the resume starts it once that program is gone (fork issue 369,
-        // core-phase3 D2). Its folder is checked then.
-        if let Some(suspension) = saved_pane
-            .filter(|_| !has_import)
-            .and_then(|pane| still_suspended(pane, crate::platform::process_start))
-        {
+        // core-phase3 D2). Its folder is checked then. Decided, and its agent
+        // session reserved, before any pane here got a plan.
+        if let Some(held) = old_id.and_then(|old_id| held.get(old_id)) {
             let now = std::time::Instant::now();
-            let mut terminal = held_restored_terminal(saved_pane, cwd, todo_links);
+            let mut terminal =
+                held_restored_terminal(saved_pane, cwd, !held.keeps_plan, todo_links);
             if let Some(plan) = terminal.restore_plan_preview() {
-                // No other pane resumes the session its old program may hold.
-                resumed_agent_sessions.insert(plan.dedupe_key.clone());
                 if let Some(agent) = crate::detect::parse_agent_label(&plan.agent) {
                     let _ = terminal.set_detected_state_with_screen_signals_at(
                         Some(agent),
@@ -790,7 +808,7 @@ fn restore_tab(
                     );
                 }
             }
-            terminal.suspend(now, suspension);
+            terminal.suspend(now, held.suspension.clone());
             panes.insert(*id, PaneState::new(terminal.id.clone()));
             terminals.push(terminal);
             continue;
@@ -1204,6 +1222,90 @@ fn restore_tab(
         )),
         failed_imports,
     )
+}
+
+/// A saved pane that comes back suspended (fork issue 369).
+struct HeldPane {
+    suspension: crate::terminal::state::Suspension,
+    /// False for a pane whose agent session an earlier held pane already
+    /// keeps: it comes back with no resume plan, so the two never both
+    /// resume it.
+    keeps_plan: bool,
+}
+
+/// One tab's held panes, by their saved pane id.
+type TabHolds = HashMap<u32, HeldPane>;
+
+/// The agent sessions a tab's panes are restored against: the ones already
+/// taken, and the tab's held panes.
+struct TabSessions<'a> {
+    resumed: &'a mut HashSet<String>,
+    held: &'a TabHolds,
+}
+
+/// Which saved panes come back suspended, per workspace and tab (fork issue
+/// 369, core-phase3 D2). Decided for the whole session before any pane gets
+/// a resume plan: the agent sessions a held pane's old agent may hold are
+/// taken first, so no other pane resumes one whatever the pane order, and
+/// of two held panes that name one session only the first keeps its plan.
+/// A pane a live handoff carries over runs and is not held.
+fn held_suspended_panes(
+    snapshot: &SessionSnapshot,
+    imported_panes: &HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
+    resumed_agent_sessions: &mut HashSet<String>,
+    lookup: crate::platform::StartTokenLookup,
+) -> Vec<Vec<TabHolds>> {
+    let mut workspaces = Vec::with_capacity(snapshot.workspaces.len());
+    for workspace in &snapshot.workspaces {
+        let mut tabs = Vec::with_capacity(workspace.tabs.len());
+        for tab in &workspace.tabs {
+            let mut held = TabHolds::new();
+            for old_id in collect_snapshot_pane_ids(&tab.layout) {
+                let Some(pane) = tab
+                    .panes
+                    .get(&old_id)
+                    .filter(|_| !imported_panes.contains_key(&old_id))
+                else {
+                    continue;
+                };
+                let Some(suspension) = still_suspended(pane, lookup) else {
+                    continue;
+                };
+                let keys = saved_agent_session_keys(pane);
+                let keeps_plan = !keys.iter().any(|key| resumed_agent_sessions.contains(key));
+                // Taken even by a pane that keeps no plan: its old agent may
+                // hold the session.
+                resumed_agent_sessions.extend(keys);
+                held.insert(
+                    old_id,
+                    HeldPane {
+                        suspension,
+                        keeps_plan,
+                    },
+                );
+            }
+            tabs.push(held);
+        }
+        workspaces.push(tabs);
+    }
+    workspaces
+}
+
+/// The keys a restore takes for the agent session of a saved pane: its
+/// reported resume command's and its session's, as `pane_restore_startup`
+/// builds them. A held pane has no core link, so its folder is its saved one.
+fn saved_agent_session_keys(pane: &super::snapshot::PaneSnapshot) -> Vec<String> {
+    let reported = saved_reported_resume(pane).map(|resume| {
+        reported_resume_from_snapshot(resume)
+            .plan(&pane.cwd)
+            .dedupe_key
+    });
+    let session = pane
+        .agent_session
+        .as_ref()
+        .and_then(|session| restore_plan_for_snapshot(session, true))
+        .map(|plan| plan.dedupe_key);
+    reported.into_iter().chain(session).collect()
 }
 
 /// The suspension a restored pane keeps: its saved one, while its old

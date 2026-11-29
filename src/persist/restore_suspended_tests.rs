@@ -450,3 +450,107 @@ async fn a_live_handoff_keeps_a_pane_suspended_while_its_old_program_may_run() {
         restored.shutdown();
     }
 }
+
+/// A tab with two panes that name one agent session, `suspended[i]`
+/// suspending the pane at layout position `i` while this test process (its
+/// old program) runs.
+fn two_panes_one_session(suspended: [bool; 2]) -> AppState {
+    let mut state = AppState::test_new();
+    state.workspaces = vec![crate::workspace::Workspace::test_new("one-session")];
+    state.active = Some(0);
+    state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+    state.ensure_test_terminals();
+    let panes = state.workspaces[0].tabs[0].layout.pane_ids();
+    assert_eq!(panes.len(), 2);
+    for (pane_id, suspend) in panes.into_iter().zip(suspended) {
+        let terminal_id = state.workspaces[0].terminal_id(pane_id).cloned().unwrap();
+        let terminal = state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.launch_argv = Some(vec!["/bin/sh".into()]);
+        terminal.restore_reported_resume(crate::agent_resume::ReportedAgentResume {
+            source: "herdr-test".into(),
+            agent: "claude".into(),
+            argv: RESUME_ARGV.iter().map(|arg| arg.to_string()).collect(),
+        });
+        if suspend {
+            assert!(state.suspend_pane(
+                pane_id,
+                std::time::Instant::now(),
+                suspension(SuspendCause::PaneJobEnded, own_program(), None),
+            ));
+        }
+    }
+    state.assert_invariants_for_test();
+    state
+}
+
+/// The restored tab's terminals, in layout order.
+fn layout_terminals(restored: &Restored) -> Vec<&TerminalState> {
+    let workspace = &restored.state.workspaces[0];
+    workspace.tabs[0]
+        .layout
+        .pane_ids()
+        .into_iter()
+        .map(|pane_id| &restored.state.terminals[workspace.terminal_id(pane_id).unwrap()])
+        .collect()
+}
+
+// Fork issue 369: a pane held suspended because its old agent may still run
+// keeps that agent's session from every other pane, whatever the pane
+// order: an ordinary pane that names the same session, before or after it
+// in the layout, gets no plan to resume it, on a restart and on a live
+// handoff.
+#[tokio::test]
+async fn a_held_pane_keeps_its_agent_session_from_a_pane_before_or_after_it() {
+    for held_at in [0, 1] {
+        let mut suspended = [false; 2];
+        suspended[held_at] = true;
+        let snapshot = capture(&two_panes_one_session(suspended));
+        for restored in [restart(&snapshot, true), live_handoff(&snapshot)] {
+            let terminals = layout_terminals(&restored);
+            let (held, ordinary) = (terminals[held_at], terminals[1 - held_at]);
+            assert!(held.is_suspended(), "held at {held_at}");
+            assert!(
+                held.restore_plan_preview().is_some(),
+                "held at {held_at}: the held pane keeps its plan"
+            );
+            assert!(!ordinary.is_suspended(), "held at {held_at}");
+            assert_eq!(
+                ordinary.pending_agent_resume_plan, None,
+                "held at {held_at}: no second copy of the agent"
+            );
+            assert_eq!(
+                ordinary.restore_plan_preview(),
+                None,
+                "held at {held_at}: no plan to resume it later"
+            );
+            restored.shutdown();
+        }
+    }
+}
+
+// Fork issue 369: of two held panes that name one agent session, only one
+// keeps the plan, so they never both resume it once their old programs are
+// gone.
+#[tokio::test]
+async fn two_held_panes_that_name_one_session_keep_one_plan() {
+    let snapshot = capture(&two_panes_one_session([true, true]));
+    for restored in [restart(&snapshot, true), live_handoff(&snapshot)] {
+        let terminals = layout_terminals(&restored);
+        assert!(terminals.iter().all(|terminal| terminal.is_suspended()));
+        assert!(
+            terminals
+                .iter()
+                .all(|terminal| restored.runtimes.get(&terminal.id).is_none()),
+            "nothing started"
+        );
+        assert_eq!(
+            terminals
+                .iter()
+                .filter(|terminal| terminal.restore_plan_preview().is_some())
+                .count(),
+            1,
+            "one plan for the session"
+        );
+        restored.shutdown();
+    }
+}
