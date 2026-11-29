@@ -1329,12 +1329,10 @@ mod tests {
         shutdown_runtimes(&mut app);
     }
 
-    /// Fork issue 369: a pane restored suspended because its old program
-    /// still ran starts nothing while it runs, and resumes in place by its
-    /// plan once it is gone, as a pane suspended in this server does.
+    /// An agent pane suspended in one server and restored in the next while
+    /// its old program (this test process) still runs.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_restored_suspended_pane_resumes_in_place_once_its_old_program_is_gone() {
+    fn restored_suspended_agent_pane() -> (App, PaneId, crate::terminal::TerminalId) {
         let (mut old, pane_id, terminal_id) = app_with_one_pane(true);
         old.handle_internal_event(AppEvent::PaneDied {
             pane_id,
@@ -1391,7 +1389,16 @@ mod tests {
             .cloned()
             .unwrap();
         app.state.assert_invariants_for_test();
+        (app, pane_id, terminal_id)
+    }
 
+    /// Fork issue 369: a pane restored suspended because its old program
+    /// still ran starts nothing while it runs, and resumes in place by its
+    /// plan once it is gone, as a pane suspended in this server does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restored_suspended_pane_resumes_in_place_once_its_old_program_is_gone() {
+        let (mut app, pane_id, terminal_id) = restored_suspended_agent_pane();
         let now = Instant::now();
         app.request_suspended_pane_resume(now);
         assert!(app.resume_suspended_panes_if_due(now));
@@ -1420,6 +1427,103 @@ mod tests {
             "the same pane, in place"
         );
         wait_for_screen(&app, &terminal_id, "herdr-suspend-288 --resume sid-288");
+        shutdown_runtimes(&mut app);
+    }
+
+    #[cfg(unix)]
+    fn respawn(app: &mut App, pane_id: PaneId, agent: bool, force: bool) -> serde_json::Value {
+        let params = crate::api::schema::PaneRespawnParams {
+            pane_id: app.public_pane_id(0, pane_id).expect("public id"),
+            force,
+        };
+        let response = app.handle_api_request(crate::api::schema::Request {
+            id: "respawn".into(),
+            method: if agent {
+                crate::api::schema::Method::PaneRespawnAgent(params)
+            } else {
+                crate::api::schema::Method::PaneRespawn(params)
+            },
+        });
+        serde_json::from_str(&response).expect("json")
+    }
+
+    /// Fork issue 369: `pane respawn`, with or without `--resume`, of a pane
+    /// restored suspended while its old program still runs is refused and
+    /// starts nothing, as its resume does; `--force` starts it anyway.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_respawn_of_a_restored_suspended_pane_waits_for_its_old_program_unless_forced() {
+        let (mut app, pane_id, terminal_id) = restored_suspended_agent_pane();
+        for agent in [false, true] {
+            let response = respawn(&mut app, pane_id, agent, false);
+            assert_eq!(
+                response["error"]["code"], "confirmation_required",
+                "{response}"
+            );
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(&format!(
+                        "is suspended and the program it ran still runs (pid {})",
+                        std::process::id()
+                    ))),
+                "{response}"
+            );
+            assert!(app.state.terminals[&terminal_id].is_suspended());
+            assert!(
+                app.terminal_runtimes.get(&terminal_id).is_none(),
+                "no second copy"
+            );
+            assert!(app.pane_agent_resume_plan(pane_id).is_some(), "plan kept");
+        }
+
+        let response = respawn(&mut app, pane_id, true, true);
+        assert!(response["error"].is_null(), "forced: {response}");
+        assert!(!app.state.terminals[&terminal_id].is_suspended());
+        shutdown_runtimes(&mut app);
+    }
+
+    /// Fork issue 369: the same holds for a pane suspended in this server,
+    /// and a respawn needs no `--force` once its old program is gone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_respawn_of_a_suspended_pane_starts_it_once_its_old_program_is_gone() {
+        let (mut app, pane_id, terminal_id) = app_with_one_pane(false);
+        app.handle_internal_event(AppEvent::PaneDied {
+            pane_id,
+            exit_reason: ChildExitReason::Suspended(SuspendCause::PaneJobEnded),
+        });
+        let Some(crate::terminal::state::PaneHold::Suspended(suspension)) = app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .hold
+            .as_mut()
+        else {
+            panic!("suspended");
+        };
+        suspension.program = Some(PROGRAM);
+        app.program_start_token = |_| crate::platform::ProcessStart::Unknown;
+        let response = respawn(&mut app, pane_id, false, false);
+        assert_eq!(
+            response["error"]["code"], "confirmation_required",
+            "{response}"
+        );
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("the program it ran may still run")),
+            "{response}"
+        );
+        assert!(app.state.terminals[&terminal_id].is_suspended());
+        assert!(app.terminal_runtimes.get(&terminal_id).is_none());
+
+        app.program_start_token = |_| crate::platform::ProcessStart::NoSuchProcess;
+        let response = respawn(&mut app, pane_id, false, false);
+        assert!(response["error"].is_null(), "gone: {response}");
+        assert!(!app.state.terminals[&terminal_id].is_suspended());
+        assert!(app.terminal_runtimes.get(&terminal_id).is_some());
         shutdown_runtimes(&mut app);
     }
 }

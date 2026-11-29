@@ -2432,8 +2432,29 @@ impl App {
             .into_iter()
             .flat_map(|pane| pane.todos)
             .collect::<Vec<_>>();
-        if !params.force && (stopped_process.is_some() || !open_todos.is_empty()) {
-            return respawn_refusal(id, &params.pane_id, stopped_process.as_ref(), &open_todos);
+        // A suspended pane has no runtime, but the program it ran may still
+        // run: the check a resume makes first (fork issue 369, core-phase3
+        // D2), recording nothing. Only asked without `force`, which starts
+        // it anyway.
+        let lookup = self.program_start_token;
+        let old_program = (!params.force)
+            .then(|| {
+                self.state
+                    .pane_terminal(pane_id)?
+                    .suspension()?
+                    .resume_block(lookup)
+            })
+            .flatten();
+        if !params.force
+            && (stopped_process.is_some() || !open_todos.is_empty() || old_program.is_some())
+        {
+            return respawn_refusal(
+                id,
+                &params.pane_id,
+                stopped_process.as_ref(),
+                old_program,
+                &open_todos,
+            );
         }
         let report = params.force.then_some((stopped_process, open_todos));
         let respawned = if resume_agent {
@@ -2837,6 +2858,7 @@ fn respawn_refusal(
     id: String,
     pane_ref: &str,
     process: Option<&StoppedProcess>,
+    old_program: Option<crate::terminal::state::ResumeBlock>,
     open_todos: &[TodoInfo],
 ) -> String {
     let mut reasons = Vec::new();
@@ -2845,6 +2867,15 @@ fn respawn_refusal(
             Some(name) => format!("is still running {name} (pid {})", process.pid),
             None => format!("is still running a process (pid {})", process.pid),
         });
+    }
+    match old_program {
+        Some(crate::terminal::state::ResumeBlock::StillRuns(pid)) => reasons.push(format!(
+            "is suspended and the program it ran still runs (pid {pid})"
+        )),
+        Some(crate::terminal::state::ResumeBlock::CannotConfirm) => {
+            reasons.push("is suspended and the program it ran may still run".to_owned())
+        }
+        None => {}
     }
     if !open_todos.is_empty() {
         let todos = open_todos
@@ -2943,7 +2974,7 @@ mod tests {
             name: Some("claude".into()),
         };
 
-        let raw = respawn_refusal("r".into(), "w1:p2", Some(&process), &[todo]);
+        let raw = respawn_refusal("r".into(), "w1:p2", Some(&process), None, &[todo]);
         let response: serde_json::Value = serde_json::from_str(&raw).unwrap();
 
         assert_eq!(response["error"]["code"], "confirmation_required");
