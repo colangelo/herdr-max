@@ -147,12 +147,19 @@ struct Shared {
     held: Vec<&'static str>,
     /// The answers held so far, in order, with the connection each goes on.
     held_replies: Vec<(UnixStream, Vec<u8>)>,
+    /// Stop reading at the next bytes (`stop_reading`), and whether it has.
+    reading_paused: bool,
+    reading_stopped: bool,
+    /// The `FakeCore` is being dropped: parked workers end.
+    cancelled: bool,
 }
 
 pub(crate) struct FakeCore {
     pub socket: PathBuf,
     dir: PathBuf,
     shared: Arc<Mutex<Shared>>,
+    /// The serving threads, joined (bounded) when the fake is dropped.
+    workers: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
 }
 
 impl FakeCore {
@@ -188,19 +195,23 @@ impl FakeCore {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let thread_shared = Arc::clone(&shared);
         let config = Arc::new(config);
+        let workers = Arc::new(Mutex::new(Vec::new()));
+        let thread_workers = Arc::clone(&workers);
         std::thread::spawn(move || {
             // Each client is served on its own thread; `send` and `hang_up`
             // act on the latest one.
             for stream in listener.incoming().flatten() {
                 let config = Arc::clone(&config);
                 let shared = Arc::clone(&thread_shared);
-                std::thread::spawn(move || serve(stream, &config, shared));
+                let worker = std::thread::spawn(move || serve(stream, &config, shared));
+                lock(&thread_workers).push(worker);
             }
         });
         Self {
             socket,
             dir,
             shared,
+            workers,
         }
     }
 
@@ -302,6 +313,18 @@ impl FakeCore {
         lock(&self.shared).slow = Some((methods, by));
     }
 
+    /// The fake reads and drops the next bytes the client sends, then never
+    /// reads again, the connection left open, as a core that stopped
+    /// consuming input while it may still write. `reading_stopped` says
+    /// when it has.
+    pub(crate) fn stop_reading(&self) {
+        lock(&self.shared).reading_paused = true;
+    }
+
+    pub(crate) fn reading_stopped(&self) -> bool {
+        lock(&self.shared).reading_stopped
+    }
+
     /// The next `terminal.attach` of the record's address finds `record`
     /// there instead, as when another program takes the address between a
     /// client's read and its attach; `terminal.get` shows it from then on.
@@ -369,7 +392,21 @@ impl FakeCore {
 
 impl Drop for FakeCore {
     fn drop(&mut self) {
+        lock(&self.shared).cancelled = true;
         self.hang_up();
+        // Joins the workers that end (a parked one ends at `cancelled`); one
+        // still blocked reading another client's socket is left, not waited
+        // for beyond a bound.
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let workers = std::mem::take(&mut *lock(&self.workers));
+        for worker in workers {
+            while !worker.is_finished() && std::time::Instant::now() < limit {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -378,6 +415,13 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Parks the calling worker until the `FakeCore` is dropped.
+fn park_until_cancelled(shared: &Arc<Mutex<Shared>>) {
+    while !lock(shared).cancelled {
+        std::thread::park_timeout(std::time::Duration::from_millis(10));
     }
 }
 
@@ -431,9 +475,8 @@ fn serve(stream: UnixStream, config: &FakeConfig, shared: Arc<Mutex<Shared>>) {
         state.connections
     };
     if !config.reads_after_hello {
-        loop {
-            std::thread::park();
-        }
+        park_until_cancelled(&shared);
+        return;
     }
 
     let mut decoder = FrameDecoder::default();
@@ -467,7 +510,18 @@ fn serve(stream: UnixStream, config: &FakeConfig, shared: Arc<Mutex<Shared>>) {
                 lock(&shared).client_gone = true;
                 return;
             }
-            Ok(n) => decoder.push(&buf[..n]),
+            Ok(n) => {
+                {
+                    let mut state = lock(&shared);
+                    if state.reading_paused {
+                        state.reading_stopped = true;
+                        drop(state);
+                        park_until_cancelled(&shared);
+                        return;
+                    }
+                }
+                decoder.push(&buf[..n]);
+            }
         }
     }
 }
