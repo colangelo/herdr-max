@@ -420,8 +420,6 @@ fn agent_start_command_works() {
     assert_eq!(blocked_prompt.status.code(), Some(1));
     let blocked_prompt: serde_json::Value = serde_json::from_slice(&blocked_prompt.stderr).unwrap();
     assert_eq!(blocked_prompt["error"]["code"], "agent_blocked");
-    thread::sleep(Duration::from_millis(400));
-    assert_eq!(fs::read(&captured_prompts).unwrap(), prompts_before_blocked);
 
     let report_agent = |state| {
         run_cli(
@@ -498,6 +496,22 @@ fn agent_start_command_works() {
     );
     let prompted: serde_json::Value = serde_json::from_slice(&prompted.stdout).unwrap();
     assert_eq!(prompted["result"]["type"], "agent_prompted");
+    // The blocked prompt was never submitted. The prompts the agent recorded
+    // arrive in order, so once the last one is recorded a wrongly submitted
+    // blocked prompt would already be in the file ahead of it.
+    assert!(wait_until(
+        Duration::from_secs(5),
+        Duration::from_millis(25),
+        || String::from_utf8_lossy(&fs::read(&captured_prompts).unwrap_or_default())
+            .ends_with("Review this diff\n")
+    ));
+    let recorded = fs::read(&captured_prompts).unwrap();
+    assert!(recorded.starts_with(&prompts_before_blocked));
+    assert_eq!(
+        String::from_utf8_lossy(&recorded[prompts_before_blocked.len()..]),
+        "finish active\nReview this diff\n",
+        "a prompt refused while blocked must not reach the agent"
+    );
 
     let duplicate = run_cli(
         &socket_path,
