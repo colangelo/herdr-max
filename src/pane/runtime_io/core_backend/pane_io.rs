@@ -2570,7 +2570,15 @@ mod test_gate {
             gates.remove(at)
         };
         let _ = gate.reached.send(());
-        let _ = gate.go.recv_timeout(Duration::from_secs(10));
+        // A test that never lets the thread go has lost its order: the
+        // thread stops here, so the test fails instead of passing out of
+        // order.
+        if gate.go.recv_timeout(Duration::from_secs(10)).is_err() {
+            panic!(
+                "a test held pane {} at {point:?} and never let it go",
+                pane.raw()
+            );
+        }
     }
 }
 
@@ -5116,6 +5124,83 @@ mod tests {
             resizes_on(&core, 2, channel).last(),
             Some(&(80, 20)),
             "the later far size is the size core keeps"
+        );
+        pane.shutdown();
+    }
+
+    // Fork issue 408 (third review, P2): a view attaches at S, its far
+    // size goes to A and back to S while the attach is in flight, and its
+    // writer sends A on the new stream just before it learns of the attach.
+    // Core must not keep A: the attach sends the size the view follows now
+    // even when it equals the size the attach asked for.
+    #[test]
+    fn a_view_resized_away_and_back_while_it_reattaches_ends_at_its_size() {
+        let core = FakeCore::start();
+        let address = "view-back/t1";
+        core.add_terminal(
+            json!({"address": address, "state": "live", "cols": 100, "rows": 30,
+            "labels": {"herdr.session": "herdr", "herdr.pane_id": "w1:p1"}}),
+        );
+        let connector = shared_connection(&core);
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&read);
+        let pane = StartedCore::view(
+            PaneId::from_raw(44),
+            "herdr".into(),
+            address.into(),
+            (30, 100),
+            Arc::clone(&connector),
+        )
+        .expect("view")
+        .into_pane(
+            Box::new(move |bytes: &[u8]| {
+                lock(&seen).extend_from_slice(bytes);
+                PtyReadResult {
+                    terminal_responses: Vec::new(),
+                }
+            }),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .expect("pane");
+        core.hold_replies(vec!["terminal.attach"]);
+        core.hang_up();
+        wait_for("the view asked to attach on the new connection", || {
+            core.channel_of(2, address).is_some()
+        });
+        let (held, go) = test_gate::hold(PaneId::from_raw(44), "view resize 25x90");
+        assert!(pane.follow_far_size(25, 90));
+        held.recv_timeout(Duration::from_secs(5))
+            .expect("the writer is held before it sends A");
+
+        core.release_replies();
+        let channel = core.channel_of(2, address).expect("the view's new channel");
+        core.send(Frame::new(channel, kind::DATA, b"after-attach".to_vec()));
+        wait_for("the view reads its new stream", || {
+            lock(&read).ends_with(b"after-attach")
+        });
+        // The attach is done, so its `Attached` is queued; S comes after it.
+        assert!(pane.follow_far_size(30, 100));
+        let _ = go.send(());
+        pane.queue_user_input_submission(Bytes::from_static(b"k"), Bytes::new(), Duration::ZERO)
+            .expect("queued")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("answer")
+            .expect("typed on the new stream");
+        connector()
+            .expect("the connection")
+            .call("server.status", json!({}), CALL_TIMEOUT)
+            .expect("core answers");
+        let resizes = resizes_on(&core, 2, channel);
+        assert!(
+            resizes.contains(&(90, 25)),
+            "the writer sent A on the new stream: {resizes:?}"
+        );
+        assert_eq!(
+            resizes.last(),
+            Some(&(100, 30)),
+            "core ends at the size the view follows"
         );
         pane.shutdown();
     }
