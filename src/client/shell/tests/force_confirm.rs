@@ -272,6 +272,77 @@ fn a_respawn_refused_only_for_a_process_does_not_mention_todos() {
     assert!(!detail.contains("outstanding"), "{detail}");
 }
 
+// Fork issue 424: a suspended pane's refusal names its old program. The
+// confirmation says the pane waits for it, and the forced respawn is its own
+// choice, with the warning that two copies may run. Fails without the
+// `refused_old_program` branch of `open_force_confirmation` (the title stays
+// "kill what is running", no warning row) and without the labels in
+// `render_confirm_close_overlay`.
+#[test]
+fn a_respawn_of_a_suspended_pane_says_it_waits_and_offers_the_forced_respawn() {
+    let mut state = state();
+    let (id, _) = only_method(&bind(&mut state, crate::input::KeybindAction::RespawnPane));
+
+    refuse(
+        &mut state,
+        &id,
+        "this pane is suspended and the program it ran still runs (pid 4242); pass --force (force=true) to respawn it anyway",
+    );
+
+    let (title, detail) = confirm_text(&state);
+    assert_eq!(title, "Pane is suspended and waits for its old program");
+    assert_eq!(detail, "this pane - waits for its old program (pid 4242)");
+    let text = screen(&mut state);
+    assert!(text.contains("waits for its old program"), "{text}");
+    assert!(
+        text.contains("Respawn anyway: two copies of the program may run."),
+        "{text}"
+    );
+    assert!(text.contains("respawn anyway"), "{text}");
+    assert!(text.contains("keep waiting"), "{text}");
+    assert!(!text.contains("kill what is running"), "{text}");
+
+    let (_, forced) = only_method(&state.handle_input_bytes(b"\r"));
+    assert!(matches!(forced, Method::PaneRespawn(ref params)
+        if params.pane_id == "pane_1" && params.force));
+}
+
+#[test]
+fn a_suspended_pane_whose_old_program_cannot_be_confirmed_gone_waits_too() {
+    let mut state = state();
+    let (id, _) = only_method(&bind(&mut state, crate::input::KeybindAction::RespawnPane));
+
+    refuse(
+        &mut state,
+        &id,
+        "this pane is suspended and the program it ran may still run; pass --force (force=true) to respawn it anyway",
+    );
+
+    assert_eq!(
+        confirm_text(&state).1,
+        "this pane - waits for its old program"
+    );
+    let cancelled = state.handle_input_bytes(b"\x1b");
+    assert!(cancelled.actions.is_empty(), "{:?}", cancelled.actions);
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn a_respawn_refused_for_a_process_has_no_two_copies_warning() {
+    let mut state = state();
+    let (id, _) = only_method(&bind(&mut state, crate::input::KeybindAction::RespawnPane));
+
+    refuse(
+        &mut state,
+        &id,
+        "this pane is still running claude (pid 4242); pass --force (force=true) to respawn it anyway",
+    );
+
+    let text = screen(&mut state);
+    assert!(!text.contains("two copies"), "{text}");
+    assert!(text.contains("confirm"), "{text}");
+}
+
 fn refuse_with(
     state: &mut ClientShellState,
     request_id: &str,
