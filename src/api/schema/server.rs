@@ -29,6 +29,15 @@ crate::cli::projection::cli_params! {
                 Ok(())
             })
         ),
+        // Fork: https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/445
+        // A server from before this field ignores it and never refuses.
+        #[serde(default, skip_serializing_if = "super::is_false")]
+        pub force: bool => crate::cli::projection::Field::new(false).input(
+            crate::cli::projection::Input::flag("force", |slot, _| {
+                *slot = true;
+                Ok(())
+            })
+        ),
     }
 }
 

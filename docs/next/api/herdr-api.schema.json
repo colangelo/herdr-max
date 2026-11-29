@@ -5275,6 +5275,9 @@
                 "null"
               ]
             },
+            "force": {
+              "type": "boolean"
+            },
             "import_exe": {
               "type": [
                 "string",

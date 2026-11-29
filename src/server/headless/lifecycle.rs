@@ -72,6 +72,26 @@ pub(super) fn wait_for_live_handoff_response_write(
     }
 }
 
+/// Names the popup's program for the refusal: its launch command, else the
+/// plugin that opened it.
+#[cfg(unix)]
+fn popup_description(
+    state: &crate::app::state::AppState,
+    popup: &crate::app::state::PopupPaneState,
+) -> String {
+    let program = state
+        .terminals
+        .get(&popup.terminal_id)
+        .and_then(|terminal| terminal.launch_argv.as_ref())
+        .map(|argv| argv.join(" "))
+        .filter(|command| !command.is_empty());
+    match (program, popup.plugin_id.as_deref()) {
+        (Some(command), _) => format!("running `{command}`"),
+        (None, Some(plugin)) => format!("opened by plugin {plugin}"),
+        (None, None) => "running a program".to_string(),
+    }
+}
+
 impl HeadlessServer {
     #[cfg(unix)]
     pub(super) fn perform_live_handoff(
@@ -100,6 +120,20 @@ impl HeadlessServer {
             return Err(io::Error::other(format!(
                 "{moving} pane(s) are being moved; retry once they land"
             )));
+        }
+        // An open popup is outside the manifest: it has no pane in any tab, so
+        // no fd is passed and the commit drops its runtime, which ends the
+        // program (fork issue 445). Refuse unless the caller forces it.
+        if let Some(popup) = self.app.state.popup_pane.as_ref() {
+            let what = popup_description(&self.app.state, popup);
+            if params.force {
+                warn!(popup = %what, "live handoff forced with a popup open; its program will end");
+            } else {
+                self.handoff_in_progress = false;
+                return Err(io::Error::other(format!(
+                    "a popup is open ({what}); a handoff would end its program. Close it and retry, or pass --force to hand off anyway"
+                )));
+            }
         }
         let import_exe = params.import_exe.as_deref().map(std::path::PathBuf::from);
         // A target from before batched descriptors takes them in one message.
