@@ -313,6 +313,10 @@ impl App {
             if replaced {
                 return Vec::new();
             }
+            // The second end a moved core terminal reports (fork issue 301).
+            if self.moved_second_exit.remove(pane_id) && self.exit_is_unreported(*pane_id) {
+                return Vec::new();
+            }
             if self
                 .state
                 .popup_pane
@@ -859,6 +863,14 @@ impl App {
                 .is_some_and(|terminal| {
                     terminal.is_suspended() || terminal.pending_agent_resume_plan.is_some()
                 })
+    }
+
+    /// Whether the pane's current runtime has reported no exit, so an exit
+    /// event now is not its own.
+    fn exit_is_unreported(&self, pane_id: crate::layout::PaneId) -> bool {
+        self.find_pane(pane_id)
+            .and_then(|(_, pane)| self.terminal_runtimes.get(&pane.attached_terminal_id))
+            .is_some_and(|runtime| !runtime.exit_reported())
     }
 
     /// Installs a respawn's runtime behind its terminal id, keeping the pane.

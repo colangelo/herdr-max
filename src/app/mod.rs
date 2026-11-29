@@ -285,6 +285,13 @@ pub struct App {
     /// is already running its replacement. Each entry absorbs exactly one
     /// event, because a runtime reports its death exactly once.
     pub(crate) respawn_replaced_runtimes: std::collections::HashSet<crate::layout::PaneId>,
+    /// Panes whose idle move replaced a runtime attached to a herdr-core
+    /// terminal (fork issue 301). Core can report that program's end twice,
+    /// the kill's exit and then the link ending, and `respawn_replaced_runtimes`
+    /// absorbs one. This absorbs the second, and only while the pane's own
+    /// runtime has reported no exit, so a real exit of the replacement is
+    /// never swallowed.
+    pub(crate) moved_second_exit: std::collections::HashSet<crate::layout::PaneId>,
     pub(crate) config_reloaded_from_disk: bool,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
@@ -1003,6 +1010,7 @@ impl App {
             full_redraw_pending: false,
             overlay_panes: HashMap::new(),
             respawn_replaced_runtimes: std::collections::HashSet::new(),
+            moved_second_exit: std::collections::HashSet::new(),
             config_reloaded_from_disk: false,
             client_shell_keybindings_profile,
             endpoint_commands,
