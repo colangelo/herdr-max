@@ -450,7 +450,9 @@ impl CoreClient {
 
     /// `send`, with the write stalled no later than `deadline` when one is
     /// given (fork issue 317 M6); the connection's own write timeout comes
-    /// back after it.
+    /// back after it. The wait for the writer, which another stalled write
+    /// can hold for its own `WRITE_TIMEOUT`, ends by the deadline too (fork
+    /// issue 321, review P2).
     fn send_by(&self, frame: &Frame, deadline: Option<Instant>) -> Result<(), CoreError> {
         let mut bytes = Vec::new();
         frame
@@ -459,7 +461,10 @@ impl CoreClient {
                 kind: "encode".into(),
                 message: err.to_string(),
             })?;
-        let mut writer = lock(&self.inner.writer);
+        let mut writer = match deadline {
+            Some(deadline) => self.writer_by(deadline)?,
+            None => lock(&self.inner.writer),
+        };
         let wait = match deadline {
             Some(deadline) => {
                 let left = deadline.saturating_duration_since(Instant::now());
@@ -503,6 +508,32 @@ impl CoreClient {
         }
         if let Some(routed) = streams.get_mut(&channel) {
             *routed = sink.clone();
+        }
+    }
+
+    /// The connection's writer, once no other write holds it, or
+    /// `Unavailable` at `deadline`. `std`'s mutex has no timed lock, so it
+    /// is tried every millisecond; only calls with a deadline (a guarded
+    /// close's) wait this way.
+    fn writer_by(
+        &self,
+        deadline: Instant,
+    ) -> Result<std::sync::MutexGuard<'_, UnixStream>, CoreError> {
+        loop {
+            match self.inner.writer.try_lock() {
+                Ok(writer) => return Ok(writer),
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                    return Ok(poisoned.into_inner())
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(CoreError::Unavailable(
+                    "another write to herdr-core held the connection until the deadline".into(),
+                ));
+            }
+            std::thread::sleep(left.min(Duration::from_millis(1)));
         }
     }
 
@@ -1644,6 +1675,34 @@ mod tests {
             matches!(after, Err(CoreError::Unavailable(_) | CoreError::Closed)),
             "with no time left nothing is sent: {after:?}"
         );
+    }
+
+    // Fork issue 321 (review P2): a call with a deadline never waits past
+    // it for the connection's writer. Here another write, to a core that
+    // stopped reading, holds the writer for its own 5 s write timeout; a
+    // guarded close's call behind it gives up at its deadline instead.
+    #[test]
+    fn a_held_writer_keeps_no_call_past_its_deadline() {
+        let deaf = FakeCore::start_with(|config| config.reads_after_hello = false);
+        let client = CoreClient::connect(&deaf.socket, None).expect("connect");
+        let writer = client.clone();
+        let stalled = std::thread::spawn(move || {
+            writer.send(&Frame::new(1, kind::DATA, vec![0u8; 8 * 1024 * 1024]))
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        let answer = client.call_small_by(
+            "server.status",
+            json!({}),
+            Instant::now() + Duration::from_millis(500),
+        );
+        let took = started.elapsed();
+        assert!(answer.is_err(), "{answer:?}");
+        assert!(
+            took < Duration::from_millis(1500),
+            "waited {took:?} behind another write"
+        );
+        let _ = stalled.join();
     }
 
     #[test]
