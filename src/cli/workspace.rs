@@ -2,7 +2,8 @@ use super::projection::ParseError;
 use super::workspace_bindings::{command, LEAVES};
 
 pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
-    let print_commands = || eprintln!("{}", super::projection::group_commands(&command()));
+    let print_commands =
+        || crate::build_info::named_eprintln!("{}", super::projection::group_commands(&command()));
     let Some(subcommand) = args.first().map(String::as_str) else {
         print_commands();
         return Ok(2);
@@ -28,5 +29,24 @@ pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
         super::send_ok_request(request.method)
     } else {
         super::print_response(&super::send_request(&request)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_workspace_usage_names_the_max_program_on_every_line() {
+        let usage = super::super::projection::group_commands(&super::command());
+        let named = crate::build_info::rename_program("herdr-max", &usage);
+        assert!(
+            named.starts_with("herdr-max workspace commands:"),
+            "{named}"
+        );
+        for line in named.lines().skip(1) {
+            assert!(
+                line.trim_start().starts_with("herdr-max workspace "),
+                "{line}"
+            );
+        }
     }
 }

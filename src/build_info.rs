@@ -65,6 +65,7 @@ const COMMAND_WORDS: &[&str] = &[
     "completion",
     "config",
     "core",
+    "core-link",
     "integration",
     "machine",
     "notification",
@@ -378,6 +379,27 @@ mod tests {
             "herdr-max update",
         ] {
             assert_eq!(rename(same), same);
+        }
+    }
+
+    #[test]
+    fn the_max_build_renames_the_core_link_hints() {
+        let rename = |text: &str| super::rename_program("herdr-max", text).into_owned();
+        for (from, to) in [
+            (
+                "Its link runs `herdr core-link loop`: core dials it.",
+                "Its link runs `herdr-max core-link loop`: core dials it.",
+            ),
+            (
+                "herdr core-link's log for these dials:",
+                "herdr-max core-link's log for these dials:",
+            ),
+            (
+                "usage: herdr core-link <machine> <line>",
+                "usage: herdr-max core-link <machine> <line>",
+            ),
+        ] {
+            assert_eq!(rename(from), to);
         }
     }
 
