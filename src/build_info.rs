@@ -235,10 +235,12 @@ fn is_program_use(rest: &str) -> bool {
 
 /// `println!` / `eprintln!` for text that names the program (usage lines, hints, help): the max
 /// build says `herdr-max`. Not for output that carries user data (pane text, titles, JSON).
+/// `named_println!` is the CLI's own `println!` (`crate::cli::cli_println!`), so a closed
+/// stdout ends the command through SIGPIPE on every channel; `named_eprintln!` is `eprintln!`.
 macro_rules! named_println {
-    () => { ::std::println!() };
+    () => { $crate::cli::cli_println!() };
     ($($arg:tt)*) => {
-        ::std::println!("{}", $crate::build_info::named(&::std::format!($($arg)*)))
+        $crate::cli::cli_println!("{}", $crate::build_info::named(&::std::format!($($arg)*)))
     };
 }
 macro_rules! named_eprintln {

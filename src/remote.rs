@@ -1,4 +1,4 @@
-use crate::build_info::{named_eprintln, named_println};
+use crate::build_info::named_eprintln;
 mod args;
 mod attach;
 mod far_text;
@@ -33,7 +33,7 @@ pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {
             crate::platform::forward_remote_bridge_stdio(stream, false)
         }
         [flag] if flag == "--check" => {
-            named_println!("herdr-api-bridge-v1");
+            println!("herdr-api-bridge-v1");
             Ok(())
         }
         [mode] if mode == "--request" => {
@@ -50,7 +50,7 @@ pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {
             forward_one_api_request(std::io::stdin().lock(), stream, std::io::stdout().lock())
         }
         [mode, flag] if mode == "--request" && flag == "--check" => {
-            named_println!("{API_REQUEST_BRIDGE}");
+            println!("{API_REQUEST_BRIDGE}");
             Ok(())
         }
         _ => Err(std::io::Error::new(
