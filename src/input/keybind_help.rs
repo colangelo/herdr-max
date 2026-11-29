@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use crate::{
-    config::{ActionKeybinds, IndexedKeybind, Keybinds},
+    config::{ActionKeybinds, IndexedKeybind, Keybinds, NavigateKeybinds},
     input::{KeybindAction, TerminalKey},
 };
 
@@ -83,6 +83,22 @@ fn indexed(
 
 fn binding_label(bindings: &ActionKeybinds) -> String {
     bindings.label().unwrap_or_else(|| "unset".to_owned())
+}
+
+/// The keys that move pane focus in navigate mode: the bound ones, then the
+/// left and right arrows, which always work. Unset bindings are left out.
+fn navigate_focus_label(navigate: &NavigateKeybinds) -> String {
+    [
+        &navigate.pane_left,
+        &navigate.pane_down,
+        &navigate.pane_up,
+        &navigate.pane_right,
+    ]
+    .into_iter()
+    .filter_map(ActionKeybinds::label)
+    .chain(["left".to_owned(), "right".to_owned()])
+    .collect::<Vec<_>>()
+    .join(" / ")
 }
 
 fn indexed_label(bindings: &[IndexedKeybind]) -> String {
@@ -180,16 +196,7 @@ pub(crate) fn command_table(
                     ),
                     "workspace list",
                 ),
-                entry(
-                    format!(
-                        "{} / {} / {} / {} / left / right",
-                        binding_label(&keybinds.navigate.pane_left),
-                        binding_label(&keybinds.navigate.pane_down),
-                        binding_label(&keybinds.navigate.pane_up),
-                        binding_label(&keybinds.navigate.pane_right)
-                    ),
-                    "move focus",
-                ),
+                entry(navigate_focus_label(&keybinds.navigate), "move focus"),
                 entry("tab / shift+tab", "cycle pane"),
                 entry("enter", "open workspace"),
                 entry("1..9", "switch workspace"),
@@ -805,6 +812,41 @@ mod tests {
             .expect("respawn pane should appear in the help panel");
 
         assert_eq!(entry.0, "prefix+ctrl+x");
+    }
+
+    #[test]
+    fn navigate_focus_names_only_bound_keys_and_the_arrows() {
+        let focus_keys = |keybinds: &Keybinds| {
+            keybind_help_groups(keybinds, &[])
+                .into_iter()
+                .find(|(group, _)| *group == "navigation")
+                .expect("the navigation group should exist")
+                .1
+                .into_iter()
+                .find(|(_, label)| label == "move focus")
+                .expect("move focus should be listed")
+                .0
+        };
+
+        let defaults = crate::config::Config::default().keybinds();
+        assert_eq!(focus_keys(&defaults), "left / right");
+        let h = crate::input::parse_terminal_key_sequence("h").expect("h parses");
+        assert!(!defaults.navigate.pane_left.matches_direct_key(&h));
+
+        let config: crate::config::Config = toml::from_str(
+            r#"
+[keys]
+navigate_pane_left = "h"
+navigate_pane_down = "j"
+navigate_pane_up = "k"
+navigate_pane_right = "l"
+"#,
+        )
+        .expect("config parses");
+        assert_eq!(
+            focus_keys(&config.keybinds()),
+            "h / j / k / l / left / right"
+        );
     }
 
     #[test]
