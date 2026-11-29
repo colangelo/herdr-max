@@ -1341,3 +1341,102 @@ fn client_settings_preview_restore_and_endpoint_integrations_are_owned_by_overla
         })) if integration_messages == &["installed codex"]
     ));
 }
+
+fn onboarding_state_with_temp_config(tag: &str) -> (ClientShellState, std::path::PathBuf) {
+    let mut config =
+        ClientShellConfig::from_config(&Config::default()).with_startup_onboarding(true);
+    let path = std::env::temp_dir().join(format!(
+        "herdr-client-onboarding-{tag}-{}-{}.toml",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    config.local_config_path = path.clone();
+    (ClientShellState::new(config), path)
+}
+
+fn frame_text(frame: &crate::client::frame_output::ComposedFrame) -> String {
+    frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn onboarding_esc_closes_it_without_a_snapshot() {
+    let (mut state, path) = onboarding_state_with_temp_config("esc-offline");
+    assert!(state.snapshot.is_none());
+
+    let outcome = state.handle_input_bytes(b"\x1b");
+
+    assert!(state.overlay.is_none());
+    assert!(!state.config.startup_onboarding);
+    assert!(outcome.actions.is_empty());
+    let persisted = std::fs::read_to_string(&path).expect("read onboarding config");
+    assert!(persisted.contains("onboarding = false"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn onboarding_esc_closes_it_with_a_snapshot_without_opening_settings() {
+    let (mut state, path) = onboarding_state_with_temp_config("esc-online");
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+
+    let outcome = state.handle_input_bytes(b"\x1b");
+
+    assert!(state.overlay.is_none());
+    assert!(outcome.actions.is_empty());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn onboarding_enter_without_a_snapshot_says_it_is_waiting_for_the_server() {
+    let (mut state, path) = onboarding_state_with_temp_config("enter-offline");
+
+    let outcome = state.handle_input_bytes(b"\r");
+
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::Onboarding)
+    ));
+    assert!(outcome.repaint);
+    assert!(!path.exists());
+    let frame = state.compose(106, 20).expect("unavailable frame");
+    assert!(frame_text(&frame).contains("waiting for the server"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn onboarding_other_keys_without_a_snapshot_are_not_silently_eaten() {
+    let (mut state, path) = onboarding_state_with_temp_config("key-offline");
+
+    let outcome = state.handle_input_bytes(b"x");
+
+    assert!(outcome.repaint);
+    assert!(state
+        .visible_endpoint_notice
+        .as_ref()
+        .is_some_and(|notice| notice.title == "waiting for the server"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn onboarding_footer_names_the_esc_skip() {
+    let (mut state, path) = onboarding_state_with_temp_config("footer");
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+
+    let frame = state.compose(106, 20).expect("onboarding frame");
+
+    assert!(frame_text(&frame).contains("esc skip"));
+    let _ = std::fs::remove_file(path);
+}
