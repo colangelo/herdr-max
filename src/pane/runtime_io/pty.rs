@@ -601,6 +601,7 @@ mod tests {
     mod listed_session {
         use super::super::*;
         use crate::platform::{ProcessStart, Signal};
+        use std::cell::Cell;
 
         fn exists(_: u32) -> bool {
             true
@@ -685,6 +686,25 @@ mod tests {
                 session_of: live_session_of,
                 start: live_start,
                 listed_at: no_listing_moment,
+            }
+        }
+
+        // The session as listed, except for the pid a later process took
+        // while the sweep ran: it is in session 500 too, started at 40.
+        thread_local! {
+            static TAKEN: Cell<Option<u32>> = const { Cell::new(None) };
+        }
+        fn mid_sweep_start(pid: u32) -> ProcessStart {
+            if TAKEN.get() == Some(pid) {
+                ProcessStart::Started(40)
+            } else {
+                listed_start(pid)
+            }
+        }
+        fn mid_sweep() -> SessionProbe {
+            SessionProbe {
+                start: mid_sweep_start,
+                ..at_listing()
             }
         }
 
@@ -800,6 +820,102 @@ mod tests {
             let listed = list_session(500, false, probe);
             let (_, sent) = sweep(&listed, probe);
             assert_eq!(signalled(&sent), vec![500, 501]);
+        }
+
+        #[test]
+        fn a_pid_reused_during_a_wait_gets_no_later_signal() {
+            TAKEN.set(None);
+            let listed = list_session(500, false, at_listing());
+            let mut sent = Vec::new();
+            let mut waits = 0;
+            let end = sweep_listed(
+                &listed,
+                mid_sweep(),
+                |process, signal| sent.push((process.pid, signal)),
+                |_, _| {
+                    // 501 ends after its hangup and a later process takes its pid.
+                    waits += 1;
+                    if waits == 1 {
+                        TAKEN.set(Some(501));
+                    }
+                    false
+                },
+            );
+            let to_501: Vec<(u32, Signal)> = sent
+                .iter()
+                .copied()
+                .filter(|(pid, _)| *pid == 501)
+                .collect();
+            assert_eq!(to_501, vec![(501, Signal::Hangup)], "{sent:?}");
+            assert_eq!(end, SweepEnd::Alive(vec![500, 502, 503]));
+        }
+
+        #[test]
+        fn a_pid_reused_while_an_earlier_one_is_signalled_is_left_alone() {
+            TAKEN.set(None);
+            let listed = list_session(500, false, at_listing());
+            let mut sent = Vec::new();
+            sweep_listed(
+                &listed,
+                mid_sweep(),
+                |process, signal| {
+                    sent.push((process.pid, signal));
+                    // 502 ends while 501 is signalled and a later process
+                    // takes its pid before the stage reaches it.
+                    if process.pid == 501 {
+                        TAKEN.set(Some(502));
+                    }
+                },
+                |_, _| false,
+            );
+            assert!(!signalled(&sent).contains(&502), "{sent:?}");
+            assert_eq!(signalled(&sent), vec![500, 501, 503]);
+        }
+
+        #[test]
+        fn a_recheck_that_cannot_confirm_a_pid_leaves_it_alone() {
+            let listed = list_session(500, false, at_listing());
+            // 501's token and 502's session can no longer be read.
+            let unsure = SessionProbe {
+                session_of: |pid| {
+                    if pid == 502 {
+                        None
+                    } else {
+                        listed_session_of(pid)
+                    }
+                },
+                start: |pid| {
+                    if pid == 501 {
+                        ProcessStart::Unknown
+                    } else {
+                        listed_start(pid)
+                    }
+                },
+                ..at_listing()
+            };
+            let (_, sent) = sweep(&listed, unsure);
+            assert_eq!(signalled(&sent), vec![500, 503], "{sent:?}");
+        }
+
+        #[test]
+        fn a_process_started_after_the_listing_began_is_not_listed() {
+            // Where there is no session to check (Windows), the listing
+            // moment is the check: 503's pid went to a process that started
+            // at 40, after the listing began at 10.
+            let probe = SessionProbe {
+                start: |pid| {
+                    if pid == 503 {
+                        ProcessStart::Started(40)
+                    } else {
+                        listed_start(pid)
+                    }
+                },
+                listed_at: || Some(10),
+                ..at_listing()
+            };
+            let listed = list_session(500, false, probe);
+            let pids: Vec<u32> = listed.processes.iter().map(|p| p.pid).collect();
+            assert_eq!(pids, vec![500, 501, 502]);
         }
     }
 }

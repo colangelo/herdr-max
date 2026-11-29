@@ -1421,6 +1421,65 @@ fn child_exit_classification_only_checkpoints_interruptions() {
     }
 }
 
+// Fork issue 409: a sweep's signal reaches a listed process only while its
+// pid still has the start token recorded when it was listed.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+#[test]
+fn a_listed_process_is_signalled_only_while_its_pid_has_its_start_token() {
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .expect("spawn sleep");
+    #[cfg(windows)]
+    let mut child = {
+        let shell =
+            std::env::var_os("ComSpec").unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into());
+        std::process::Command::new(shell)
+            .args(["/D", "/Q", "/C", "ping -n 11 127.0.0.1 > NUL"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn cmd")
+    };
+    let pid = child.id();
+    let started = process_start_token(pid).expect("child start token");
+
+    let stranger = ProgramIdentity {
+        pid,
+        started: started.wrapping_add(1),
+    };
+    signal_listed_process(stranger, Signal::Kill);
+    std::thread::sleep(Duration::from_millis(200));
+    let spared = child.try_wait().expect("child status").is_none();
+    #[cfg(windows)]
+    let listed_before_now = start_token_now().is_some_and(|now| started < now);
+
+    signal_listed_process(ProgramIdentity { pid, started }, Signal::Kill);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut ended = false;
+    while Instant::now() < deadline {
+        if child.try_wait().expect("child status").is_some() {
+            ended = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert!(spared, "a pid without the listed start token was signalled");
+    assert!(ended, "the listed process outlived its kill");
+    #[cfg(windows)]
+    assert!(
+        listed_before_now,
+        "a running process's creation time is not before now"
+    );
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
