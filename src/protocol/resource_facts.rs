@@ -43,6 +43,11 @@ pub struct ClientShellResourceFacts {
     /// shows the pane as it shows any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_process: Option<BTreeMap<String, ClientPaneProcessState>>,
+    /// The terminal behind each pane, by pane id (fork issue 337). Input a client held
+    /// for a pane while its link was away goes only to the same terminal. A client that
+    /// does not know the fact ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_terminals: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +155,7 @@ impl ClientShellResourceFacts {
             macos_services_lost: get("macos_services_lost")
                 .and_then(|v| serde_json::from_value(v).ok()),
             pane_process: map(get("pane_process")),
+            pane_terminals: map(get("pane_terminals")),
         })
     }
 }

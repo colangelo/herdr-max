@@ -600,6 +600,17 @@ impl ClientShellState {
         )
     }
 
+    /// Input held while a link was away was dropped: what it was typed at is gone (fork
+    /// issue 337). The link itself works, so nothing else changes.
+    pub(crate) fn receive_held_input_dropped(&mut self, message: String) -> bool {
+        self.push_endpoint_notice(
+            ClientEndpointNoticeKind::Unavailable,
+            format!("held-input-dropped:{message}"),
+            "Keys not sent",
+            message,
+        )
+    }
+
     pub(crate) fn receive_endpoint_unavailable(&mut self, message: String) -> bool {
         self.push_endpoint_notice(
             ClientEndpointNoticeKind::Unavailable,

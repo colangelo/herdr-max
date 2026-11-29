@@ -142,7 +142,12 @@ pub(super) fn lose_dormant_link_quietly(
         }
         shell.forget_endpoint_requests(endpoint_id);
     }
-    state.quiet_links.lose(endpoint_id);
+    // The screen keeps what it showed: input typed at it goes to that program or nowhere.
+    let typed_at = state
+        .shell
+        .as_ref()
+        .and_then(|shell| shell.endpoint_input_target(endpoint_id));
+    state.quiet_links.lose(endpoint_id, typed_at);
     true
 }
 
@@ -186,19 +191,30 @@ pub(super) fn settle_quiet_links(
         if activation_pending {
             continue;
         }
-        let online = state
-            .shell
-            .as_ref()
-            .is_none_or(|shell| shell.endpoint_is_online(&endpoint_id));
+        // Online on this connection's own snapshot, not the one kept from before the loss.
+        let online = state.shell.as_ref().is_none_or(|shell| {
+            shell.endpoint_is_online(&endpoint_id)
+                && shell
+                    .endpoint_snapshot_identity(&endpoint_id, generation)
+                    .is_some()
+        });
         if endpoints.active_surface_available() && online {
-            let held = state.quiet_links.rejoined(&endpoint_id);
-            info!(
-                endpoint = %endpoint_id.storage_key(),
-                held = held.len(),
-                "remote link is back after dormancy"
-            );
-            for message in held {
-                let _ = write_to_server(endpoints, &message);
+            let now_at = state
+                .shell
+                .as_ref()
+                .and_then(|shell| shell.endpoint_input_target(&endpoint_id));
+            match state.quiet_links.rejoined(&endpoint_id, now_at.as_ref()) {
+                endpoint::Rejoin::Deliver(held) => {
+                    info!(
+                        endpoint = %endpoint_id.storage_key(),
+                        held = held.len(),
+                        "remote link is back after dormancy"
+                    );
+                    for message in held {
+                        let _ = write_to_server(endpoints, &message);
+                    }
+                }
+                dropped => drop_held_input(state, &endpoint_id, &dropped),
             }
             // A full redraw: anything another process wrote meanwhile is gone.
             state.request_repaint();
@@ -218,6 +234,32 @@ pub(super) fn settle_quiet_links(
             // giving input back (its own path reports why).
             state.quiet_links.give_up(&endpoint_id);
         }
+    }
+}
+
+/// The input held for `endpoint_id` would reach another program than the one it was typed
+/// at, so it was dropped: say so, once, and why.
+fn drop_held_input(
+    state: &mut ClientState,
+    endpoint_id: &endpoint::ClientEndpointId,
+    rejoin: &endpoint::Rejoin,
+) {
+    warn!(
+        endpoint = %endpoint_id.storage_key(),
+        ?rejoin,
+        "remote link is back after dormancy on another program; held input dropped"
+    );
+    if let Some(shell) = state.shell.as_mut() {
+        let label = shell.endpoint_label(endpoint_id);
+        let message = match rejoin {
+            endpoint::Rejoin::PaneReplaced => format!(
+                "{label}: the pane started again while the link was away; the keys typed meanwhile were not sent"
+            ),
+            _ => format!(
+                "{label} restarted while the link was away; the keys typed meanwhile were not sent"
+            ),
+        };
+        shell.receive_held_input_dropped(message);
     }
 }
 
