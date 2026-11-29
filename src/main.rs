@@ -1283,6 +1283,44 @@ mod tests {
         );
     }
 
+    /// Every `pub` field of `ExperimentalConfig` must appear in the
+    /// `[experimental]` section of DEFAULT_CONFIG. The names come from the
+    /// struct source, so a field added to the struct without a template line
+    /// fails here. `kitty_graphics` is a deprecated alias documented under
+    /// `[terminal]`, so it is exempt.
+    #[test]
+    fn default_config_documents_every_experimental_option() {
+        const MODEL_SRC: &str = include_str!("config/model.rs");
+        const EXEMPT: &[&str] = &["kitty_graphics"];
+
+        let body = MODEL_SRC
+            .split("pub struct ExperimentalConfig {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("ExperimentalConfig struct in config/model.rs");
+        let fields: Vec<&str> = body
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub "))
+            .filter_map(|rest| rest.split_once(':').map(|(name, _)| name.trim()))
+            .collect();
+        assert!(fields.len() > 10, "field scan found too few: {fields:?}");
+
+        let section = DEFAULT_CONFIG
+            .split("\n[experimental]\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n[").next())
+            .expect("[experimental] section in DEFAULT_CONFIG");
+        let missing: Vec<&&str> = fields
+            .iter()
+            .filter(|name| !EXEMPT.contains(*name))
+            .filter(|name| !section.contains(&format!("{name} = ")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "options missing from the --default-config [experimental] template: {missing:?}"
+        );
+    }
+
     #[test]
     fn default_config_documents_every_binding_action() {
         // Compile-time copy of the struct source so the check tracks the real fields.
