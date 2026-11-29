@@ -19,7 +19,26 @@ ENGINE_SOURCE = PROJECT_ROOT / "src" / "detect" / "manifest_update.rs"
 # `fork` (fork only): set on a bundled manifest that carries this fork's own
 # rules. The binary never lets a downloaded manifest replace it, so it is never
 # published and the catalog comparison skips it.
-MANIFEST_KEYS = {"id", "version", "min_engine_version", "updated_at", "aliases", "rules", "fork"}
+# `answer_anchor` (fork only, issue 325): how a turn looks on the agent's
+# screen. Released clients refuse unknown tables, so only a fork-owned
+# manifest, which is never published, may carry it.
+MANIFEST_KEYS = {
+    "id",
+    "version",
+    "min_engine_version",
+    "updated_at",
+    "aliases",
+    "rules",
+    "fork",
+    "answer_anchor",
+}
+ANSWER_ANCHOR_KEYS = {
+    "region",
+    "prompt_line_regex",
+    "answer_line_regex",
+    "pinned_top_rows",
+    "bottom",
+}
 RULE_KEYS = {
     "id",
     "state",
@@ -133,6 +152,9 @@ def validate_manifest(path: Path, engine_version: int) -> dict:
     if "fork" in manifest and not isinstance(manifest["fork"], bool):
         raise CheckError(f"{path}: fork must be a boolean")
 
+    if "answer_anchor" in manifest:
+        validate_answer_anchor(path, manifest)
+
     agent_id = manifest.get("id")
     if not isinstance(agent_id, str) or not agent_id.strip():
         raise CheckError(f"{path}: id must be a non-empty string")
@@ -167,6 +189,28 @@ def validate_manifest(path: Path, engine_version: int) -> dict:
             )
 
     return manifest
+
+
+def validate_answer_anchor(path: Path, manifest: dict) -> None:
+    anchor = manifest["answer_anchor"]
+    if manifest.get("fork") is not True:
+        raise CheckError(f"{path}: answer_anchor is only allowed on a fork-owned manifest")
+    if not isinstance(anchor, dict):
+        raise CheckError(f"{path}: answer_anchor must be a table")
+    unknown = sorted(set(anchor) - ANSWER_ANCHOR_KEYS)
+    if unknown:
+        raise CheckError(f"{path}: answer_anchor has unknown field(s): {', '.join(unknown)}")
+    for key in ("prompt_line_regex", "answer_line_regex"):
+        value = anchor.get(key)
+        if not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value):
+            raise CheckError(f"{path}: answer_anchor.{key} must be a non-empty array of strings")
+    if anchor.get("region", "above_prompt_box") not in {"above_prompt_box", "whole_recent"}:
+        raise CheckError(f"{path}: answer_anchor.region must be above_prompt_box or whole_recent")
+    if anchor.get("bottom", "end") not in {"end", "ctrl_end"}:
+        raise CheckError(f"{path}: answer_anchor.bottom must be end or ctrl_end")
+    pinned = anchor.get("pinned_top_rows", 0)
+    if not isinstance(pinned, int) or isinstance(pinned, bool) or not 0 <= pinned <= 8:
+        raise CheckError(f"{path}: answer_anchor.pinned_top_rows must be an integer from 0 to 8")
 
 
 def validate_rule(path: Path, index: int, rule: object, complexity: dict[str, int]) -> None:

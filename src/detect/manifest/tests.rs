@@ -1011,3 +1011,85 @@ fn move_facts_need_a_prompt_box_region_and_a_background_rule() {
     assert!(!manifest_has_move_facts(&manifest(box_rule)));
     assert!(!manifest_has_move_facts(&manifest(background)));
 }
+
+// Fork issue 325: the optional `[answer_anchor]` table.
+fn anchor_manifest(anchor: &str) -> String {
+    format!(
+        r#"
+id = "codex"
+
+[[rules]]
+id = "test"
+state = "idle"
+contains = ["ready"]
+
+[answer_anchor]
+{anchor}
+"#
+    )
+}
+
+#[test]
+fn answer_anchor_loads_from_an_override_and_follows_reload() {
+    with_manifest_dirs("answer-anchor-reload", || {
+        write_local_codex(&local_manifest("idle", "ready"));
+        assert!(answer_anchor(Agent::Codex).is_none());
+
+        write_local_codex(&anchor_manifest(
+            "region = \"whole_recent\"\nprompt_line_regex = ['^> ']\nanswer_line_regex = ['^\\* ']\npinned_top_rows = 1\nbottom = \"ctrl_end\"",
+        ));
+        let anchor = answer_anchor(Agent::Codex).expect("anchor after reload");
+        assert_eq!(anchor.pinned_top_rows(), 1);
+        assert_eq!(
+            anchor.bottom_intent(),
+            crate::api::schema::PaneApplicationScrollIntent::CtrlEnd
+        );
+        let rows = ["> pinned", "> asked", "* answer"];
+        assert_eq!(
+            anchor
+                .last_turn(&rows, false)
+                .and_then(|turn| turn.answer_row),
+            Some(2)
+        );
+    });
+}
+
+#[test]
+fn invalid_answer_anchor_refuses_the_manifest() {
+    for (anchor, expected) in [
+        (
+            "prompt_line_regex = []\nanswer_line_regex = ['^\\* ']",
+            "prompt_line_regex",
+        ),
+        (
+            "region = \"prompt_box_body\"\nprompt_line_regex = ['^> ']\nanswer_line_regex = ['^\\* ']",
+            "region",
+        ),
+        (
+            "prompt_line_regex = ['^> ']\nanswer_line_regex = ['^\\* ']\nbottom = \"home\"",
+            "bottom",
+        ),
+        (
+            "prompt_line_regex = ['^> ']\nanswer_line_regex = ['^\\* ']\nextra = 1",
+            "extra",
+        ),
+    ] {
+        let err = parse_manifest(&anchor_manifest(anchor)).unwrap_err();
+        assert!(err.contains(expected), "{anchor}: {err}");
+    }
+    let content = anchor_manifest("prompt_line_regex = ['(']\nanswer_line_regex = ['^\\* ']");
+    let manifest = parse_manifest(&content).expect("regex syntax is checked at compile");
+    let err = loaded_manifest(manifest, ManifestSource::Bundled, None, None, false).unwrap_err();
+    assert!(err.contains("prompt_line_regex"), "{err}");
+}
+
+#[test]
+fn bundled_answer_anchors_compile() {
+    for agent in Agent::SCREEN_MANIFEST_AGENTS {
+        if let Some(manifest) = bundled_manifest(agent) {
+            if let Some(anchor) = &manifest.answer_anchor {
+                anchor.compile().expect("bundled anchor compiles");
+            }
+        }
+    }
+}

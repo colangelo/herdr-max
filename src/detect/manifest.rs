@@ -128,6 +128,7 @@ struct LoadedManifest {
     manifest: AgentManifest,
     // Keep Regex search caches warm across manifest loads and pane polling.
     compiled_rules: Arc<[CompiledRule]>,
+    answer_anchor: Option<Arc<super::answer_anchor::AnswerAnchor>>,
     source: ManifestSource,
     warning: Option<String>,
     cached_remote_version: Option<String>,
@@ -157,6 +158,10 @@ pub(crate) struct AgentManifest {
     fork: bool,
     #[serde(default)]
     rules: Vec<ManifestRule>,
+    /// How a turn looks on the agent's screen, for the scroll to the last
+    /// answer (fork issue 325). Optional.
+    #[serde(default)]
+    answer_anchor: Option<super::answer_anchor::ManifestAnswerAnchor>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -475,6 +480,12 @@ pub(crate) fn has_move_facts(agent: Agent) -> bool {
         .is_some_and(|loaded| manifest_has_move_facts(&loaded.manifest))
 }
 
+/// `agent`'s answer anchor from its active manifest (fork issue 325), or
+/// `None` when it declares none.
+pub(crate) fn answer_anchor(agent: Agent) -> Option<Arc<super::answer_anchor::AnswerAnchor>> {
+    load_manifest(agent)?.answer_anchor
+}
+
 fn manifest_has_move_facts(manifest: &AgentManifest) -> bool {
     manifest
         .rules
@@ -754,9 +765,15 @@ fn loaded_manifest(
     local_override_shadowing_remote: bool,
 ) -> Result<LoadedManifest, String> {
     let compiled_rules = compile_manifest(&manifest)?.into();
+    let answer_anchor = manifest
+        .answer_anchor
+        .as_ref()
+        .map(|anchor| anchor.compile().map(Arc::new))
+        .transpose()?;
     Ok(LoadedManifest {
         manifest,
         compiled_rules,
+        answer_anchor,
         source,
         warning,
         cached_remote_version,
@@ -1054,6 +1071,9 @@ fn validate_manifest(manifest: &AgentManifest) -> Result<(), String> {
         }
         validate_rule_gate(rule, &mut complexity)
             .map_err(|err| format!("rule {} has invalid matcher gates: {err}", rule.id))?;
+    }
+    if let Some(anchor) = &manifest.answer_anchor {
+        anchor.validate()?;
     }
 
     Ok(())
@@ -1589,7 +1609,7 @@ pub(crate) fn claude_input_box_text(detection_ansi: &str) -> Option<String> {
     Some(draft.join("\n").trim().to_string())
 }
 
-fn above_prompt_box(content: &str) -> &str {
+pub(super) fn above_prompt_box(content: &str) -> &str {
     let lines: Vec<&str> = content.lines().collect();
     let Some(top) = prompt_box_top_border_index(&lines) else {
         return content;
