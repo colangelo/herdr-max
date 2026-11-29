@@ -440,6 +440,95 @@ mod tests {
         workspace::Workspace,
     };
 
+    fn app_with_workspaces(labels: &[&str]) -> App {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = labels
+            .iter()
+            .map(|label| Workspace::test_new(label))
+            .collect();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app
+    }
+
+    fn pin_call(app: &mut App, index: usize, pin: bool) -> SuccessResponse {
+        let target = WorkspaceTarget {
+            workspace_id: app.public_workspace_id(index),
+        };
+        let response = app.handle_workspace_pin("req".into(), target, pin);
+        serde_json::from_str(&response).expect("pin and unpin answer with a success response")
+    }
+
+    fn pinned_in(response: SuccessResponse) -> bool {
+        match response.result {
+            ResponseResult::WorkspaceInfo { workspace } => workspace.pinned,
+            other => panic!("expected workspace info, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn workspace_pin_and_unpin_report_and_change_the_pinned_flag() {
+        let mut app = app_with_workspaces(&["first", "second"]);
+
+        assert!(pinned_in(pin_call(&mut app, 1, true)));
+        assert!(app.state.workspaces[1].pin_order.is_some());
+        assert!(app.state.workspaces[0].pin_order.is_none());
+
+        assert!(!pinned_in(pin_call(&mut app, 1, false)));
+        assert!(app.state.workspaces[1].pin_order.is_none());
+    }
+
+    #[test]
+    fn workspace_pin_keeps_pin_order_and_is_idempotent() {
+        let mut app = app_with_workspaces(&["first", "second"]);
+
+        pin_call(&mut app, 1, true);
+        pin_call(&mut app, 0, true);
+        let second_order = app.state.workspaces[1].pin_order.unwrap();
+        let first_order = app.state.workspaces[0].pin_order.unwrap();
+        assert!(second_order < first_order, "later pins sort after earlier");
+
+        assert!(pinned_in(pin_call(&mut app, 1, true)));
+        assert_eq!(app.state.workspaces[1].pin_order, Some(second_order));
+
+        pin_call(&mut app, 1, false);
+        assert!(!pinned_in(pin_call(&mut app, 1, false)));
+        assert_eq!(
+            app.state.workspaces[0].pin_order,
+            Some(first_order),
+            "unpinning one workspace leaves the other pinned"
+        );
+    }
+
+    #[test]
+    fn workspace_pin_on_an_unknown_id_is_refused_and_changes_nothing() {
+        let mut app = app_with_workspaces(&["first", "second"]);
+        pin_call(&mut app, 0, true);
+        let before: Vec<_> = app.state.workspaces.iter().map(|ws| ws.pin_order).collect();
+
+        for pin in [true, false] {
+            let response = app.handle_workspace_pin(
+                "req".into(),
+                WorkspaceTarget {
+                    workspace_id: "w_999".into(),
+                },
+                pin,
+            );
+            let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+            assert_eq!(error.error.code, "workspace_not_found");
+        }
+
+        let after: Vec<_> = app.state.workspaces.iter().map(|ws| ws.pin_order).collect();
+        assert_eq!(before, after);
+    }
+
     // `new_cwd = follow` must anchor on the focused pane for every creation
     // surface. Splits and tabs already do; a new workspace must follow the
     // focused pane too, not the source workspace's first-tab root pane.
