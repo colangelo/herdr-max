@@ -5274,4 +5274,169 @@ mod tests {
         });
         assert!(!core.client_hung_up(), "the connection stayed up");
     }
+
+    /// A real program on a pty of its own, standing in for the program core
+    /// runs: the mirror writes into this program's terminal, and the master
+    /// side shows what arrived there.
+    struct TtyProgram {
+        pid: u32,
+        child: Box<dyn portable_pty::Child + Send + Sync>,
+        master: Box<dyn portable_pty::MasterPty + Send>,
+        /// Reading starts with the first `read_for`, so a test can fill the
+        /// terminal's buffer while nobody drains it.
+        reader: Option<Box<dyn std::io::Read + Send>>,
+        output: Option<std_mpsc::Receiver<Vec<u8>>>,
+    }
+
+    impl TtyProgram {
+        fn start() -> Self {
+            use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .expect("openpty");
+            let mut command = CommandBuilder::new("sleep");
+            command.arg("30");
+            let child = pair.slave.spawn_command(command).expect("spawn sleep");
+            drop(pair.slave);
+            let pid = child.process_id().expect("sleep pid");
+            let reader = pair.master.try_clone_reader().expect("master reader");
+            Self {
+                pid,
+                child,
+                master: pair.master,
+                reader: Some(reader),
+                output: None,
+            }
+        }
+
+        /// Everything that reaches the master within `wait`.
+        fn read_for(&mut self, wait: Duration) -> Vec<u8> {
+            if let Some(mut reader) = self.reader.take() {
+                let (tx, rx) = std_mpsc::channel();
+                self.output = Some(rx);
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(read) = reader.read(&mut buf) {
+                        if read == 0 || tx.send(buf[..read].to_vec()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+            let output = self.output.as_ref().expect("reader started");
+            let until = Instant::now() + wait;
+            let mut got = Vec::new();
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
+                match output.recv_timeout(left) {
+                    Ok(chunk) => got.extend_from_slice(&chunk),
+                    Err(_) => break,
+                }
+            }
+            got
+        }
+
+        /// Fills the terminal's output buffer, with nobody reading, until a
+        /// write would block.
+        fn fill_output_buffer(&self) {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let path = self.master.tty_name().expect("slave path");
+            let mut slave = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+                .open(path)
+                .expect("open slave");
+            let chunk = [b'x'; 512];
+            for _ in 0..4096 {
+                match slave.write(&chunk) {
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return,
+                    Err(err) => panic!("filling the terminal: {err}"),
+                }
+            }
+            panic!("the terminal's buffer never filled");
+        }
+    }
+
+    impl Drop for TtyProgram {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn status(word: crate::pane::runtime_io::CoreStatusWord) -> CoreStatusRecord {
+        CoreStatusRecord::Report {
+            word,
+            app: crate::pane::runtime_io::CoreStatusApp::parse("claude"),
+        }
+    }
+
+    // Issue 398 (16): a mirrored record is written once into the program's
+    // own terminal; a record already written is not written again on the
+    // wake an equal offer causes. Without `mirror.written(write)` the same
+    // record goes out on every wake.
+    #[test]
+    fn a_mirrored_status_is_written_to_the_programs_terminal_once() {
+        use crate::pane::runtime_io::CoreStatusWord::{Idle, Working};
+        let mut program = TtyProgram::start();
+        let core = FakeCore::start_with(|config| config.pid = program.pid);
+        let (pane, _exits, _unreachable) = pane_on(
+            connector_to(&core),
+            short_policy(crate::platform::process_start),
+        );
+
+        pane.mirror_status(status(Working));
+        assert_eq!(
+            program.read_for(Duration::from_millis(800)),
+            status(Working).encode(),
+            "the record reaches the program's terminal"
+        );
+
+        // The same record again wakes the parser; nothing is written. The
+        // next, different record shows nothing came between.
+        pane.mirror_status(status(Working));
+        std::thread::sleep(Duration::from_millis(300));
+        pane.mirror_status(status(Idle));
+        assert_eq!(
+            program.read_for(Duration::from_millis(800)),
+            status(Idle).encode(),
+            "only the new record, not the one already written"
+        );
+        pane.shutdown();
+    }
+
+    // Issue 398 (16): a full terminal buffer keeps the record for a retry.
+    // Were `busy` dropped like another failure, the record would never come.
+    #[test]
+    fn a_mirrored_status_waits_for_a_full_terminal_and_is_written_when_it_drains() {
+        use crate::pane::runtime_io::CoreStatusWord::Blocked;
+        let mut program = TtyProgram::start();
+        let core = FakeCore::start_with(|config| config.pid = program.pid);
+        let (pane, _exits, _unreachable) = pane_on(
+            connector_to(&core),
+            short_policy(crate::platform::process_start),
+        );
+        program.fill_output_buffer();
+
+        pane.mirror_status(status(Blocked));
+        // Reading starts only now, so the record can have been written after
+        // the buffer drained at the earliest.
+        let record = status(Blocked).encode();
+        let mut got = Vec::new();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !got.windows(record.len()).any(|window| window == record) {
+            assert!(
+                Instant::now() < until,
+                "the record was dropped, not retried"
+            );
+            got.extend(program.read_for(Duration::from_millis(100)));
+        }
+        pane.shutdown();
+    }
 }

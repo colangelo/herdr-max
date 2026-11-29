@@ -87,3 +87,74 @@ fn cli_rejects_protocol_mismatch_before_agent_wait_request() {
 
     cleanup_test_base(&base);
 }
+
+// Issue 398 (17): `--on MACHINE` starts a pane on another machine, which only a
+// server that advertises `spawn_on_machine` honours; an older one would start it
+// on its own host and report success. The guard must refuse before the mutation.
+#[test]
+fn cli_refuses_pane_split_on_a_machine_when_the_server_lacks_spawn_on_machine() {
+    let base = unique_test_dir();
+    fs::create_dir_all(&base).unwrap();
+    let socket_path = base.join("herdr.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_stop = std::sync::Arc::clone(&stop);
+    let server = thread::spawn(move || {
+        let mut methods = Vec::new();
+        while !server_stop.load(std::sync::atomic::Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    // macOS hands back an accepted socket that inherited the listener's non-blocking mode.
+                    stream.set_nonblocking(false).unwrap();
+                    let mut line = String::new();
+                    BufReader::new(stream.try_clone().unwrap())
+                        .read_line(&mut line)
+                        .unwrap();
+                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    methods.push(request["method"].as_str().unwrap().to_string());
+                    if request["method"] == "ping" {
+                        // The same protocol as the CLI, and a pong with no spawn_on_machine.
+                        write_fake_pong(&mut stream, &request, "0.7.1", CURRENT_PROTOCOL);
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("accept failed: {err}"),
+            }
+        }
+        methods
+    });
+
+    let split = run_cli(
+        &socket_path,
+        &[
+            "pane",
+            "split",
+            "1-1",
+            "--direction",
+            "right",
+            "--on",
+            "loop",
+        ],
+    );
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    let methods = server.join().unwrap();
+
+    assert_eq!(split.status.code(), Some(1));
+    assert!(split.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&split.stderr);
+    assert!(
+        stderr.contains("cannot place panes on machines") && stderr.contains("loop"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        methods,
+        ["ping"],
+        "only the ping reached the server, never the split"
+    );
+
+    cleanup_test_base(&base);
+}
