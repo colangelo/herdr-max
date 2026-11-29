@@ -2273,6 +2273,11 @@ fn view_replaced(shared: &Shared, record: &Value) -> bool {
 }
 
 /// Attaches the pane's stream again, after core said its terminal is live.
+/// The stream goes to a staging sink until the attach answer shows the
+/// pane's own program: a refused one is detached with everything it sent
+/// (a first paint, a CLOSE), so none of another program's output or end
+/// reaches the pane's parser, even once its own program attaches later
+/// (fork issue 320, review P2).
 fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
     let (rows, cols) = *lock(&shared.size);
     let mut params =
@@ -2280,7 +2285,8 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
     if shared.view.as_ref().is_some_and(|view| view.read_only) {
         params["observe"] = Value::Bool(true);
     }
-    match client.attach(params, shared.sink.clone(), CALL_TIMEOUT) {
+    let (staging, staged) = stream_channel();
+    match client.attach(params, staging, CALL_TIMEOUT) {
         Ok(attach) if !shared.shows_identity(&attach["terminal"]) => {
             let channel = attach["channel"].as_u64().unwrap_or(0) as u32;
             let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
@@ -2311,6 +2317,7 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
         }
         Ok(attach) => {
             let channel = attach["channel"].as_u64().unwrap_or(0) as u32;
+            client.adopt_stream(channel, &staged, &shared.sink);
             shared.replaced.store(false, Ordering::Release);
             shared.channel.store(channel, Ordering::Release);
             if let Some(view) = &shared.view {
@@ -4357,6 +4364,56 @@ mod tests {
         assert!(matches!(pane.kill(), KillOutcome::Replaced));
         assert_eq!(kills(&core), 0, "{:?}", core.methods());
         pane.set_keep_on_drop(true);
+        pane.shutdown();
+    }
+
+    // Fork issue 320 (review P2): an attach refused because the terminal
+    // shows another program leaves none of that program's output for the
+    // pane. Its first paint, sent right after the attach answer, goes with
+    // the refused attach, so once the pane's own program is back only its
+    // own output reaches the pane's screen and detection.
+    #[test]
+    fn a_refused_attach_leaves_none_of_its_output_for_the_pane() {
+        let core = FakeCore::start_with(|config| config.first_paint = b"own-1;".to_vec());
+        core.set_machine("loop", "connected");
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&read);
+        let pid = AtomicU32::new(0);
+        let pane = StartedCore::start_with(
+            machine_spawn("w1-p6"),
+            &pid,
+            connector_to(&core),
+            short_policy(|_| crate::platform::ProcessStart::table(None)),
+        )
+        .expect("start")
+        .into_pane(
+            Box::new(move |bytes: &[u8]| {
+                lock(&seen).extend_from_slice(bytes);
+                PtyReadResult {
+                    terminal_responses: Vec::new(),
+                }
+            }),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .expect("pane");
+        wait_for("the first paint", || lock(&read).as_slice() == b"own-1;");
+        let launch = pane.link().launch.expect("launch");
+        core.swap_on_attach(json!({"address": "loop/t1", "pid": 999, "state": "live",
+                                    "labels": owned("w1-p6", &launch), "paint": "FOREIGN;"}));
+        drop_stream(&core);
+        wait_for("the refused attach", || attaches(&core) == 2);
+        wait_for("the other program noticed", || pane.replaced());
+        core.add_terminal(json!({"address": "loop/t1", "pid": 4242, "state": "live",
+                                  "labels": owned("w1-p6", &launch), "paint": "own-2;"}));
+        wait_for("its own program again", || attaches(&core) == 3);
+        wait_for("its own paint", || lock(&read).ends_with(b"own-2;"));
+        assert_eq!(
+            String::from_utf8_lossy(&lock(&read)),
+            "own-1;own-2;",
+            "nothing of the other program"
+        );
         pane.shutdown();
     }
 }

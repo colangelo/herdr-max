@@ -119,6 +119,9 @@ struct Shared {
     /// These calls are answered this much later (`slow_down`), others on
     /// the connection meanwhile.
     slow: Option<(Vec<&'static str>, std::time::Duration)>,
+    /// Records the next attach of an address puts there first
+    /// (`swap_on_attach`).
+    swap_on_attach: std::collections::HashMap<String, Value>,
 }
 
 pub(crate) struct FakeCore {
@@ -239,6 +242,14 @@ impl FakeCore {
     /// that answers slowly; other calls are answered meanwhile.
     pub(crate) fn slow_down(&self, methods: Vec<&'static str>, by: std::time::Duration) {
         lock(&self.shared).slow = Some((methods, by));
+    }
+
+    /// The next `terminal.attach` of the record's address finds `record`
+    /// there instead, as when another program takes the address between a
+    /// client's read and its attach; `terminal.get` shows it from then on.
+    pub(crate) fn swap_on_attach(&self, record: Value) {
+        let address = record["address"].as_str().unwrap_or("t1").to_string();
+        lock(&self.shared).swap_on_attach.insert(address, record);
     }
 
     pub(crate) fn add_terminal(&self, record: Value) {
@@ -428,15 +439,26 @@ fn answer(
         "terminal.attach" => {
             let channel = *next_channel;
             *next_channel += 1;
-            let paint = (!config.first_paint.is_empty())
-                .then(|| Frame::new(channel, kind::DATA, config.first_paint.clone()));
             // As core's own, the answer names the attached terminal's record.
             let address = params["terminal"].as_str().unwrap_or("t1");
-            let terminal = lock(shared)
-                .terminals
-                .get(address)
-                .cloned()
-                .unwrap_or_else(|| json!({"address": address}));
+            let terminal = {
+                let mut shared = lock(shared);
+                if let Some(swapped) = shared.swap_on_attach.remove(address) {
+                    shared.terminals.insert(address.to_string(), swapped);
+                }
+                shared
+                    .terminals
+                    .get(address)
+                    .cloned()
+                    .unwrap_or_else(|| json!({"address": address}))
+            };
+            // A record's own `paint` is its program's first paint; else the
+            // config's.
+            let paint = terminal["paint"]
+                .as_str()
+                .map(|paint| paint.as_bytes().to_vec())
+                .unwrap_or_else(|| config.first_paint.clone());
+            let paint = (!paint.is_empty()).then(|| Frame::new(channel, kind::DATA, paint));
             (
                 Ok(json!({"channel": channel, "automatic_input": true, "terminal": terminal})),
                 paint,

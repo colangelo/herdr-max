@@ -145,6 +145,11 @@ impl StreamEvents {
             .inspect(|event| self.taken(event))
     }
 
+    /// The next queued event, without waiting.
+    fn try_recv(&self) -> Option<StreamEvent> {
+        self.rx.try_recv().ok().inspect(|event| self.taken(event))
+    }
+
     fn taken(&self, event: &StreamEvent) {
         if let StreamEvent::Data(bytes) = event {
             self.queued.fetch_sub(bytes.len(), Ordering::AcqRel);
@@ -481,6 +486,24 @@ impl CoreClient {
             let _ = writer.shutdown(std::net::Shutdown::Both);
             CoreError::Closed
         })
+    }
+
+    /// Routes stream `channel`, attached with a staging sink whose
+    /// receiving end is `staged`, to `sink` from now on: first what the
+    /// reader queued in `staged`, in order, then every later event. It runs
+    /// under the streams lock the reader routes under, so no event is lost
+    /// or reordered; a stream that ended meanwhile (its CLOSE or
+    /// ConnectionLost forwarded) is not routed again. An attach that is
+    /// refused instead is forgotten with `staged` dropped, and nothing it
+    /// queued reaches `sink` (fork issue 320, review P2).
+    pub(crate) fn adopt_stream(&self, channel: u32, staged: &StreamEvents, sink: &StreamSink) {
+        let mut streams = lock(&self.inner.streams);
+        while let Some(event) = staged.try_recv() {
+            let _ = sink.send(event);
+        }
+        if let Some(routed) = streams.get_mut(&channel) {
+            *routed = sink.clone();
+        }
     }
 
     /// Stops routing a stream (after a detach or the stream's end).
