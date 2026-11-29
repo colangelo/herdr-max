@@ -12,7 +12,7 @@ use tracing::{info, warn};
 use super::state::{AppState, ToastKind, ToastNotification};
 use super::App;
 use crate::layout::PaneId;
-use crate::platform::{ProgramIdentity, ProgramLiveness, StartTokenLookup, SuspendCause};
+use crate::platform::SuspendCause;
 use crate::terminal::state::{ResumeBlock, Suspension};
 
 /// Keepers ending this close together read as one burst (a logout looks like
@@ -440,7 +440,7 @@ impl App {
         else {
             return None;
         };
-        let block = resume_block(suspension, lookup);
+        let block = suspension.resume_block(lookup);
         if suspension.blocked != block {
             if let Some(block) = block {
                 warn!(
@@ -482,30 +482,11 @@ impl App {
     }
 }
 
-/// Whether a suspended pane's old program may still run (core-phase3 D2):
-/// the program it last ran, or the agent detection saw in it. An identity
-/// never recorded may run.
-pub(crate) fn resume_block(
-    suspension: &Suspension,
-    lookup: StartTokenLookup,
-) -> Option<ResumeBlock> {
-    let runs = |identity: Option<ProgramIdentity>| {
-        identity.filter(|_| ProgramIdentity::liveness(identity, lookup) == ProgramLiveness::Runs)
-    };
-    if let Some(running) = runs(suspension.program).or(runs(suspension.agent)) {
-        return Some(ResumeBlock::StillRuns(running.pid));
-    }
-    // A failed probe proves nothing gone (security review M3, Sol H6).
-    (ProgramLiveness::of_pane(suspension.program, suspension.agent, lookup)
-        == ProgramLiveness::Unknown)
-        .then_some(ResumeBlock::CannotConfirm)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::events::AppEvent;
-    use crate::platform::ChildExitReason;
+    use crate::platform::{ChildExitReason, ProgramIdentity};
 
     #[test]
     fn a_lone_keeper_end_resumes_after_the_settle_time() {
@@ -858,32 +839,32 @@ mod tests {
             let mut suspension = Suspension::new(cause);
             suspension.program = Some(PROGRAM);
             assert_eq!(
-                resume_block(&suspension, |pid| crate::platform::ProcessStart::table(
+                suspension.resume_block(|pid| crate::platform::ProcessStart::table(
                     (pid == 10).then_some(1)
                 )),
                 Some(ResumeBlock::StillRuns(10)),
                 "{cause:?}: running"
             );
             assert_eq!(
-                resume_block(&suspension, |_| crate::platform::ProcessStart::table(None)),
+                suspension.resume_block(|_| crate::platform::ProcessStart::table(None)),
                 None,
                 "{cause:?}: gone"
             );
             assert_eq!(
-                resume_block(&suspension, |pid| crate::platform::ProcessStart::table(
+                suspension.resume_block(|pid| crate::platform::ProcessStart::table(
                     (pid == 10).then_some(2)
                 )),
                 None,
                 "{cause:?}: pid reused"
             );
             assert_eq!(
-                resume_block(&suspension, |_| crate::platform::ProcessStart::Unknown),
+                suspension.resume_block(|_| crate::platform::ProcessStart::Unknown),
                 Some(ResumeBlock::CannotConfirm),
                 "{cause:?}: a failed probe is not gone"
             );
             suspension.agent = Some(AGENT);
             assert_eq!(
-                resume_block(&suspension, |pid| match pid {
+                suspension.resume_block(|pid| match pid {
                     20 => crate::platform::ProcessStart::Unknown,
                     _ => crate::platform::ProcessStart::NoSuchProcess,
                 }),
@@ -891,7 +872,7 @@ mod tests {
                 "{cause:?}: the agent's probe failed"
             );
             assert_eq!(
-                resume_block(&suspension, |pid| crate::platform::ProcessStart::table(
+                suspension.resume_block(|pid| crate::platform::ProcessStart::table(
                     (pid == 20).then_some(5)
                 )),
                 Some(ResumeBlock::StillRuns(20)),
@@ -899,7 +880,7 @@ mod tests {
             );
             suspension.program = None;
             assert_eq!(
-                resume_block(&suspension, |_| crate::platform::ProcessStart::table(None)),
+                suspension.resume_block(|_| crate::platform::ProcessStart::table(None)),
                 Some(ResumeBlock::CannotConfirm),
                 "{cause:?}: never recorded"
             );

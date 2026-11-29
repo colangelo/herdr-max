@@ -318,6 +318,26 @@ impl Suspension {
             resuming: false,
         }
     }
+
+    /// Whether the old program may still run (core-phase3 D2): the program
+    /// it last ran, or the agent detection saw in it. An identity never
+    /// recorded may run.
+    pub(crate) fn resume_block(
+        &self,
+        lookup: crate::platform::StartTokenLookup,
+    ) -> Option<ResumeBlock> {
+        use crate::platform::{ProgramIdentity, ProgramLiveness};
+        let runs = |identity: Option<ProgramIdentity>| {
+            identity
+                .filter(|_| ProgramIdentity::liveness(identity, lookup) == ProgramLiveness::Runs)
+        };
+        if let Some(running) = runs(self.program).or(runs(self.agent)) {
+            return Some(ResumeBlock::StillRuns(running.pid));
+        }
+        // A failed probe proves nothing gone (security review M3, Sol H6).
+        (ProgramLiveness::of_pane(self.program, self.agent, lookup) == ProgramLiveness::Unknown)
+            .then_some(ResumeBlock::CannotConfirm)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
