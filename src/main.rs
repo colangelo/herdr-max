@@ -702,6 +702,29 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # allow_nested = false
 # Save recent pane screen history across full server restarts.
 pane_history = false
+# Which backend new panes run on: "pty" or "core", a herdr-core terminal
+# (Unix only; falls back to the PTY when core is not usable). Running panes,
+# and programs a live handoff adopts, keep their backend.
+# runtime = "pty"
+# Start each new macOS PTY pane under its own launchd job, so stopping an app
+# launched from one pane can end at most that pane. macOS only.
+# pane_jobs = false
+# Glob patterns for panes that always start on the PTY, even with
+# runtime = "core", matched against a pane's stable name. Applies on reload.
+# core_pty_panes = []
+# Mirror each herdr-core pane's agent status into herdr-core so its clients
+# (Herdr Mobile's Inbox) see it. Unix only.
+# core_status_mirror = false
+# Publish herdr's workspaces, tabs and splits into herdr-core as the
+# herdr-app document, so the Herdr apps show them as spaces. Unix only.
+# core_spaces_doc = false
+# Publish herdr-max's extras (pins, custom names, metadata tokens, pane
+# labels, agent names, open todo references) into herdr-core as the
+# herdr-max document. Unix only.
+# core_extras_doc = false
+# Share which agents a person has seen, and which are pinned, with the Herdr
+# apps through labels on herdr-core terminals. Unix only.
+# core_label_sync = false
 # While prefix mode is active, temporarily switch the host input source to
 # an ASCII-capable mode so prefix commands register even when an IME is
 # active, then restore the previous input source when prefix mode exits. On
