@@ -12,14 +12,18 @@ by ac or a Codex computer-use agent. Steps that restart cores on a real Mac go t
 
 ## 0. Before code
 
-- [ ] 0.1 ac answers the three decisions (identity, branch model, go and timing) through the gestore desk
-- [ ] 0.2 Amend `openspec/changes/herdr-core-client/design.md` § 6.2 ("never forked") and § 2b row 24 to point at this
+- [x] 0.1 ac answers the three decisions (identity, branch model, go and timing) through the gestore desk
+  (2026-11-29: "rec, rec, rec", the three recommendations)
+- [x] 0.2 Amend `openspec/changes/herdr-core-client/design.md` § 6.2 ("never forked") and § 2b row 24 to point at this
   change
 - [ ] 0.3 Verifier review by a second reader (not the builder): the herdr coordinator or a subagent of it
-- [ ] 0.4 Gitea sub-issues `[fork] core: P0 base`, `P1 identities`, `P2 instance`, `P3 type and ANSI read`,
-  `switch on m4m`, `switch on ac-mbm5`, each linking #334
+- [x] 0.4 Gitea sub-issues `[fork] core: P0 base`, `P1 identities`, `P2 instance`, `P3 type and ANSI read`,
+  `switch on m4m`, `switch on ac-mbm5`, each linking #334 (#341, #342, #343, #344, #345, #346)
 - [ ] 0.5 Upstream issues on `herdrdev/herdr-core` for P1, P2 and P3, written in core's terms (no herdr-max names),
-  before each is built
+  before each is built. **On hold (2026-11-29):** the house rule for agents (herdr-max `AGENTS.md`, external contributor
+  guardrail: an agent files upstream only verified, reproducible bug reports, never feature requests) conflicts
+  with this task, although herdr-core's own `CONTRIBUTING.md` invites feature requests. ac decides whether these
+  issues are filed, and by whom
 - [ ] 0.6 V1: `openspec validate fork-herdr-core --strict`
 
 ## 1. Probes (no fork code)
@@ -30,7 +34,7 @@ by ac or a Codex computer-use agent. Steps that restart cores on a real Mac go t
   the copy, and trigger one harmless prompt from a terminal (a Desktop file read). Record the app name macOS shows,
   then stop the scratch core and delete the copy. If the prompt does not name the probe identity, P1 is dropped
   (design D9) and the issue says so
-- [ ] 1.2 Read upstream's `holder.rs` spawn path and record where a holder's executable is chosen (P1 touch points)
+- [x] 1.2 Read upstream's `holder.rs` spawn path and record where a holder's executable is chosen (P1 touch points)
   and where a terminal's lock is taken for send, keys, kill and resize (P2 touch points), in design D9
 
 ## 2. Repos and layout
