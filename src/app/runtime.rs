@@ -38,6 +38,19 @@ impl App {
         for terminal_id in terminal_ids {
             self.shutdown_terminal_runtime(terminal_id);
         }
+        self.forget_closed_panes_second_exit();
+    }
+
+    /// Drops the second-exit marks of panes no workspace holds any more
+    /// (fork issue 351): every close of a pane, a tab or a workspace ends
+    /// here, and a closed pane's exits close nothing.
+    fn forget_closed_panes_second_exit(&mut self) {
+        if self.moved_second_exit.is_empty() {
+            return;
+        }
+        let mut marks = std::mem::take(&mut self.moved_second_exit);
+        marks.retain(|pane_id| self.find_pane(*pane_id).is_some());
+        self.moved_second_exit = marks;
     }
 
     pub(crate) fn sync_agent_metadata_deadline(&mut self) {
@@ -296,6 +309,60 @@ mod tests {
         let interrupted = std::io::Error::new(std::io::ErrorKind::Interrupted, "test interrupt");
 
         assert!(retain_detached_process_after_wait(42, Err(interrupted)));
+    }
+
+    // Fork issue 351: closing a tab or a workspace drops the second-exit
+    // marks of the panes it closed, and keeps those of the panes that stay.
+    #[test]
+    fn closing_a_tab_or_a_workspace_drops_its_panes_second_exit_marks() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let mut first = Workspace::test_new("first");
+        first.test_add_tab(None);
+        app.state.workspaces = vec![first, Workspace::test_new("second")];
+        app.state.active = Some(0);
+        app.state.confirm_close = false;
+        app.state.ensure_test_terminals();
+        let kept = app.state.workspaces[0].tabs[0].root_pane;
+        let in_tab = app.state.workspaces[0].tabs[1].root_pane;
+        let in_workspace = app.state.workspaces[1].tabs[0].root_pane;
+        app.moved_second_exit.extend([kept, in_tab, in_workspace]);
+        let close = |app: &mut App, method: &str, params: serde_json::Value| {
+            let response = app.handle_api_request(
+                serde_json::from_value(
+                    serde_json::json!({"id": "req", "method": method, "params": params}),
+                )
+                .expect("request"),
+            );
+            assert!(response.contains("\"result\""), "{method}: {response}");
+        };
+        let tab_id = app.public_tab_id(0, 1).expect("tab");
+        close(&mut app, "tab.close", serde_json::json!({"tab_id": tab_id}));
+        assert!(
+            !app.moved_second_exit.contains(&in_tab),
+            "the tab's mark stays"
+        );
+        let workspace_id = app.public_workspace_id(1);
+        close(
+            &mut app,
+            "workspace.close",
+            serde_json::json!({"workspace_id": workspace_id}),
+        );
+        assert!(
+            !app.moved_second_exit.contains(&in_workspace),
+            "the workspace's mark stays"
+        );
+        assert!(
+            app.moved_second_exit.contains(&kept),
+            "an open pane lost its mark"
+        );
+        app.state.assert_invariants_for_test();
     }
 
     fn test_app_with_pane() -> (super::super::App, crate::layout::PaneId) {
