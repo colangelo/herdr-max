@@ -46,6 +46,23 @@ pub(super) fn refused_open_todo_count(message: &str) -> Option<usize> {
         .and_then(|count| count.parse().ok())
 }
 
+/// What a respawn refusal says of a suspended pane's old program: `None` when
+/// the pane is not suspended, else the pid when the refusal names a program
+/// that still runs.
+fn refused_old_program(message: &str) -> Option<Option<String>> {
+    use crate::api::schema::{RESPAWN_OLD_PROGRAM_MAY_RUN, RESPAWN_OLD_PROGRAM_STILL_RUNS};
+    if message.contains(RESPAWN_OLD_PROGRAM_MAY_RUN) {
+        return Some(None);
+    }
+    let rest = &message
+        [message.find(RESPAWN_OLD_PROGRAM_STILL_RUNS)? + RESPAWN_OLD_PROGRAM_STILL_RUNS.len()..];
+    let pid = rest
+        .strip_prefix(" (pid ")
+        .and_then(|rest| rest.split(')').next())
+        .map(str::to_owned);
+    Some(pid)
+}
+
 fn outstanding(count: usize) -> String {
     if count == 1 {
         "1 outstanding todo".to_owned()
@@ -114,16 +131,35 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) -> bool {
         let todos = refused_open_todo_count(message);
+        let mut waits_for_old_program = false;
         let (title, detail) = match target {
             ClientForceTarget::PaneRespawn { pane_id } => {
                 let label = self.force_pane_label(pane_id);
-                let detail = match todos {
-                    Some(count) if count > 0 => {
-                        format!("{label} - restarts the process, {}", outstanding(count))
-                    }
-                    _ => format!("{label} - restarts the process"),
-                };
-                ("Respawn pane and kill what is running?", detail)
+                if let Some(pid) = refused_old_program(message) {
+                    // A suspended pane has no process of its own: it waits
+                    // for the program it ran, and a forced respawn starts a
+                    // second copy beside it.
+                    waits_for_old_program = true;
+                    let program = match pid {
+                        Some(pid) => format!("its old program (pid {pid})"),
+                        None => "its old program".to_owned(),
+                    };
+                    let detail = match todos {
+                        Some(count) if count > 0 => {
+                            format!("{label} - waits for {program}, {}", outstanding(count))
+                        }
+                        _ => format!("{label} - waits for {program}"),
+                    };
+                    ("Pane is suspended and waits for its old program", detail)
+                } else {
+                    let detail = match todos {
+                        Some(count) if count > 0 => {
+                            format!("{label} - restarts the process, {}", outstanding(count))
+                        }
+                        _ => format!("{label} - restarts the process"),
+                    };
+                    ("Respawn pane and kill what is running?", detail)
+                }
             }
             ClientForceTarget::PaneClose { pane_id } => {
                 let Some(count) = todos else {
@@ -148,6 +184,7 @@ impl ClientShellState {
                         target: target.clone(),
                         boot_id: boot_id.to_owned(),
                         confirms: refused.to_owned(),
+                        waits_for_old_program: false,
                     },
                     outcome,
                 );
@@ -175,6 +212,7 @@ impl ClientShellState {
                     target: target.clone(),
                     boot_id: boot_id.to_owned(),
                     confirms: refused.to_owned(),
+                    waits_for_old_program,
                 }),
                 title: title.to_owned(),
                 detail,
@@ -227,7 +265,27 @@ impl ClientShellState {
 
 #[cfg(test)]
 mod tests {
-    use super::refused_open_todo_count;
+    use super::{refused_old_program, refused_open_todo_count};
+
+    #[test]
+    fn the_old_program_comes_from_the_refusal() {
+        assert_eq!(
+            refused_old_program(
+                "this pane is suspended and the program it ran may still run; pass --force"
+            ),
+            Some(None)
+        );
+        assert_eq!(
+            refused_old_program(
+                "this pane is suspended and the program it ran still runs (pid 4242); pass --force"
+            ),
+            Some(Some("4242".to_owned()))
+        );
+        assert_eq!(
+            refused_old_program("this pane is still running claude (pid 4242); pass --force"),
+            None
+        );
+    }
 
     #[test]
     fn the_todo_count_comes_from_the_refusal() {
