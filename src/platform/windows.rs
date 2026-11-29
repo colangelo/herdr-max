@@ -2801,20 +2801,37 @@ pub fn session_processes(child_pid: u32) -> Vec<u32> {
     }
 
     let snapshot = ProcessSnapshot::new(snapshot_processes());
-    session_processes_from_snapshot(child_pid, &snapshot)
+    session_processes_from_snapshot(child_pid, &snapshot, live_process_creation_time)
 }
 
-fn session_processes_from_snapshot(child_pid: u32, snapshot: &ProcessSnapshot) -> Vec<u32> {
+/// A live process's creation time through a query-only handle, or `None`
+/// when it cannot be opened or read.
+fn live_process_creation_time(pid: u32) -> Option<u64> {
+    let process = ProcessHandle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    process_creation_time(process.0)
+}
+
+/// The shell and the processes below it. A parent pid in a snapshot can name
+/// a process that exited and whose pid was reused, so an edge counts only
+/// when the child was created after its parent (fork issue 421).
+fn session_processes_from_snapshot(
+    child_pid: u32,
+    snapshot: &ProcessSnapshot,
+    created: impl Fn(u32) -> Option<u64>,
+) -> Vec<u32> {
     if snapshot.entry(child_pid).is_none() {
         return Vec::new();
     }
 
+    let links: Vec<(u32, u32)> = snapshot
+        .entries
+        .iter()
+        .map(|entry| (entry.pid, entry.parent_pid))
+        .collect();
     let mut pids = vec![child_pid];
-    pids.extend(
-        descendant_entries(child_pid, snapshot)
-            .into_iter()
-            .map(|entry| entry.pid),
-    );
+    pids.extend(super::session_ancestry::session_descendants(
+        child_pid, &links, created,
+    ));
     pids
 }
 
@@ -5479,10 +5496,34 @@ mod tests {
         ];
 
         let snapshot = super::ProcessSnapshot::new(entries);
-        let mut pids = super::session_processes_from_snapshot(10, &snapshot);
+        let mut pids =
+            super::session_processes_from_snapshot(10, &snapshot, |pid| Some(u64::from(pid)));
         pids.sort_unstable();
 
         assert_eq!(pids, vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn windows_session_processes_leaves_out_a_child_created_before_its_parent() {
+        let entries = vec![
+            test_entry(10, 1, "powershell.exe", &["powershell.exe"]),
+            test_entry(20, 10, "stale.exe", &["stale.exe"]),
+            test_entry(30, 20, "stale-child.exe", &["stale-child.exe"]),
+            test_entry(40, 10, "real.exe", &["real.exe"]),
+        ];
+        let created = |pid: u32| match pid {
+            10 => Some(500),
+            20 => Some(100),
+            30 => Some(600),
+            40 => Some(700),
+            _ => None,
+        };
+
+        let snapshot = super::ProcessSnapshot::new(entries);
+        let mut pids = super::session_processes_from_snapshot(10, &snapshot, created);
+        pids.sort_unstable();
+
+        assert_eq!(pids, vec![10, 40]);
     }
 
     #[test]
