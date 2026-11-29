@@ -366,11 +366,15 @@ impl EndpointSupervisors {
         if state.generation != Some(generation) {
             return false;
         }
+        let local_is_remote = self.local_is_remote;
         state.in_flight = false;
         let retry_after_resume = std::mem::take(&mut state.retry_after_resume);
         match status {
             ClientEndpointStatus::Online => {
-                if endpoint_id.is_local() {
+                // A plain local socket is cheap to reconnect. Behind `herdr --remote`
+                // every attempt opens ssh, so Local earns its reset like any remote:
+                // by staying ready for STABLE_CONNECTION_PERIOD.
+                if endpoint_id.is_local() && !local_is_remote {
                     state.attempts = 0;
                 }
                 state.next_attempt = None;
@@ -1279,6 +1283,38 @@ mod tests {
         assert_eq!(
             supervisors.endpoints[&ClientEndpointId::Local].next_attempt,
             Some(later)
+        );
+    }
+
+    #[test]
+    fn a_flapping_local_behind_herdr_remote_keeps_its_backoff() {
+        let now = Instant::now();
+        let mut supervisors = EndpointSupervisors::new(&[], now);
+        supervisors.add_local(PathBuf::from("forwarded"), Some(1), now);
+        supervisors.set_local_is_remote(true);
+        let id = ClientEndpointId::Local;
+        let mut expected = INITIAL_RETRY_DELAY;
+        for cycle in 0..4u64 {
+            let connected = now + Duration::from_secs(cycle * 10);
+            assert!(supervisors.record_status(&id, 1, ClientEndpointStatus::Online, connected));
+            supervisors.mark_ready(&id, 1, connected);
+            let failed = connected + Duration::from_secs(3);
+            assert!(supervisors.disconnected(&id, 1, failed));
+            assert_eq!(
+                supervisors.endpoints[&id].next_attempt,
+                Some(failed + expected)
+            );
+            expected *= 2;
+        }
+        // Staying ready for the stable period earns the reset.
+        let connected = now + Duration::from_secs(100);
+        assert!(supervisors.record_status(&id, 1, ClientEndpointStatus::Online, connected));
+        supervisors.mark_ready(&id, 1, connected);
+        let failed = connected + STABLE_CONNECTION_PERIOD;
+        assert!(supervisors.disconnected(&id, 1, failed));
+        assert_eq!(
+            supervisors.endpoints[&id].next_attempt,
+            Some(failed + INITIAL_RETRY_DELAY)
         );
     }
 
