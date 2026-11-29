@@ -204,30 +204,21 @@ mod tests {
         assert!(MACHINE_UNSET_VARS.contains(&crate::integration::HERDR_WORKSPACE_ID_ENV_VAR));
     }
 
-    // V9 (D5, F6): every form starts with the wrapper, which unsets each of
-    // the six names, and ends the options before the program.
+    // V9 (D5, F6): every form starts with the wrapper, which unsets the
+    // integration names, and ends the options before the program.
     #[test]
     fn every_program_on_a_machine_starts_with_the_env_wrapper() {
         let wrapper = machine_env_wrapper();
-        assert_eq!(
-            wrapper,
-            [
-                "/usr/bin/env",
-                "-u",
-                "HERDR_ENV",
-                "-u",
-                "HERDR_PANE_ID",
-                "-u",
-                "HERDR_TAB_ID",
-                "-u",
-                "HERDR_WORKSPACE_ID",
-                "-u",
-                "HERDR_SOCKET_PATH",
-                "-u",
-                "HERDR_CLIENT_SOCKET_PATH",
-                "--"
-            ]
-        );
+        // The names themselves are proven by the wrapper run below; here only
+        // the shape: env, a `-u NAME` pair per name, then `--` ends the options.
+        assert_eq!(wrapper.first().map(String::as_str), Some("/usr/bin/env"));
+        assert_eq!(wrapper.last().map(String::as_str), Some("--"));
+        let options = &wrapper[1..wrapper.len() - 1];
+        assert!(!options.is_empty(), "the wrapper unsets something");
+        for pair in options.chunks(2) {
+            assert_eq!(pair[0], "-u", "{wrapper:?}");
+            assert!(pair.len() == 2 && !pair[1].starts_with('-'), "{wrapper:?}");
+        }
         let cases = [
             (
                 MachineProgram::Shell,
