@@ -148,6 +148,7 @@ fn live_handoff(snapshot: &SessionSnapshot) -> Restored {
             0,
             "/bin/sh",
             crate::config::ShellModeConfig::NonLogin,
+            true,
             &mut HashMap::new(),
             events,
             Arc::new(Notify::new()),
