@@ -346,6 +346,24 @@ fn sockets_that_stay_lost_past_the_deadline_stop_the_server_and_keep_the_session
     shutdown_test_runtimes(&mut server);
 }
 
+// Fork issue 416: the old server's debounced save never runs after a handoff,
+// so the importer schedules one at once instead of waiting for a mutation.
+#[cfg(unix)]
+#[test]
+fn an_imported_session_is_saved_without_waiting_for_the_debounce() {
+    let mut server = test_headless_server();
+    assert!(!server.app.state.session_dirty);
+
+    server.schedule_save_after_handoff_import();
+
+    assert!(server.app.state.session_dirty);
+    assert!(
+        server.app.state.session_save_urgent,
+        "urgent skips the save debounce"
+    );
+    shutdown_test_runtimes(&mut server);
+}
+
 #[test]
 fn completed_handoff_disables_only_old_server_session_persistence() {
     let mut server = test_headless_server();
