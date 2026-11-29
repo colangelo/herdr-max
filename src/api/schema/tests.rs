@@ -228,6 +228,20 @@ fn an_unknown_move_refusal_reads_as_unknown() {
 }
 
 #[test]
+fn human_input_stamp_is_an_optional_pane_info_field() {
+    let document = protocol_schema_document();
+    let info = &document["$defs"]["PaneInfo"];
+    assert!(info["properties"]["last_human_input_at_unix"].is_object());
+    for field in ["last_human_input_at_unix", "last_input_at_unix"] {
+        let required = info["required"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !required.iter().any(|name| name == field),
+            "{field} must stay optional so an older client ignores it"
+        );
+    }
+}
+
+#[test]
 fn generated_protocol_schema_artifact_is_current() {
     let actual = format!(
         "{}\n",
@@ -1086,6 +1100,7 @@ fn worktree_request_and_response_round_trip() {
                 tokens: HashMap::new(),
                 agent_session: None,
                 last_input_at_unix: None,
+                last_human_input_at_unix: None,
                 pane_key: None,
                 run_id: None,
                 scroll: None,
@@ -1532,6 +1547,7 @@ fn create_response_round_trips_with_root_pane() {
                 tokens: HashMap::new(),
                 agent_session: None,
                 last_input_at_unix: None,
+                last_human_input_at_unix: None,
                 pane_key: None,
                 run_id: None,
                 scroll: None,

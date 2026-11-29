@@ -712,6 +712,12 @@ pub struct PaneInfo {
     /// seconds. Absent when none has been recorded; treat that as unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_input_at_unix: Option<i64>,
+    /// When a person last typed or pasted into the pane from an attached
+    /// client (local, mobile or remote), in unix seconds. An API or agent
+    /// write never moves it. Absent when none has been seen; treat that as
+    /// unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_human_input_at_unix: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll: Option<PaneScrollInfo>,
     pub revision: u64,

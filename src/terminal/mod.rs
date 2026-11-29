@@ -29,6 +29,18 @@ pub(crate) fn pane_last_input_at_ms(
     )
 }
 
+/// `pane_last_input_at_ms` for keystrokes and pastes typed in an attached
+/// client only.
+pub(crate) fn pane_last_human_input_at_ms(
+    terminal: &TerminalState,
+    runtime: Option<&TerminalRuntime>,
+) -> Option<i64> {
+    newer_input_stamp(
+        terminal.restored_last_human_input_at_ms,
+        runtime.and_then(TerminalRuntime::last_human_input_at_ms),
+    )
+}
+
 fn newer_input_stamp(restored: Option<i64>, live: Option<i64>) -> Option<i64> {
     restored.max(live)
 }
@@ -56,6 +68,49 @@ mod last_input_tests {
             .expect("input write");
         let stamped = runtime.last_input_at_ms().expect("input is stamped");
         assert!(stamped >= before, "{stamped} < {before}");
+    }
+
+    #[tokio::test]
+    async fn only_a_person_typing_moves_the_human_stamp() {
+        use crate::pane::InputSource;
+        let (runtime, _rx) = super::TerminalRuntime::test_with_channel(80, 24);
+        assert_eq!(runtime.last_human_input_at_ms(), None);
+
+        // Every caller write: bytes, a paste, a queued submit, a note.
+        runtime
+            .try_send_bytes(bytes::Bytes::from_static(b"ls\r"))
+            .expect("caller bytes");
+        runtime
+            .try_send_paste_from("pasted".to_owned(), InputSource::Caller)
+            .expect("caller paste");
+        let _delivered = runtime
+            .queue_user_input_submission(
+                bytes::Bytes::from_static(b"prompt"),
+                bytes::Bytes::from_static(b"\r"),
+                std::time::Duration::from_millis(1),
+                None,
+            )
+            .expect("queued");
+        runtime.input_activity().stamp();
+        assert!(runtime.last_input_at_ms().is_some());
+        assert_eq!(
+            runtime.last_human_input_at_ms(),
+            None,
+            "no API or agent write is a person typing"
+        );
+
+        runtime
+            .try_send_bytes_from(bytes::Bytes::from_static(b"x"), InputSource::Human)
+            .expect("typed key");
+        let typed = runtime.last_human_input_at_ms().expect("a key is human");
+        assert!(runtime.last_input_at_ms() >= Some(typed));
+
+        let (runtime, _rx) = super::TerminalRuntime::test_with_channel(80, 24);
+        runtime
+            .try_send_paste_from("pasted".to_owned(), InputSource::Human)
+            .expect("typed paste");
+        assert!(runtime.last_human_input_at_ms().is_some(), "a paste is human");
+        assert!(runtime.last_input_at_ms().is_some());
     }
 
     #[tokio::test]

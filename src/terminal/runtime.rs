@@ -694,6 +694,14 @@ impl TerminalRuntime {
         self.0.try_send_bytes(bytes)
     }
 
+    pub fn try_send_bytes_from(
+        &self,
+        bytes: Bytes,
+        source: crate::pane::InputSource,
+    ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        self.0.try_send_bytes_from(bytes, source)
+    }
+
     pub(crate) fn validate_input_submission(&self, bytes: &[u8]) -> std::io::Result<()> {
         self.0.validate_input_submission(bytes)
     }
@@ -709,8 +717,12 @@ impl TerminalRuntime {
             .queue_user_input_submission(text, enter, delay, deadline)
     }
 
-    pub fn try_send_paste(&self, text: String) -> Result<(), mpsc::error::TrySendError<Bytes>> {
-        self.0.try_send_paste(text)
+    pub fn try_send_paste_from(
+        &self,
+        text: String,
+        source: crate::pane::InputSource,
+    ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        self.0.try_send_paste_from(text, source)
     }
 
     pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent) -> bool {
@@ -935,6 +947,12 @@ impl TerminalRuntime {
     /// When input from a user or caller last reached the pane, in unix ms.
     pub fn last_input_at_ms(&self) -> Option<i64> {
         self.0.last_input_at_ms()
+    }
+
+    /// When a person last typed or pasted into the pane from an attached
+    /// client, in unix ms.
+    pub fn last_human_input_at_ms(&self) -> Option<i64> {
+        self.0.last_human_input_at_ms()
     }
 
     pub(crate) fn input_activity(&self) -> std::sync::Arc<crate::pane::InputActivity> {

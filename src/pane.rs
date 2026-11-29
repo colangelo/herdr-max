@@ -22,6 +22,7 @@ use crate::detect::{Agent, AgentState};
 use crate::events::AppEvent;
 use crate::layout::PaneId;
 use crate::render_signal::RenderSignal;
+pub use input_activity::InputSource;
 pub(crate) use input_activity::InputActivity;
 #[cfg(unix)]
 pub(crate) use runtime_io::core_machines;
@@ -4689,9 +4690,6 @@ impl PaneRuntime {
         self.terminal.encode_application_scroll(intent, count)
     }
 
-    fn stamp_input(&self) {
-        self.input.stamp();
-    }
 
     /// When input from a user or caller last reached the PTY, in unix ms.
     pub fn last_input_at_ms(&self) -> Option<i64> {
@@ -4704,10 +4702,25 @@ impl PaneRuntime {
         Arc::clone(&self.input)
     }
 
+    /// When a keystroke or paste typed in an attached client last reached
+    /// the PTY, in unix ms. An API write never moves it.
+    pub fn last_human_input_at_ms(&self) -> Option<i64> {
+        self.input.last_human_at_ms()
+    }
+
+    /// A write on behalf of a caller (an API method or an agent command).
     pub fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        self.try_send_bytes_from(bytes, InputSource::Caller)
+    }
+
+    pub fn try_send_bytes_from(
+        &self,
+        bytes: Bytes,
+        source: InputSource,
+    ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
         let sent = self.io.try_send_bytes(bytes);
         if sent.is_ok() {
-            self.stamp_input();
+            self.input.stamp_from(source);
         }
         sent
     }
@@ -4764,8 +4777,12 @@ impl PaneRuntime {
         }
     }
 
-    pub fn try_send_paste(&self, text: String) -> Result<(), mpsc::error::TrySendError<Bytes>> {
-        self.try_send_bytes(self.paste_payload(text))
+    pub fn try_send_paste_from(
+        &self,
+        text: String,
+        source: InputSource,
+    ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        self.try_send_bytes_from(self.paste_payload(text), source)
     }
 
     fn paste_payload(&self, text: String) -> Bytes {
