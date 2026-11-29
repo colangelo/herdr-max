@@ -4508,6 +4508,49 @@ fn install_letta_does_not_publish_hook_when_settings_are_invalid() {
     let _ = fs::remove_dir_all(base);
 }
 
+#[cfg(unix)]
+#[test]
+fn letta_install_and_uninstall_write_through_a_symlinked_settings_file() {
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let home = base.join("home");
+    let letta_dir = home.join(".letta");
+    let dotfiles = base.join("dotfiles");
+    fs::create_dir_all(&letta_dir).unwrap();
+    fs::create_dir_all(&dotfiles).unwrap();
+    let referent = dotfiles.join("letta-settings.json");
+    fs::write(&referent, r#"{"theme":"dark"}"#).unwrap();
+    let link = letta_dir.join("settings.json");
+    std::os::unix::fs::symlink(&referent, &link).unwrap();
+    let previous_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", &home);
+
+    install_letta().unwrap();
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    let installed = fs::read_to_string(&referent).unwrap();
+    assert!(installed.contains(LETTA_HOOK_INSTALL_NAME));
+    assert!(installed.contains("\"theme\""));
+
+    uninstall_letta().unwrap();
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    let removed = fs::read_to_string(&referent).unwrap();
+    assert!(!removed.contains(LETTA_HOOK_INSTALL_NAME));
+    assert!(removed.contains("\"theme\""));
+
+    if let Some(home) = previous_home {
+        std::env::set_var("HOME", home);
+    } else {
+        std::env::remove_var("HOME");
+    }
+    let _ = fs::remove_dir_all(base);
+}
+
 #[test]
 fn letta_staged_install_can_restore_the_prior_file() {
     let base = unique_base();
