@@ -442,8 +442,7 @@ struct Shared {
     program: Option<ProgramIdentity>,
     policy: ReattachPolicy,
     connector: Connector,
-    client: Mutex<CoreClient>,
-    channel: AtomicU32,
+    link: Mutex<StreamLink>,
     /// Where the client routes this pane's stream; shutdown also uses it to
     /// end the parser without waiting for core's CLOSE.
     sink: StreamSink,
@@ -472,6 +471,21 @@ struct Shared {
     ended_by_close: AtomicBool,
 }
 
+/// The pane's connection to core and its stream's channel on it, read and
+/// changed together. Core numbers channels per connection, from 1 on each,
+/// so a number is the pane's only on the connection that gave it: after a
+/// reconnect the pane's old number can be another pane's stream (fork issue
+/// 408).
+struct StreamLink {
+    client: CoreClient,
+    /// `None` while the pane has no stream on `client`: its terminal had
+    /// finished at attach, its stream ended, or its connection was replaced
+    /// and the pane has not attached again yet. Nothing is sent on a stream
+    /// then: input is refused, and a resize waits in `Shared::size` for the
+    /// next attach.
+    channel: Option<u32>,
+}
+
 /// How a view's pane talks to its far terminal (core-phase5 D6 Size): the
 /// attach is `resumed` at the far size, input goes as AUTOMATIC_INPUT only
 /// (never DATA or FOCUS, either of which makes the view the active viewer
@@ -496,7 +510,39 @@ struct ViewIo {
 
 impl Shared {
     fn client(&self) -> CoreClient {
-        lock(&self.client).clone()
+        lock(&self.link).client.clone()
+    }
+
+    /// The connection and the pane's channel on it; `None` while the pane
+    /// has no stream.
+    fn stream(&self) -> Option<(CoreClient, u32)> {
+        let link = lock(&self.link);
+        link.channel.map(|channel| (link.client.clone(), channel))
+    }
+
+    /// The pane's stream ended or is being detached: nothing more is sent
+    /// on it. Returns the connection and the channel it had there.
+    fn take_stream(&self) -> Option<(CoreClient, u32)> {
+        let mut link = lock(&self.link);
+        link.channel
+            .take()
+            .map(|channel| (link.client.clone(), channel))
+    }
+
+    /// A fresh connection: the pane has no stream on it until it attaches.
+    fn use_client(&self, client: CoreClient) {
+        *lock(&self.link) = StreamLink {
+            client,
+            channel: None,
+        };
+    }
+
+    /// The pane's stream is `channel` on `client` from now on.
+    fn attached_on(&self, client: &CoreClient, channel: u32) {
+        *lock(&self.link) = StreamLink {
+            client: client.clone(),
+            channel: stream_number(channel),
+        };
     }
 
     fn shows_identity(&self, record: &Value) -> bool {
@@ -536,11 +582,34 @@ impl Shared {
         lock(&self.attached).clone()
     }
 
+    /// Sends on the pane's stream; refused while it has none, so nothing
+    /// goes on a number another stream holds, nor on channel 0, which
+    /// carries core's JSON-RPC (fork issue 408).
     fn send(&self, frame_kind: u8, payload: Vec<u8>) -> Result<(), CoreError> {
-        let channel = self.channel.load(Ordering::Acquire);
-        self.client()
-            .send(&Frame::new(channel, frame_kind, payload))
+        let Some((client, channel)) = self.stream() else {
+            return Err(CoreError::Unavailable(format!(
+                "the pane has no stream to terminal {} now; not sent",
+                self.address
+            )));
+        };
+        client.send(&Frame::new(channel, frame_kind, payload))
     }
+}
+
+/// An attach answer's channel as a stream: 0 is core's JSON-RPC, no stream.
+fn stream_number(channel: u32) -> Option<u32> {
+    (channel != 0).then_some(channel)
+}
+
+/// Detaches stream `channel` on `client`, routed to `sink`. Its route goes
+/// first, and only while it is still `sink`'s, so no other stream's route
+/// is touched (fork issue 408).
+fn detach(client: &CoreClient, channel: u32, sink: &StreamSink) {
+    let Some(channel) = stream_number(channel) else {
+        return;
+    };
+    client.forget_stream_of(channel, sink);
+    let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
 }
 
 pub(crate) struct CorePaneIo {
@@ -1028,8 +1097,7 @@ impl StartedCore {
                     || run_replaced(&attached, &attach["terminal"]).is_some() =>
             {
                 let channel = attach["channel"].as_u64().unwrap_or(0) as u32;
-                let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
-                client.forget_stream(channel);
+                detach(&client, channel, &events_tx);
                 return Err(StartFailure::Unknown(CoreError::Rpc {
                     kind: "protocol".into(),
                     message: format!(
@@ -1090,8 +1158,10 @@ impl StartedCore {
                 program: ProgramIdentity::of(pid, policy.start_token),
                 policy,
                 connector,
-                client: Mutex::new(client),
-                channel: AtomicU32::new(channel),
+                link: Mutex::new(StreamLink {
+                    client,
+                    channel: stream_number(channel),
+                }),
                 sink: events_tx,
                 size: Mutex::new((rows, cols)),
                 closing: AtomicBool::new(false),
@@ -1151,8 +1221,7 @@ impl StartedCore {
         if read_only {
             // Typing as DATA would make the view the active viewer and
             // resize the far terminal (R7): watch only.
-            let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
-            client.forget_stream(channel);
+            detach(&client, channel, &events_tx);
             let observed = attach(true).map_err(StartFailure::NotStarted)?;
             channel = observed["channel"].as_u64().unwrap_or(0) as u32;
             warn!(pane = pane_id.raw(), %address, "herdr-core's path to the machine takes no automatic input; the view is read-only");
@@ -1185,8 +1254,10 @@ impl StartedCore {
                 program: None,
                 policy: ReattachPolicy::default(),
                 connector,
-                client: Mutex::new(client),
-                channel: AtomicU32::new(channel),
+                link: Mutex::new(StreamLink {
+                    client,
+                    channel: stream_number(channel),
+                }),
                 sink: events_tx,
                 size: Mutex::new((rows, cols)),
                 closing: AtomicBool::new(false),
@@ -1250,13 +1321,10 @@ impl StartedCore {
 /// program runs on there, since only a person's close ends one (security
 /// review M5).
 fn abandon_setup(shared: &Shared) {
-    let client = shared.client();
-    let channel = shared.channel.load(Ordering::Acquire);
     if shared.host == Host::Local {
-        let _ = kill_terminal(&client, &shared.address);
-    } else if channel != 0 {
-        let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
-        client.forget_stream(channel);
+        let _ = kill_terminal(&shared.client(), &shared.address);
+    } else if let Some((client, channel)) = shared.take_stream() {
+        detach(&client, channel, &shared.sink);
     }
 }
 
@@ -1444,10 +1512,12 @@ impl CorePaneIo {
         if self.shared.closing.swap(true, Ordering::AcqRel) {
             return;
         }
-        let _ = self.shared.send(kind::CLOSE, Vec::new());
-        self.shared
-            .client()
-            .forget_stream(self.shared.channel.load(Ordering::Acquire));
+        // Only the pane's own stream, on the connection that gave it: with
+        // none (a reconnect not attached yet), nothing is detached, since
+        // its old number may be another pane's now (fork issue 408).
+        if let Some((client, channel)) = self.shared.take_stream() {
+            detach(&client, channel, &self.shared.sink);
+        }
         let _ = self.shared.sink.send(StreamEvent::Close(Value::Null));
         lock(&self.writer).take();
     }
@@ -1777,12 +1847,14 @@ fn spawn_writer(
                         cell,
                         replies,
                     } => {
-                        let channel = shared.channel.load(Ordering::Acquire);
-                        let client = shared.client();
-                        let _ = client.send(&Frame::resize(channel, cols, rows));
-                        if cell.0 > 0 && cell.1 > 0 {
-                            let facts = json!({"cell": [cell.0, cell.1]}).to_string();
-                            let _ = client.send(&Frame::new(channel, kind::FACTS, facts));
+                        // With no stream, the size waits in `size` for the
+                        // next attach, which asks for it.
+                        if let Some((client, channel)) = shared.stream() {
+                            let _ = client.send(&Frame::resize(channel, cols, rows));
+                            if cell.0 > 0 && cell.1 > 0 {
+                                let facts = json!({"cell": [cell.0, cell.1]}).to_string();
+                                let _ = client.send(&Frame::new(channel, kind::FACTS, facts));
+                            }
                         }
                         for reply in replies {
                             let _ = shared.send(reply_kind, reply.to_vec());
@@ -1866,9 +1938,8 @@ fn view_writer(shared: &Shared, view: &ViewIo, mut rx: mpsc::Receiver<WriteCmd>)
                     let mut sent = lock(&view.sent);
                     std::mem::replace(&mut *sent, (rows, cols)) != (rows, cols)
                 };
-                if changed {
-                    let channel = shared.channel.load(Ordering::Acquire);
-                    let _ = shared.client().send(&Frame::resize(channel, cols, rows));
+                if let Some((client, channel)) = shared.stream().filter(|_| changed) {
+                    let _ = client.send(&Frame::resize(channel, cols, rows));
                 }
             }
         }
@@ -1982,12 +2053,22 @@ fn spawn_parser(
                                 let _ = writer.try_send(WriteCmd::Reply(reply));
                             }
                         }
-                        let channel = shared.channel.load(Ordering::Acquire);
-                        if let Some(bytes) = credit.consumed(channel, consumed) {
-                            let _ = shared.client().send(&Frame::credit(channel, bytes));
+                        let stream = shared.stream();
+                        let channel = stream.as_ref().map_or(0, |(_, channel)| *channel);
+                        if let (Some(bytes), Some((client, _))) =
+                            (credit.consumed(channel, consumed), &stream)
+                        {
+                            let _ = client.send(&Frame::credit(channel, bytes));
                         }
                     }
                     StreamEvent::Close(reason) => {
+                        // The stream ended (core's CLOSE, after which the
+                        // client forgot its route, or our own): its number
+                        // is not the pane's any more, and the next stream,
+                        // maybe with the same number on a new connection,
+                        // starts a fresh credit window.
+                        let _ = shared.take_stream();
+                        credit = CreditBatch::default();
                         // A view's pane ends only when its far program has
                         // (D6); anything else is a stream to attach again.
                         let exit = if shared.view.is_some() {
@@ -2008,14 +2089,21 @@ fn spawn_parser(
                         }
                     }
                     StreamEvent::ConnectionLost => {
+                        // Nothing more goes on the old stream: on a new
+                        // connection its number can be another pane's
+                        // (fork issue 408).
+                        let lost = shared.take_stream();
+                        credit = CreditBatch::default();
                         if shared.closing.load(Ordering::Acquire) {
                             return;
                         }
                         // The connection is still up when the client dropped
                         // only this stream (core sent past its credit):
                         // detach it in core too before attaching anew.
-                        if !shared.client().is_closed() {
-                            let _ = shared.send(kind::CLOSE, Vec::new());
+                        if let Some((client, channel)) =
+                            lost.filter(|(client, _)| !client.is_closed())
+                        {
+                            let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
                         }
                         if let Some(exit) = reattach(&shared, &mut on_unreachable) {
                             finish(exit, true);
@@ -2175,7 +2263,7 @@ fn try_reattach(shared: &Shared) -> ReattachOutcome {
         if current.is_closed() {
             match (shared.connector)() {
                 Ok(fresh) => {
-                    *lock(&shared.client) = fresh.clone();
+                    shared.use_client(fresh.clone());
                     fresh
                 }
                 Err(err) => {
@@ -2319,11 +2407,10 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
         params["observe"] = Value::Bool(true);
     }
     let (staging, staged) = stream_channel();
-    match client.attach(params, staging, CALL_TIMEOUT) {
+    match client.attach(params, staging.clone(), CALL_TIMEOUT) {
         Ok(attach) if !shared.shows_identity(&attach["terminal"]) => {
             let channel = attach["channel"].as_u64().unwrap_or(0) as u32;
-            let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
-            client.forget_stream(channel);
+            detach(client, channel, &staging);
             debug!(pane = shared.pane_id.raw(), terminal = %shared.address, "the attached terminal is not labelled for the pane's launch; detached, retrying");
             ReattachOutcome::Unreachable
         }
@@ -2331,16 +2418,14 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
             if attach["terminal"].is_object() && view_replaced(shared, &attach["terminal"]) =>
         {
             let channel = attach["channel"].as_u64().unwrap_or(0) as u32;
-            let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
-            client.forget_stream(channel);
+            detach(client, channel, &staging);
             ReattachOutcome::Gone(ChildExitReason::Suspended(SuspendCause::TerminalGone))
         }
         // Another program took the address between the read and the
         // attach (fork issue 320): detached unread, as after the read.
         Ok(attach) if attach["terminal"].is_object() && shared.replaced_by(&attach["terminal"]) => {
             let channel = attach["channel"].as_u64().unwrap_or(0) as u32;
-            let _ = client.send(&Frame::new(channel, kind::CLOSE, Vec::new()));
-            client.forget_stream(channel);
+            detach(client, channel, &staging);
             match shared.host {
                 Host::Local => ReattachOutcome::Gone(ChildExitReason::Suspended(
                     SuspendCause::TerminalReplaced,
@@ -2352,7 +2437,7 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
             let channel = attach["channel"].as_u64().unwrap_or(0) as u32;
             client.adopt_stream(channel, &staged, &shared.sink);
             shared.replaced.store(false, Ordering::Release);
-            shared.channel.store(channel, Ordering::Release);
+            shared.attached_on(client, channel);
             if let Some(view) = &shared.view {
                 *lock(&view.sent) = (rows, cols);
             }
