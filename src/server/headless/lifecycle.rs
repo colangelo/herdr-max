@@ -6,6 +6,54 @@ const LIVE_HANDOFF_RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(6);
 #[cfg(unix)]
 const TASK_STORE_QUIESCE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How often a failed handoff's rollback tries to bind the public sockets again.
+#[cfg(unix)]
+const SOCKET_RESTORE_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+/// How long the rollback keeps trying before it stops the server so the
+/// session is saved and the lock released (fork issue 415).
+#[cfg(unix)]
+const SOCKET_RESTORE_GIVE_UP_AFTER: Duration = Duration::from_secs(60);
+
+/// What the main loop does next about sockets a failed handoff could not restore.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SocketRestoreStep {
+    Wait,
+    TryNow,
+    GiveUp,
+}
+
+/// A failed handoff took the public sockets away and could not put them back:
+/// the loop retries on a timer, then stops the server in an orderly way.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SocketRestoreRetry {
+    deadline: Instant,
+    next_try: Instant,
+    logged: bool,
+}
+
+#[cfg(unix)]
+impl SocketRestoreRetry {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            deadline: now + SOCKET_RESTORE_GIVE_UP_AFTER,
+            next_try: now + SOCKET_RESTORE_RETRY_INTERVAL,
+            logged: false,
+        }
+    }
+
+    pub(super) fn step(&self, now: Instant) -> SocketRestoreStep {
+        if now >= self.deadline {
+            SocketRestoreStep::GiveUp
+        } else if now >= self.next_try {
+            SocketRestoreStep::TryNow
+        } else {
+            SocketRestoreStep::Wait
+        }
+    }
+}
+
 pub(super) fn wait_for_live_handoff_response_write(
     response_write_complete: Option<std::sync::mpsc::Receiver<()>>,
 ) {
@@ -266,6 +314,7 @@ impl HeadlessServer {
                 }
                 Err(restore_err) => {
                     self.rollback_handoff_before_commit(&socket_path, &paused_terminal_ids);
+                    self.socket_restore_retry = Some(SocketRestoreRetry::new(Instant::now()));
                     return Err(io::Error::other(format!(
                         "handoff replacement server did not become ready: {err}; old server could not restore public sockets: {restore_err}"
                     )));
@@ -297,6 +346,7 @@ impl HeadlessServer {
                 }
                 Err(restore_err) => {
                     self.rollback_handoff_before_commit(&socket_path, &paused_terminal_ids);
+                    self.socket_restore_retry = Some(SocketRestoreRetry::new(Instant::now()));
                     return Err(io::Error::other(format!(
                         "handoff replacement server was ready, but commit failed: {err}; old server could not restore public sockets: {restore_err}"
                     )));
@@ -356,6 +406,48 @@ impl HeadlessServer {
         self.client_socket_path = client_path;
         self.client_socket_identity = client_socket_identity;
         Ok(())
+    }
+
+    /// Main-loop tick for sockets a failed handoff could not restore.
+    #[cfg(unix)]
+    pub(super) fn tick_socket_restore(&mut self, now: Instant) {
+        self.tick_socket_restore_with(now, Self::restore_public_sockets_after_failed_handoff);
+    }
+
+    #[cfg(unix)]
+    pub(super) fn tick_socket_restore_with(
+        &mut self,
+        now: Instant,
+        restore: impl FnOnce(&mut Self) -> io::Result<()>,
+    ) {
+        let Some(mut retry) = self.socket_restore_retry else {
+            return;
+        };
+        match retry.step(now) {
+            SocketRestoreStep::Wait => {}
+            SocketRestoreStep::TryNow => match restore(self) {
+                Ok(()) => {
+                    info!("public sockets restored after the failed handoff");
+                    self.socket_restore_retry = None;
+                }
+                Err(err) => {
+                    if !retry.logged {
+                        warn!(err = %err, "cannot restore public sockets after the failed handoff; retrying");
+                        retry.logged = true;
+                    }
+                    retry.next_try = now + SOCKET_RESTORE_RETRY_INTERVAL;
+                    self.socket_restore_retry = Some(retry);
+                }
+            },
+            SocketRestoreStep::GiveUp => {
+                tracing::error!(
+                    "public sockets could not be restored after the failed handoff; stopping so the session is saved and the lock released"
+                );
+                self.socket_restore_retry = None;
+                self.server_stop
+                    .request(ShutdownReason::HandoffRollbackFailed);
+            }
+        }
     }
 
     #[cfg(unix)]

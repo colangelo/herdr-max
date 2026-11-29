@@ -152,6 +152,8 @@ fn test_headless_server_from_app(mut app: crate::app::App) -> HeadlessServer {
         handoff_in_progress: false,
         #[cfg(unix)]
         handoff_detection_sweep: None,
+        #[cfg(unix)]
+        socket_restore_retry: None,
         should_quit,
         server_stop,
         server_event_rx,
@@ -265,6 +267,82 @@ fn a_live_handoff_waits_for_moves_in_flight() {
         .expect_err("refused while a move is in flight");
     assert!(err.to_string().contains("being moved"), "{err}");
     assert!(!server.handoff_in_progress);
+    shutdown_test_runtimes(&mut server);
+}
+
+// Fork issue 415: a failed handoff that cannot give the sockets back retries
+// on a timer, and a retry that finally works ends it.
+#[cfg(unix)]
+#[test]
+fn a_failed_socket_restore_is_retried_until_it_works() {
+    use super::lifecycle::SocketRestoreRetry;
+    let mut server = test_headless_server();
+    let start = Instant::now();
+    server.socket_restore_retry = Some(SocketRestoreRetry::new(start));
+
+    let mut attempts = 0;
+    server.tick_socket_restore_with(start + Duration::from_secs(1), |_| {
+        attempts += 1;
+        Ok(())
+    });
+    assert_eq!(attempts, 0, "not due before the first interval");
+
+    server.tick_socket_restore_with(start + Duration::from_secs(2), |_| {
+        attempts += 1;
+        Err(io::Error::other("socket busy"))
+    });
+    assert_eq!(attempts, 1);
+    assert!(server.socket_restore_retry.is_some(), "still retrying");
+
+    server.tick_socket_restore_with(start + Duration::from_secs(3), |_| {
+        attempts += 1;
+        Ok(())
+    });
+    assert_eq!(attempts, 1, "waits a full interval after a failed try");
+
+    server.tick_socket_restore_with(start + Duration::from_secs(4), |_| {
+        attempts += 1;
+        Ok(())
+    });
+    assert_eq!(attempts, 2);
+    assert!(
+        server.socket_restore_retry.is_none(),
+        "restored: retry ends"
+    );
+    assert!(!server.server_stop.is_requested());
+    shutdown_test_runtimes(&mut server);
+}
+
+#[cfg(unix)]
+#[test]
+fn sockets_that_stay_lost_past_the_deadline_stop_the_server_and_keep_the_session_save() {
+    use super::lifecycle::SocketRestoreRetry;
+    let mut server = test_headless_server();
+    server.app.policy = crate::app::AppPolicy::PRODUCTION;
+    let start = Instant::now();
+    server.socket_restore_retry = Some(SocketRestoreRetry::new(start));
+
+    server.tick_socket_restore_with(start + Duration::from_secs(30), |_| {
+        Err(io::Error::other("socket busy"))
+    });
+    assert!(!server.server_stop.is_requested());
+
+    server.tick_socket_restore_with(start + Duration::from_secs(61), |_| {
+        panic!("no restore attempt after the deadline")
+    });
+    assert!(
+        server.server_stop.is_requested(),
+        "an orderly stop is requested"
+    );
+    assert_eq!(
+        server.server_stop.take_reason(),
+        Some(ShutdownReason::HandoffRollbackFailed)
+    );
+    assert!(server.socket_restore_retry.is_none());
+    assert!(
+        server.app.policy.persist_session,
+        "the stop saves the session; only a completed handoff turns saving off"
+    );
     shutdown_test_runtimes(&mut server);
 }
 
