@@ -486,6 +486,15 @@ pub(crate) fn integration_status_at(
         state = super::IntegrationStatusKind::Outdated;
     }
 
+    // A current hook script only works while the agent's own config still
+    // registers it. When that registration is gone or points elsewhere, report
+    // the install as outdated so status flags it and a reinstall restores it.
+    if state == super::IntegrationStatusKind::Current
+        && !super::registration::hook_registered(target, &path)
+    {
+        state = super::IntegrationStatusKind::Outdated;
+    }
+
     super::IntegrationStatus {
         target,
         path,
