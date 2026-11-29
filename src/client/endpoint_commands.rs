@@ -10,6 +10,11 @@ use super::endpoint::{ClientEndpointId, EndpointRegistry, EndpointSendOutcome};
 use super::shell::ClientShellEndpointError;
 
 pub(crate) const ENDPOINT_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+/// Cap on one command's reassembled response. The largest legitimate responses are pane reads
+/// and selections of terminal text: a 100k-line scrollback at 200 columns is about 20 MB of
+/// JSON, so 64 MiB leaves headroom while keeping a far endpoint from growing the client's
+/// buffer for the whole `ENDPOINT_COMMAND_TIMEOUT`.
+const MAX_ENDPOINT_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RETIRED_REQUESTS_PER_ENDPOINT: usize = 128;
 
 struct QueuedCommand {
@@ -265,6 +270,26 @@ impl EndpointCommands {
         {
             return Ok(None);
         }
+        if in_flight.response.len().saturating_add(data.len()) > MAX_ENDPOINT_RESPONSE_BYTES {
+            // Fail this command only: drop the buffer and retire the request so its
+            // remaining chunks are ignored. The endpoint stays connected.
+            let command = lane.in_flight.take().expect("checked in-flight command");
+            lane.retire((
+                command.generation,
+                command.boot_id.clone(),
+                command.request_id.clone(),
+            ));
+            return Ok(Some(EndpointCommandResult {
+                endpoint_id: endpoint_id.clone(),
+                generation: command.generation,
+                boot_id: command.boot_id,
+                request_id: command.request_id,
+                result: Err(ClientShellEndpointError {
+                    code: Some("endpoint_response_too_large".into()),
+                    message: "this server's response to the action was too large".into(),
+                }),
+            }));
+        }
         in_flight.response.extend(data);
         if !final_chunk {
             return Ok(None);
@@ -491,6 +516,35 @@ mod tests {
             completed.expect("final selection response").result,
             Ok(ResponseResult::PaneSelection { text, .. }) if text == selection
         ));
+    }
+
+    #[test]
+    fn endpoint_response_past_the_cap_fails_that_command_only() {
+        let mut commands = commands_with_in_flight();
+        let chunk = vec![b' '; 1024 * 1024];
+        let mut failed = None;
+        for _ in 0..=MAX_ENDPOINT_RESPONSE_BYTES / chunk.len() {
+            failed = commands
+                .receive_chunk(&endpoint(), 1, "boot-a", "request-a", false, chunk.clone())
+                .unwrap();
+            if failed.is_some() {
+                break;
+            }
+        }
+
+        let failed = failed.expect("response past the cap fails");
+        assert_eq!(failed.request_id, "request-a");
+        assert!(matches!(
+            failed.result,
+            Err(ClientShellEndpointError { code: Some(code), .. })
+                if code == "endpoint_response_too_large"
+        ));
+        assert!(!has_in_flight(&commands));
+        // Later chunks of the dropped response are ignored, not an error.
+        assert!(commands
+            .receive_chunk(&endpoint(), 1, "boot-a", "request-a", true, chunk)
+            .expect("retired response is ignored")
+            .is_none());
     }
 
     #[test]
