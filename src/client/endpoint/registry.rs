@@ -441,6 +441,20 @@ mod tests {
     }
 
     #[test]
+    fn stale_generations_are_rejected() {
+        let registry = EndpointRegistry::new(
+            FakeTransport {
+                sent: Arc::new(Mutex::new(Vec::new())),
+                error: None,
+            },
+            7,
+            negotiation(),
+        );
+        assert!(registry.accepts(&ClientEndpointId::Local, 7));
+        assert!(!registry.accepts(&ClientEndpointId::Local, 6));
+    }
+
+    #[test]
     fn endpoint_failures_do_not_remove_other_connections() {
         let local_sent = Arc::new(Mutex::new(Vec::new()));
         let mut registry = EndpointRegistry::new(
