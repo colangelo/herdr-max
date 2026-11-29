@@ -203,6 +203,9 @@ fn preserve_existing_in(path: &Path, directory_name: &str, keep: usize) -> io::R
             "session-{timestamp:039}-{}-{sequence}.json",
             std::process::id()
         ));
+        // A name taken after an earlier try read the source to its end;
+        // every try copies the whole file again.
+        io::Seek::seek(&mut source, io::SeekFrom::Start(0))?;
         match copy_recovery(&mut source, &backup) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -253,16 +256,12 @@ fn copy_recovery(source: &mut impl io::Read, backup: &Path) -> io::Result<()> {
         io::copy(source, &mut output)?;
         output.sync_all()?;
         drop(output);
-        // Re-check just before publishing: the replacement below would
-        // overwrite a copy that appeared since the first check.
-        if std::fs::symlink_metadata(backup).is_ok() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "recovery copy already exists",
-            ));
-        }
-        crate::platform::replace_file(&pending, backup)?;
+        // A hard link never replaces a name that exists (link(2) on Unix,
+        // CreateHardLinkW on Windows): a copy that appeared since the check
+        // above is kept and this try fails with AlreadyExists.
+        std::fs::hard_link(&pending, backup)?;
         published = true;
+        std::fs::remove_file(&pending)?;
         crate::platform::sync_parent_directory(directory)?;
         crate::platform::sync_parent_directory(directory.parent().unwrap_or_else(|| Path::new(".")))
     })();
