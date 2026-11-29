@@ -364,6 +364,29 @@ fn an_imported_session_is_saved_without_waiting_for_the_debounce() {
     shutdown_test_runtimes(&mut server);
 }
 
+// Fork issue 445: a popup is outside the handoff manifest and its program would
+// end at commit, so the handoff is refused before anything is paused.
+#[cfg(unix)]
+#[test]
+fn a_live_handoff_is_refused_while_a_popup_is_open() {
+    let mut server = test_headless_server();
+    let popup_runtime = crate::terminal::TerminalRuntime::test_with_screen_bytes(40, 12, b"POPUP");
+    let (_, popup_terminal_id) = server.app.install_test_popup_runtime(popup_runtime);
+    if let Some(terminal) = server.app.state.terminals.get_mut(&popup_terminal_id) {
+        terminal.launch_argv = Some(vec!["lazygit".to_string()]);
+    }
+    let err = server
+        .perform_live_handoff(Default::default())
+        .expect_err("refused while a popup is open");
+    let text = err.to_string();
+    assert!(text.contains("a popup is open"), "{text}");
+    assert!(text.contains("lazygit"), "{text}");
+    assert!(text.contains("--force"), "{text}");
+    assert!(!server.handoff_in_progress);
+    assert!(server.app.state.popup_pane.is_some());
+    shutdown_test_runtimes(&mut server);
+}
+
 #[test]
 fn completed_handoff_disables_only_old_server_session_persistence() {
     let mut server = test_headless_server();

@@ -439,7 +439,7 @@ fn print_server_help() {
     named_eprintln!("  herdr server stop           stop the running server via the API socket");
     named_eprintln!("  herdr server restart [--yes]  stop the server and start a fresh one from this terminal; windows reattach, agents resume");
     named_eprintln!(
-        "  herdr server live-handoff [--user-context]  hand off live panes to a new local server"
+        "  herdr server live-handoff [--user-context] [--force]  hand off live panes to a new local server; --force hands off with a popup open and ends its program"
     );
     named_eprintln!("  herdr server reload-config  reload config.toml in the running server");
     named_eprintln!(
@@ -614,6 +614,19 @@ pub(in crate::cli) mod tests {
         );
         assert_eq!(params.expected_protocol, Some(9));
         assert_eq!(params.expected_version.as_deref(), Some("0.6.2"));
+    }
+
+    #[test]
+    fn live_handoff_force_flag_reaches_the_request_and_is_omitted_by_default() {
+        let args = vec!["--force".to_string()];
+        assert_eq!(
+            serde_json::to_value(parse_live_handoff_params(&args).unwrap()).unwrap(),
+            serde_json::json!({ "force": true })
+        );
+        assert!(live_handoff_command()
+            .render_long_help()
+            .to_string()
+            .contains("--force"));
     }
 
     #[test]
