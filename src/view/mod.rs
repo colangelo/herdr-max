@@ -194,10 +194,15 @@ pub(crate) fn open_lock(path: &std::path::Path, create: bool) -> std::io::Result
     Ok(file)
 }
 
-/// Takes the exclusive lock on `file` now; an `flock` the filesystem does
-/// not support fails at once and says so (PR D's second read, item 6).
-fn lock_now(file: &std::fs::File, path: &std::path::Path) -> std::io::Result<bool> {
-    crate::platform::core_link::lock_exclusive_within(file, std::time::Duration::ZERO).map_err(
+/// Takes the exclusive lock on `file`, trying for at most `wait`; an
+/// `flock` the filesystem does not support fails at once and says so (PR
+/// D's second read, item 6).
+fn lock_within(
+    file: &std::fs::File,
+    path: &std::path::Path,
+    wait: std::time::Duration,
+) -> std::io::Result<bool> {
+    crate::platform::core_link::lock_exclusive_within(file, wait).map_err(
         |err| {
             if err.raw_os_error() == Some(libc::ENOTSUP)
                 || err.raw_os_error() == Some(libc::EOPNOTSUPP)
@@ -226,12 +231,14 @@ static HELD: OnceLock<ViewLock> = OnceLock::new();
 /// Takes the view's lock for `machine` at `path`, before anything else in
 /// the process writes to the view's log or socket (review L3.4): two views
 /// started at once (two clients racing to start one) are one view and one
-/// that exits at once, touching neither. `Ok(None)` when another view holds
-/// it. The record is written once the lock is taken.
+/// that exits, touching neither. `Ok(None)` when another view holds it. A
+/// probe (`running_view_at`) takes the lock for an instant, so a start waits
+/// that out (`PROBE_GRACE`, fork issue 350) rather than exit for it. The
+/// record is written once the lock is taken.
 pub(crate) fn take_lock_at(path: &std::path::Path) -> std::io::Result<Option<ViewLock>> {
     use std::io::Write as _;
     let mut file = open_lock(path, true)?;
-    if !lock_now(&file, path)? {
+    if !lock_within(&file, path, crate::server::instance_lock::PROBE_GRACE)? {
         return Ok(None);
     }
     let record = ViewRecord::own();
@@ -268,7 +275,7 @@ pub(crate) fn running_view_at(path: &std::path::Path) -> Option<ViewRecord> {
             return None;
         }
     };
-    match lock_now(&file, path) {
+    match lock_within(&file, path, std::time::Duration::ZERO) {
         // Nobody holds it: no view runs (the lock goes with the file).
         Ok(true) => return None,
         Ok(false) => {}
@@ -441,6 +448,32 @@ mod tests {
         drop(held);
         assert_eq!(running_view_at(&path), None, "released: no view runs");
         assert!(take_lock_at(&path).expect("lock").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Fork issue 350: a client probing whether a view runs holds the lock
+    // for an instant; a view starting then waits it out instead of exiting.
+    #[test]
+    fn a_view_start_takes_the_lock_after_a_transient_hold() {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-view-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        ));
+        let path = dir.join("herdr-view-loop.lock");
+        let probe = open_lock(&path, true).expect("lock file");
+        assert!(lock_within(&probe, &path, std::time::Duration::ZERO).expect("probe"));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(probe);
+        });
+        let held = take_lock_at(&path).expect("lock");
+        assert!(held.is_some(), "the start took the lock after the probe");
+        release.join().unwrap();
+        assert_eq!(running_view_at(&path), Some(ViewRecord::own()));
+        drop(held);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
