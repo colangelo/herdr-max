@@ -26,6 +26,10 @@ pub mod worktrees;
 pub const RESPAWN_OLD_PROGRAM_STILL_RUNS: &str = "is suspended and the program it ran still runs";
 /// As above, for an old program that cannot be confirmed gone.
 pub const RESPAWN_OLD_PROGRAM_MAY_RUN: &str = "is suspended and the program it ran may still run";
+/// As above, for a pane waiting for its herdr-core, whose program may still
+/// run there (fork issue 425).
+pub const RESPAWN_CORE_WAITING: &str =
+    "is waiting for Herdr Core and the program it ran may still run there";
 
 pub use agents::*;
 pub use clients::*;
