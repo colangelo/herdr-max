@@ -1804,6 +1804,40 @@ mod tests {
         drop(client);
     }
 
+    // Fork issue 411: an attach that timed out still got attached in core
+    // when the slow core answered; the client detaches that channel and
+    // routes none of its data.
+    #[test]
+    fn a_late_attach_reply_after_a_timeout_is_detached_and_routes_nothing() {
+        let core = FakeCore::start_with(|config| config.first_paint = b"first-paint".to_vec());
+        let client = CoreClient::connect(&core.socket, None).expect("connect");
+        core.slow_down(vec!["terminal.attach"], Duration::from_millis(600));
+        let (sink, events) = stream_channel();
+        let reply = client.attach(json!({"terminal": "t1"}), sink, Duration::from_millis(100));
+        assert_eq!(reply, Err(CoreError::Timeout("a call")));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let closes = || {
+            core.received()
+                .iter()
+                .filter(|frame| frame.kind == kind::CLOSE)
+                .map(|frame| frame.channel)
+                .collect::<Vec<_>>()
+        };
+        while closes().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the late channel was never detached"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(closes(), vec![1], "the attached channel is closed once");
+        assert!(
+            events.recv_timeout(Duration::from_millis(300)).is_err(),
+            "no data of the abandoned attach reached the pane"
+        );
+    }
+
     #[test]
     fn a_dropped_connection_ends_pending_calls_and_streams() {
         let core = FakeCore::start();
