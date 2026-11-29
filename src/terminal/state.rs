@@ -320,22 +320,38 @@ impl Suspension {
     }
 
     /// Whether the old program may still run (core-phase3 D2): the program
-    /// it last ran, or the agent detection saw in it. An identity never
-    /// recorded may run.
+    /// it last ran, or the agent detection saw in it. A program never
+    /// recorded may run; an agent never recorded adds nothing. Each program
+    /// is probed once and that one answer decides: a second probe could say
+    /// otherwise, and only `Gone` for both lets the pane start (fork issue
+    /// 369).
     pub(crate) fn resume_block(
         &self,
         lookup: crate::platform::StartTokenLookup,
     ) -> Option<ResumeBlock> {
         use crate::platform::{ProgramIdentity, ProgramLiveness};
-        let runs = |identity: Option<ProgramIdentity>| {
-            identity
-                .filter(|_| ProgramIdentity::liveness(identity, lookup) == ProgramLiveness::Runs)
+        let probe = |identity: Option<ProgramIdentity>, unrecorded: ProgramLiveness| {
+            identity.map_or((0, unrecorded), |identity| {
+                (
+                    identity.pid,
+                    ProgramIdentity::liveness(Some(identity), lookup),
+                )
+            })
         };
-        if let Some(running) = runs(self.program).or(runs(self.agent)) {
-            return Some(ResumeBlock::StillRuns(running.pid));
+        let probes = [
+            probe(self.program, ProgramLiveness::Unknown),
+            probe(self.agent, ProgramLiveness::Gone),
+        ];
+        if let Some((pid, _)) = probes
+            .iter()
+            .find(|(_, liveness)| *liveness == ProgramLiveness::Runs)
+        {
+            return Some(ResumeBlock::StillRuns(*pid));
         }
         // A failed probe proves nothing gone (security review M3, Sol H6).
-        (ProgramLiveness::of_pane(self.program, self.agent, lookup) == ProgramLiveness::Unknown)
+        probes
+            .iter()
+            .any(|(_, liveness)| *liveness != ProgramLiveness::Gone)
             .then_some(ResumeBlock::CannotConfirm)
     }
 }

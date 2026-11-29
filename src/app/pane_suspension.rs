@@ -887,6 +887,50 @@ mod tests {
         }
     }
 
+    /// Fork issue 369: a probe that fails once and then finds the old
+    /// program running blocks the start. The check asks once per program;
+    /// a second probe that answered differently let the pane start beside
+    /// the program it could not confirm gone.
+    #[test]
+    fn a_probe_that_fails_and_then_finds_the_program_blocks_the_start() {
+        thread_local! {
+            static LOOKUPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        // The first lookup fails; every later one finds the recorded
+        // program or agent still running.
+        fn recovering(pid: u32) -> crate::platform::ProcessStart {
+            let call = LOOKUPS.with(|lookups| lookups.replace(lookups.get() + 1));
+            match (call, pid) {
+                (0, _) => crate::platform::ProcessStart::Unknown,
+                (_, 10) => crate::platform::ProcessStart::Started(PROGRAM.started),
+                (_, 20) => crate::platform::ProcessStart::Started(AGENT.started),
+                _ => crate::platform::ProcessStart::NoSuchProcess,
+            }
+        }
+        // The agent's probe recovers with the terminal's program gone.
+        fn agent_recovering(pid: u32) -> crate::platform::ProcessStart {
+            match pid {
+                10 => crate::platform::ProcessStart::NoSuchProcess,
+                _ => recovering(pid),
+            }
+        }
+        for cause in ALL_CAUSES {
+            let mut suspension = Suspension::new(cause);
+            suspension.program = Some(PROGRAM);
+            LOOKUPS.with(|lookups| lookups.set(0));
+            assert!(
+                suspension.resume_block(recovering).is_some(),
+                "{cause:?}: the program's probe failed, then found it"
+            );
+            suspension.agent = Some(AGENT);
+            LOOKUPS.with(|lookups| lookups.set(0));
+            assert!(
+                suspension.resume_block(agent_recovering).is_some(),
+                "{cause:?}: the agent's probe failed, then found it"
+            );
+        }
+    }
+
     // V13: identity invariants hold with suspended and waiting core panes,
     // and after they come back.
     #[test]
