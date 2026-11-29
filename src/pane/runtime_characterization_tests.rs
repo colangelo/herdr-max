@@ -324,10 +324,35 @@ async fn v3_drop_escalates_hangup_terminate_kill_in_order() {
     // A shell that the machine does not schedule before the KILL lands never
     // runs its traps, so a short log is a late shell, not a wrong send order.
     // The log and the drop time are in the message so such a run says which.
-    assert_eq!(
-        log, "HUP\nTERM\n",
-        "signal log after a drop that returned in {dropped:?}"
+    assert!(
+        hangups_then_one_terminate(&log),
+        "signal log {log:?} after a drop that returned in {dropped:?}"
     );
+}
+
+// The program gets a hangup from two senders: the kernel, when `Drop` closes
+// the master fd, and the sweep's own HUP (`signal_session`, which sends each
+// of HUP, TERM and KILL once). The shell coalesces both when they land before
+// its trap runs, and logs two when a loaded machine runs the trap in between
+// (PR 122, 2026-11-29: `HUP\nHUP\nTERM`). So the order is what is pinned: one
+// or more HUPs, then exactly one TERM, nothing after it.
+fn hangups_then_one_terminate(log: &str) -> bool {
+    let mut lines: Vec<&str> = log.lines().collect();
+    lines.pop_if(|line| *line == "TERM").is_some()
+        && !lines.is_empty()
+        && lines.iter().all(|line| *line == "HUP")
+}
+
+#[test]
+fn hangups_then_one_terminate_accepts_a_kernel_hangup_before_the_sweeps() {
+    assert!(hangups_then_one_terminate("HUP\nTERM\n"));
+    assert!(hangups_then_one_terminate("HUP\nHUP\nTERM\n"));
+    assert!(!hangups_then_one_terminate(""));
+    assert!(!hangups_then_one_terminate("HUP\n"));
+    assert!(!hangups_then_one_terminate("TERM\n"));
+    assert!(!hangups_then_one_terminate("TERM\nHUP\n"));
+    assert!(!hangups_then_one_terminate("HUP\nTERM\nTERM\n"));
+    assert!(!hangups_then_one_terminate("HUP\nTERM\nHUP\n"));
 }
 
 // The first hangup here comes from the kernel: `Drop` shuts the reader down,
