@@ -1054,11 +1054,39 @@ fn invalid_answer_anchor_refuses_the_manifest() {
     assert!(err.contains("prompt_line_regex"), "{err}");
 }
 
+/// The checker (scripts/agent_detection_manifest_check.py) holds the same bounds.
+#[test]
+fn answer_anchor_bounds_refuse_the_manifest_and_the_region_is_trimmed() {
+    let nine = format!("[{}]", ["'a'"; 9].join(", "));
+    let long = format!("['{}']", "a".repeat(513));
+    for (anchor, expected) in [
+        (
+            format!("prompt_line_regex = {nine}\nanswer_line_regex = ['^x']"),
+            "max is 8",
+        ),
+        (
+            format!("prompt_line_regex = ['^> ']\nanswer_line_regex = {long}"),
+            "max length 512",
+        ),
+    ] {
+        let err = parse_manifest(&anchor_manifest(&anchor)).unwrap_err();
+        assert!(err.contains(expected), "{anchor}: {err}");
+    }
+    let padded = anchor_manifest(
+        "region = \" whole_recent\"\nprompt_line_regex = ['^> ']\nanswer_line_regex = ['^x']",
+    );
+    let manifest = parse_manifest(&padded).expect("parses");
+    loaded_manifest(manifest, ManifestSource::Bundled, None, None, false).expect("trimmed region");
+}
+
 #[test]
 fn bundled_answer_anchors_compile() {
     for agent in Agent::SCREEN_MANIFEST_AGENTS {
         if let Some(manifest) = bundled_manifest(agent) {
             if let Some(anchor) = &manifest.answer_anchor {
+                anchor
+                    .validate()
+                    .expect("bundled anchor is within the bounds");
                 anchor.compile().expect("bundled anchor compiles");
             }
         }

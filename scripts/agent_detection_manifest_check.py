@@ -32,6 +32,9 @@ MANIFEST_KEYS = {
     "fork",
     "answer_anchor",
 }
+# The engine's bounds (src/detect/answer_anchor.rs).
+MAX_ANCHOR_REGEXES = 8
+MAX_ANCHOR_REGEX_CHARS = 512
 ANSWER_ANCHOR_KEYS = {
     "region",
     "prompt_line_regex",
@@ -204,7 +207,17 @@ def validate_answer_anchor(path: Path, manifest: dict) -> None:
         value = anchor.get(key)
         if not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value):
             raise CheckError(f"{path}: answer_anchor.{key} must be a non-empty array of strings")
-    if anchor.get("region", "above_prompt_box") not in {"above_prompt_box", "whole_recent"}:
+        if len(value) > MAX_ANCHOR_REGEXES:
+            raise CheckError(
+                f"{path}: answer_anchor.{key} has {len(value)} entries, max is {MAX_ANCHOR_REGEXES}"
+            )
+        if any(len(item) > MAX_ANCHOR_REGEX_CHARS for item in value):
+            raise CheckError(
+                f"{path}: answer_anchor.{key} entry exceeds max length {MAX_ANCHOR_REGEX_CHARS}"
+            )
+    region = anchor.get("region", "above_prompt_box")
+    # The engine trims the name before it matches it.
+    if not isinstance(region, str) or region.strip() not in {"above_prompt_box", "whole_recent"}:
         raise CheckError(f"{path}: answer_anchor.region must be above_prompt_box or whole_recent")
     if anchor.get("bottom", "end") not in {"end", "ctrl_end"}:
         raise CheckError(f"{path}: answer_anchor.bottom must be end or ctrl_end")
