@@ -1037,6 +1037,14 @@
                 "null"
               ]
             },
+            "last_human_input_at_unix": {
+              "description": "When a person last typed or pasted into the pane from an attached\nclient (local, mobile or remote), in unix seconds. An API or agent\nwrite never moves it. Absent when none has been seen; treat that as\nunknown.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "last_input_at_unix": {
               "description": "When input from a user or caller last reached the pane, in unix\nseconds. Absent when none has been recorded; treat that as unknown.",
               "format": "int64",
@@ -11476,6 +11484,14 @@
             "label": {
               "type": [
                 "string",
+                "null"
+              ]
+            },
+            "last_human_input_at_unix": {
+              "description": "When a person last typed or pasted into the pane from an attached\nclient (local, mobile or remote), in unix seconds. An API or agent\nwrite never moves it. Absent when none has been seen; treat that as\nunknown.",
+              "format": "int64",
+              "type": [
+                "integer",
                 "null"
               ]
             },
