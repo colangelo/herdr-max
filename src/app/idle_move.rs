@@ -532,7 +532,10 @@ impl App {
     /// the pane either runs its replacement or is suspended with its resume
     /// plan and starts again in place once its old program is gone, and the
     /// answer is `Ok`. Only a kill core refused before anything was signalled
-    /// answers `Err`, with the pane as it was.
+    /// answers `Err`, with the pane as it was. The exception is a move another
+    /// operation cancelled while its agent was being stopped (fork issue
+    /// 302): that operation owns the pane now, the move did not happen, and
+    /// the answer is `not_movable`.
     fn move_pane(&mut self, pane_id: PaneId, agent: bool) -> Result<(), Refusal> {
         let plan = self.begin_move(pane_id, agent)?;
         if let Some(stopping) = plan.agent_to_stop() {
@@ -1685,6 +1688,63 @@ mod tests {
             .expect("the respawned runtime stays");
         assert!(!runtime.exit_reported(), "the move killed the respawn");
         assert!(app.find_pane(pane).is_some());
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
+    // Fork issue 302 (review 3): `pane respawn --resume` removes and
+    // installs runtimes itself, so it is refused while the pane's move
+    // waits, and the move still lands.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resume_respawn_is_refused_while_the_pane_is_being_moved() {
+        let (mut app, pane, _terminal_id, _agent, answer) = move_in_flight();
+        let public = app.public_pane_id(0, pane).expect("the public id");
+        for method in [
+            crate::api::schema::Method::PaneRespawnAgent(crate::api::schema::PaneRespawnParams {
+                pane_id: public.clone(),
+                force: true,
+            }),
+            crate::api::schema::Method::PaneRespawn(crate::api::schema::PaneRespawnParams {
+                pane_id: public.clone(),
+                force: true,
+            }),
+        ] {
+            let refused = app.handle_api_request(crate::api::schema::Request {
+                id: "respawn".into(),
+                method,
+            });
+            assert!(refused.contains("pane_moving"), "{refused}");
+        }
+        assert!(app.idle_moves.contains_key(&pane), "the move still waits");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let reply = loop {
+            if let Ok(reply) = answer.try_recv() {
+                break reply;
+            }
+            assert!(Instant::now() < deadline, "the move never answered");
+            handle_events_for(&mut app, Duration::from_millis(50)).await;
+        };
+        assert!(reply.contains("\"refusals\":[]"), "{reply}");
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
+    // Fork issue 302: a runtime that is not the one the plan was made for is
+    // left alone, and the move answers not_movable without killing it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_finds_another_runtime_under_the_terminal_and_kills_nothing() {
+        let (mut app, pane, terminal_id, _agent, answer) = move_in_flight();
+        let mut pending = app.idle_moves.remove(&pane).expect("the move");
+        pending.plan.child_pid = Some(1);
+        app.finish_and_reply(pending.plan, pending.reply);
+        let reply = answer.try_recv().expect("answered");
+        assert!(reply.contains("not_movable"), "{reply}");
+        let runtime = app.terminal_runtimes.get(&terminal_id).expect("kept");
+        assert!(!runtime.exit_reported(), "the runtime was killed");
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();
         }
