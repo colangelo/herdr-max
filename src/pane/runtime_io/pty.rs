@@ -583,4 +583,210 @@ mod tests {
     fn shutdown_liveness_treats_missing_process_as_gone() {
         assert!(!process_alive_for_shutdown(43, 42, false, |_| false));
     }
+
+    // Fork issue 409: a sweep signals only the processes it listed, checked
+    // against the session and start token recorded at the listing.
+    #[cfg(unix)]
+    mod listed_session {
+        use super::super::*;
+        use crate::platform::{ProcessStart, Signal};
+
+        fn exists(_: u32) -> bool {
+            true
+        }
+
+        // The pane's session 500 as listed, before core's kill: the leader
+        // 500 and the jobs 501, 502 and 503, started at 1, 2, 3 and 4.
+        fn listed_members(_: u32) -> Vec<u32> {
+            vec![500, 501, 502, 503]
+        }
+        fn listed_session_of(pid: u32) -> Option<u32> {
+            (500..=503).contains(&pid).then_some(500)
+        }
+        fn listed_start(pid: u32) -> ProcessStart {
+            ProcessStart::table((500..=503).contains(&pid).then(|| u64::from(pid - 499)))
+        }
+        fn at_listing() -> SessionProbe {
+            SessionProbe {
+                exists,
+                members: listed_members,
+                session_of: listed_session_of,
+                start: listed_start,
+            }
+        }
+
+        // After core's kill: the leader is gone, so its session can no
+        // longer be read through it. 501 still runs in session 500. 502's
+        // pid went to a process in session 900 that has the same token, so
+        // only the session tells it apart; 503's went to a process in
+        // session 500 started later, so only the token does.
+        fn killed_session_of(pid: u32) -> Option<u32> {
+            match pid {
+                501 | 503 => Some(500),
+                502 => Some(900),
+                _ => None,
+            }
+        }
+        fn killed_start(pid: u32) -> ProcessStart {
+            ProcessStart::table(match pid {
+                501 => Some(2),
+                502 => Some(3),
+                503 => Some(40),
+                _ => None,
+            })
+        }
+        fn leader_gone() -> SessionProbe {
+            SessionProbe {
+                exists,
+                members: |_| Vec::new(),
+                session_of: killed_session_of,
+                start: killed_start,
+            }
+        }
+
+        // The same reuses, with the leader still running (a kill that did
+        // not take, or a PTY pane's close).
+        fn live_session_of(pid: u32) -> Option<u32> {
+            if pid == 500 {
+                Some(500)
+            } else {
+                killed_session_of(pid)
+            }
+        }
+        fn live_start(pid: u32) -> ProcessStart {
+            if pid == 500 {
+                ProcessStart::Started(1)
+            } else {
+                killed_start(pid)
+            }
+        }
+        fn leader_runs() -> SessionProbe {
+            SessionProbe {
+                exists,
+                members: listed_members,
+                session_of: live_session_of,
+                start: live_start,
+            }
+        }
+
+        /// Sweeps `listed` with `probe`, every target outliving every stage;
+        /// returns how it ended and what each stage signalled.
+        fn sweep(
+            listed: &ListedSession,
+            probe: SessionProbe,
+        ) -> (SweepEnd, Vec<(Vec<u32>, Signal)>) {
+            let mut sent = Vec::new();
+            let end = sweep_listed(
+                listed,
+                probe,
+                |pids, signal| sent.push((pids.to_vec(), signal)),
+                |_, _| false,
+            );
+            (end, sent)
+        }
+
+        fn signalled(sent: &[(Vec<u32>, Signal)]) -> Vec<u32> {
+            let mut pids: Vec<u32> = sent
+                .iter()
+                .flat_map(|(pids, _)| pids.iter().copied())
+                .collect();
+            pids.sort_unstable();
+            pids.dedup();
+            pids
+        }
+
+        #[test]
+        fn a_listed_pid_whose_start_token_changed_is_not_signalled() {
+            let listed = list_session(500, false, at_listing());
+            assert!(listed
+                .processes
+                .iter()
+                .any(|p| p.pid == 503 && p.started == 4));
+            let (_, sent) = sweep(&listed, leader_gone());
+            assert!(!signalled(&sent).contains(&503), "{sent:?}");
+        }
+
+        #[test]
+        fn a_listed_pid_now_in_another_session_is_not_signalled() {
+            let listed = list_session(500, false, at_listing());
+            assert!(listed.processes.iter().any(|p| p.pid == 502));
+            let (_, sent) = sweep(&listed, leader_gone());
+            assert!(!signalled(&sent).contains(&502), "{sent:?}");
+        }
+
+        #[test]
+        fn a_listed_pid_still_in_its_session_with_its_token_is_signalled_at_every_stage() {
+            let listed = list_session(500, false, at_listing());
+            let (end, sent) = sweep(&listed, leader_gone());
+            assert_eq!(
+                sent,
+                vec![
+                    (vec![501], Signal::Hangup),
+                    (vec![501], Signal::Terminate),
+                    (vec![501], Signal::Kill),
+                ]
+            );
+            assert_eq!(end, SweepEnd::Alive(vec![501]));
+
+            let end = sweep_listed(&listed, leader_gone(), |_, _| {}, |_, _| true);
+            assert_eq!(
+                end,
+                SweepEnd::Gone(Signal::Hangup),
+                "it stops once all are gone"
+            );
+        }
+
+        #[test]
+        fn a_gone_leader_still_leaves_reused_pids_alone() {
+            let listed = list_session(500, false, at_listing());
+            // What the old recheck read: the leader's session, now unreadable.
+            assert_eq!((leader_gone().session_of)(500), None);
+            let (_, gone) = sweep(&listed, leader_gone());
+            assert_eq!(signalled(&gone), vec![501]);
+
+            let (_, runs) = sweep(&listed, leader_runs());
+            assert_eq!(
+                signalled(&runs),
+                vec![500, 501],
+                "a running leader is signalled with its jobs, the reused pids are not"
+            );
+        }
+
+        #[test]
+        fn a_session_that_could_not_be_listed_signals_nothing() {
+            let unreadable = SessionProbe {
+                session_of: |_| None,
+                ..at_listing()
+            };
+            let listed = list_session(500, false, unreadable);
+            assert!(listed.is_empty(), "no blind sweep: {listed:?}");
+            let (end, sent) = sweep(&listed, leader_runs());
+            assert_eq!(end, SweepEnd::NoneLeft);
+            assert!(sent.is_empty(), "{sent:?}");
+        }
+
+        #[test]
+        fn a_listing_leaves_out_what_it_cannot_identify() {
+            // 600's token cannot be read; 601 is in another session by the
+            // time its token is read.
+            let probe = SessionProbe {
+                members: |_| vec![500, 501, 600, 601],
+                session_of: |pid| match pid {
+                    500 | 501 | 600 => Some(500),
+                    601 => Some(900),
+                    _ => None,
+                },
+                start: |pid| match pid {
+                    500 => ProcessStart::Started(1),
+                    501 => ProcessStart::Started(2),
+                    601 => ProcessStart::Started(7),
+                    _ => ProcessStart::Unknown,
+                },
+                ..at_listing()
+            };
+            let listed = list_session(500, false, probe);
+            let (_, sent) = sweep(&listed, probe);
+            assert_eq!(signalled(&sent), vec![500, 501]);
+        }
+    }
 }
