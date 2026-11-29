@@ -4691,11 +4691,13 @@ mod tests {
     /// channels 1 and 2; then core restarts. On the new connection core
     /// does not find A's terminal while A's program runs, so A waits with
     /// no stream, and B attaches first and gets channel 1, A's old number.
-    /// Returns A, B and B's reads.
-    fn reconnect_with_a_waiting(core: &FakeCore) -> (CorePaneIo, CorePaneIo, Arc<Mutex<Vec<u8>>>) {
+    /// Returns A, B, B's reads and the shared connection.
+    fn reconnect_with_a_waiting(
+        core: &FakeCore,
+    ) -> (CorePaneIo, CorePaneIo, Arc<Mutex<Vec<u8>>>, Connector) {
         let connector = shared_connection(core);
         let (a, _) = reading_pane("w1-p6", Arc::clone(&connector));
-        let (b, b_read) = reading_pane("w1-p7", connector);
+        let (b, b_read) = reading_pane("w1-p7", Arc::clone(&connector));
         assert_eq!(
             (core.channel_of(1, "t1"), core.channel_of(1, "t2")),
             (Some(1), Some(2)),
@@ -4711,6 +4713,11 @@ mod tests {
             Some(1),
             "the new connection gives B the number A had"
         );
+        // Core gives the stream before its answer reaches B: B holds it,
+        // and the client routes it, once a key of B's is sent.
+        wait_for("B holds its stream on the new connection", || {
+            sent(&b, b"b-attached")
+        });
         // A asks again only once its old stream has ended and it holds the
         // new connection.
         wait_for("A asked core for its terminal again", || {
@@ -4718,7 +4725,7 @@ mod tests {
                 request["method"] == "terminal.get" && request["params"]["terminal"] == "t1"
             })
         });
-        (a, b, b_read)
+        (a, b, b_read, connector)
     }
 
     // Fork issue 408: after a core reconnect, core numbers the streams anew
@@ -4729,7 +4736,7 @@ mod tests {
     #[test]
     fn after_a_core_reconnect_a_panes_input_reaches_only_its_own_terminal() {
         let core = FakeCore::start_with(|config| config.distinct_addresses = true);
-        let (a, b, _) = reconnect_with_a_waiting(&core);
+        let (a, b, _, _) = reconnect_with_a_waiting(&core);
 
         let _ = a.try_send_bytes(Bytes::from_static(b"a-while-waiting"));
         a.write_terminal_response(|| Some(Bytes::from_static(b"a-reply")));
@@ -4818,18 +4825,22 @@ mod tests {
     #[test]
     fn after_a_core_reconnect_closing_a_pane_leaves_the_other_panes_stream_flowing() {
         let core = FakeCore::start_with(|config| config.distinct_addresses = true);
-        let (a, b, b_read) = reconnect_with_a_waiting(&core);
+        let (a, b, b_read, connector) = reconnect_with_a_waiting(&core);
 
         a.shutdown();
-        core.send(Frame::new(1, kind::DATA, b"b-output".to_vec()));
-        wait_for("B read its output", || lock(&b_read).ends_with(b"b-output"));
+        // Core answers a later call on the connection only after it read
+        // every frame sent before it, a CLOSE from A's close among them.
+        connector()
+            .expect("the connection")
+            .call("server.status", json!({}), CALL_TIMEOUT)
+            .expect("core answers");
         let frames = core.received_on(2);
         assert!(
-            frames
-                .iter()
-                .all(|frame| !(frame.channel == 1 && frame.kind == kind::CLOSE)),
+            frames.iter().all(|frame| frame.kind != kind::CLOSE),
             "A's close detached nothing of B's: {frames:?}"
         );
+        core.send(Frame::new(1, kind::DATA, b"b-output".to_vec()));
+        wait_for("B read its output", || lock(&b_read).ends_with(b"b-output"));
         b.shutdown();
     }
 
