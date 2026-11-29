@@ -30,8 +30,6 @@ pub(crate) use runtime_io::set_preferred_runtime;
 pub(crate) use runtime_io::CoreProgramRun;
 pub(crate) use runtime_io::CoreRunCheck;
 pub(crate) use runtime_io::CoreTerminalLink;
-#[cfg(all(test, unix))]
-pub(crate) use runtime_io::FakeCore;
 pub(crate) use runtime_io::GuardedEndRefusal;
 use runtime_io::PaneIo;
 use runtime_io::PtyReadResult;
@@ -55,6 +53,8 @@ pub(crate) use runtime_io::{view_connector, view_link, CoreConnector};
 #[cfg(unix)]
 pub(crate) use runtime_io::{CoreAddress, CoreFact, LabelWrite, Observed};
 pub(crate) use runtime_io::{CoreStatusApp, CoreStatusRecord, CoreStatusWord};
+#[cfg(all(test, unix))]
+pub(crate) use runtime_io::{FakeCore, FAKE_CORE_PID};
 
 mod agent_detection;
 mod background_agent;

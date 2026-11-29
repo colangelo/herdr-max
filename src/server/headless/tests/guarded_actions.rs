@@ -71,7 +71,7 @@ impl GuardedFar {
             .filter(|request| request["method"] == "terminal.run")
             .nth(nth)
             .expect("a run");
-        json!({"terminal": format!("t{}", nth + 1), "pid": crate::pane::runtime_io::core_backend::fake::FAKE_CORE_PID,
+        json!({"terminal": format!("t{}", nth + 1), "pid": crate::pane::FAKE_CORE_PID,
                "launch": run["params"]["labels"]["herdr.launch"], "tab": self.tab_ids[nth]})
     }
 

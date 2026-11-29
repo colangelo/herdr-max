@@ -358,7 +358,7 @@ mod tests {
                 .filter(|request| request["method"] == "terminal.run")
                 .nth(nth)
                 .expect("a run");
-            json!({"terminal": format!("t{}", nth + 1), "pid": crate::pane::runtime_io::core_backend::fake::FAKE_CORE_PID,
+            json!({"terminal": format!("t{}", nth + 1), "pid": crate::pane::FAKE_CORE_PID,
                    "launch": run["params"]["labels"]["herdr.launch"],
                    "tab": self.tab(nth)})
         }
@@ -418,7 +418,7 @@ mod tests {
         let mut far = far();
         let (first, second) = (far.id(0), far.id(1));
         let mut wrong_pid = far.expect(0);
-        wrong_pid["pid"] = json!(crate::pane::runtime_io::core_backend::fake::FAKE_CORE_PID + 1);
+        wrong_pid["pid"] = json!(crate::pane::FAKE_CORE_PID + 1);
         let mut wrong_terminal = far.expect(0);
         wrong_terminal["terminal"] = json!("t9");
         for expect in [far.expect(1), wrong_pid, wrong_terminal] {
@@ -490,9 +490,10 @@ mod tests {
                 .count()
         };
         let reads_before = read_t1(&far.core);
-        far.core
-            .add_terminal(json!({"address": "t1", "pid": crate::pane::runtime_io::core_backend::fake::FAKE_CORE_PID, "state": "live",
-                                     "labels": {"herdr.launch": "another-run"}}));
+        far.core.add_terminal(
+            json!({"address": "t1", "pid": crate::pane::FAKE_CORE_PID, "state": "live",
+                                     "labels": {"herdr.launch": "another-run"}}),
+        );
         far.core.hang_up();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while attaches_to(&far.core, None) < before + far.panes.len() - 1

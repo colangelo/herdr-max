@@ -4065,7 +4065,7 @@ mod core_restore_tests {
     }
 
     fn labelled(address: &str, pane: &str) -> serde_json::Value {
-        serde_json::json!({"address": address, "pid": crate::pane::runtime_io::core_backend::fake::FAKE_CORE_PID, "state": "live",
+        serde_json::json!({"address": address, "pid": crate::pane::FAKE_CORE_PID, "state": "live",
             "labels": {"herdr.session": crate::pane::herdr_session_label(), "herdr.pane_id": pane}})
     }
 
@@ -4232,10 +4232,7 @@ mod core_restore_tests {
             ("another pid", saved(4100, None)),
             (
                 "another launch",
-                saved(
-                    crate::pane::runtime_io::core_backend::fake::FAKE_CORE_PID,
-                    Some("L-then"),
-                ),
+                saved(crate::pane::FAKE_CORE_PID, Some("L-then")),
             ),
         ] {
             assert!(
@@ -4255,10 +4252,7 @@ mod core_restore_tests {
             );
         }
         let CoreRestore::Attached(runtime) = restore_with(
-            &saved(
-                crate::pane::runtime_io::core_backend::fake::FAKE_CORE_PID,
-                Some("L-now"),
-            ),
+            &saved(crate::pane::FAKE_CORE_PID, Some("L-now")),
             "w1-p2",
             |_| ProcessStart::NoSuchProcess,
         ) else {
@@ -4290,7 +4284,7 @@ mod core_restore_tests {
             session: crate::pane::core_session_name(),
             address: "t7".into(),
             program: Some(ProgramIdentity {
-                pid: crate::pane::runtime_io::core_backend::fake::FAKE_CORE_PID,
+                pid: crate::pane::FAKE_CORE_PID,
                 started: 1,
             }),
             launch: Some("L-then".into()),
@@ -4310,11 +4304,7 @@ mod core_restore_tests {
         );
 
         core.forget_terminal("t7");
-        core.add_terminal(run(
-            "t9",
-            crate::pane::runtime_io::core_backend::fake::FAKE_CORE_PID,
-            "L-then",
-        ));
+        core.add_terminal(run("t9", crate::pane::FAKE_CORE_PID, "L-then"));
         let CoreRestore::Attached(runtime) =
             restore_with(&link, "w1-p2", |_| ProcessStart::NoSuchProcess)
         else {

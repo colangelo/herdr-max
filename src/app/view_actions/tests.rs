@@ -764,7 +764,7 @@ fn another_program_at_the_aimed_address_is_refused() {
         Ok(())
     );
     let mut reset = record("t2");
-    reset["pid"] = json!(crate::pane::runtime_io::core_backend::fake::FAKE_CORE_PID);
+    reset["pid"] = json!(crate::pane::FAKE_CORE_PID);
     reset["labels"]["herdr.launch"] = json!("launched-after-the-reset");
     let mut ended = record("t2");
     ended["state"] = json!("exited");
@@ -1516,7 +1516,7 @@ fn a_replaced_view_pane_takes_no_action() {
 
     core.add_terminal(
         json!({"address": "loop/t2", "state": "live", "cols": 80, "rows": 24,
-        "pid": crate::pane::runtime_io::core_backend::fake::FAKE_CORE_PID, "labels": {"herdr.launch": "after-a-reset"}}),
+        "pid": crate::pane::FAKE_CORE_PID, "labels": {"herdr.launch": "after-a-reset"}}),
     );
     core.close_stream(1, b"");
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
