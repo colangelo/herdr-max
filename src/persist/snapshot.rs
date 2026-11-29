@@ -822,6 +822,7 @@ pub(super) fn capture_node(node: &Node) -> LayoutSnapshot {
 }
 
 /// Whether this build can read a snapshot of `version`: the same or older.
+#[cfg(unix)]
 pub fn snapshot_version_supported(version: u32) -> bool {
     version <= SNAPSHOT_VERSION
 }
