@@ -292,15 +292,23 @@ fn drop_held_input(
     );
     if let Some(shell) = state.shell.as_mut() {
         let label = shell.endpoint_label(endpoint_id);
-        let message = match rejoin {
-            endpoint::Rejoin::PaneReplaced => format!(
-                "{label}: the pane started again while the link was away; the keys typed meanwhile were not sent"
-            ),
-            _ => format!(
-                "{label} restarted while the link was away; the keys typed meanwhile were not sent"
-            ),
-        };
+        let message = held_input_dropped_notice(label, rejoin);
         shell.receive_held_input_dropped(message);
+    }
+}
+
+/// What the notice for dropped held input says.
+fn held_input_dropped_notice(label: &str, rejoin: &endpoint::Rejoin) -> String {
+    match rejoin {
+        endpoint::Rejoin::PaneReplaced => format!(
+            "{label}: the pane started again while the link was away; the keys typed meanwhile were not sent"
+        ),
+        endpoint::Rejoin::Unknown => format!(
+            "{label}: could not be checked against the screen after the link was away; the keys typed meanwhile were not sent"
+        ),
+        _ => format!(
+            "{label} restarted while the link was away; the keys typed meanwhile were not sent"
+        ),
     }
 }
 
@@ -350,4 +358,22 @@ pub(super) fn hold_activation_for_quiet_link(
             target: target.clone(),
         }));
     waits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unchecked_rejoin_does_not_claim_a_restart() {
+        let unknown = held_input_dropped_notice("Build", &endpoint::Rejoin::Unknown);
+        assert!(!unknown.contains("restarted"), "{unknown}");
+        assert!(unknown.contains("could not be checked"), "{unknown}");
+        assert!(
+            unknown.contains("keys typed meanwhile were not sent"),
+            "{unknown}"
+        );
+        let restarted = held_input_dropped_notice("Build", &endpoint::Rejoin::Restarted);
+        assert!(restarted.contains("restarted"), "{restarted}");
+    }
 }

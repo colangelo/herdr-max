@@ -36,6 +36,9 @@ pub(crate) enum Rejoin {
     Deliver(Vec<ClientMessage>),
     /// The far server restarted meanwhile: the held input was dropped.
     Restarted,
+    /// What the input was typed at, or what it would reach, is not known: the held input
+    /// was dropped, and nothing says the server restarted.
+    Unknown,
     /// A pane the input was for has another terminal now: the held input was dropped.
     PaneReplaced,
 }
@@ -117,7 +120,7 @@ impl QuietLinks {
         }
         let (Some(typed_at), Some(now_at)) = (typed_at, now_at) else {
             // What it was typed at, or what it would reach, is unknown: never guess.
-            return Rejoin::Restarted;
+            return Rejoin::Unknown;
         };
         if typed_at.boot_id != now_at.boot_id {
             return Rejoin::Restarted;
@@ -297,6 +300,6 @@ mod tests {
             rejoin(Some(with_terminals("boot", &[]))),
             Rejoin::PaneReplaced
         );
-        assert_eq!(rejoin(None), Rejoin::Restarted);
+        assert_eq!(rejoin(None), Rejoin::Unknown);
     }
 }
