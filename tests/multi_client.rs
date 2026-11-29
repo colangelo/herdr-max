@@ -343,9 +343,27 @@ fn crashed_client_shell_does_not_affect_survivor() {
     wait_for_socket(&clients);
     let mut survivor = shell(&clients, 100, 30);
     let crashed = spawn_client(&config, &runtime, &api);
-    // Give the supported client process time to complete its ClientShell hello;
-    // the point of this test is a connected peer dying, not a failed launch.
-    thread::sleep(Duration::from_secs(1));
+    // The point of this test is a connected peer dying, not a failed launch:
+    // kill only once the server lists the second shell client (the survivor
+    // and the spawned client), which means its ClientShell hello completed.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let listed = api_request(
+            &api,
+            r#"{"id":"clients","method":"client.list","params":{}}"#,
+        );
+        let count = listed["result"]["clients"]
+            .as_array()
+            .map_or(0, |clients| clients.len());
+        if count >= 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the spawned client never appeared in client.list: {listed}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
     let pid = crashed.child.process_id().unwrap();
     unsafe {
         libc::kill(pid as libc::pid_t, libc::SIGKILL);
