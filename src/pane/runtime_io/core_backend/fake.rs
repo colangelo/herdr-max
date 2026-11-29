@@ -69,6 +69,10 @@ pub(crate) struct FakeConfig {
     /// `terminal.run` answers with no pid, as a core whose run returned
     /// before its program's pid was known; the terminal's record has it.
     pub run_reply_without_pid: bool,
+    /// `terminal.attach` answers that the terminal finished, and marks its
+    /// record finished, as core does for a program that ended before the
+    /// attach (a quick command).
+    pub attach_answers_finished: bool,
 }
 
 /// What a test's `machine.exec` handler is: the call's params in, core's
@@ -99,6 +103,7 @@ impl Default for FakeConfig {
             exec_handler: None,
             distinct_addresses: false,
             run_reply_without_pid: false,
+            attach_answers_finished: false,
         }
     }
 }
@@ -108,6 +113,14 @@ struct Shared {
     stream: Option<UnixStream>,
     /// Every frame the client sent, in order.
     received: Vec<Frame>,
+    /// The client connections so far; each is numbered by its place, from 1.
+    connections: usize,
+    /// Every frame the client sent, with the connection it came on.
+    received_on: Vec<(usize, Frame)>,
+    /// Every stream `terminal.attach` gave: its connection, the terminal's
+    /// address and the channel. Core numbers channels per connection, from
+    /// 1 on each.
+    attached: Vec<(usize, String, u32)>,
     /// Every JSON-RPC request the client sent.
     requests: Vec<Value>,
     /// Terminal records by address: run here, or left by an earlier server.
@@ -229,6 +242,39 @@ impl FakeCore {
 
     pub(crate) fn received(&self) -> Vec<Frame> {
         lock(&self.shared).received.clone()
+    }
+
+    /// The frames the client sent on its `connection`th connection (from 1).
+    pub(crate) fn received_on(&self, connection: usize) -> Vec<Frame> {
+        lock(&self.shared)
+            .received_on
+            .iter()
+            .filter(|(on, _)| *on == connection)
+            .map(|(_, frame)| frame.clone())
+            .collect()
+    }
+
+    /// The channel of the latest stream `address` was attached on, on the
+    /// `connection`th connection (from 1).
+    pub(crate) fn channel_of(&self, connection: usize, address: &str) -> Option<u32> {
+        lock(&self.shared)
+            .attached
+            .iter()
+            .rev()
+            .find(|(on, attached, _)| *on == connection && attached == address)
+            .map(|(_, _, channel)| *channel)
+    }
+
+    /// While `lost` is true, `terminal.get` answers `not_found` for
+    /// `address` and its record is kept, as a core that lost track of a
+    /// terminal whose program runs on; false finds it again.
+    pub(crate) fn lose_track_of(&self, address: &str, lost: bool) {
+        let mut shared = lock(&self.shared);
+        if lost {
+            shared.gone.insert(address.to_string());
+        } else {
+            shared.gone.remove(address);
+        }
     }
 
     pub(crate) fn requests(&self) -> Vec<Value> {
@@ -358,7 +404,12 @@ fn serve(stream: UnixStream, config: &FakeConfig, shared: Arc<Mutex<Shared>>) {
             }
         }
     }
-    lock(&shared).stream = Some(stream);
+    let connection = {
+        let mut state = lock(&shared);
+        state.stream = Some(stream);
+        state.connections += 1;
+        state.connections
+    };
     if !config.reads_after_hello {
         loop {
             std::thread::park();
@@ -372,11 +423,22 @@ fn serve(stream: UnixStream, config: &FakeConfig, shared: Arc<Mutex<Shared>>) {
     let mut next_channel = 1u32;
     loop {
         while let Ok(Some(frame)) = decoder.next_frame() {
-            lock(&shared).received.push(frame.clone());
+            {
+                let mut state = lock(&shared);
+                state.received.push(frame.clone());
+                state.received_on.push((connection, frame.clone()));
+            }
             if frame.channel == 0 && frame.kind == kind::DATA {
                 if let Ok(request) = serde_json::from_slice::<Value>(&frame.payload) {
                     lock(&shared).requests.push(request.clone());
-                    answer(&request, config, &shared, &mut next_channel, &mut writer);
+                    answer(
+                        &request,
+                        config,
+                        &shared,
+                        connection,
+                        &mut next_channel,
+                        &mut writer,
+                    );
                 }
             }
         }
@@ -390,10 +452,13 @@ fn serve(stream: UnixStream, config: &FakeConfig, shared: Arc<Mutex<Shared>>) {
     }
 }
 
+/// Answers `request` on `connection`, whose next stream gets
+/// `next_channel`.
 fn answer(
     request: &Value,
     config: &FakeConfig,
     shared: &Arc<Mutex<Shared>>,
+    connection: usize,
     next_channel: &mut u32,
     out: &mut UnixStream,
 ) {
@@ -448,6 +513,21 @@ fn answer(
             }
             (Ok(record), None)
         }
+        "terminal.attach" if config.attach_answers_finished => {
+            let address = params["terminal"].as_str().unwrap_or("t1");
+            if let Some(record) = lock(shared).terminals.get_mut(address) {
+                record["state"] = json!("finished");
+                record["reason"] = json!("exited");
+                record["exit_code"] = json!(0);
+            }
+            (
+                Err(
+                    json!({"code": -32000, "message": format!("terminal {address} finished"),
+                        "data": {"kind": "finished", "hint": ""}}),
+                ),
+                None,
+            )
+        }
         "terminal.attach" => {
             let channel = *next_channel;
             *next_channel += 1;
@@ -455,6 +535,9 @@ fn answer(
             let address = params["terminal"].as_str().unwrap_or("t1");
             let terminal = {
                 let mut shared = lock(shared);
+                shared
+                    .attached
+                    .push((connection, address.to_string(), channel));
                 if let Some(swapped) = shared.swap_on_attach.remove(address) {
                     shared.terminals.insert(address.to_string(), swapped);
                 }
