@@ -355,8 +355,9 @@ host-dependent call matches on it.
 - **A reattach takes only the program the pane attached to (fork issue 320).** Every core pane, this Mac's and a
   machine's, keeps the program its attach showed: core's pid (a machine's pid is used for this comparison only,
   never for a local fact) and the `herdr.launch` label. The live reattach loop, the attach answer, a restore (and
-  so a live handoff) and a plain close compare core's live record of the address with it; another pid (both
-  known) or another label (the pane knows one) is a replaced terminal: a `keep` terminal's new program, or a core
+  so a live handoff) and a plain close compare core's live record of the address with it; another pid (the pane
+  knows one, and a live record that shows none counts as another) or another label (the pane knows one) is a
+  replaced terminal: a `keep` terminal's new program, or a core
   whose holders went and whose state was wiped. The pane never attaches to it, holds input (dropped, not queued:
   it was typed for the pane's program), never reads its output, and a plain close (`pane.close`, `prefix x`)
   closes the pane and leaves that program running: no `terminal.kill`, and no sweep by the pane's pid, which was
@@ -365,10 +366,17 @@ host-dependent call matches on it.
   (`terminal_replaced`, its own notice) and resumes in place by its plan once core-phase3 D2's check says its own
   program ended; on a machine it waits as for any record that is not its program (above). A save keeps the run
   (`launch` for this Mac's panes too, which an older build ignores; `far_pid` beside a machine link), and a
-  restore that finds another program at the saved address leaves that terminal out of the known-session search.
-  Limits: hc 0.1.21 has no kill bound to a pid or label, so the close's read and kill are two calls (E.3c); a
+  restore's known-session search finds only terminals whose record shows the saved pid and label, and what it
+  finds keeps the link's identity. A pane whose run core answered before its pid was known takes the pid from its
+  own run's record (the attach answer, or the first record with its launch label), so later compares have one. A
+  link saved without its run's pid and label (before this) attaches only when its terminal is the one live
+  terminal of this Mac's core labelled for the pane; with more, it is `Replaced`, the search finds them all and the
+  pane waits for a person (`conflict`), never started fresh over them. A reattach's stream goes to a staging sink
+  until the attach answer shows the pane's program, so a refused attach's first paint or CLOSE never reaches the
+  pane. Limits: hc 0.1.21 has no kill bound to a pid or label, so the close's read and kill are two calls (E.3c); a
   `keep` terminal whose stream survives the program's replacement is seen only at the next read (a close, a
-  reattach), not while it streams; a record without a pid is compared by its label only.
+  reattach), not while it streams; a pane that knows neither a pid nor a launch label (an old link whose terminal
+  carries no label) compares nothing once attached.
 - **In-band notices.** Core's `[line to <m> lost; reconnecting...]` and the CAN-led repaint (P8) go through the
   parser like any output. The CAN repaint resets the screen; no filtering.
 - **Input while not connected** is not sent. The first key posts a wake to the dialer (D3, D3a) and the pane shows
@@ -630,8 +638,10 @@ Alternatives:
     asks every refusal first, then lists the program's session, checks and kills on one connection, one call
     after the other, and sweeps, all before the pane leaves its layout; a kill core does not confirm answers
     `program_not_ended` and keeps the pane, so a close never answers success while the program may run on. Its
-    status read, check and kill share one 5 s deadline and read small replies (64 KiB) only, so a slow core holds
-    the far loop 5 s at most. A guarded kill sweeps the program's session only once core confirmed the end, never
+    status read, check and kill share one 5 s deadline, the wait for the connection's writer included, and parse
+    small replies (64 KiB) only, so a slow core holds the far loop 5 s at most. The reader still buffers a reply
+    whole, up to the framing's 16 MiB, before its id says which call it answers; bounding that read would need a
+    wire change. A guarded kill sweeps the program's session only once core confirmed the end, never
     by the cached pid alone. Measured on hc 0.1.21 (a throwaway session): within one core server an address is never
     given to another terminal (a removed `t2` is not given again); a terminal someone set `keep` on gets a new
     program, with its labels and a new pid, at its address once its program dies; a core restart keeps the

@@ -1247,6 +1247,26 @@ Order: A0 (alone, first), A, B, C, D, E, then rollout R. C and D are independent
   `core_never_gives_a_removed_address_again_and_keep_changes_the_pid` (one core, and after `hc server restart`, a
   removed address is not given again; a `keep` terminal gets a new pid at its address).
   Item 3 (tell security about #320) is the lead's, with this PR's security read.
+- [x] E.3f The review of #320 and #321 (`review-320.md`, five findings), D5 and D7
+  (https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/320,
+  https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/321)
+  As built: `Shared.attached` is a `Mutex<CoreProgramRun>`; `adopt_pid` takes the pid from the attach answer, or
+  the first record with the run's launch label, when `terminal.run` gave none, and `run_replaced` counts a live
+  record with no pid as another program when the pane knows one. `StartedCore::reattach` takes a link saved without
+  pid and launch only when `others_labelled` lists no other live local terminal with the pane's labels, else
+  `Replaced`. `find_pane_core_terminals` takes the saved link, keeps only records `shows_run` accepts and gives what
+  it finds the link's identity; `search_after_failed_attach` no longer excludes by address (no failure argument).
+  `attach_again` attaches into a staging sink and `CoreClient::adopt_stream` moves it to the pane's under the
+  streams lock; a refused attach drops it. `send_by` with a deadline takes the writer through `writer_by` (try every
+  millisecond, `Unavailable` at the deadline). `route_rpc` drops a reply over 64 KiB that no call waits for, unparsed;
+  the 64 KiB bound is on the parse, and the read stays bounded at 16 MiB by the framing (an id-first wire change
+  would be needed to bound it, not made).
+  Tests (each failed before its fix): `a_pid_core_shows_only_at_attach_is_the_one_a_reattach_compares`,
+  `a_record_without_a_pid_is_not_the_program_the_pane_knows`,
+  `a_link_without_its_run_attaches_only_the_panes_one_labelled_terminal`,
+  `a_search_never_adopts_a_stale_run_at_another_address`,
+  `a_link_without_its_run_waits_when_two_terminals_are_labelled_for_it`,
+  `a_refused_attach_leaves_none_of_its_output_for_the_pane`, `a_held_writer_keeps_no_call_past_its_deadline`.
 - [x] E.4 `docs/next`: core machines, dormancy, `machine status` gates, the announcement rule (S4a, S4b:
   `--dial` and `wake` are announced dials), that agents' own `hc --on` on a dormant machine fails, the fallback
   Done: `connecting-machines.mdx` § Herdr Core machines (add from a terminal, no install by herdr, every dial a

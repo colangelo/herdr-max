@@ -3,9 +3,11 @@
 ### Requirement: A pane attaches again only to the program it attached to
 
 Every core pane, on this Mac and on a machine, SHALL record core's pid and the `herdr.launch` label of the program
-its attach showed. A reattach, a restore and a live handoff SHALL treat a live record at the pane's address with
-another pid (both known) or another launch label (the pane knows one) as a replaced terminal, and SHALL NOT attach
-to it, send it input or feed its output to the pane.
+its attach showed, taking the pid from its own run's record when core gave none with the run. A reattach, a
+restore and a live handoff SHALL treat a live record at the pane's address with another pid (the pane knows one; a
+record that shows none counts as another) or another launch label (the pane knows one) as a replaced terminal, and
+SHALL NOT attach to it, send it input or feed its output to the pane, including output core sent on an attach
+that was then refused.
 
 #### Scenario: The core comes back without its state
 - **WHEN** a pane on this Mac loses its stream and the core answers with a live terminal at the pane's address that
@@ -22,6 +24,16 @@ to it, send it input or feed its output to the pane.
 - **WHEN** a saved link's pid or launch label differs from the live record at its address, even one labelled for
   the pane
 - **THEN** that terminal is not attached, the known-session search leaves it out, and the pane starts fresh
+
+#### Scenario: A stale run of the pane at another address
+- **WHEN** the saved terminal is replaced or gone and another live terminal carries the pane's labels with another
+  pid or launch label than the link saved
+- **THEN** the known-session search does not find it, it is never attached or killed, and the pane starts fresh
+
+#### Scenario: A link saved without its run
+- **WHEN** a saved link has neither a pid nor a launch label
+- **THEN** it attaches only when its terminal is the one live terminal of this Mac's core labelled for the pane;
+  with several, none is attached or killed and the pane waits with cause `conflict`
 
 ### Requirement: A close never ends a program the pane did not attach to
 
