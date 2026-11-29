@@ -289,6 +289,28 @@ impl App {
             .map(|tab| tab.layout.pane_ids())
             .unwrap_or_default();
 
+        let close_indices = if closes_workspace {
+            self.state.workspace_close_indices(ws_idx)
+        } else {
+            vec![ws_idx]
+        };
+        // A last-tab close cascades to the whole group: its todos count too.
+        let (todo_panes, what) = if closes_workspace {
+            (
+                self.panes_in_workspaces(&close_indices),
+                if close_indices.len() >= 2 {
+                    "this worktree group"
+                } else {
+                    "this tab"
+                },
+            )
+        } else {
+            (
+                pane_ids.iter().map(|pane_id| (ws_idx, *pane_id)).collect(),
+                "this tab",
+            )
+        };
+
         if !target.force {
             if closes_workspace && self.would_ask_before_closing_worktree_group(ws_idx) {
                 return encode_error(
@@ -297,18 +319,15 @@ impl App {
                     "closing this tab would close a worktree group; pass --force (force=true) to close it anyway",
                 );
             }
-            let open = self.open_todos_in(pane_ids.iter().map(|pane_id| (ws_idx, *pane_id)));
+            let open = self.open_todos_in(todo_panes.iter().copied());
             if !open.is_empty() {
-                return super::panes::open_todos_refusal(id, "this tab", &open);
+                return super::panes::open_todos_refusal(id, what, &open);
             }
         }
-        let dropped = self.open_todos_in(pane_ids.iter().map(|pane_id| (ws_idx, *pane_id)));
+        let dropped = self.open_todos_in(todo_panes);
 
         if closes_workspace {
-            if let Err(response) = self.require_restored_group_close_ready(
-                &id,
-                &self.state.workspace_close_indices(ws_idx),
-            ) {
+            if let Err(response) = self.require_restored_group_close_ready(&id, &close_indices) {
                 return response;
             }
             let workspace = self.workspace_info(ws_idx);

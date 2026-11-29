@@ -2251,11 +2251,11 @@ impl App {
         };
         let workspace_id = self.public_workspace_id(ws_idx);
         let layout_update_target = self.layout_update_target_after_pane_removal(ws_idx, pane_id);
+        let mut todo_panes = vec![(ws_idx, pane_id)];
+        let mut what = "this pane";
         if self.state.close_pane_would_close_workspace(ws_idx, pane_id) {
-            self.require_restored_group_close_ready(
-                &id,
-                &self.state.workspace_close_indices(ws_idx),
-            )?;
+            let close_indices = self.state.workspace_close_indices(ws_idx);
+            self.require_restored_group_close_ready(&id, &close_indices)?;
             if self.state.confirm_implicit_worktree_group_close(ws_idx) {
                 return Err(encode_error(
                     id,
@@ -2263,14 +2263,19 @@ impl App {
                     "closing this pane would close a worktree group",
                 ));
             }
-        }
-        if !force {
-            let open = self.open_todos_in([(ws_idx, pane_id)]);
-            if !open.is_empty() {
-                return Err(open_todos_refusal(id, "this pane", &open));
+            // The close cascades to the whole group: report its todos too.
+            todo_panes = self.panes_in_workspaces(&close_indices);
+            if close_indices.len() >= 2 {
+                what = "this worktree group";
             }
         }
-        let dropped = self.open_todos_in([(ws_idx, pane_id)]);
+        if !force {
+            let open = self.open_todos_in(todo_panes.iter().copied());
+            if !open.is_empty() {
+                return Err(open_todos_refusal(id, what, &open));
+            }
+        }
+        let dropped = self.open_todos_in(todo_panes);
         let workspace_snapshot = self.workspace_info(ws_idx);
         let terminal_id = self.state.terminal_id_for_pane(ws_idx, pane_id);
         let should_close_workspace = {
@@ -2326,6 +2331,22 @@ impl App {
             && self
                 .state
                 .workspace_close_would_close_worktree_group(ws_idx)
+    }
+
+    /// Every pane of these workspaces, the set a workspace close shuts down.
+    pub(super) fn panes_in_workspaces(&self, indices: &[usize]) -> Vec<(usize, PaneId)> {
+        indices
+            .iter()
+            .flat_map(|index| {
+                self.state
+                    .workspaces
+                    .get(*index)
+                    .into_iter()
+                    .flat_map(|ws| ws.tabs.iter())
+                    .flat_map(|tab| tab.layout.pane_ids())
+                    .map(move |pane_id| (*index, pane_id))
+            })
+            .collect()
     }
 
     /// The open todos of these panes, as a forced close reports them.
@@ -4111,6 +4132,134 @@ mod tests {
 
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(success.id, "req");
+        assert!(app.state.workspaces.is_empty());
+    }
+
+    /// A worktree group parent (`w1`) with a linked worktree workspace (`w2`)
+    /// whose only pane has an open todo.
+    fn app_with_group_and_linked_todo(confirm_close: bool) -> App {
+        let mut app = app_with_linked_worktree();
+        let mut parent = Workspace::test_new("parent");
+        parent.worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
+            key: "repo-key".into(),
+            label: "herdr".into(),
+            repo_root: "/repo/herdr".into(),
+            checkout_path: "/repo/herdr".into(),
+            is_linked_worktree: false,
+        });
+        app.state.workspaces.insert(0, parent);
+        app.state.ensure_test_terminals();
+        app.state.confirm_close = confirm_close;
+        let linked_pane = app.state.workspaces[1].tabs[0].root_pane;
+        let terminal_id = app
+            .state
+            .terminal_id_for_pane(1, linked_pane)
+            .expect("linked pane should have a terminal");
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("linked terminal should exist")
+            .add_todo(
+                "ship the linked fix",
+                crate::terminal::todo::TodoPriority::Normal,
+                None,
+                100,
+            )
+            .expect("todo should be added");
+        app
+    }
+
+    fn closed_todo_texts(response: &str) -> Vec<String> {
+        let success: SuccessResponse = serde_json::from_str(response).unwrap();
+        let ResponseResult::Closed { closed_todos } = success.result else {
+            panic!("expected a closed response, got {response}");
+        };
+        closed_todos
+            .into_iter()
+            .flat_map(|pane| pane.todos.into_iter().map(|todo| todo.text))
+            .collect()
+    }
+
+    // Fork issue 433: the report covers the whole group.
+    #[test]
+    fn api_pane_close_of_group_parent_refuses_over_a_linked_workspace_todo() {
+        let mut app = app_with_group_and_linked_todo(false);
+        let parent_pane = app.state.workspaces[0].tabs[0].root_pane;
+        let pane_id = app.public_pane_id(0, parent_pane).unwrap();
+
+        let response = app.handle_pane_close(
+            "req".into(),
+            PaneCloseParams {
+                pane_id,
+                force: false,
+            },
+        );
+
+        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "confirmation_required");
+        assert!(
+            error.error.message.contains("ship the linked fix"),
+            "{}",
+            error.error.message
+        );
+        assert_eq!(app.state.workspaces.len(), 2, "nothing may close");
+    }
+
+    #[test]
+    fn api_pane_close_force_of_group_parent_reports_the_linked_workspace_todo() {
+        let mut app = app_with_group_and_linked_todo(false);
+        let parent_pane = app.state.workspaces[0].tabs[0].root_pane;
+        let pane_id = app.public_pane_id(0, parent_pane).unwrap();
+
+        let response = app.handle_pane_close(
+            "req".into(),
+            PaneCloseParams {
+                pane_id,
+                force: true,
+            },
+        );
+
+        assert_eq!(closed_todo_texts(&response), ["ship the linked fix"]);
+        assert!(app.state.workspaces.is_empty());
+    }
+
+    #[test]
+    fn api_tab_close_of_group_parent_refuses_over_a_linked_workspace_todo() {
+        let mut app = app_with_group_and_linked_todo(false);
+        let tab_id = app.public_tab_id(0, 0).unwrap();
+
+        let response = app.handle_tab_close(
+            "req".into(),
+            crate::api::schema::TabCloseParams {
+                tab_id,
+                force: false,
+            },
+        );
+
+        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "confirmation_required");
+        assert!(
+            error.error.message.contains("ship the linked fix"),
+            "{}",
+            error.error.message
+        );
+        assert_eq!(app.state.workspaces.len(), 2, "nothing may close");
+    }
+
+    #[test]
+    fn api_tab_close_force_of_group_parent_reports_the_linked_workspace_todo() {
+        let mut app = app_with_group_and_linked_todo(false);
+        let tab_id = app.public_tab_id(0, 0).unwrap();
+
+        let response = app.handle_tab_close(
+            "req".into(),
+            crate::api::schema::TabCloseParams {
+                tab_id,
+                force: true,
+            },
+        );
+
+        assert_eq!(closed_todo_texts(&response), ["ship the linked fix"]);
         assert!(app.state.workspaces.is_empty());
     }
 
