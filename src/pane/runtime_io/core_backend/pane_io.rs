@@ -1848,7 +1848,8 @@ fn spawn_writer(
                         replies,
                     } => {
                         // With no stream, the size waits in `size` for the
-                        // next attach, which asks for it.
+                        // next attach: it asks for it, or sends it after
+                        // when it came in flight (`resize_since_attach`).
                         if let Some((client, channel)) = shared.stream() {
                             let _ = client.send(&Frame::resize(channel, cols, rows));
                             if cell.0 > 0 && cell.1 > 0 {
@@ -2441,6 +2442,7 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
             if let Some(view) = &shared.view {
                 *lock(&view.sent) = (rows, cols);
             }
+            resize_since_attach(shared, (rows, cols));
             debug!(pane = shared.pane_id.raw(), terminal = %shared.address, "herdr-core stream reattached");
             ReattachOutcome::Reattached
         }
@@ -2448,6 +2450,31 @@ fn attach_again(shared: &Shared, client: &CoreClient) -> ReattachOutcome {
             debug!(pane = shared.pane_id.raw(), err = %err, "herdr-core reattach failed; retrying");
             ReattachOutcome::Unreachable
         }
+    }
+}
+
+/// Sends the pane's size on its new stream when it changed while the
+/// attach, which asked for `asked`, was in flight: the writer dropped any
+/// resize made then, since the pane had no stream (fork issue 408). It
+/// sends again until the size it sent last is still the pane's size after
+/// the send, so it never follows a later resize, which the writer sends on
+/// the new stream, with an older size.
+fn resize_since_attach(shared: &Shared, asked: (u16, u16)) {
+    let mut sent = asked;
+    loop {
+        let size = *lock(&shared.size);
+        if size == sent {
+            return;
+        }
+        let Some((client, channel)) = shared.stream() else {
+            return;
+        };
+        if let Some(view) = &shared.view {
+            *lock(&view.sent) = size;
+        }
+        let (rows, cols) = size;
+        let _ = client.send(&Frame::resize(channel, cols, rows));
+        sent = size;
     }
 }
 
