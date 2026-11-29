@@ -286,6 +286,15 @@ pub(crate) fn unclaimed_terminals(claimed: &[(String, String)]) -> Vec<Unclaimed
     if !preferred() && claimed.is_empty() {
         return Vec::new();
     }
+    orphan_terminals(claimed)
+}
+
+/// `unclaimed_terminals` whether or not this server uses core now: what a
+/// person's `pane.orphan.*` request looks through (fork issue 347). A server
+/// switched to `runtime = "pty"` may still have this session's programs in a
+/// core that answers, such as one whose last pane's close core did not
+/// confirm; the request names them instead of answering none.
+pub(crate) fn orphan_terminals(claimed: &[(String, String)]) -> Vec<UnclaimedCoreTerminal> {
     let label = herdr_session_label();
     let primary = core_session_name();
     let mut unclaimed = Vec::new();
