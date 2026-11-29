@@ -17,11 +17,12 @@ use crate::client::endpoint::{
 use crate::client::endpoint_commands::EndpointCommands;
 use crate::client::events::ClientLoopEvent;
 use crate::client::quiet_reconnect::{
-    end_quiet_link_on_failure, handle_transport_failures, settle_quiet_links, tick_remote_dormancy,
-    wake_remotes, DormantLinkPolicy,
+    end_quiet_link_on_failure, handle_transport_failures, hold_activation_for_quiet_link,
+    settle_quiet_links, tick_remote_dormancy, wake_remotes, DormantLinkPolicy,
 };
+use crate::client::shell::ClientEndpointFocusTarget;
 use crate::client::shell_runtime::{
-    finish_client_shell_input, present_endpoint_connection_failure,
+    finish_client_shell_input, present_endpoint_connection_failure, selected_endpoint_activation,
 };
 use crate::client::state::ClientState;
 use crate::client::ClientError;
@@ -741,4 +742,58 @@ fn a_key_between_a_dormant_eof_and_the_timer_is_held_and_the_loss_stays_quiet() 
         "the first key is not lost"
     );
     client.assert_no_drop_shown();
+}
+
+// Issue 337 review P2: a pane picked in the navigator while the link is quietly away is
+// the one activated once it is back, not the endpoint's default.
+#[test]
+fn a_target_picked_while_the_link_is_quietly_away_is_activated_once_it_is_back() {
+    let mut client = Client::showing_a_saved_machine();
+    client
+        .wait(REMOTE_DORMANT_AFTER + REMOTE_BRIDGE_IDLE_TIMEOUT)
+        .unwrap();
+    client.host_input(vec![RawInputEvent::OuterFocusGained]);
+    let remote = client.remote.clone();
+    let picked = Some(ClientEndpointFocusTarget::Pane("pane_2".into()));
+    assert!(hold_activation_for_quiet_link(
+        &mut client.state,
+        &client.endpoints,
+        &remote,
+        &picked
+    ));
+    // The reconnect: a new connection, its metadata in, no surface yet.
+    let now = client.now();
+    client.generation += 1;
+    client
+        .supervisors
+        .connected_for_test(&remote, client.generation, now);
+    client.endpoints.insert(
+        remote.clone(),
+        FarBridge::new(&client.clock),
+        client.generation,
+        negotiation(),
+        false,
+    );
+    client
+        .state
+        .shell
+        .as_mut()
+        .unwrap()
+        .cache_endpoint_snapshot_inactive_for_generation(
+            &remote,
+            client.generation,
+            Box::new(remote_snapshot("remote-boot", None)),
+        );
+    let activation =
+        selected_endpoint_activation(&mut client.state, &client.endpoints, remote.clone(), true);
+    let Some(ClientLoopEvent::ActivateEndpoint {
+        endpoint_id,
+        target,
+        ..
+    }) = activation
+    else {
+        panic!("the endpoint is activated once it is back");
+    };
+    assert_eq!(endpoint_id, remote);
+    assert_eq!(target, picked, "on the picked pane");
 }

@@ -264,6 +264,39 @@ pub(super) fn take_ready_local_activation(
         })
 }
 
+/// The selected endpoint's metadata arrived and it has no surface yet: its activation, on
+/// the target picked while its link was quietly away (fork issue 337) or on its default.
+pub(super) fn selected_endpoint_activation(
+    state: &mut ClientState,
+    endpoints: &endpoint::EndpointRegistry,
+    selected_endpoint: endpoint::ClientEndpointId,
+    no_activation_pending: bool,
+) -> Option<ClientLoopEvent> {
+    let activation_ready = state.shell.as_ref().is_some_and(|shell| {
+        shell.endpoint_has_snapshot(&selected_endpoint)
+            && (!endpoints
+                .connection(endpoints.active_id())
+                .is_some_and(|connection| connection.surface_active)
+                || shell.endpoint_boot_id(endpoints.active_id()).is_some())
+    });
+    let needs_surface = endpoints
+        .connection(&selected_endpoint)
+        .is_some_and(|connection| !connection.surface_active);
+    if !(activation_ready
+        && needs_surface
+        && no_activation_pending
+        && state.deferred_local_activation.is_none())
+    {
+        return None;
+    }
+    let target = state.quiet_links.take_activation_target(&selected_endpoint);
+    Some(ClientLoopEvent::ActivateEndpoint {
+        endpoint_id: selected_endpoint,
+        target,
+        force: false,
+    })
+}
+
 pub(super) fn begin_endpoint_activation(
     state: &mut ClientState,
     endpoints: &mut endpoint::EndpointRegistry,

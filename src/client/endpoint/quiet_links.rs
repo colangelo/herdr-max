@@ -48,6 +48,8 @@ pub(crate) struct QuietLinks {
     held_for: Option<ClientEndpointId>,
     held: Vec<ClientMessage>,
     overflowed: bool,
+    /// The latest activation asked for while its endpoint's link was quietly away.
+    activation: Option<super::EndpointActivationIntent>,
 }
 
 impl QuietLinks {
@@ -133,6 +135,38 @@ impl QuietLinks {
             }
         }
         Rejoin::Deliver(held)
+    }
+
+    /// Holds `intent`, an activation asked for while its endpoint's link is quietly away,
+    /// in place of any held before; `None` clears it, as a request that could start does.
+    pub(crate) fn hold_activation(&mut self, intent: Option<super::EndpointActivationIntent>) {
+        self.activation = intent;
+    }
+
+    /// The target of the activation held for `endpoint_id`, taken once its link is back.
+    pub(crate) fn take_activation_target(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+    ) -> Option<crate::client::shell::ClientEndpointFocusTarget> {
+        if self
+            .activation
+            .as_ref()
+            .is_some_and(|intent| &intent.endpoint_id == endpoint_id)
+        {
+            return self.activation.take().and_then(|intent| intent.target);
+        }
+        None
+    }
+
+    /// A reconnect after dormancy failed visibly: an activation held for it is dropped.
+    pub(crate) fn drop_activation(&mut self, endpoint_id: &ClientEndpointId) {
+        if self
+            .activation
+            .as_ref()
+            .is_some_and(|intent| &intent.endpoint_id == endpoint_id)
+        {
+            self.activation = None;
+        }
     }
 
     /// The quiet reconnect to `endpoint_id` failed, or the endpoint came back

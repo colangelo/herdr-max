@@ -1761,8 +1761,9 @@ async fn run_client_loop(
                 if let Err(error) = endpoint_catalog.store_selection() {
                     warn!(%error, "failed to persist desired endpoint selection");
                 }
-                if activation_waits_for_quiet_link(&state, &write_stream, &endpoint_id) {
-                    // Selected: it is activated once its link is back.
+                if hold_activation_for_quiet_link(&mut state, &write_stream, &endpoint_id, &target)
+                {
+                    // Selected: it is activated on this target once its link is back.
                     continue;
                 }
                 begin_endpoint_activation(
@@ -2563,26 +2564,13 @@ async fn run_client_loop(
                             .map_or(endpoint::ClientEndpointId::Local, |profile_id| {
                                 endpoint::ClientEndpointId::Ssh(profile_id.clone())
                             });
-                        let activation_ready = state.shell.as_ref().is_some_and(|shell| {
-                            shell.endpoint_has_snapshot(&selected_endpoint)
-                                && (!write_stream
-                                    .connection(write_stream.active_id())
-                                    .is_some_and(|connection| connection.surface_active)
-                                    || shell.endpoint_boot_id(write_stream.active_id()).is_some())
-                        });
-                        let needs_surface = write_stream
-                            .connection(&selected_endpoint)
-                            .is_some_and(|connection| !connection.surface_active);
-                        if activation_ready
-                            && needs_surface
-                            && pending_activation.is_none()
-                            && state.deferred_local_activation.is_none()
-                        {
-                            scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
-                                endpoint_id: selected_endpoint,
-                                target: None,
-                                force: false,
-                            });
+                        if let Some(event) = selected_endpoint_activation(
+                            &mut state,
+                            &write_stream,
+                            selected_endpoint,
+                            pending_activation.is_none(),
+                        ) {
+                            scheduled_activation = Some(event);
                         }
                     }
                     ServerMessage::Welcome { .. } => {
