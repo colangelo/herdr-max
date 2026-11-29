@@ -171,6 +171,22 @@ fn pings(messages: &[ClientMessage]) -> usize {
         .count()
 }
 
+/// The far server's snapshot: its boot and, when it reports them, the terminal behind
+/// `pane_1`.
+fn remote_snapshot(
+    boot_id: &str,
+    pane_1_terminal: Option<&str>,
+) -> crate::protocol::ClientShellSnapshot {
+    let mut remote_snapshot = snapshot();
+    remote_snapshot.boot_id = boot_id.into();
+    remote_snapshot.resource_facts =
+        pane_1_terminal.map(|terminal| crate::protocol::ClientShellResourceFacts {
+            pane_terminals: Some([("pane_1".to_string(), terminal.to_string())].into()),
+            ..Default::default()
+        });
+    remote_snapshot
+}
+
 /// One client, as its loop holds it: a shell showing a saved machine.
 struct Client {
     clock: Clock,
@@ -190,6 +206,11 @@ struct Client {
 impl Client {
     /// A client with Local and one saved machine, `Build`, on screen.
     fn showing_a_saved_machine() -> Self {
+        Self::showing(remote_snapshot("remote-boot", None))
+    }
+
+    /// As [`Self::showing_a_saved_machine`], its far server reporting `remote_snapshot`.
+    fn showing(remote_snapshot: crate::protocol::ClientShellSnapshot) -> Self {
         let clock = Arc::new(Mutex::new(Instant::now()));
         let now = *clock.lock().unwrap();
         let profile = profile();
@@ -199,12 +220,11 @@ impl Client {
         shell.set_endpoint_catalog(std::slice::from_ref(&profile));
         shell.set_snapshot(Box::new(snapshot()));
         shell.set_endpoint_status(&remote, ClientEndpointStatus::Online);
-        let mut remote_snapshot = snapshot();
-        remote_snapshot.boot_id = "remote-boot".into();
+        let boot_id = remote_snapshot.boot_id.clone();
         shell.set_endpoint_snapshot_for_generation(&remote, 7, Box::new(remote_snapshot));
         assert!(shell.activate_endpoint_projection(&remote));
         let mut remote_surface = surface();
-        remote_surface.boot_id = "remote-boot".into();
+        remote_surface.boot_id = boot_id;
         shell.set_pane_surface(remote_surface);
 
         let far = FarBridge::new(&clock);
@@ -340,6 +360,16 @@ impl Client {
     /// What a supervisor attempt and the surface activation after it leave
     /// behind: a new link to a new far bridge, on screen and taking input.
     fn reconnected(&mut self) -> FarBridge {
+        let mut remote_snapshot = snapshot();
+        remote_snapshot.boot_id = "remote-boot".into();
+        self.reconnected_to(remote_snapshot)
+    }
+
+    /// As [`Self::reconnected`], to a far server that reports `remote_snapshot`.
+    fn reconnected_to(
+        &mut self,
+        remote_snapshot: crate::protocol::ClientShellSnapshot,
+    ) -> FarBridge {
         let now = self.now();
         assert!(
             self.supervisors.reconnects_at_for_test(&self.remote, now),
@@ -359,8 +389,6 @@ impl Client {
         // Activation runs: input waits for it.
         self.scheduled = Some(ClientLoopEvent::Timer);
         self.settle();
-        let mut remote_snapshot = snapshot();
-        remote_snapshot.boot_id = "remote-boot".into();
         self.state
             .shell
             .as_mut()
@@ -616,4 +644,67 @@ fn a_remote_launcher_tab_survives_a_dormant_loss_and_reconnects_on_input() {
     // A server that cannot take a fresh surface ends the tab, as before.
     let (result, _, _, _) = remote_launcher_client(None);
     assert!(matches!(result, Err(ClientError::ConnectionLost(_))));
+}
+
+fn visible_notice(client: &Client) -> Option<String> {
+    client
+        .state
+        .shell
+        .as_ref()
+        .unwrap()
+        .visible_endpoint_notice
+        .as_ref()
+        .map(|notice| notice.body.clone())
+}
+
+// Issue 337 review P1: the far server restarted while the link was away, so a fresh
+// shell may sit where the old one was. Keys typed at the kept screen never reach it.
+#[test]
+fn held_keys_never_reach_a_far_server_that_restarted() {
+    let mut client = Client::showing_a_saved_machine();
+    client
+        .wait(REMOTE_DORMANT_AFTER + REMOTE_BRIDGE_IDLE_TIMEOUT)
+        .unwrap();
+    assert!(client.endpoints.connection(&client.remote).is_none());
+    client.type_keys("l");
+    let far = client.reconnected_to(remote_snapshot("remote-boot-2", None));
+    assert_eq!(typed_text(&far.received()), "", "no held key is delivered");
+    assert_eq!(
+        visible_notice(&client).as_deref(),
+        Some("Build restarted while the link was away; the keys typed meanwhile were not sent")
+    );
+    assert!(!client.state.quiet_links.is_lost(&client.remote));
+    // The tab works on: what is typed now goes to what is on screen now.
+    client.type_keys("x");
+    assert_eq!(typed_text(&far.received()), "x");
+}
+
+// Issue 337 review P1: the same server, but the pane's terminal was replaced at the same
+// pane id while the link was away. Its held keys are dropped too.
+#[test]
+fn held_keys_never_reach_a_pane_whose_terminal_was_replaced() {
+    let mut client = Client::showing(remote_snapshot("remote-boot", Some("term_a")));
+    client
+        .wait(REMOTE_DORMANT_AFTER + REMOTE_BRIDGE_IDLE_TIMEOUT)
+        .unwrap();
+    client.type_keys("l");
+    let far = client.reconnected_to(remote_snapshot("remote-boot", Some("term_b")));
+    assert_eq!(typed_text(&far.received()), "", "no held key is delivered");
+    assert_eq!(
+        visible_notice(&client).as_deref(),
+        Some("Build: the pane started again while the link was away; the keys typed meanwhile were not sent")
+    );
+}
+
+// The control: the same server and the same terminal take the held keys.
+#[test]
+fn held_keys_reach_the_same_terminal_after_a_quiet_reconnect() {
+    let mut client = Client::showing(remote_snapshot("remote-boot", Some("term_a")));
+    client
+        .wait(REMOTE_DORMANT_AFTER + REMOTE_BRIDGE_IDLE_TIMEOUT)
+        .unwrap();
+    client.type_keys("l");
+    let far = client.reconnected_to(remote_snapshot("remote-boot", Some("term_a")));
+    assert_eq!(typed_text(&far.received()), "ls");
+    client.assert_no_drop_shown();
 }

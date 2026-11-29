@@ -364,6 +364,27 @@ impl ClientShellState {
             .map(|snapshot| snapshot.boot_id.as_str())
     }
 
+    /// What input for `endpoint_id` reaches, as its last snapshot reports: the server's boot
+    /// and the terminal behind each pane (fork issue 337).
+    pub(crate) fn endpoint_input_target(
+        &self,
+        endpoint_id: &ClientEndpointId,
+    ) -> Option<crate::client::endpoint::InputTarget> {
+        let snapshot = self
+            .endpoints
+            .iter()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)?
+            .snapshot
+            .as_deref()?;
+        Some(crate::client::endpoint::InputTarget {
+            boot_id: snapshot.boot_id.clone(),
+            pane_terminals: snapshot
+                .resource_facts
+                .as_ref()
+                .and_then(|facts| facts.pane_terminals.clone()),
+        })
+    }
+
     pub(crate) fn endpoint_snapshot_matches(
         &self,
         endpoint_id: &ClientEndpointId,

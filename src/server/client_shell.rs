@@ -321,6 +321,7 @@ fn resource_facts(
     let mut background_activity = BTreeMap::new();
     let mut background_count = BTreeMap::new();
     let mut pane_process = BTreeMap::new();
+    let mut pane_terminals = BTreeMap::new();
     for public in &snapshot.panes {
         let Some((ws_idx, pane_id)) = app.parse_pane_id(&public.pane_id) else {
             continue;
@@ -332,6 +333,7 @@ fn resource_facts(
         let Some(terminal) = app.state.pane_terminal(pane_id) else {
             continue;
         };
+        pane_terminals.insert(public.pane_id.clone(), terminal.id.as_str().to_owned());
         if let Some(order) = terminal.pin_order {
             pane_pins.insert(public.pane_id.clone(), order);
         }
@@ -432,6 +434,7 @@ fn resource_facts(
         },
         macos_services_lost: app.macos_services_lost().then_some(true),
         pane_process: (!pane_process.is_empty()).then_some(pane_process),
+        pane_terminals: Some(pane_terminals),
     }
 }
 
@@ -841,6 +844,37 @@ mod tests {
                 public,
                 protocol::ClientPaneProcessState::Suspended
             )]))
+        );
+    }
+
+    // Fork issue 337: a client delivers input it held for a pane only to the same terminal.
+    #[tokio::test(flavor = "current_thread")]
+    async fn each_pane_names_its_terminal_to_clients() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("one")];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+
+        let (shell, _) = snapshot_with_completions(&app, "boot", 1, None, None);
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let public = app.public_pane_id(0, pane_id).unwrap();
+        let terminal = app
+            .state
+            .pane_terminal(pane_id)
+            .unwrap()
+            .id
+            .as_str()
+            .to_owned();
+        assert_eq!(
+            shell.resource_facts.unwrap().pane_terminals,
+            Some(std::collections::BTreeMap::from([(public, terminal)]))
         );
     }
 
