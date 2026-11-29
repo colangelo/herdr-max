@@ -2369,6 +2369,18 @@ impl App {
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
+        // The agent of a pane being moved is signalled already; a respawn
+        // now would race the move's end and its replacement (fork issue 302).
+        if self.idle_moves.contains_key(&pane_id) {
+            return encode_error(
+                id,
+                "pane_moving",
+                format!(
+                    "pane {} is being moved; respawn it once the move lands",
+                    params.pane_id
+                ),
+            );
+        }
         if self.pane_resume_launching(pane_id) {
             return encode_error(
                 id,
