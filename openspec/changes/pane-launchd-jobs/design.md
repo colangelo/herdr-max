@@ -113,8 +113,14 @@ any pane without one.
   or a shell. A pane that cannot start shows why and stops waiting.
 - The burst warning is logged when the third keeper ends within 2 s of the previous one, with that count; the
   resume logs how many panes started again.
-- Not kept across a restart: `suspended` is not saved. A restore or live handoff starts every pane anyway, the
-  suspended ones by their saved plans. A suspended pane has no history in later saves, only in the checkpoint.
+- Kept across a restart and a live handoff (fork issue 369; core-phase3 D2, a program is never started twice): the
+  save records a suspended pane's cause and the pid and start token of its program and of the agent detection saw
+  in it (`PaneSnapshot.suspension`, optional, so older builds ignore it and older files load). A restore or live
+  handoff runs D2's dead-program check first: while either may still run, or cannot be confirmed gone (no identity
+  recorded, a failed probe), the pane comes back suspended with that reason, starts nothing, and resumes in place
+  as above once both are gone. Proven gone, it restores as any pane does, by its saved plan. A file saved before
+  the field existed recorded no suspension, so its panes restore as before; a core pane's link decides for it
+  (core-phase3 D1b). A suspended pane has no history in later saves, only in the checkpoint.
 
 ## D4. TCC responsibility
 
