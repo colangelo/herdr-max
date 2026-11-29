@@ -1709,6 +1709,39 @@ mod tests {
     }
 
     #[test]
+    fn an_importer_with_the_wrong_token_is_refused_and_is_sent_no_manifest() {
+        let dir = std::env::temp_dir().join(format!("herdr-handoff-386-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("handoff.sock");
+        let listener = bind_listener(&socket).unwrap();
+        let manifest = manifest_for(empty_snapshot(), Vec::new(), None, None, None, None, None);
+        let importer_socket = socket.clone();
+        // The importer shows the wrong token, then reads whatever the
+        // exporter sends until it closes the connection.
+        let importer = std::thread::spawn(move || -> io::Result<Vec<u8>> {
+            let mut stream = UnixStream::connect(&importer_socket)?;
+            stream.write_all(b"wrong-token\n")?;
+            stream.flush()?;
+            let mut received = Vec::new();
+            stream.read_to_end(&mut received)?;
+            Ok(received)
+        });
+
+        let err = accept_and_validate_on(listener, &socket, "token", &manifest, true)
+            .expect_err("a wrong token must not be accepted");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        assert!(err.to_string().contains("token mismatch"), "{err}");
+        let received = importer.join().unwrap().unwrap();
+        assert!(
+            received.is_empty(),
+            "the manifest (session cwds, argv, resume plans) must not reach a peer with the wrong token, got {} bytes",
+            received.len()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_handshake_negotiates_the_transport_end_to_end() {
         // (importer announces, its version batches, transport expected)
         for (announcing_importer, version_batches, expected) in [
