@@ -411,4 +411,117 @@ mod tests {
             assert_eq!(label_call(&write).1, json!({"herdr.pinned": value}));
         }
     }
+
+    /// Polls `done` for up to five seconds.
+    fn wait_for(mut done: impl FnMut() -> bool) -> bool {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < end {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        done()
+    }
+
+    fn label_requests(core: &super::super::fake::FakeCore) -> Vec<Value> {
+        core.requests()
+            .into_iter()
+            .filter(|request| request["method"] == "terminal.label")
+            .map(|request| request["params"].clone())
+            .collect()
+    }
+
+    fn subscriptions(core: &super::super::fake::FakeCore) -> usize {
+        core.methods()
+            .iter()
+            .filter(|method| method.as_str() == "events.subscribe")
+            .count()
+    }
+
+    fn fake_core() -> super::super::fake::FakeCore {
+        let core = super::super::fake::FakeCore::start();
+        // Nextest runs each test in its own process, so the statics and the
+        // environment set here stay inside one test.
+        std::env::set_var("HC_SOCKET", &core.socket);
+        super::super::set_preferred(true);
+        core
+    }
+
+    // Fork issue 390: an enabled thread writes `herdr.seen` to core; once
+    // disabled the thread ends and later writes are dropped.
+    #[test]
+    fn an_enabled_label_thread_writes_seen_and_a_disabled_one_ends_and_drops_writes() {
+        let core = fake_core();
+        let (events, mut facts) = tokio::sync::mpsc::channel(64);
+        set_enabled(true, events);
+        assert!(
+            wait_for(|| subscriptions(&core) == 1),
+            "{:?}",
+            core.methods()
+        );
+
+        write(LabelWrite::Seen {
+            address: "t1".into(),
+            turn: 3,
+        });
+        assert!(wait_for(|| !label_requests(&core).is_empty()));
+        assert_eq!(
+            label_requests(&core),
+            vec![json!({"terminal": "t1", "labels": {"herdr.seen": "3"}})]
+        );
+
+        set_enabled(false, tokio::sync::mpsc::channel(1).0);
+        // The thread held the only sender; its end closes the channel.
+        assert!(
+            wait_for(|| matches!(
+                facts.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+            )),
+            "the label thread did not end"
+        );
+        write(LabelWrite::Seen {
+            address: "t1".into(),
+            turn: 4,
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(
+            label_requests(&core).len(),
+            1,
+            "{:?}",
+            label_requests(&core)
+        );
+    }
+
+    // Fork issue 390: after a reload (disable, enable) one write reaches core
+    // once, not once per thread generation.
+    #[test]
+    fn a_reloaded_label_thread_has_one_writer() {
+        let core = fake_core();
+        let (events, _facts) = tokio::sync::mpsc::channel(64);
+        set_enabled(true, events.clone());
+        assert!(
+            wait_for(|| subscriptions(&core) == 1),
+            "{:?}",
+            core.methods()
+        );
+        set_enabled(false, events.clone());
+        set_enabled(true, events);
+        assert!(
+            wait_for(|| subscriptions(&core) == 2),
+            "{:?}",
+            core.methods()
+        );
+
+        write(LabelWrite::Seen {
+            address: "t1".into(),
+            turn: 5,
+        });
+        assert!(wait_for(|| !label_requests(&core).is_empty()));
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(
+            label_requests(&core),
+            vec![json!({"terminal": "t1", "labels": {"herdr.seen": "5"}})]
+        );
+    }
 }
