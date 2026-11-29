@@ -357,14 +357,16 @@ server without that method rejects the request and respawns nothing.
 
 `pane orphans` lists the Herdr Core programs of this session that no pane
 shows: live terminals labelled for this Herdr session (`herdr.session`) that no
-pane is attached to. Each entry has its `core_session`, its `terminal` address
+pane is attached to, in every Herdr Core session that answers, also after a
+switch to `runtime = "pty"`. Each entry has its `core_session`, its `terminal` address
 (`t7`), the `pane_id` it was started for when it is labelled with one, and
 `on_machine` when it runs on a Herdr Core machine. Herdr never ends such a
 program by itself, since it may hold someone's work.
 `pane adopt <terminal>` shows one in a new pane, in a new workspace or, with
 `--workspace`, in a new tab of that workspace; nothing new starts, and the
 result is the new pane (`.result.pane.pane_id`). `pane end-orphan <terminal>`
-ends one, as closing its pane would have. Both act only on a terminal that is
+ends one, as closing its pane would have: Herdr Core's kill, then the end of
+the program's session, so its detached jobs end too. Both act only on a terminal that is
 still such a program, on this Mac's Herdr Core; any other one fails with
 `orphan_not_found`, and one on a machine with `orphan_on_machine`. When two
 core sessions have a terminal with the same address, name one with
