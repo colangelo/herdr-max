@@ -141,21 +141,6 @@ fn region_of(name: &str) -> Result<AnchorRegion, String> {
 }
 
 impl AnswerAnchor {
-    /// An anchor over the whole screen with one prompt and one answer
-    /// pattern, for tests of the scroll that use made-up screens.
-    #[cfg(test)]
-    pub(crate) fn test_new(prompt: &str, answer: &str, pinned_top_rows: usize) -> Self {
-        ManifestAnswerAnchor {
-            region: "above_prompt_box".into(),
-            prompt_line_regex: vec![prompt.into()],
-            answer_line_regex: vec![answer.into()],
-            pinned_top_rows,
-            bottom: AnchorBottomKey::CtrlEnd,
-        }
-        .compile()
-        .expect("test anchor compiles")
-    }
-
     pub(crate) fn pinned_top_rows(&self) -> usize {
         self.pinned_top_rows
     }
