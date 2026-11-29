@@ -208,7 +208,13 @@ HC_SESSION=default hc ls --label herdr.session=herdr
 HC_SESSION=herdr hc ls --label herdr.session=herdr
 ```
 
-When you return to this version, a notice names the terminals that were left running without a pane. Herdr leaves them running. End one with `HC_SESSION=default hc kill <address>`.
+When you return to this version, a notice names the terminals that were left running without a pane. Herdr leaves them running. `herdr pane orphans` lists them, `herdr pane adopt <address>` shows one in a new pane, and `herdr pane end-orphan <address>` ends one.
+
+### Programs without a pane
+
+Closing a pane, a tab or a workspace ends the Herdr Core programs of the panes it closes. When Herdr Core does not confirm that a program ended (it did not answer, or the kill did not take), a notice names the terminal, and the program may still run without a pane. A move of a pane to another workspace keeps its program and gives the pane a new id. Herdr labels the program's terminal with that id, so the next server attaches the pane to it again. A pane moved before this version still attaches, through the id it had before the move. A restart keeps only the programs of the panes the session saves, so a popup's program ends with the server.
+
+Herdr never ends a program without a pane by itself, since it may hold someone's work. At startup it names them in a notice. At any time, `herdr pane orphans` lists them, `herdr pane adopt <address>` shows one in a new pane, and `herdr pane end-orphan <address>` ends one.
 
 ### Keeping a pane on the PTY
 
