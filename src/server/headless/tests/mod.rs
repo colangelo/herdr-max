@@ -6191,6 +6191,50 @@ fn client_popup_plain_page_key_remains_popup_input() {
 }
 
 #[test]
+fn a_client_typing_moves_the_human_input_stamp_and_a_mouse_report_does_not() {
+    with_terminal_attach_runtime(b"\x1b[?1000h\x1b[?1006h", 0, |runtime, _input_rx| {
+        assert_eq!(runtime.last_human_input_at_ms(), None);
+
+        apply_client_pane_input_events(
+            runtime,
+            &[crate::protocol::ClientPaneInputEvent::Mouse {
+                kind: crate::protocol::ClientMouseKind::Down(crate::protocol::ClientMouseButton::Left),
+                position: crate::protocol::ClientMousePosition::Cell { column: 1, row: 1 },
+                geometry: None,
+                modifiers: 0,
+                lines: 1,
+            }],
+        )
+        .expect("mouse input");
+        assert!(runtime.last_input_at_ms().is_some());
+        assert_eq!(runtime.last_human_input_at_ms(), None, "a click is not typing");
+    });
+
+    let typed: [Box<dyn Fn(&crate::terminal::TerminalRuntime)>; 3] = [
+        Box::new(|runtime| {
+            apply_terminal_attach_input(runtime, b"x".to_vec()).expect("attach key")
+        }),
+        Box::new(|runtime| {
+            apply_terminal_attach_input(runtime, b"\x1b[200~pasted\x1b[201~".to_vec())
+                .expect("attach paste")
+        }),
+        Box::new(|runtime| {
+            let _ = apply_client_pane_input_events(
+                runtime,
+                &[crate::protocol::ClientPaneInputEvent::Paste("pasted".into())],
+            );
+        }),
+    ];
+    for type_it in typed {
+        with_terminal_attach_runtime(b"", 0, |runtime, _input_rx| {
+            type_it(runtime);
+            let human = runtime.last_human_input_at_ms().expect("typing is human");
+            assert!(runtime.last_input_at_ms() >= Some(human));
+        });
+    }
+}
+
+#[test]
 fn terminal_attach_paste_uses_plain_text_when_runtime_did_not_enable_brackets() {
     with_terminal_attach_runtime(b"", 0, |runtime, input_rx| {
         apply_terminal_attach_input(runtime, b"\x1b[200~line one\nline two\x1b[201~".to_vec())

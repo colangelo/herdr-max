@@ -389,6 +389,11 @@ impl App {
                 self.terminal_runtimes.get(&terminal.id),
             )
             .map(|stamp| stamp / 1000),
+            last_human_input_at_unix: crate::terminal::pane_last_human_input_at_ms(
+                terminal,
+                self.terminal_runtimes.get(&terminal.id),
+            )
+            .map(|stamp| stamp / 1000),
             scroll: None,
             revision: terminal.revision,
         })

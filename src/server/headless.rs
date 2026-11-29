@@ -39,6 +39,7 @@ use crate::api;
 use crate::app;
 use crate::config;
 use crate::events::AppEvent;
+use crate::pane::InputSource;
 use crate::ipc::{
     bind_local_listener, remove_socket_file_if_owned, socket_file_identity, LocalListener,
     SocketFileIdentity,
@@ -1314,7 +1315,9 @@ impl HeadlessServer {
                 };
                 if let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) {
                     let payload = paste_payload_for_runtime(runtime, &path);
-                    if let Err(err) = runtime.try_send_bytes(Bytes::from(payload)) {
+                    if let Err(err) =
+                        runtime.try_send_bytes_from(Bytes::from(payload), InputSource::Human)
+                    {
                         warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach clipboard image paste failed");
                     }
                 }

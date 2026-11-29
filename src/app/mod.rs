@@ -4096,6 +4096,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn api_writes_move_the_input_stamp_and_never_the_human_one() {
+        use crate::api::schema::{
+            Method, PaneSendInputParams, PaneSendKeysParams, PaneSendTextParams, Request,
+        };
+
+        let mut app = test_app();
+        let workspace = Workspace::test_new("human-input-stamp");
+        let root = workspace.tabs[0].root_pane;
+        app.state.workspaces = vec![workspace];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        let pane_id = app.pane_info(0, root).unwrap().pane_id;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&root]
+            .attached_terminal_id
+            .clone();
+        let (runtime, _receiver) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        app.terminal_runtimes.insert(terminal_id, runtime);
+
+        let methods = [
+            Method::PaneSendText(PaneSendTextParams {
+                pane_id: pane_id.clone(),
+                text: "hello".into(),
+            }),
+            Method::PaneSendKeys(PaneSendKeysParams {
+                pane_id: pane_id.clone(),
+                keys: vec!["Enter".into()],
+            }),
+            Method::PaneSendInput(PaneSendInputParams {
+                pane_id: pane_id.clone(),
+                text: "hi".into(),
+                keys: vec!["Enter".into()],
+            }),
+        ];
+        let mut earlier = None;
+        for method in methods {
+            let name = format!("{method:?}");
+            let response = app.handle_api_request(Request {
+                id: "req_api_write".into(),
+                method,
+            });
+            let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+            assert!(response.get("error").is_none(), "{name}: {response}");
+            let info = app.pane_info(0, root).unwrap();
+            let stamp = info.last_input_at_unix;
+            assert!(stamp.is_some(), "{name} moves last_input_at_unix");
+            assert!(stamp >= earlier, "{name} never moves the stamp back");
+            earlier = stamp;
+            assert_eq!(
+                info.last_human_input_at_unix, None,
+                "{name} is an API write, not a person typing"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn failed_agent_start_input_rolls_back_and_can_retry() {
         let mut app = test_app();
         let workspace = Workspace::test_new("agent-start-input-failure");

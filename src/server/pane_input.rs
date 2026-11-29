@@ -1,6 +1,7 @@
 use bytes::Bytes;
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 
+use crate::pane::InputSource;
 use crate::protocol::{AttachScrollDirection, AttachScrollSource, ClientPaneInputEvent};
 
 pub(super) fn downgrade_ineligible_pixel_mouse(
@@ -191,11 +192,11 @@ pub(super) fn apply_terminal_attach_input(
     runtime.scroll_reset();
     if let Some(text) = crate::raw_input::complete_text_bracketed_paste(&data) {
         runtime
-            .try_send_paste(text.to_owned())
+            .try_send_paste_from(text.to_owned(), InputSource::Human)
             .map_err(|err| format!("terminal attach paste failed: {err}"))
     } else {
         runtime
-            .try_send_bytes(Bytes::from(data))
+            .try_send_bytes_from(Bytes::from(data), InputSource::Human)
             .map_err(|err| format!("terminal attach input failed: {err}"))
     }
 }
@@ -338,7 +339,7 @@ pub(super) fn apply_client_terminal_input_events(
                 let bytes = runtime.encode_terminal_key(key);
                 if !bytes.is_empty() {
                     runtime
-                        .try_send_bytes(Bytes::from(bytes))
+                        .try_send_bytes_from(Bytes::from(bytes), InputSource::Human)
                         .map_err(|err| format!("targeted pane key input failed: {err}"))?;
                     *keyboard_forwarded |= key_event.kind != KeyEventKind::Release;
                 }
@@ -346,14 +347,17 @@ pub(super) fn apply_client_terminal_input_events(
             crate::raw_input::RawInputEvent::Text(text) => {
                 runtime.scroll_reset();
                 runtime
-                    .try_send_bytes(Bytes::copy_from_slice(text.as_str().as_bytes()))
+                    .try_send_bytes_from(
+                        Bytes::copy_from_slice(text.as_str().as_bytes()),
+                        InputSource::Human,
+                    )
                     .map_err(|err| format!("targeted pane text input failed: {err}"))?;
                 *keyboard_forwarded |= !text.as_str().is_empty();
             }
             crate::raw_input::RawInputEvent::Paste(text) => {
                 runtime.scroll_reset();
                 runtime
-                    .try_send_paste(text)
+                    .try_send_paste_from(text, InputSource::Human)
                     .map_err(|err| format!("targeted pane paste failed: {err}"))?;
             }
             crate::raw_input::RawInputEvent::Mouse(_)
