@@ -117,6 +117,7 @@ pub enum GuardedEndRefusal {
     Mismatch(String),
     /// The program was the one named, but core did not confirm its end:
     /// the kill was refused, timed out or did not take.
+    #[cfg_attr(not(unix), allow(dead_code))] // only the Unix-only core backend ends a program
     NotEnded(String),
 }
 
