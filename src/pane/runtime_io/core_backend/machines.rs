@@ -120,6 +120,13 @@ pub(crate) fn machine_env_wrapper() -> Vec<String> {
     super::machine_spawn::machine_env_wrapper()
 }
 
+/// A program's words as they follow the wrapper: one that starts with a
+/// `NAME=VALUE`-looking word runs through `sh -c 'exec "$0" "$@"'` so `env`
+/// does not take it as an assignment (#451).
+pub(crate) fn machine_program_words(words: impl IntoIterator<Item = String>) -> Vec<String> {
+    super::machine_spawn::machine_program_words(words)
+}
+
 /// The machine of a core address (`ac-mbm5/t7`); `None` for this Mac's
 /// own terminals and for an address that does not parse.
 pub(crate) fn machine_of_address(address: &str) -> Option<crate::core_machine::MachineName> {
