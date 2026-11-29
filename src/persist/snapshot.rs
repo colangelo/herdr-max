@@ -822,6 +822,41 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     Some(format!("{:x}", Sha256::digest(bytes)))
 }
 
+/// Fingerprint of the session structure only: workspace ids and names, tab
+/// names and layouts, pane ids and counts. Fields that change while the user
+/// works (cwd, last input time, todos, selection, client size) are left out so
+/// the recovery ring only takes a new entry when the layout itself changed.
+pub(super) fn structure_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    let workspaces: Vec<_> = snapshot
+        .workspaces
+        .iter()
+        .map(|workspace| {
+            let tabs: Vec<_> = workspace
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let mut pane_ids: Vec<u32> = tab.panes.keys().copied().collect();
+                    pane_ids.sort_unstable();
+                    serde_json::json!({
+                        "name": tab.custom_name,
+                        "layout": tab.layout,
+                        "panes": pane_ids,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "id": workspace.id,
+                "name": workspace.custom_name,
+                "tabs": tabs,
+            })
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&workspaces).ok()?;
+    Some(format!("{:x}", Sha256::digest(bytes)))
+}
+
 /// Capture a pane's todos. The link target is stored as the pane's current raw
 /// id, matching how the rest of the snapshot refers to panes; restore remaps it.
 fn capture_pane_todos(terminal: &crate::terminal::TerminalState) -> Vec<PaneTodoSnapshot> {
@@ -1145,6 +1180,41 @@ mod tests {
         assert_eq!(
             layout_fingerprint(&older).as_deref(),
             Some(without.as_str())
+        );
+    }
+
+    #[test]
+    fn structure_fingerprint_ignores_activity_and_tracks_layout() {
+        let base = parse_snapshot(include_str!(
+            "../../tests/fixtures/session/current-herdr-session.json"
+        ))
+        .unwrap();
+        let expected = structure_fingerprint(&base).unwrap();
+
+        let mut busy = parse_snapshot(&serde_json::to_string(&base).unwrap()).unwrap();
+        busy.selected += 1;
+        busy.last_client_size = Some((321, 123));
+        for pane in busy.workspaces[0].tabs[0].panes.values_mut() {
+            pane.last_input_at_ms = Some(pane.last_input_at_ms.unwrap_or(0) + 60_000);
+            pane.cwd = PathBuf::from("/elsewhere");
+        }
+        assert_eq!(
+            structure_fingerprint(&busy).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_ne!(layout_fingerprint(&busy), layout_fingerprint(&base));
+
+        let mut resized = parse_snapshot(&serde_json::to_string(&base).unwrap()).unwrap();
+        let tab = &mut resized.workspaces[0].tabs[0];
+        tab.layout = LayoutSnapshot::Split {
+            direction: DirectionSnapshot::Horizontal,
+            ratio: 0.5,
+            first: Box::new(std::mem::replace(&mut tab.layout, LayoutSnapshot::Pane(0))),
+            second: Box::new(LayoutSnapshot::Pane(u32::MAX)),
+        };
+        assert_ne!(
+            structure_fingerprint(&resized).as_deref(),
+            Some(expected.as_str())
         );
     }
 
