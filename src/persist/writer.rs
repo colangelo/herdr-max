@@ -157,8 +157,8 @@ fn preserve_snapshot_history(path: &Path) -> io::Result<()> {
     if let Some((_, latest)) = existing.last() {
         let previous_bytes = std::fs::read(latest)?;
         if let Ok(previous) = serde_json::from_slice::<SessionSnapshot>(&previous_bytes) {
-            if super::snapshot::layout_fingerprint(&snapshot).is_some_and(|fingerprint| {
-                super::snapshot::layout_fingerprint(&previous).as_ref() == Some(&fingerprint)
+            if super::snapshot::structure_fingerprint(&snapshot).is_some_and(|fingerprint| {
+                super::snapshot::structure_fingerprint(&previous).as_ref() == Some(&fingerprint)
             }) {
                 return Ok(());
             }
@@ -446,6 +446,39 @@ mod tests {
             .unwrap();
         writer.save(&snapshot(), None);
         assert_eq!(snapshots(&writer), vec![(1, old)]);
+        std::fs::remove_dir_all(writer.path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn snapshot_ring_ignores_activity_but_takes_layout_changes() {
+        let mut writer = writer(false);
+        writer.save(&snapshot(), None);
+        assert_eq!(snapshots(&writer).len(), 1);
+        let age = |writer: &SessionWriter| {
+            for (_, path) in snapshots(writer) {
+                File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(UNIX_EPOCH))
+                    .unwrap();
+            }
+        };
+
+        age(&writer);
+        let mut typed = snapshot();
+        for pane in typed.workspaces[0].tabs[0].panes.values_mut() {
+            pane.last_input_at_ms = Some(pane.last_input_at_ms.unwrap_or(0) + 1);
+            pane.cwd = PathBuf::from("/typed/elsewhere");
+        }
+        writer.save(&typed, None);
+        assert_eq!(snapshots(&writer).len(), 1);
+
+        age(&writer);
+        let mut changed = snapshot();
+        changed.workspaces[0].tabs[0].custom_name = Some("a different tab".into());
+        writer.save(&changed, None);
+        assert_eq!(snapshots(&writer).len(), 2);
         std::fs::remove_dir_all(writer.path.parent().unwrap()).unwrap();
     }
 
