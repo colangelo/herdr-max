@@ -5,8 +5,9 @@
 //! that retitles the window, a CSI that moves the cursor over earlier
 //! lines. A human-readable line built from far text shows each control as
 //! a visible escape instead (`\x1b`, `\x7f`, `\u{9b}`), so it reaches the
-//! terminal as plain characters. JSON output needs none of this: serde
-//! escapes every control already.
+//! terminal as plain characters. JSON output goes through `json_line`:
+//! serde escapes the C0 controls already, but leaves DEL, the C1 controls
+//! (U+009B is an 8-bit CSI) and the bidi marks raw.
 
 use std::borrow::Cow;
 
@@ -34,6 +35,29 @@ pub(crate) fn far_text(text: &str) -> String {
         .map(|line| escape(line, true))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// `value` as one line of JSON for a terminal: what serde writes, with every
+/// character `visible_line` would hide written as a `\uXXXX` escape. The
+/// result is the same JSON value. Such a character can only sit inside a
+/// string, since every structural character is ASCII and not hidden.
+pub(crate) fn json_line<T: serde::Serialize + ?Sized>(value: &T) -> serde_json::Result<String> {
+    let text = serde_json::to_string(value)?;
+    if !text.chars().any(is_hidden) {
+        return Ok(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for ch in text.chars() {
+        if is_hidden(ch) {
+            let mut units = [0u16; 2];
+            for unit in ch.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    Ok(out)
 }
 
 fn escape(text: &str, backslash: bool) -> Cow<'_, str> {
@@ -119,6 +143,25 @@ mod tests {
             visible_line("C:\\dir"),
             "C:\\dir",
             "local text is unchanged"
+        );
+    }
+
+    /// #315: serde leaves DEL, U+009B and U+202E raw; `json_line` writes
+    /// them as `\u` escapes and the value is unchanged.
+    #[test]
+    fn json_lines_carry_no_raw_c1_bidi_or_del() {
+        let far = "a\x1b]52;c;aGk=\x07b\u{9b}1Ac\u{202e}d\x7fe\nf\u{2028}g\u{85}";
+        let value = serde_json::json!({ far: [far], "n": 1 });
+        let line = json_line(&value).unwrap();
+        assert!(!line.chars().any(is_hidden), "a control survived: {line:?}");
+        assert!(line.contains("\\u009b") && line.contains("\\u202e") && line.contains("\\u007f"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            value
+        );
+        assert_eq!(
+            json_line(&serde_json::json!({"a": "é漢"})).unwrap(),
+            "{\"a\":\"é漢\"}"
         );
     }
 

@@ -543,10 +543,11 @@ fn validate_machine_command(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// A far string with an OSC 52 clipboard write, a CSI, a C1 control and a
-/// bidi override, for the tests of every human-readable output (#311).
+/// A far string with an OSC 52 clipboard write, a CSI, a C1 control, a
+/// bidi override and a newline, for the tests of every human-readable
+/// output (#311).
 #[cfg(test)]
-pub(super) const FAR_CONTROLS: &str = "x\x1b]52;c;aGk=\x07\x1b[2K\u{9b}1A\u{202e}y";
+pub(super) const FAR_CONTROLS: &str = "x\x1b]52;c;aGk=\x07\x1b[2K\u{9b}1A\u{202e}y\nz";
 
 /// `with_test_client` around `run`, for a remote target.
 #[cfg(test)]
@@ -558,8 +559,16 @@ pub(super) fn as_remote<T>(run: impl FnOnce() -> T) -> T {
 /// The far text as it must print for a remote target, and no control left.
 #[cfg(test)]
 pub(super) fn assert_escaped(printed: &str) {
+    // One line shows the newline escaped; a multi-line body keeps its real
+    // newlines and escapes each line.
+    let one_line = crate::remote::visible_line(FAR_CONTROLS).into_owned();
+    let per_line = FAR_CONTROLS
+        .split('\n')
+        .map(|line| crate::remote::visible_line(line).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        printed.contains(crate::remote::visible_line(FAR_CONTROLS).as_ref()),
+        printed.contains(&one_line) || printed.contains(&per_line),
         "far text not escaped: {printed:?}"
     );
     assert!(
@@ -1008,6 +1017,196 @@ mod tests {
             }
         }
         table
+    }
+
+    /// Commands a dispatch walk cannot run in a unit test: they block on the
+    /// far server, or change local state (the plugin registry) before any
+    /// reply is printed.
+    const NOT_DISPATCHED: &[(&str, &str)] = &[
+        ("agent", "wait"),
+        ("agent", "start"),
+        ("agent", "prompt"),
+        ("pane", "wait-output"),
+        ("pane", "run"),
+        ("plugin", "link"),
+        ("plugin", "unlink"),
+        ("plugin", "enable"),
+        ("plugin", "disable"),
+        ("plugin", "action"),
+        ("plugin", "log"),
+        ("plugin", "pane"),
+    ];
+
+    /// Arguments for the commands whose own parser wants more than clap's
+    /// required set.
+    const EXPLICIT_ARGS: &[(&str, &str, &[&str])] = &[
+        (
+            "workspace",
+            "report-metadata",
+            &["w1", "--source", "mod", "--token", "phase=review"],
+        ),
+        ("agent", "message", &["reviewer", "hello"]),
+        (
+            "pane",
+            "swap",
+            &["--source-pane", "w1:p1", "--target-pane", "w1:p2"],
+        ),
+        ("pane", "send-text", &["w1:p2", "hello"]),
+        ("pane", "send-keys", &["w1:p2", "enter"]),
+        (
+            "pane",
+            "report-agent",
+            &[
+                "w1:p2", "--source", "mod", "--agent", "claude", "--state", "idle",
+            ],
+        ),
+        (
+            "pane",
+            "release-agent",
+            &["w1:p2", "--source", "mod", "--agent", "claude"],
+        ),
+        (
+            "pane",
+            "report-metadata",
+            &["w1:p2", "--source", "mod", "--token", "phase=review"],
+        ),
+        (
+            "pane",
+            "report-hint",
+            &[
+                "w1:p2", "--source", "mod", "--agent", "claude", "--kind", "question",
+            ],
+        ),
+        ("pane", "clear", &["w1:p2"]),
+        ("worktree", "open", &["--path", "/x"]),
+        ("agent", "rename", &["reviewer", "name"]),
+        ("pane", "rename", &["w1:p2", "name"]),
+        ("pane", "input", &["--right-click", "pane", "w1:p2"]),
+        ("pane", "move", &["--new-tab", "w1:p2"]),
+    ];
+
+    /// Commands whose success prints nothing, or a count with no far text:
+    /// there is no JSON line to check.
+    const QUIET: &[(&str, &str)] = &[("server", "stop"), ("notification", "clear")];
+
+    /// `herdr <command> <sub>` with a value for each required argument that
+    /// clap accepts, found by trying a few shapes.
+    fn argv_for(command: &str, sub: &str) -> Option<Vec<String>> {
+        let tree = crate::cli::spec::command();
+        let top = tree.find_subcommand(command).expect("command in the tree");
+        let leaf = if sub.is_empty() {
+            top
+        } else {
+            top.find_subcommand(sub).expect("subcommand in the tree")
+        };
+        for value in ["1", "x", "w_1"] {
+            let mut words = vec!["herdr".to_string(), command.to_string()];
+            if !sub.is_empty() {
+                words.push(sub.to_string());
+            }
+            for arg in leaf.get_arguments().filter(|arg| arg.is_required_set()) {
+                let chosen = arg
+                    .get_value_parser()
+                    .possible_values()
+                    .and_then(|mut values| values.next().map(|v| v.get_name().to_string()))
+                    .unwrap_or_else(|| value.to_string());
+                match arg.get_long() {
+                    Some(long) => {
+                        words.push(format!("--{long}"));
+                        words.push(chosen);
+                    }
+                    None => words.push(chosen),
+                }
+            }
+            if leaf
+                .clone()
+                .no_binary_name(true)
+                .try_get_matches_from(words[if sub.is_empty() { 2 } else { 3 }..].to_vec())
+                .is_ok()
+            {
+                return Some(words);
+            }
+        }
+        None
+    }
+
+    /// #315: the walk runs the command through the CLI dispatch with a far
+    /// reply full of controls: a command classified as JSON prints only JSON
+    /// lines, and none carries a raw control, C1 or bidi mark.
+    #[test]
+    fn every_json_machine_command_prints_json_with_no_raw_control_through_dispatch() {
+        use crate::cli::fork_inventory_tests::Capture;
+        let far = serde_json::json!({
+            FAR_CONTROLS: FAR_CONTROLS, "list": [FAR_CONTROLS], "todo": {"text": FAR_CONTROLS}
+        });
+        let far_error = serde_json::json!({
+            "id": "x", "error": {"code": FAR_CONTROLS, "message": FAR_CONTROLS}
+        });
+        let mut dispatched = 0;
+        let mut unbuilt = Vec::new();
+        let mut silent = Vec::new();
+        for (command, sub, printed) in machine_command_printers() {
+            if !matches!(printed, Printed::JsonOrQuiet) || NOT_DISPATCHED.contains(&(command, sub))
+            {
+                continue;
+            }
+            let Some(argv) = EXPLICIT_ARGS
+                .iter()
+                .find(|(c, s, _)| *c == command && *s == sub)
+                .map(|(c, s, rest)| {
+                    ["herdr", c, s]
+                        .iter()
+                        .chain(rest.iter())
+                        .map(|w| w.to_string())
+                        .collect()
+                })
+                .or_else(|| argv_for(command, sub))
+            else {
+                unbuilt.push(format!("{command} {sub}"));
+                continue;
+            };
+            let capture = Capture::begin();
+            // A reply that succeeds, then one that fails: a command quiet on
+            // success still prints its error.
+            let mut lines = Vec::new();
+            for reply in [&far, &far_error] {
+                if reply.get("error").is_some() {
+                    capture.queue_response(reply.clone());
+                } else {
+                    capture.set_default(reply.clone());
+                }
+                crate::cli::PRINTED_JSON.with_borrow_mut(Vec::clear);
+                as_remote(|| crate::cli::maybe_run(&argv))
+                    .unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+                lines.extend(crate::cli::PRINTED_JSON.with_borrow(Clone::clone));
+            }
+            drop(capture);
+            if lines.is_empty() && !QUIET.contains(&(command, sub)) {
+                silent.push(argv.join(" "));
+            }
+            for line in &lines {
+                assert!(
+                    serde_json::from_str::<serde_json::Value>(line).is_ok(),
+                    "{argv:?} printed non-JSON: {line:?}"
+                );
+                assert!(
+                    !line.chars().any(|ch| ch.is_control()
+                        || ('\u{200e}'..='\u{200f}').contains(&ch)
+                        || ('\u{202a}'..='\u{202e}').contains(&ch)),
+                    "{argv:?} printed a raw control: {line:?}"
+                );
+            }
+            dispatched += 1;
+        }
+        assert!(
+            silent.is_empty(),
+            "printed no JSON through dispatch: {silent:#?}"
+        );
+        assert!(unbuilt.is_empty(), "no arguments found for {unbuilt:?}");
+        assert!(
+            dispatched > 40,
+            "the walk dispatched only {dispatched} commands"
+        );
     }
 
     #[test]

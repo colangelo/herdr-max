@@ -779,13 +779,45 @@ pub(super) fn parse_attach_target(args: &[String], usage: &str) -> Result<(Strin
     Ok((target.clone(), takeover))
 }
 
+/// `value` as one line of JSON for the terminal: C1 controls and bidi marks
+/// escaped, which serde leaves raw (#315).
+pub(super) fn json_text(value: &impl Serialize) -> String {
+    crate::remote::json_line(value).unwrap_or_else(|err| {
+        format!("{{\"error\":{{\"code\":\"render_failed\",\"message\":\"{err}\"}}}}")
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The JSON lines printed through `print_json` and `eprint_json` on this
+    /// thread, for the dispatch tests.
+    pub(super) static PRINTED_JSON: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Prints `value` as a JSON line on stdout.
+pub(super) fn print_json(value: &impl Serialize) {
+    let text = json_text(value);
+    #[cfg(test)]
+    PRINTED_JSON.with_borrow_mut(|printed| printed.push(text.clone()));
+    println!("{text}");
+}
+
+/// Prints `value` as a JSON line on stderr.
+pub(super) fn eprint_json(value: &impl Serialize) {
+    let text = json_text(value);
+    #[cfg(test)]
+    PRINTED_JSON.with_borrow_mut(|printed| printed.push(text.clone()));
+    eprintln!("{text}");
+}
+
 pub(super) fn print_response(response: &serde_json::Value) -> std::io::Result<i32> {
     if response.get("error").is_some() {
-        eprintln!("{}", serde_json::to_string(response).unwrap());
+        eprint_json(response);
         return Ok(1);
     }
 
-    println!("{}", serde_json::to_string(response).unwrap());
+    print_json(response);
     Ok(0)
 }
 
@@ -846,7 +878,7 @@ pub(super) fn send_ok_request(method: Method) -> std::io::Result<i32> {
     })?;
 
     if response.get("error").is_some() {
-        eprintln!("{}", serde_json::to_string(&response).unwrap());
+        eprint_json(&response);
         return Ok(1);
     }
 
@@ -918,10 +950,7 @@ fn ensure_server_protocol_compatible(client: &ApiClient, request: &Request) -> s
         return Ok(());
     };
 
-    eprintln!(
-        "{}",
-        serde_json::to_string(&response).map_err(std::io::Error::other)?
-    );
+    eprint_json(&response);
     Err(protocol_guard::reported_error())
 }
 
@@ -1083,16 +1112,12 @@ fn print_session_table(sessions: &[crate::session::SessionInfo]) {
 }
 
 fn print_session_error(code: &str, message: &str) {
-    eprintln!(
-        "{}",
-        serde_json::to_string(&serde_json::json!({
-            "error": {
-                "code": code,
-                "message": message,
-            }
-        }))
-        .unwrap()
-    );
+    eprint_json(&serde_json::json!({
+        "error": {
+            "code": code,
+            "message": message,
+        }
+    }));
 }
 
 fn print_config_help() {
@@ -1123,7 +1148,7 @@ fn print_session_help() {
 }
 
 fn _print_json<T: Serialize>(value: &T) {
-    println!("{}", serde_json::to_string(value).unwrap());
+    print_json(value);
 }
 
 #[cfg(test)]
