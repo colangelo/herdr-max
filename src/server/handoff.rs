@@ -648,6 +648,12 @@ pub(crate) fn receive(socket_path: &Path, token: &str) -> io::Result<ReceivedHan
             manifest.version
         )));
     }
+    if !crate::persist::snapshot_version_supported(manifest.snapshot.version) {
+        return Err(io::Error::other(format!(
+            "handoff snapshot version {} is newer than this server supports",
+            manifest.snapshot.version
+        )));
+    }
     if manifest
         .expected_protocol
         .is_some_and(|protocol| protocol != crate::protocol::PROTOCOL_VERSION)
@@ -1650,6 +1656,41 @@ mod tests {
         );
         assert!(importer.join().unwrap().is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fork issue 383: an importer refuses a snapshot newer than it reads,
+    /// so the exporter rolls back instead of a downgrade dropping fields.
+    #[test]
+    fn the_importer_refuses_a_snapshot_newer_than_it_supports() {
+        for (offset, accepted) in [(-1_i64, true), (0, true), (1, false)] {
+            let dir = std::env::temp_dir()
+                .join(format!("herdr-handoff-383-{}-{offset}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let socket = dir.join("handoff.sock");
+            let listener = bind_listener(&socket).unwrap();
+            let mut snapshot = empty_snapshot();
+            snapshot.version =
+                u32::try_from(i64::from(crate::persist::SNAPSHOT_VERSION_FOR_TEST) + offset)
+                    .unwrap();
+            let manifest = manifest_for(snapshot, Vec::new(), None, None, None, None, None);
+            let importer_socket = socket.clone();
+            let importer = std::thread::spawn(move || receive(&importer_socket, "token"));
+            let exported = accept_and_validate_on(listener, &socket, "token", &manifest, true);
+            let imported = importer.join().unwrap();
+            if accepted {
+                assert!(exported.is_ok(), "offset {offset}: {:?}", exported.err());
+                assert!(imported.is_ok(), "offset {offset}");
+            } else {
+                let err = imported.err().expect("a newer snapshot is refused");
+                assert!(
+                    err.to_string().contains("newer than this server supports"),
+                    "{err}"
+                );
+                assert!(exported.is_err(), "the exporter sees no validation");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

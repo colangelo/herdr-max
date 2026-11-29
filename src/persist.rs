@@ -23,8 +23,11 @@ pub use self::restore::{restore, restored_former_public_ids};
 // The core live tests restore a session too (core-phase3 V10); they are Unix only.
 #[cfg(all(test, unix))]
 pub(crate) use self::restore::one_pane_snapshot_for_test;
+#[cfg(all(test, unix))]
+pub(crate) const SNAPSHOT_VERSION_FOR_TEST: u32 = self::snapshot::SNAPSHOT_VERSION;
 pub use self::snapshot::{
-    capture, capture_history, record_former_public_ids, DirectionSnapshot, LayoutSnapshot,
-    SessionHistorySnapshot, SessionSnapshot, TabSnapshot, WorkspaceSnapshot,
+    capture, capture_history, record_former_public_ids, snapshot_version_supported,
+    DirectionSnapshot, LayoutSnapshot, SessionHistorySnapshot, SessionSnapshot, TabSnapshot,
+    WorkspaceSnapshot,
 };
 pub(crate) use self::writer::SessionWriter;
