@@ -231,6 +231,8 @@ pub struct TerminalState {
     /// The pane's last-input time carried over a restore, in unix ms. The live
     /// time is on the pane runtime; `pane_last_input_at_ms` reads the newer.
     pub(crate) restored_last_input_at_ms: Option<i64>,
+    /// `restored_last_input_at_ms` for client keystrokes and pastes only.
+    pub(crate) restored_last_human_input_at_ms: Option<i64>,
     /// Where this agent sits in the pinned block at the top of the agent
     /// panel (fork issue 148): `Some` is pinned, a lower number is higher up.
     /// Session state, saved with the pane and carried through a handoff.
@@ -468,6 +470,7 @@ impl TerminalState {
             next_todo_id: 1,
             todo_revision: 0,
             restored_last_input_at_ms: None,
+            restored_last_human_input_at_ms: None,
             pin_order: None,
             pane_key: crate::ulid::new_ulid(),
             run_id: None,
