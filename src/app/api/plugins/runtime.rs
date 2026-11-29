@@ -259,7 +259,61 @@ impl App {
     }
 }
 
-type PluginOutputReader = std::thread::JoinHandle<String>;
+/// How long output is still drained after the command itself has exited.
+/// A descendant that keeps the pipes open must not hold the in-flight slot.
+const PLUGIN_OUTPUT_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+#[derive(Default)]
+struct PluginCapture {
+    kept: Vec<u8>,
+    truncated: bool,
+}
+
+impl PluginCapture {
+    fn render(&self, cap: usize) -> String {
+        let mut output = String::from_utf8_lossy(&self.kept).into_owned();
+        if self.truncated {
+            output.push_str(&format!(
+                "\n[herdr truncated plugin output after {cap} bytes]"
+            ));
+        }
+        output
+    }
+}
+
+/// A reader thread filling a shared capture. The thread drops `done` when the
+/// pipe reaches EOF, so `recv_timeout` reports Disconnected once it finished.
+struct PluginOutputReader {
+    capture: std::sync::Arc<std::sync::Mutex<PluginCapture>>,
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+impl PluginOutputReader {
+    fn spawn(name: &'static str, mut reader: impl Read + Send + 'static) -> std::io::Result<Self> {
+        let capture = std::sync::Arc::new(std::sync::Mutex::new(PluginCapture::default()));
+        let (done_tx, done) = std::sync::mpsc::channel::<()>();
+        let thread_capture = std::sync::Arc::clone(&capture);
+        crate::thread_spawn::spawn_named(name, move || {
+            let _done_tx = done_tx;
+            read_capped_into(
+                &mut reader,
+                PLUGIN_COMMAND_OUTPUT_MAX_BYTES,
+                &thread_capture,
+            );
+        })?;
+        Ok(Self { capture, done })
+    }
+
+    /// Waits until `deadline` for EOF, then returns whatever was captured.
+    /// A reader still blocked on a held-open pipe is detached.
+    fn collect(self, deadline: std::time::Instant) -> String {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        // The channel never carries a value; only the sender's drop matters.
+        let _ = self.done.recv_timeout(remaining);
+        let capture = self.capture.lock().unwrap_or_else(|err| err.into_inner());
+        capture.render(PLUGIN_COMMAND_OUTPUT_MAX_BYTES)
+    }
+}
 
 fn finish_plugin_child(log_id: String, mut child: std::process::Child) -> crate::events::AppEvent {
     let (stdout_reader, stderr_reader) =
@@ -282,16 +336,17 @@ fn finish_plugin_child(log_id: String, mut child: std::process::Child) -> crate:
             }
         };
     let wait = child.wait();
-    // Descendants can hold the pipes open after the command exits; the run
-    // ends when the command does, not when its output closes.
+    // The run ends when the command does. Descendants can hold the pipes open
+    // after that, so output is drained for a bounded grace period and the
+    // readers are then detached rather than joined.
     let finished_unix_ms = current_unix_ms();
-    let join = |reader: Option<PluginOutputReader>| {
-        reader
-            .and_then(|reader| reader.join().ok())
-            .unwrap_or_default()
-    };
-    let stdout = join(stdout_reader);
-    let stderr = join(stderr_reader);
+    let deadline = std::time::Instant::now() + PLUGIN_OUTPUT_GRACE;
+    let stdout = stdout_reader
+        .map(|reader| reader.collect(deadline))
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .map(|reader| reader.collect(deadline))
+        .unwrap_or_default();
     let (exit_code, error) = match wait {
         Ok(status) => (status.code(), None),
         Err(err) => (None, Some(err.to_string())),
@@ -311,18 +366,10 @@ fn spawn_plugin_output_readers(
     stderr: Option<std::process::ChildStderr>,
 ) -> std::io::Result<(Option<PluginOutputReader>, Option<PluginOutputReader>)> {
     let stdout = stdout
-        .map(|stdout| {
-            crate::thread_spawn::spawn_named("herdr-plugin-stdout", move || {
-                read_capped_plugin_output(stdout, PLUGIN_COMMAND_OUTPUT_MAX_BYTES)
-            })
-        })
+        .map(|stdout| PluginOutputReader::spawn("herdr-plugin-stdout", stdout))
         .transpose()?;
     let stderr = stderr
-        .map(|stderr| {
-            crate::thread_spawn::spawn_named("herdr-plugin-stderr", move || {
-                read_capped_plugin_output(stderr, PLUGIN_COMMAND_OUTPUT_MAX_BYTES)
-            })
-        })
+        .map(|stderr| PluginOutputReader::spawn("herdr-plugin-stderr", stderr))
         .transpose()?;
     Ok((stdout, stderr))
 }
@@ -335,32 +382,31 @@ fn current_unix_ms() -> u64 {
 }
 
 pub(super) fn read_capped_plugin_output(mut reader: impl Read, cap: usize) -> String {
-    let mut kept = Vec::with_capacity(cap.min(8192));
+    let capture = std::sync::Mutex::new(PluginCapture::default());
+    read_capped_into(&mut reader, cap, &capture);
+    let capture = capture.lock().unwrap_or_else(|err| err.into_inner());
+    capture.render(cap)
+}
+
+fn read_capped_into(reader: &mut impl Read, cap: usize, capture: &std::sync::Mutex<PluginCapture>) {
     let mut buf = [0u8; 8192];
-    let mut truncated = false;
     loop {
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                let remaining = cap.saturating_sub(kept.len());
+                let mut capture = capture.lock().unwrap_or_else(|err| err.into_inner());
+                let remaining = cap.saturating_sub(capture.kept.len());
                 if remaining > 0 {
-                    kept.extend_from_slice(&buf[..n.min(remaining)]);
+                    capture.kept.extend_from_slice(&buf[..n.min(remaining)]);
                 }
                 if n > remaining {
-                    truncated = true;
+                    capture.truncated = true;
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
-    let mut output = String::from_utf8_lossy(&kept).into_owned();
-    if truncated {
-        output.push_str(&format!(
-            "\n[herdr truncated plugin output after {cap} bytes]"
-        ));
-    }
-    output
 }
 
 #[cfg(all(test, unix))]
