@@ -373,16 +373,7 @@ impl App {
                 "workspace has linked worktree workspaces; use --group (close_group=true in the API) to close the group",
             );
         }
-        let panes = close_indices
-            .iter()
-            .flat_map(|index| {
-                self.state.workspaces[*index]
-                    .tabs
-                    .iter()
-                    .flat_map(|tab| tab.layout.pane_ids())
-                    .map(move |pane_id| (*index, pane_id))
-            })
-            .collect::<Vec<_>>();
+        let panes = self.panes_in_workspaces(&close_indices);
         let dropped = self.open_todos_in(panes);
         // Only the TUI's own close skips this; it never asked about todos.
         if !params.force && !dropped.is_empty() {
