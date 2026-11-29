@@ -99,12 +99,17 @@ P0 results (2026-11-29, m4m; record: https://gitea.cat-bluegill.ts.net/AC-forks/
 
 ## 5. P2: terminal instance
 
-- [ ] 5.1 Tests first (core style, real PTYs): instance at spawn, new on `keep` replacement, same across `hc server
+- [x] 5.1 Tests first (core style, real PTYs): instance at spawn, new on `keep` replacement, same across `hc server
   restart` (V18), `if_instance` refused under the act's lock for send, keys, kill, resize and typing attach, carried
   by machine forwarding (V16 core part)
-- [ ] 5.2 Build it: holder stores the instance (optional field in its payloads, `VERSION` 1), API fields and param,
+- [x] 5.2 Build it: holder stores the instance (optional field in its payloads, `VERSION` 1), API fields and param,
   feature `max.instance`, schema regenerated, `hc --skill` manual updated
-- [ ] 5.3 Security review request (`--wake`), V21
+- [x] 5.3 Security review request (`--wake`), V21
+
+P2 results (2026-11-29, m4m; record: https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/343): PR
+https://github.com/colangelo/herdr-core/pull/1, head `ecbe1a0`, CI green on Linux, macOS, Windows and upgrade.
+Design as built in D9. Security asked `--wake` (msg_id `672542434b1e4c94a3428c9af443378e`); V21 stays open until
+its review file is on the issue.
 - [ ] 5.4 herdr-max change (own OpenSpec change and issue): save the instance, check on reattach (#320), send it on
   view actions (#316 M1), pass it on respawn and moves; V16 herdr part, V17
 
