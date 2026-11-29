@@ -459,7 +459,7 @@ rows = [
 [ui.sidebar.spaces]
 row_gap = 0
 rows = [
-  ["state_icon", "workspace"],
+  ["state_icon", "machine", "workspace"],
   ["branch", "git_status"],
 ]
 ```
@@ -481,6 +481,7 @@ Space rows accept these built-in tokens:
 
 - `state_icon` — colored icon for the space's rolled-up agent state.
 - `state_text` — text for the rolled-up agent state.
+- `machine` — machine label, only when `spaces_grouping = "merged"` (see [Spaces across machines](#spaces-across-machines)); omitted otherwise.
 - `workspace` — workspace name.
 - `branch` — Git branch when available. A checkout on no branch shows where it is instead — `@a620c06`, or `rebase @a620c06` / `bisect @a620c06` while that operation runs — so the row stays; outside a repository the token is empty.
 - `git_status` — Git ahead and behind counts when nonzero.
@@ -563,6 +564,24 @@ Use `herdr workspace report-metadata` in the same way for custom Space tokens. U
 Metadata reporters provide values only; styling stays in the local sidebar configuration. See [CLI reference: report metadata](/docs/cli-reference/#panes) for limits, clearing, sequencing, and expiry.
 
 Sidebar row settings affect only the expanded desktop sidebar. Collapsed and mobile views keep their compact layouts.
+
+### Spaces across machines
+
+With more than one machine connected, the spaces sidebar draws one group per machine by default, each with its own machine row. Set `spaces_grouping = "merged"` to draw one list of spaces across every connected machine instead:
+
+```toml
+[ui]
+spaces_grouping = "merged"   # default: "per-host"
+workspace_sort = "priority"
+```
+
+The setting applies on `reload config` and needs no restart. It has an effect only when the client knows more than one machine.
+
+- **Order.** Pinned spaces come first, by machine order and then by pin order. The rest follow the client's own `workspace_sort`. Under `"priority"` a space ranks by its best agent in `workspace_order`, then by how recently its agents changed. Under `"manual"` each machine's spaces keep that machine's own order, one machine after the other; there is no order across machines. A worktree group always moves as one unit. The client's `workspace_sort` decides, not each server's.
+- **Machine tag.** The `machine` token in `[ui.sidebar.spaces] rows` shows the machine's label, in the same dim style as in agent rows. It is in the default rows and has no value outside merged mode. A custom `rows` setting is not rewritten: add `machine` to it. A rule such as `{ token = "machine", rules = [{ equals = "Local", hide = true }] }` tags only the other machines.
+- **Machines that are not online.** A machine that is disconnected, connecting, reconnecting, needs attention or has not sent a snapshot yet keeps its status row at the end of the list, with its cached spaces dim and unnumbered under it. A machine that is online has no row of its own. When it is back, its spaces rejoin the list.
+- **Numbers and keys.** One sequence numbers the online rows in the order they are drawn. `switch_workspace`, the digits in navigate mode, `previous_workspace`, `next_workspace` and navigate up and down all follow it, across machines.
+- **Unchanged.** A new space is created on the active machine. A space can be dragged only within its own machine. Each machine keeps its own worktree-group collapse.
 
 ## Notifications
 
