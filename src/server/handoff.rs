@@ -52,6 +52,12 @@ const SINGLE_MESSAGE_FD_LIMIT: usize = 253;
 pub(crate) const MAX_REPLAY_BYTES_PER_PANE: usize = 8 * 1024;
 #[cfg(unix)]
 pub(crate) const COMMIT_TIMEOUT: Duration = READY_TIMEOUT;
+/// The longest the exporter waits on the importer before it rolls back: the
+/// version probe, then `restored`, `ready` and `committed`, each bounded by
+/// [`READY_TIMEOUT`]. A client reconnect window has to outlast it (fork issue 447).
+#[cfg(unix)]
+pub(crate) const EXPORTER_WAIT_WORST_CASE: Duration =
+    Duration::from_secs(VERSION_PROBE_TIMEOUT.as_secs() + 3 * READY_TIMEOUT.as_secs());
 /// Carries the import token to the replacement server; the environment,
 /// unlike the arguments, is not visible to other users (security review H5).
 const IMPORT_TOKEN_ENV: &str = "HERDR_HANDOFF_TOKEN";

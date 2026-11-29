@@ -22,7 +22,22 @@ pub(super) enum ClientExit {
     Retry,
 }
 
-/// How long a client waits for the new server after a live handoff.
+/// Slack on top of the exporter's own waits: pausing each pane (up to 2 s
+/// each), quiescing the task store, a rollback, and the importer's startup work
+/// before it serves clients.
+#[cfg(unix)]
+const RECONNECT_MARGIN: Duration = Duration::from_secs(60);
+
+/// How long a client waits for a server after a live handoff. The window runs
+/// from the moment the client leaves its session, which is before the exporter
+/// has paused anything, so it must outlast everything the exporter can wait on
+/// before it either commits or rolls back (fork issue 447). A 30 s window
+/// closed every client when a handoff rolled back on a 30 s timeout.
+#[cfg(unix)]
+const RECONNECT_TIMEOUT: Duration =
+    crate::server::handoff::EXPORTER_WAIT_WORST_CASE.saturating_add(RECONNECT_MARGIN);
+/// Live handoff is Unix-only; a client on another platform never starts a window.
+#[cfg(not(unix))]
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Whether the client ended because the server handed off to a new build.
@@ -143,9 +158,17 @@ pub(super) struct Reconnect {
 impl Reconnect {
     pub(super) fn begin() -> Self {
         eprintln!("herdr: live update in progress; reconnecting…");
+        Self::begin_at(std::time::Instant::now())
+    }
+
+    fn begin_at(now: std::time::Instant) -> Self {
         Self {
-            deadline: std::time::Instant::now() + RECONNECT_TIMEOUT,
+            deadline: now + RECONNECT_TIMEOUT,
         }
+    }
+
+    fn remaining_at(&self, now: std::time::Instant) -> Duration {
+        self.deadline.saturating_duration_since(now)
     }
 
     /// Block until the new server's socket accepts, then decide whether this
@@ -155,9 +178,7 @@ impl Reconnect {
         // The old server's socket can still answer, refusing, for a moment
         // after it hands off; give the new one room to bind.
         std::thread::sleep(Duration::from_millis(200));
-        let remaining = self
-            .deadline
-            .saturating_duration_since(std::time::Instant::now());
+        let remaining = self.remaining_at(std::time::Instant::now());
         // A reattach that keeps failing against a reachable socket ends here too.
         if remaining.is_zero()
             || !wait_for_socket(&client_socket_path(), remaining, quit_signalled())
@@ -383,6 +404,23 @@ mod tests {
         // First run ends in a handoff, the reconnect is retried once, then runs.
         assert_eq!(runs, [false, true, true]);
         assert_eq!(waits, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_reconnect_window_outlasts_the_exporters_rollback_timeouts() {
+        // Fork issue 447: the window opens when the client leaves its session,
+        // before the exporter pauses anything; the old 30 s closed every client
+        // when the handoff rolled back on a 30 s timeout.
+        let start = std::time::Instant::now();
+        let reconnect = Reconnect::begin_at(start);
+        let rollback_done = crate::server::handoff::EXPORTER_WAIT_WORST_CASE;
+        assert!(rollback_done > Duration::from_secs(30));
+        assert!(
+            reconnect.remaining_at(start + rollback_done) >= RECONNECT_MARGIN,
+            "the window must still be open, with the margin to spare, when the exporter gives up"
+        );
+        assert!(reconnect.remaining_at(start + RECONNECT_TIMEOUT).is_zero());
     }
 
     #[test]
