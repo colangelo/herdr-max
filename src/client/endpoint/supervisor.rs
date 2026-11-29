@@ -11,6 +11,8 @@ use interprocess::TryClone as _;
 const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(500);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(120);
 const MAX_LOCAL_RETRY_DELAY: Duration = Duration::from_secs(30);
+// Authentication or configuration may be repaired outside this client.
+const ATTENTION_RETRY_DELAY: Duration = Duration::from_secs(30);
 const STABLE_CONNECTION_PERIOD: Duration = Duration::from_secs(60);
 // Allow Wi-Fi to return without restarting the historical failure ladder.
 const WAKE_RECOVERY_PERIOD: Duration = Duration::from_secs(30);
@@ -375,9 +377,8 @@ impl EndpointSupervisors {
             }
             ClientEndpointStatus::Attention => {
                 state.ready_since = None;
-                // Authentication or configuration may be repaired outside this client.
-                state.next_attempt =
-                    (!endpoint_id.is_local()).then_some(now + Duration::from_secs(30));
+                // Local too: the user updates or restarts the local server to fix it.
+                state.next_attempt = Some(now + ATTENTION_RETRY_DELAY);
             }
             ClientEndpointStatus::Disabled => {
                 state.ready_since = None;
@@ -1259,7 +1260,7 @@ mod tests {
     }
 
     #[test]
-    fn requested_retry_does_not_revive_local_needing_attention() {
+    fn local_needing_attention_is_retried_and_accepts_a_requested_retry() {
         let now = Instant::now();
         let mut supervisors = EndpointSupervisors::new(&[], now);
         supervisors.add_local(PathBuf::from("local.sock"), Some(1), now);
@@ -1269,10 +1270,16 @@ mod tests {
             ClientEndpointStatus::Attention,
             now
         ));
-        assert!(!supervisors.retry_now(&ClientEndpointId::Local, now));
-        assert!(supervisors.endpoints[&ClientEndpointId::Local]
-            .next_attempt
-            .is_none());
+        assert_eq!(
+            supervisors.endpoints[&ClientEndpointId::Local].next_attempt,
+            Some(now + ATTENTION_RETRY_DELAY)
+        );
+        let later = now + Duration::from_secs(5);
+        assert!(supervisors.retry_now(&ClientEndpointId::Local, later));
+        assert_eq!(
+            supervisors.endpoints[&ClientEndpointId::Local].next_attempt,
+            Some(later)
+        );
     }
 
     #[test]
