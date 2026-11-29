@@ -175,6 +175,14 @@ pub struct PaneSnapshot {
     /// Mac and in older files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core_machine_terminal: Option<PaneCoreTerminalSnapshot>,
+    /// A pane the session or a move suspended outside herdr-core, with the
+    /// programs its resume waits for (fork issue 369, core-phase3 D2), so a
+    /// restore or live handoff does not start it beside an old program that
+    /// may still run. A core pane's link carries its programs instead.
+    /// Absent for every other pane and in older files; an older build
+    /// ignores it and starts the pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspension: Option<PaneSuspensionSnapshot>,
 }
 
 impl PaneSnapshot {
@@ -303,6 +311,56 @@ impl PaneCoreTerminalSnapshot {
                 .clone()
                 .filter(|cwd| !is_machine_pane_cwd(cwd)),
         }
+    }
+}
+
+/// A suspended pane's cause and the programs its resume waits for (fork
+/// issue 369): the pid and start token of the program it ran, and of the
+/// agent detection saw in it. A program not recorded is absent, and a
+/// restore takes it as one that may still run (core-phase3 D2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneSuspensionSnapshot {
+    /// The API's `suspend_cause` name.
+    #[serde(default)]
+    pub cause: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid_started: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_pid_started: Option<u64>,
+}
+
+impl PaneSuspensionSnapshot {
+    /// The record of a pane suspended outside herdr-core; `None` for a core
+    /// pane, whose saved link carries its programs.
+    pub(crate) fn of(suspension: &crate::terminal::state::Suspension) -> Option<Self> {
+        suspension.core_link.is_none().then(|| Self {
+            cause: suspension.cause.as_str().to_string(),
+            pid: suspension.program.map(|program| program.pid),
+            pid_started: suspension.program.map(|program| program.started),
+            agent_pid: suspension.agent.map(|agent| agent.pid),
+            agent_pid_started: suspension.agent.map(|agent| agent.started),
+        })
+    }
+
+    /// The suspension as saved. A cause this build does not know (a newer
+    /// build's) reads as `pane_job_ended`: the pane still waits for its
+    /// programs.
+    pub(crate) fn suspension(&self) -> crate::terminal::state::Suspension {
+        let identity = |pid: Option<u32>, started: Option<u64>| {
+            pid.zip(started)
+                .filter(|(pid, _)| *pid > 0)
+                .map(|(pid, started)| crate::platform::ProgramIdentity { pid, started })
+        };
+        let cause = crate::platform::SuspendCause::from_name(&self.cause)
+            .unwrap_or(crate::platform::SuspendCause::PaneJobEnded);
+        let mut suspension = crate::terminal::state::Suspension::new(cause);
+        suspension.program = identity(self.pid, self.pid_started);
+        suspension.agent = identity(self.agent_pid, self.agent_pid_started);
+        suspension
     }
 }
 
@@ -657,6 +715,11 @@ fn capture_tab(
             ),
             link => (cwd, link.map(PaneCoreTerminalSnapshot::from_link), None),
         };
+        // Saved while it lasts, so the next server keeps the pane suspended
+        // while its old program may run (fork issue 369).
+        let suspension = terminal
+            .and_then(crate::terminal::state::TerminalState::suspension)
+            .and_then(PaneSuspensionSnapshot::of);
         // A Claude pane's footer shows the model and effort it runs now; a hook
         // record older than that must not win (fork issue 144). Read from the
         // bottom of the buffer once per capture, only for a Claude record.
@@ -705,6 +768,7 @@ fn capture_tab(
                 run_id,
                 core_terminal,
                 core_machine_terminal,
+                suspension,
             },
         );
     }
@@ -1070,6 +1134,7 @@ mod tests {
                 run_id: None,
                 core_terminal: None,
                 core_machine_terminal: None,
+                suspension: None,
             },
         );
         panes.insert(
@@ -1092,6 +1157,7 @@ mod tests {
                 run_id: None,
                 core_terminal: None,
                 core_machine_terminal: None,
+                suspension: None,
             },
         );
 
@@ -2035,6 +2101,7 @@ mod tests {
             run_id: None,
             core_terminal: None,
             core_machine_terminal: None,
+            suspension: None,
         };
 
         let json = serde_json::to_string(&snapshot).unwrap();
@@ -2285,6 +2352,7 @@ mod tests {
             run_id: None,
             core_terminal: None,
             core_machine_terminal: None,
+            suspension: None,
         };
 
         let json = serde_json::to_string(&snapshot).unwrap();
@@ -2379,6 +2447,7 @@ mod tests {
                 run_id: None,
                 core_terminal: None,
                 core_machine_terminal: None,
+                suspension: None,
             },
         );
         panes.insert(
@@ -2403,6 +2472,7 @@ mod tests {
                 run_id: None,
                 core_terminal: None,
                 core_machine_terminal: None,
+                suspension: None,
             },
         );
 

@@ -33,7 +33,9 @@ impl HeadlessServer {
         info!("starting live handoff");
         // A program the resume worker is starting would land after the
         // snapshot, beside the next server's own start (security review M3,
-        // Sol H8).
+        // Sol H8). A suspended pane needs no wait: the snapshot carries its
+        // old program, and the next server keeps it suspended while that may
+        // run (fork issue 369).
         let launches = self.app.resume_queue.launches();
         if launches > 0 {
             self.handoff_in_progress = false;

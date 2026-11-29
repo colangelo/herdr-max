@@ -1023,6 +1023,8 @@ impl App {
         if app.policy.restore_session {
             app.report_unclaimed_core_terminals();
             app.schedule_core_waiting_retry(std::time::Instant::now());
+            // A pane restored suspended is checked again (fork issue 369).
+            app.request_suspended_pane_resume(std::time::Instant::now());
             #[cfg(unix)]
             app.schedule_core_machine_poll(std::time::Instant::now());
         }
@@ -1098,6 +1100,7 @@ impl App {
         app.refresh_restored_workspace_git_metadata();
         app.report_unclaimed_core_terminals();
         app.schedule_core_waiting_retry(std::time::Instant::now());
+        app.request_suspended_pane_resume(std::time::Instant::now());
         #[cfg(unix)]
         app.schedule_core_machine_poll(std::time::Instant::now());
         if app.core_status_mirror {

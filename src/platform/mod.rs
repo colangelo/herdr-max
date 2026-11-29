@@ -259,6 +259,21 @@ impl SuspendCause {
             Self::PaneJobEnded => "pane_job_ended",
         }
     }
+
+    /// The cause `as_str` names; `None` for a name this build does not know.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::HolderLost,
+            Self::HostShutdown,
+            Self::CoreStopped,
+            Self::StoppedByRestart,
+            Self::TerminalGone,
+            Self::TerminalReplaced,
+            Self::PaneJobEnded,
+        ]
+        .into_iter()
+        .find(|cause| cause.as_str() == name)
+    }
 }
 
 /// A process as herdr saw it: its pid and its start token, which tells it
