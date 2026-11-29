@@ -449,6 +449,7 @@ pub struct Keybinds {
     pub copy_mode_page_down: ActionKeybinds,
     pub copy_mode_half_page_down: ActionKeybinds,
     pub copy_mode_line_down: ActionKeybinds,
+    pub scroll_to_last_answer: ActionKeybinds,
     pub focus_pane_left: ActionKeybinds,
     pub focus_pane_down: ActionKeybinds,
     pub focus_pane_up: ActionKeybinds,
@@ -679,6 +680,7 @@ impl Config {
             copy_mode_page_down: empty_action!(),
             copy_mode_half_page_down: empty_action!(),
             copy_mode_line_down: empty_action!(),
+            scroll_to_last_answer: empty_action!(),
             focus_pane_left: empty_action!(),
             focus_pane_down: empty_action!(),
             focus_pane_up: empty_action!(),
@@ -865,6 +867,11 @@ impl Config {
                 source
             );
             apply_action!(keybinds.copy_mode_line_down, copy_mode_line_down, source);
+            apply_action!(
+                keybinds.scroll_to_last_answer,
+                scroll_to_last_answer,
+                source
+            );
             apply_action!(keybinds.focus_pane_left, focus_pane_left, source);
             apply_action!(keybinds.focus_pane_down, focus_pane_down, source);
             apply_action!(keybinds.focus_pane_up, focus_pane_up, source);

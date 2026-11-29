@@ -1,11 +1,21 @@
 use super::copy_mode::CopyScrollAmount;
 use super::*;
 use crate::api::schema::{
-    Method, PaneApplicationScrollIntent as Intent, PaneScrollApplicationParams,
+    Method, PaneApplicationScrollIntent as Intent, PaneScrollApplicationParams, PaneTarget,
 };
 use crossterm::event::{KeyCode, KeyModifiers};
 
 const MAX_PENDING_SCROLL_BATCHES: usize = 32;
+
+/// One entry of the scroll mode's send queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueuedScroll {
+    /// A batch of one intent.
+    Intent(Intent, u16),
+    /// `pane.scroll_to_last_answer` (fork issue 325): the server steers the
+    /// app, and the intents queued after it wait for it to land.
+    LastAnswer,
+}
 
 pub(super) struct ClientApplicationScroll {
     pub(super) generation: u64,
@@ -16,7 +26,7 @@ pub(super) struct ClientApplicationScroll {
     snapshot_index: usize,
     surface_index: usize,
     keys: HashSet<crate::input::InputLeaseKey<u8>>,
-    queued: VecDeque<(Intent, u16)>,
+    queued: VecDeque<QueuedScroll>,
     in_flight: Option<String>,
     /// The last scroll sent was a jump to the bottom. herdr cannot see the
     /// app's own scroll position, so this is its only sign the app is there.
@@ -234,49 +244,108 @@ impl ClientShellState {
             self.push_endpoint_method(method, outcome);
             return true;
         }
-        if !self.application_scroll_valid() {
-            self.leave_application_scroll(outcome);
-            let Some(snapshot) = self.snapshot.as_deref() else {
-                return true;
-            };
-            self.next_application_scroll_generation =
-                self.next_application_scroll_generation.saturating_add(1);
-            self.application_scroll = Some(ClientApplicationScroll {
-                generation: self.next_application_scroll_generation,
-                endpoint_id: self.active_endpoint_id.clone(),
-                endpoint_generation: self.active_snapshot_generation,
-                boot_id: snapshot.boot_id.clone(),
-                snapshot_index: snapshot
-                    .panes
-                    .iter()
-                    .position(|pane| pane.pane_id == pane_id)
-                    .unwrap_or(usize::MAX),
-                surface_index: self
-                    .pane_surface
-                    .as_ref()
-                    .and_then(|surface| {
-                        surface
-                            .panes
-                            .iter()
-                            .position(|pane| pane.pane_id == pane_id)
-                    })
-                    .unwrap_or(usize::MAX),
-                keys: HashSet::new(),
-                pane_id,
-                queued: VecDeque::new(),
-                in_flight: None,
-                at_bottom: false,
-                leave_when_sent: false,
-            });
-            self.copy_mode = None;
-            self.selection = None;
-            self.stop_selection_autoscroll();
-            self.reset_copy_pipeline();
-            self.mode = ClientShellMode::Scroll;
+        if !self.application_scroll_valid() && !self.begin_application_scroll(pane_id, outcome) {
+            return true;
         }
         self.queue_application_scroll(intent, outcome);
         outcome.repaint = true;
         true
+    }
+
+    /// Opens the scroll mode on `pane_id`; `false` without a snapshot.
+    fn begin_application_scroll(
+        &mut self,
+        pane_id: String,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        self.leave_application_scroll(outcome);
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        self.next_application_scroll_generation =
+            self.next_application_scroll_generation.saturating_add(1);
+        self.application_scroll = Some(ClientApplicationScroll {
+            generation: self.next_application_scroll_generation,
+            endpoint_id: self.active_endpoint_id.clone(),
+            endpoint_generation: self.active_snapshot_generation,
+            boot_id: snapshot.boot_id.clone(),
+            snapshot_index: snapshot
+                .panes
+                .iter()
+                .position(|pane| pane.pane_id == pane_id)
+                .unwrap_or(usize::MAX),
+            surface_index: self
+                .pane_surface
+                .as_ref()
+                .and_then(|surface| {
+                    surface
+                        .panes
+                        .iter()
+                        .position(|pane| pane.pane_id == pane_id)
+                })
+                .unwrap_or(usize::MAX),
+            keys: HashSet::new(),
+            pane_id,
+            queued: VecDeque::new(),
+            in_flight: None,
+            at_bottom: false,
+            leave_when_sent: false,
+        });
+        self.copy_mode = None;
+        self.selection = None;
+        self.stop_selection_autoscroll();
+        self.reset_copy_pipeline();
+        self.mode = ClientShellMode::Scroll;
+        true
+    }
+
+    /// `scroll_to_last_answer` (fork issue 325): open the scroll mode on the
+    /// focused pane and have the server scroll the app to the start of its
+    /// last answer. The usual scroll keys work after it.
+    pub(super) fn start_last_answer_scroll(&mut self, outcome: &mut ClientShellInput) {
+        let Some(pane_id) = self.focused_pane_id() else {
+            return;
+        };
+        let method = Method::PaneScrollToLastAnswer(PaneTarget {
+            pane_id: pane_id.clone(),
+        });
+        if !self.supports_endpoint_method(&method) {
+            // The usual notice that this server lacks the method.
+            self.push_endpoint_method(method, outcome);
+            return;
+        }
+        let alternate_screen = self.pane_surface.as_ref().is_some_and(|surface| {
+            surface
+                .panes
+                .iter()
+                .any(|pane| pane.pane_id == pane_id && pane.alternate_screen_active)
+        });
+        if !alternate_screen && !self.application_scroll_valid() {
+            self.push_feedback_toast(
+                "last answer",
+                "works on an agent pane that draws its own screen, such as Claude Code",
+            );
+            outcome.repaint = true;
+            return;
+        }
+        if !self.application_scroll_valid() && !self.begin_application_scroll(pane_id, outcome) {
+            return;
+        }
+        let Some(scroll) = self.application_scroll.as_mut() else {
+            return;
+        };
+        scroll.at_bottom = false;
+        scroll.leave_when_sent = false;
+        if scroll.queued.back() != Some(&QueuedScroll::LastAnswer) {
+            if scroll.queued.len() >= MAX_PENDING_SCROLL_BATCHES {
+                self.set_endpoint_error("application scroll input backlog is full");
+                self.leave_application_scroll(outcome);
+                return;
+            }
+            scroll.queued.push_back(QueuedScroll::LastAnswer);
+        }
+        self.dispatch_application_scroll(outcome);
+        outcome.repaint = true;
     }
 
     fn claude_application_scroll(&self) -> bool {
@@ -392,7 +461,7 @@ impl ClientShellState {
         };
         scroll.at_bottom = matches!(intent, Intent::End | Intent::CtrlEnd);
         scroll.leave_when_sent = false;
-        if let Some((last_intent, count)) = scroll.queued.back_mut() {
+        if let Some(QueuedScroll::Intent(last_intent, count)) = scroll.queued.back_mut() {
             if *last_intent == intent && *count < 64 {
                 *count += 1;
                 self.dispatch_application_scroll(outcome);
@@ -404,7 +473,7 @@ impl ClientShellState {
             self.leave_application_scroll(outcome);
             return;
         }
-        scroll.queued.push_back((intent, 1));
+        scroll.queued.push_back(QueuedScroll::Intent(intent, 1));
         self.dispatch_application_scroll(outcome);
     }
 
@@ -419,15 +488,22 @@ impl ClientShellState {
         if scroll.in_flight.is_some() {
             return;
         }
-        let Some((intent, count)) = scroll.queued.pop_front() else {
+        let Some(queued) = scroll.queued.pop_front() else {
             return;
         };
         let generation = scroll.generation;
-        let method = Method::PaneScrollApplication(PaneScrollApplicationParams {
-            pane_id: scroll.pane_id.clone(),
-            intent,
-            count,
-        });
+        let method = match queued {
+            QueuedScroll::Intent(intent, count) => {
+                Method::PaneScrollApplication(PaneScrollApplicationParams {
+                    pane_id: scroll.pane_id.clone(),
+                    intent,
+                    count,
+                })
+            }
+            QueuedScroll::LastAnswer => Method::PaneScrollToLastAnswer(PaneTarget {
+                pane_id: scroll.pane_id.clone(),
+            }),
+        };
         if self.push_endpoint_method_with_kind(
             method,
             PendingEndpointKind::ApplicationScroll { generation },
