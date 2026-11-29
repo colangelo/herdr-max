@@ -1985,6 +1985,8 @@ fn send_view_size(shared: &Shared, view: &ViewIo, (rows, cols): (u16, u16)) {
     if !changed {
         return;
     }
+    #[cfg(test)]
+    test_gate::reached(shared.pane_id, &format!("view resize {rows}x{cols}"));
     if let Some((client, channel)) = shared.stream() {
         let _ = client.send(&Frame::resize(channel, cols, rows));
     }
@@ -2508,6 +2510,59 @@ fn attach_again(
             debug!(pane = shared.pane_id.raw(), err = %err, "herdr-core reattach failed; retrying");
             ReattachOutcome::Unreachable
         }
+    }
+}
+
+/// Points where a test holds a pane's thread (its writer or parser) until
+/// the test lets it go, to order it against another thread.
+#[cfg(test)]
+mod test_gate {
+    use std::sync::mpsc as std_mpsc;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use crate::layout::PaneId;
+
+    struct Gate {
+        pane: PaneId,
+        point: String,
+        reached: std_mpsc::Sender<()>,
+        go: std_mpsc::Receiver<()>,
+    }
+
+    static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
+
+    /// The next time a thread of pane `pane` reaches `point`, it says so
+    /// on the first channel and waits for the second.
+    pub(super) fn hold(
+        pane: PaneId,
+        point: &str,
+    ) -> (std_mpsc::Receiver<()>, std_mpsc::Sender<()>) {
+        let (reached, reached_rx) = std_mpsc::channel();
+        let (go_tx, go) = std_mpsc::channel();
+        super::lock(&GATES).push(Gate {
+            pane,
+            point: point.to_string(),
+            reached,
+            go,
+        });
+        (reached_rx, go_tx)
+    }
+
+    /// Waits at `point` when a test holds pane `pane` there.
+    pub(super) fn reached(pane: PaneId, point: &str) {
+        let gate = {
+            let mut gates = super::lock(&GATES);
+            let Some(at) = gates
+                .iter()
+                .position(|gate| gate.pane == pane && gate.point == point)
+            else {
+                return;
+            };
+            gates.remove(at)
+        };
+        let _ = gate.reached.send(());
+        let _ = gate.go.recv_timeout(Duration::from_secs(10));
     }
 }
 
@@ -4978,5 +5033,82 @@ mod tests {
                 .iter()
                 .any(|frame| frame.channel == channel && frame.kind == kind::CLOSE)
         });
+    }
+
+    // Fork issue 408 (second review, P2): a view's far size changes twice
+    // while its attach on the new connection is in flight. Its writer
+    // records the first size as sent and is held before sending it until
+    // the attach is done and the pane reads its new stream. The size core
+    // keeps is the later one: only the writer decides and sends a resize,
+    // in the order the sizes came, so the first size, sent late, never
+    // stays after the later one.
+    #[test]
+    fn a_view_resized_while_it_reattaches_ends_at_its_latest_size() {
+        let core = FakeCore::start();
+        let address = "view-order/t1";
+        core.add_terminal(
+            json!({"address": address, "state": "live", "cols": 100, "rows": 30,
+            "labels": {"herdr.session": "herdr", "herdr.pane_id": "w1:p1"}}),
+        );
+        let connector = shared_connection(&core);
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&read);
+        let pane = StartedCore::view(
+            PaneId::from_raw(43),
+            "herdr".into(),
+            address.into(),
+            (30, 100),
+            Arc::clone(&connector),
+        )
+        .expect("view")
+        .into_pane(
+            Box::new(move |bytes: &[u8]| {
+                lock(&seen).extend_from_slice(bytes);
+                PtyReadResult {
+                    terminal_responses: Vec::new(),
+                }
+            }),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .expect("pane");
+        core.hold_replies(vec!["terminal.attach"]);
+        core.hang_up();
+        wait_for("the view asked to attach on the new connection", || {
+            core.channel_of(2, address).is_some()
+        });
+        let (held, go) = test_gate::hold(PaneId::from_raw(43), "view resize 25x90");
+        assert!(pane.follow_far_size(25, 90));
+        assert!(pane.follow_far_size(20, 80));
+        held.recv_timeout(Duration::from_secs(5))
+            .expect("the writer is held before it sends the first size");
+
+        core.release_replies();
+        let channel = core.channel_of(2, address).expect("the view's new channel");
+        // The parser reads the new stream only once its attach is done.
+        core.send(Frame::new(channel, kind::DATA, b"after-attach".to_vec()));
+        wait_for("the view reads its new stream", || {
+            lock(&read).ends_with(b"after-attach")
+        });
+        let _ = go.send(());
+        // The writer takes commands in order: this answer comes after it
+        // handled both sizes, and core's answer to a later call shows it
+        // read everything sent before.
+        pane.queue_user_input_submission(Bytes::from_static(b"k"), Bytes::new(), Duration::ZERO)
+            .expect("queued")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("answer")
+            .expect("typed on the new stream");
+        connector()
+            .expect("the connection")
+            .call("server.status", json!({}), CALL_TIMEOUT)
+            .expect("core answers");
+        assert_eq!(
+            resizes_on(&core, 2, channel).last(),
+            Some(&(80, 20)),
+            "the later far size is the size core keeps"
+        );
+        pane.shutdown();
     }
 }
