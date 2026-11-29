@@ -17,6 +17,8 @@ pub(crate) enum ShutdownReason {
         caller: Option<String>,
     },
     HostShutdown,
+    /// A failed handoff could not give the public sockets back (fork issue 415).
+    HandoffRollbackFailed,
     Unknown,
 }
 
@@ -33,6 +35,7 @@ impl std::fmt::Display for ShutdownReason {
             } => write!(f, "server.stop_for_restart request from {caller}"),
             Self::ApiRestart { caller: None } => f.write_str("server.stop_for_restart request"),
             Self::HostShutdown => f.write_str("host shutdown"),
+            Self::HandoffRollbackFailed => f.write_str("failed handoff could not restore sockets"),
             Self::Unknown => f.write_str("unknown"),
         }
     }

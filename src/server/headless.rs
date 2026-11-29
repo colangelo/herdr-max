@@ -276,6 +276,10 @@ pub struct HeadlessServer {
     /// In-progress post-handoff detection sweep over imported panes.
     #[cfg(unix)]
     handoff_detection_sweep: Option<HandoffDetectionSweep>,
+    /// Set when a failed handoff could not restore the public sockets; the
+    /// loop retries, then stops the server (fork issue 415).
+    #[cfg(unix)]
+    socket_restore_retry: Option<lifecycle::SocketRestoreRetry>,
     /// Flag set by a stop signal or `server stop`; shares `server_stop`'s flag.
     should_quit: Arc<AtomicBool>,
     server_stop: ServerStop,
@@ -455,6 +459,8 @@ impl HeadlessServer {
             handoff_in_progress: false,
             #[cfg(unix)]
             handoff_detection_sweep: None,
+            #[cfg(unix)]
+            socket_restore_retry: None,
             should_quit,
             server_stop,
             server_event_rx,
@@ -580,6 +586,8 @@ impl HeadlessServer {
                 continue;
             }
 
+            #[cfg(unix)]
+            self.tick_socket_restore(Instant::now());
             self.app.sync_focus_events();
             self.app.sync_session_save_schedule();
             self.app.sync_core_spaces_schedule();
