@@ -174,10 +174,8 @@ impl ClientShellState {
         }
     }
 
-    pub(super) fn complete_onboarding(&mut self, outcome: &mut ClientShellInput) {
-        if self.snapshot.is_none() {
-            return;
-        }
+    /// Persist `onboarding = false`; a write failure becomes a config diagnostic.
+    fn persist_onboarding_done(&mut self) {
         if let Err(error) = crate::config::update_file_at(
             &self.config.local_config_path,
             "onboarding setting",
@@ -192,6 +190,36 @@ impl ClientShellState {
             self.set_local_config_diagnostic(Some(error));
         }
         self.config.startup_onboarding = false;
+    }
+
+    /// Without a snapshot the overlay is not drawn, so say why nothing happened.
+    pub(super) fn notice_onboarding_waiting(&mut self, outcome: &mut ClientShellInput) {
+        if self.push_endpoint_notice(
+            ClientEndpointNoticeKind::Rejected,
+            "onboarding.waiting",
+            "waiting for the server",
+            "onboarding continues once the server connects; esc skips it",
+        ) {
+            outcome.repaint = true;
+        }
+    }
+
+    /// Esc: close onboarding at any time, connected or not, without opening settings.
+    pub(super) fn skip_onboarding(&mut self, outcome: &mut ClientShellInput) {
+        if !matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
+            return;
+        }
+        self.persist_onboarding_done();
+        self.overlay = None;
+        outcome.repaint = true;
+    }
+
+    pub(super) fn complete_onboarding(&mut self, outcome: &mut ClientShellInput) {
+        if self.snapshot.is_none() {
+            self.notice_onboarding_waiting(outcome);
+            return;
+        }
+        self.persist_onboarding_done();
         self.open_settings_overlay();
         self.select_settings_section(ClientSettingsSection::Integrations, outcome);
     }
@@ -563,11 +591,15 @@ impl ClientShellState {
         }
 
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
-            if matches!(
-                key.code,
-                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')
-            ) {
-                self.complete_onboarding(outcome);
+            match key.code {
+                KeyCode::Esc => self.skip_onboarding(outcome),
+                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
+                    self.complete_onboarding(outcome);
+                }
+                // The overlay is not drawn until a snapshot exists: tell the
+                // person why their key does nothing instead of eating it.
+                _ if self.snapshot.is_none() => self.notice_onboarding_waiting(outcome),
+                _ => {}
             }
             return;
         }
