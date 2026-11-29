@@ -1448,7 +1448,13 @@ impl App {
             // Only a server that saves the session clears its history: a
             // view's reload must not touch the primary's (review L4.2).
             if !self.persist_pane_history && self.policy.persist_session {
-                crate::persist::clear_history();
+                match self.session_writer.lock() {
+                    Ok(mut writer) => writer.clear_history(),
+                    Err(err) => tracing::warn!(
+                        err = %err,
+                        "session writer is poisoned; leaving the saved history alone"
+                    ),
+                }
             }
         }
 
