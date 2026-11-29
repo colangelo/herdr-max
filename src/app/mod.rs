@@ -233,9 +233,24 @@ pub struct App {
     /// When to open the next default workspace after one died at once.
     default_workspace_reopen: default_workspace::DefaultWorkspaceReopen,
     /// Whether launchd accepts pane jobs now, so suspended panes may start.
+    ///
+    /// OS dependency injection, like `server_hangup_probe`. Release builds
+    /// always hold `platform::pane_jobs_ready_for_resume` (asks launchd);
+    /// the `|| true` default below is `cfg(test)` only, so it is compiled
+    /// out of release. The real probe answers from machine state a test
+    /// cannot control, so the tests in `pane_suspension.rs` and
+    /// `idle_move.rs` assign `|| false` / `|| true` to reach both arms of
+    /// the `retry_later` branch in `pane_suspension.rs`. They fail if that
+    /// branch stops deferring the resume or stops honouring the probe.
     pane_jobs_ready_probe: fn() -> bool,
-    /// The process table the dead-program check reads (core-phase3 D2);
-    /// tests pass a fake one.
+    /// The process table the dead-program check reads (core-phase3 D2).
+    ///
+    /// OS dependency injection: release and test builds both default to
+    /// `platform::process_start` (no `cfg(test)` branch). Tests in
+    /// `pane_suspension.rs`, `pane_resume.rs`, `idle_move.rs` and
+    /// `api/guarded_panes.rs` swap in a fake table to say a program is gone,
+    /// still running, or unknowable; each asserts the resulting
+    /// `ResumeBlock`, so a wrong lookup result fails them.
     program_start_token: crate::platform::StartTokenLookup,
     /// When panes waiting for Herdr Core next try to attach (core-phase3 D1b).
     core_waiting_retry_at: Option<std::time::Instant>,
