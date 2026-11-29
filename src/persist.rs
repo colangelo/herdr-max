@@ -25,10 +25,10 @@ pub use self::restore::{restore, restored_former_public_ids};
 pub(crate) use self::restore::one_pane_snapshot_for_test;
 #[cfg(all(test, unix))]
 pub(crate) const SNAPSHOT_VERSION_FOR_TEST: u32 = self::snapshot::SNAPSHOT_VERSION;
+#[cfg(unix)]
+pub use self::snapshot::snapshot_version_supported;
 pub use self::snapshot::{
     capture, capture_history, record_former_public_ids, DirectionSnapshot, LayoutSnapshot,
     SessionHistorySnapshot, SessionSnapshot, TabSnapshot, WorkspaceSnapshot,
 };
-#[cfg(unix)]
-pub use self::snapshot::snapshot_version_supported;
 pub(crate) use self::writer::SessionWriter;
