@@ -209,6 +209,28 @@ class BetaFormulaTests(unittest.TestCase):
             self.assertNotIn('"herdr-beta"', maxf)  # no file of that name in bin
             self.assertTrue(out.endswith("end\n"))
 
+    def test_the_herdr_alias_formula_owns_only_bin_herdr(self) -> None:
+        # Fork issue 466: bare herdr was the stale 0.7.4-ac build; the tap's
+        # herdr formula becomes a link to herdr-max, like herdr-beta.
+        out = subprocess.run(
+            [str(FORMULA), "--alias=herdr", "1.0.0", ARM],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertTrue(out.startswith("class Herdr < Formula\n"))
+        self.assertIn('depends_on "herdr-max"', out)
+        self.assertIn(
+            '(bin/"herdr").make_symlink Formula["herdr-max"].opt_bin/"herdr-max"',
+            out,
+        )
+        self.assertNotIn('"herdr-beta"', out)
+        self.assertNotIn("bin.install binary", out)
+        self.assertIn('version "1.0.0"', out)
+        bad = subprocess.run(
+            [str(FORMULA), "--alias=other", "1.0.0", ARM],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(bad.returncode, 2)
+
     def test_a_bad_checksum_or_arity_is_refused(self) -> None:
         self.assertEqual(self.formula("v", "nothex").returncode, 2)
         self.assertEqual(self.formula("v", ARM, "short").returncode, 2)

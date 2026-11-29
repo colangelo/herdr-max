@@ -3,7 +3,7 @@
 # .github/workflows/beta.yml (both macOS targets) and scripts/beta_local.sh
 # (Apple silicon only).
 #
-#   scripts/beta_formula.sh [--alias] VERSION ARM64_SHA256 [X86_64_SHA256]
+#   scripts/beta_formula.sh [--alias[=NAME]] VERSION ARM64_SHA256 [X86_64_SHA256]
 #
 # Without --alias: Formula/herdr-max.rb, the real one, installing bin/herdr-max.
 # With --alias: Formula/herdr-beta.rb, the transitional one (fork issue 330). It
@@ -12,6 +12,10 @@
 # bin/herdr-beta, is replaced by this one in the same `brew upgrade herdr-beta`
 # that installs herdr-max, and the old command keeps working. It is the one
 # place the alias lives: drop the formula to drop the alias.
+# --alias=herdr prints Formula/herdr.rb the same way: bare `herdr` was the
+# stale 0.7.4-ac stable build, a trap that answered old commands with
+# "unknown command", so it becomes a link to herdr-max too
+# (https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/466).
 #
 # Without an x86_64 checksum the formula is Apple-silicon only: no Intel Mac
 # is left in the fleet, and a local beta builds just the arm64 binary
@@ -19,12 +23,13 @@
 set -euo pipefail
 
 ALIAS=
-if [ "${1:-}" = "--alias" ]; then
-  ALIAS=1
-  shift
-fi
+case "${1:-}" in
+  --alias) ALIAS=herdr-beta; shift ;;
+  --alias=herdr-beta | --alias=herdr) ALIAS=${1#--alias=}; shift ;;
+  --alias=*) echo "unknown alias '${1#--alias=}' (herdr-beta or herdr)" >&2; exit 2 ;;
+esac
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-  echo "usage: $0 [--alias] VERSION ARM64_SHA256 [X86_64_SHA256]" >&2
+  echo "usage: $0 [--alias[=herdr-beta|herdr]] VERSION ARM64_SHA256 [X86_64_SHA256]" >&2
   exit 2
 fi
 VERSION=$1
@@ -38,9 +43,12 @@ for sum in "$ARM64" ${X86_64:+"$X86_64"}; do
 done
 BASE_URL="https://github.com/colangelo/herdr-max/releases/download/beta"
 
-if [ -n "$ALIAS" ]; then
+if [ "$ALIAS" = herdr-beta ]; then
   CLASS=HerdrBeta
   DESC="The old herdr-beta command, now a link to herdr-max"
+elif [ "$ALIAS" = herdr ]; then
+  CLASS=Herdr
+  DESC="The herdr command, a link to herdr-max"
 else
   CLASS=HerdrMax
   DESC="Terminal workspace manager for AI coding agents (Herdr Max, beta channel)"
@@ -77,29 +85,29 @@ else
 FORMULA
 fi
 if [ -n "$ALIAS" ]; then
-  cat <<'FORMULA'
+  cat <<FORMULA
 
   depends_on "herdr-max"
 
   def install
     # An absolute link into opt, not install_symlink: that one resolves opt to the
-    # versioned keg, which a later `brew upgrade herdr-max` alone would delete.
+    # versioned keg, which a later \`brew upgrade herdr-max\` alone would delete.
     bin.mkpath
-    (bin/"herdr-beta").make_symlink Formula["herdr-max"].opt_bin/"herdr-max"
+    (bin/"${ALIAS}").make_symlink Formula["herdr-max"].opt_bin/"herdr-max"
   end
 
   def caveats
     <<~EOS
-      herdr-beta is now herdr-max; this formula only keeps the old command
-      working as a link to it. Use herdr-max, and drop this one when nothing
-      calls herdr-beta any more:
+      ${ALIAS} is a link to herdr-max; this formula only keeps the
+      command working. Use herdr-max, and drop this one when nothing
+      calls ${ALIAS} any more:
 
-        brew uninstall herdr-beta
+        brew uninstall ${ALIAS}
     EOS
   end
 
   test do
-    assert_match "herdr-max #{version}", shell_output("#{bin}/herdr-beta --version")
+    assert_match "herdr-max #{version}", shell_output("#{bin}/${ALIAS} --version")
   end
 end
 FORMULA

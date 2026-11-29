@@ -115,7 +115,7 @@ GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=$REPO GITHUB_RUN_ID="local-$(date +%
   BETA_VERSION=$VERSION BUILD_ID=$BUILD_ID TARGET_SHA=$SHA SOURCE_REF=$REF BETA_NOTES=$BETA_NOTES \
   "$SCRIPTS/beta_publish.sh" "$BIN"
 
-step "5/6 update Formula/herdr-max.rb and the herdr-beta alias formula in ${TAP}"
+step "5/6 update Formula/herdr-max.rb and the herdr-beta and herdr alias formulas in ${TAP}"
 TAPDIR=$STATE/tap
 if [ ! -d "$TAPDIR/.git" ]; then
   git clone --quiet "https://github.com/${TAP}.git" "$TAPDIR"
@@ -124,11 +124,12 @@ git -C "$TAPDIR" fetch --quiet origin
 git -C "$TAPDIR" checkout --quiet --force -B main origin/main
 "$SCRIPTS/beta_formula.sh" "$VERSION" "$SHA256" >"$TAPDIR/Formula/herdr-max.rb"
 "$SCRIPTS/beta_formula.sh" --alias "$VERSION" "$SHA256" >"$TAPDIR/Formula/herdr-beta.rb"
-git -C "$TAPDIR" add Formula/herdr-max.rb Formula/herdr-beta.rb
+"$SCRIPTS/beta_formula.sh" --alias=herdr "$VERSION" "$SHA256" >"$TAPDIR/Formula/herdr.rb"
+git -C "$TAPDIR" add Formula/herdr-max.rb Formula/herdr-beta.rb Formula/herdr.rb
 if git -C "$TAPDIR" diff --staged --quiet; then
   echo "formula already at ${VERSION}"
 else
-  git -C "$TAPDIR" commit --quiet -m "Update herdr-max and herdr-beta to ${VERSION}"
+  git -C "$TAPDIR" commit --quiet -m "Update herdr-max, herdr-beta and herdr to ${VERSION}"
   git -C "$TAPDIR" push --quiet origin main
 fi
 
