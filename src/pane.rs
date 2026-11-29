@@ -56,7 +56,7 @@ pub(crate) use runtime_io::{view_connector, view_link, CoreConnector};
 pub(crate) use runtime_io::{CoreAddress, CoreFact, LabelWrite, Observed};
 pub(crate) use runtime_io::{CoreStatusApp, CoreStatusRecord, CoreStatusWord};
 #[cfg(all(test, unix))]
-pub(crate) use runtime_io::{FakeCore, FAKE_CORE_PID};
+pub(crate) use runtime_io::{FakeConfig, FakeCore, FAKE_CORE_PID};
 
 mod agent_detection;
 mod background_agent;

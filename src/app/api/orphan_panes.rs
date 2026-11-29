@@ -202,10 +202,17 @@ impl App {
                 ),
             );
         }
-        if let (Some(public), Some(runtime)) = (
-            self.public_pane_id(ws_idx, pane_id),
-            self.terminal_runtimes.get(&terminal_id),
-        ) {
+        let public = self.public_pane_id(ws_idx, pane_id);
+        // The id the terminal is labelled for becomes the pane's former id,
+        // saved as a move's is: a relabel that fails, or a restart before
+        // it lands, never strands the program, since the next restore finds
+        // the terminal by that id too.
+        if let Some(former) = orphan.pane_id.clone() {
+            if public.as_deref() != Some(former.as_str()) {
+                self.state.public_pane_id_aliases.insert(former, pane_id);
+            }
+        }
+        if let (Some(public), Some(runtime)) = (public, self.terminal_runtimes.get(&terminal_id)) {
             runtime.relabel_core_pane_id(&public);
         }
         tracing::info!(session = %orphan.session, terminal = %orphan.address, "adopted a herdr-core program that had no pane");
@@ -290,9 +297,14 @@ mod tests {
     /// Workspace `split` with two panes and workspace `alone` with one, each
     /// pane's program in a fake herdr-core (`t1`, `t2`, `t3`).
     fn session_with(kill_leaves_live: bool) -> Session {
+        session_on(|config| config.kill_leaves_live = kill_leaves_live)
+    }
+
+    /// `session_with`, its fake core set up by `configure` too.
+    fn session_on(configure: impl FnOnce(&mut crate::pane::FakeConfig)) -> Session {
         let core = FakeCore::start_with(|config| {
             config.distinct_addresses = true;
-            config.kill_leaves_live = kill_leaves_live;
+            configure(config);
         });
         let mut split = crate::workspace::Workspace::test_new("split");
         let first = split.tabs[0].root_pane;
@@ -512,5 +524,89 @@ mod tests {
         assert_eq!(session.state("t9"), "finished");
         let listed = session.call("pane.orphan.list", json!({}));
         assert_eq!(listed["result"]["orphans"], json!([]), "{listed}");
+    }
+
+    /// Restores what `session` saves now, as the next server does, and
+    /// returns the core terminal address each restored pane shows. The
+    /// restored programs are kept, as a handoff keeps them.
+    fn restored_addresses(session: &Session) -> Vec<String> {
+        let mut snapshot = crate::persist::capture(
+            &session.app.state.workspaces,
+            &session.app.state.terminals,
+            &session.app.terminal_runtimes,
+            session.app.state.active,
+            session.app.state.selected,
+            session.app.state.last_client_size,
+        );
+        crate::persist::record_former_public_ids(
+            &mut snapshot,
+            &session.app.state.workspaces,
+            &session.app.state.public_pane_id_aliases,
+        );
+        let (events, _rx) = tokio::sync::mpsc::channel(64);
+        let (_, _, runtimes) = crate::persist::restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            "/bin/sh",
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            std::sync::Arc::new(crate::render_signal::RenderSignal::new()),
+        );
+        let mut addresses = Vec::new();
+        for runtime in runtimes.into_values() {
+            if let Some(link) = runtime.core_terminal() {
+                addresses.push(link.address);
+            }
+            runtime.set_keep_core_terminal(true);
+        }
+        addresses.sort();
+        addresses
+    }
+
+    fn runs(core: &FakeCore) -> usize {
+        core.methods()
+            .iter()
+            .filter(|method| *method == "terminal.run")
+            .count()
+    }
+
+    // Review P2 (fork issue 347): an adoption saves the orphan's old pane id
+    // as a former id of the pane that adopted it, as a move's is. When the
+    // relabel fails (or a restart comes before it), the terminal still
+    // carries the old id, and the next restore attaches it by that id
+    // instead of starting the pane fresh and leaving the program running
+    // with no pane, which the adopting pane's claim would hide from
+    // `pane.orphan.list` too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_adopted_orphan_whose_relabel_failed_attaches_again_after_a_restart() {
+        let mut session = session_on(|config| config.failing = vec!["terminal.label"]);
+        orphan(&session.core, "t8", "w9:p2", "L8");
+        let adopted = session.call("pane.orphan.adopt", json!({"terminal": "t8"}));
+        assert!(adopted["result"]["pane"]["pane_id"].is_string(), "{adopted}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !session.core.methods().iter().any(|m| m == "terminal.label") {
+            assert!(std::time::Instant::now() < deadline, "no relabel tried");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            session.core.terminal("t8").expect("t8")["labels"]["herdr.pane_id"],
+            "w9:p2",
+            "the relabel failed"
+        );
+
+        let before = runs(&session.core);
+        assert_eq!(restored_addresses(&session), ["t1", "t2", "t3", "t8"]);
+        assert_eq!(
+            runs(&session.core),
+            before,
+            "nothing started fresh: {:?}",
+            session.core.methods()
+        );
+        assert_eq!(session.state("t8"), "live");
     }
 }
