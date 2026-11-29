@@ -26,8 +26,8 @@ use tracing::warn;
 use client::CoreError;
 pub(crate) use machine_spawn::{machine_spawn_from, MachineProgram, MachineSpawn};
 pub(crate) use pane_io::{
-    view_far_size, Connector, CorePaneIo, CoreReattach, CoreSpawn, KillOutcome, ReattachError,
-    StartFailure, StartedCore,
+    shows_run, view_far_size, Connector, CorePaneIo, CoreReattach, CoreSpawn, KillOutcome,
+    ReattachError, StartFailure, StartedCore,
 };
 
 pub(crate) use sessions::{
@@ -64,12 +64,13 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     }
 }
 
-/// What a label search found, as `(session, address)`, and the sessions
-/// that did not answer: those may hold a match, so an empty search with
-/// one is no proof of none (security review M3, Sol H6).
+/// What a label search found, as `(session, address, record)`, and the
+/// sessions that did not answer: those may hold a match, so an empty search
+/// with one is no proof of none (security review M3, Sol H6). The record is
+/// core's, for telling which run a terminal holds (fork issue 320).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct LabelledTerminals {
-    pub found: Vec<(String, String)>,
+    pub found: Vec<(String, String, Value)>,
     pub unanswered: Vec<String>,
 }
 
@@ -110,8 +111,10 @@ pub(crate) fn find_labelled_terminals(
                         .iter()
                         .all(|(key, want)| &terminal["labels"][key] == want)
                 })
-                .filter_map(address::local_address)
-                .map(|address| (session.clone(), address.to_string())),
+                .filter_map(|terminal| {
+                    address::local_address(terminal)
+                        .map(|address| (session.clone(), address.to_string(), terminal.clone()))
+                }),
         );
     }
     search
@@ -893,7 +896,11 @@ mod tests {
     #[test]
     fn the_pane_search_finds_only_the_local_terminal() {
         let (core, mut far) = core_with_a_machine_twin();
-        let found = crate::pane::find_pane_core_terminals(&core_session_name(), Some("w1:p1"));
+        let link = crate::pane::CoreTerminalLink {
+            session: core_session_name(),
+            ..Default::default()
+        };
+        let found = crate::pane::find_pane_core_terminals(&link, Some("w1:p1"));
         assert!(found.complete);
         let addresses: Vec<&str> = found.found.iter().map(|l| l.address.as_str()).collect();
         assert_eq!(addresses, ["t1"]);

@@ -1210,22 +1210,19 @@ pub(crate) fn after_failed_attach(
 }
 
 /// The known-session search for a pane whose saved terminal `link` did not
-/// attach (core-phase3 D1b). After `Replaced` that terminal is left out of
-/// what it finds: it carries the pane's labels, but runs another program
-/// than the pane's, which the pane never showed (fork issue 320).
+/// attach (core-phase3 D1b). It finds only terminals that show the run the
+/// link saved (fork issue 320, review P1): a `Replaced` terminal, or a stale
+/// run of the pane elsewhere, carries the pane's labels but runs another
+/// program, which the pane never showed, and is never found. A link saved
+/// without its run is `Replaced` only when several terminals carry the
+/// pane's labels; the search then finds them all and the pane waits for a
+/// person (`Conflict`).
 #[cfg(unix)]
 pub(crate) fn search_after_failed_attach(
-    failure: crate::pane::CoreAttachFailure,
     link: &crate::pane::CoreTerminalLink,
     public_pane_id: Option<&str>,
 ) -> SearchOutcome {
-    let mut search = crate::pane::find_pane_core_terminals(&link.session, public_pane_id);
-    if failure == crate::pane::CoreAttachFailure::Replaced {
-        search
-            .found
-            .retain(|found| (&found.session, &found.address) != (&link.session, &link.address));
-    }
-    search_outcome(search)
+    search_outcome(crate::pane::find_pane_core_terminals(link, public_pane_id))
 }
 
 /// What the known-session search decides for a pane whose saved terminal
@@ -1326,7 +1323,7 @@ fn restore_core_pane(
         );
         return waiting(link, CoreWaitReason::Unreachable);
     }
-    match search_after_failed_attach(failure, link, public_pane_id) {
+    match search_after_failed_attach(link, public_pane_id) {
         SearchOutcome::Fresh => {
             tracing::info!(
                 pane_id = pane_id.raw(),
@@ -4259,6 +4256,94 @@ mod core_restore_tests {
             panic!("its own run attaches");
         };
         drop(runtime);
+    }
+
+    // Fork issue 320 (review P1): the search after a replaced or gone
+    // terminal takes only a run that shows the identity the link saved, its
+    // pid and launch label. A stale run carrying the pane's labels at
+    // another address is not adopted: the pane starts fresh, and that run is
+    // never attached or killed. A run there that shows the saved identity
+    // attaches.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_search_never_adopts_a_stale_run_at_another_address() {
+        use crate::platform::ProcessStart;
+        let core = FakeCore::start();
+        let run = |address: &str, pid: u32, launch: &str| {
+            let mut record = labelled(address, "w1-p2");
+            record["pid"] = serde_json::json!(pid);
+            record["labels"]["herdr.launch"] = serde_json::json!(launch);
+            record
+        };
+        core.add_terminal(run("t7", 4100, "L-then"));
+        core.add_terminal(run("t9", 5000, "L-stale"));
+        std::env::set_var("HC_SOCKET", &core.socket);
+        let link = crate::pane::CoreTerminalLink {
+            session: crate::pane::core_session_name(),
+            address: "t7".into(),
+            program: Some(ProgramIdentity {
+                pid: 4242,
+                started: 1,
+            }),
+            launch: Some("L-then".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            restore_with(&link, "w1-p2", |_| ProcessStart::NoSuchProcess),
+            CoreRestore::Fresh
+        ));
+        assert!(
+            !core
+                .methods()
+                .iter()
+                .any(|method| method == "terminal.attach" || method == "terminal.kill"),
+            "{:?}",
+            core.methods()
+        );
+
+        core.forget_terminal("t7");
+        core.add_terminal(run("t9", 4242, "L-then"));
+        let CoreRestore::Attached(runtime) =
+            restore_with(&link, "w1-p2", |_| ProcessStart::NoSuchProcess)
+        else {
+            panic!("the run that shows the saved identity attaches");
+        };
+        let found = runtime.core_terminal().expect("a core link");
+        assert_eq!(found.address, "t9");
+        assert_eq!(found.launch.as_deref(), Some("L-then"));
+        drop(runtime);
+    }
+
+    // Fork issue 320 (review P1): a link saved without its run's pid and
+    // launch label, with two live terminals labelled for the pane, cannot
+    // tell which one is its own: it attaches neither and waits for a person,
+    // as for any conflict. Nothing is started or killed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_without_its_run_waits_when_two_terminals_are_labelled_for_it() {
+        let core = FakeCore::start();
+        core.add_terminal(labelled("t7", "w1-p2"));
+        core.add_terminal(labelled("t8", "w1-p2"));
+        std::env::set_var("HC_SOCKET", &core.socket);
+        let link = crate::pane::CoreTerminalLink {
+            session: crate::pane::core_session_name(),
+            address: "t7".into(),
+            ..Default::default()
+        };
+        match restore(&link, "w1-p2").waiting() {
+            Some(CoreWaiting {
+                why: CoreWaitReason::Conflict(found),
+                ..
+            }) => assert_eq!(found.len(), 2, "{found:?}"),
+            other => panic!("expected a conflict: {other:?}"),
+        }
+        assert!(!started_anything(&core), "{:?}", core.methods());
+        assert!(
+            !core
+                .methods()
+                .iter()
+                .any(|method| method == "terminal.kill"),
+            "{:?}",
+            core.methods()
+        );
     }
 
     // V30, spec "A link from phase 2": no pid, and the core does not answer.

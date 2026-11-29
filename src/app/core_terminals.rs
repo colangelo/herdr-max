@@ -272,7 +272,6 @@ impl App {
                     return false;
                 }
                 crate::persist::search_after_failed_attach(
-                    failure,
                     &waiting.link,
                     waiting.public_pane_id.as_deref(),
                 )

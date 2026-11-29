@@ -284,11 +284,21 @@ pub(crate) struct PaneCoreSearch {
 
 /// Live core terminals labelled for the pane `public_pane_id` in every core
 /// session herdr knows and can reach without starting one (core-phase3 D1b,
-/// the known-session search). Empty without a pane id: the session label
-/// alone would match every pane.
+/// the known-session search), for the pane whose saved terminal `link` did
+/// not attach. Empty without a pane id: the session label alone would match
+/// every pane.
+///
+/// Only a terminal that shows the run `link` saved counts (fork issue 320,
+/// review P1): no pid or `herdr.launch` label the link knows differs. Any
+/// other carrying the pane's labels (a stale run of the pane at another
+/// address, or the replaced terminal at the saved one) is never found, so
+/// never attached. What it finds keeps the link's identity, and its attach
+/// checks it again on core's record. A link saved without its run compares
+/// nothing here: its attach takes only the one terminal labelled for the
+/// pane in its session (`StartedCore::reattach`).
 #[cfg(unix)]
 pub(crate) fn find_pane_core_terminals(
-    link_session: &str,
+    link: &CoreTerminalLink,
     public_pane_id: Option<&str>,
 ) -> PaneCoreSearch {
     if public_pane_id.is_none() {
@@ -297,7 +307,7 @@ pub(crate) fn find_pane_core_terminals(
             complete: true,
         };
     }
-    let sessions: Vec<_> = core_backend::known_sessions([link_session])
+    let sessions: Vec<_> = core_backend::known_sessions([link.session.as_str()])
         .into_iter()
         .map(|session| {
             let connector = core_backend::existing_session_connector(&session);
@@ -308,16 +318,21 @@ pub(crate) fn find_pane_core_terminals(
         &sessions,
         &core_backend::pane_labels(public_pane_id),
     );
+    let saved = CoreProgramRun {
+        launch: link.launch.clone(),
+        pid: link.program.map_or(0, |program| program.pid),
+    };
     PaneCoreSearch {
         found: search
             .found
             .into_iter()
-            .map(|(session, address)| CoreTerminalLink {
+            .filter(|(_, _, record)| core_backend::shows_run(&saved, record))
+            .map(|(session, address, _)| CoreTerminalLink {
                 session,
                 address,
-                program: None,
-                agent: None,
-                launch: None,
+                program: link.program,
+                agent: link.agent,
+                launch: link.launch.clone(),
                 far_pid: None,
                 machine_cwd: None,
             })
