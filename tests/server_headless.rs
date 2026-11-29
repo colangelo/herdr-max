@@ -254,23 +254,28 @@ fn server_removes_client_socket_on_exit() {
     let mut spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket);
     wait_for_file(&client_socket);
+    // SIGTERM is only handled once the main loop is up; before that the
+    // default action kills the process without running any cleanup.
+    wait_for_main_loop(&api_socket);
+    assert!(api_socket.exists() && client_socket.exists());
+    let pid = spawned.child.process_id().expect("server pid") as libc::pid_t;
 
-    // Stop the server.
-    support::stop_spawned_herdr(&mut *spawned.child);
-    spawned.close_master();
-    let _ = spawned.child.wait();
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert!(
+        wait_for_exit(&mut spawned.child, Duration::from_secs(10)),
+        "server must stop on SIGTERM"
+    );
 
-    // Give it a moment to clean up.
-    thread::sleep(Duration::from_millis(300));
-
-    // The client socket should be removed (best-effort by Drop).
-    // If it still exists, it should be stale (not connectable).
-    if client_socket.exists() {
-        assert!(
-            UnixStream::connect(&client_socket).is_err(),
-            "stale client socket should not accept connections"
-        );
-    }
+    // A listener that is left behind refuses connections but still shows up
+    // here, so check the files themselves.
+    assert!(
+        !client_socket.exists(),
+        "a stopped server must remove its client socket"
+    );
+    assert!(
+        !api_socket.exists(),
+        "a stopped server must remove its API socket"
+    );
 
     drop(spawned);
     cleanup_test_base(&base);
@@ -478,6 +483,10 @@ fn client_handshake_clamps_small_terminal_size() {
         "0x0 size should be accepted (clamped): {:?}",
         error
     );
+
+    // A legacy hello gets no terminal frames from the current server, so the
+    // 1x1 clamp itself is pinned by `clamp_terminal_size_zero_zero` in
+    // src/server/client_transport.rs, which both hello paths call.
 
     cleanup_spawned_herdr(spawned, base);
 }
