@@ -22,8 +22,8 @@ use crate::detect::{Agent, AgentState};
 use crate::events::AppEvent;
 use crate::layout::PaneId;
 use crate::render_signal::RenderSignal;
-pub use input_activity::InputSource;
 pub(crate) use input_activity::InputActivity;
+pub use input_activity::InputSource;
 #[cfg(unix)]
 pub(crate) use runtime_io::core_machines;
 pub(crate) use runtime_io::core_session_name;
@@ -4689,7 +4689,6 @@ impl PaneRuntime {
     ) -> Option<Vec<u8>> {
         self.terminal.encode_application_scroll(intent, count)
     }
-
 
     /// When input from a user or caller last reached the PTY, in unix ms.
     pub fn last_input_at_ms(&self) -> Option<i64> {

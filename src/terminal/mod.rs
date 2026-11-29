@@ -109,7 +109,10 @@ mod last_input_tests {
         runtime
             .try_send_paste_from("pasted".to_owned(), InputSource::Human)
             .expect("typed paste");
-        assert!(runtime.last_human_input_at_ms().is_some(), "a paste is human");
+        assert!(
+            runtime.last_human_input_at_ms().is_some(),
+            "a paste is human"
+        );
         assert!(runtime.last_input_at_ms().is_some());
     }
 
