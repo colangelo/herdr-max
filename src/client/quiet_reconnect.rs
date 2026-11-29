@@ -314,6 +314,7 @@ pub(super) fn end_quiet_link_on_failure(
     if !state.quiet_links.give_up(endpoint_id) {
         return false;
     }
+    state.quiet_links.drop_activation(endpoint_id);
     let notice = state.shell.as_mut().and_then(|shell| {
         let active = shell.endpoint_is_active(endpoint_id);
         shell.mark_endpoint_disconnected(endpoint_id);
@@ -330,12 +331,23 @@ pub(super) fn end_quiet_link_on_failure(
     true
 }
 
-/// An activation request for an endpoint whose link is quietly away and not
-/// back yet: it cannot start, and the endpoint is activated when it is back.
-pub(super) fn activation_waits_for_quiet_link(
-    state: &ClientState,
+/// An activation request for an endpoint whose link is quietly away and not back yet: it
+/// cannot start. It is held, with its target (a workspace, tab or pane picked in the
+/// navigator), and the endpoint is activated on that target once it is back. Returns
+/// whether it was held; any other request replaces a held one.
+pub(super) fn hold_activation_for_quiet_link(
+    state: &mut ClientState,
     endpoints: &endpoint::EndpointRegistry,
     endpoint_id: &endpoint::ClientEndpointId,
+    target: &Option<shell::ClientEndpointFocusTarget>,
 ) -> bool {
-    state.quiet_links.is_lost(endpoint_id) && endpoints.connection(endpoint_id).is_none()
+    let waits =
+        state.quiet_links.is_lost(endpoint_id) && endpoints.connection(endpoint_id).is_none();
+    state
+        .quiet_links
+        .hold_activation(waits.then(|| endpoint::EndpointActivationIntent {
+            endpoint_id: endpoint_id.clone(),
+            target: target.clone(),
+        }));
+    waits
 }
