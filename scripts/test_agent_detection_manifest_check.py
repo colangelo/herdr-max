@@ -140,6 +140,33 @@ class AgentDetectionManifestCheckTests(unittest.TestCase):
             with self.assertRaisesRegex(check.CheckError, "unknown field"):
                 check.validate_manifest(path, engine_version=1)
 
+    def test_answer_anchor_has_the_engines_bounds_and_trims_the_region(self):
+        fork = 'updated_at = "2026-06-10T00:00:00Z"\nfork = true\n'
+        base = manifest("codex", "2026.06.10.1").replace(
+            'updated_at = "2026-06-10T00:00:00Z"\n', fork
+        )
+
+        def anchor(prompt: str, region: str = "above_prompt_box") -> str:
+            return (
+                f'\n[answer_anchor]\nregion = "{region}"\nprompt_line_regex = {prompt}\n'
+                "answer_line_regex = ['^x']\n"
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "codex.toml"
+            path.write_text(base + anchor(str(["a"] * 8)))
+            check.validate_manifest(path, engine_version=1)
+            path.write_text(base + anchor(str(["a"] * 9)))
+            with self.assertRaisesRegex(check.CheckError, "max is 8"):
+                check.validate_manifest(path, engine_version=1)
+            path.write_text(base + anchor(str(["a" * 513])))
+            with self.assertRaisesRegex(check.CheckError, "max length 512"):
+                check.validate_manifest(path, engine_version=1)
+            path.write_text(base + anchor(str(["a" * 512])))
+            check.validate_manifest(path, engine_version=1)
+            path.write_text(base + anchor("['a']", " whole_recent"))
+            check.validate_manifest(path, engine_version=1)
+
     def test_blocked_reason_must_name_a_known_reason_on_a_blocked_rule(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "codex.toml"
