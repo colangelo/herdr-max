@@ -130,6 +130,18 @@ A rolled-up row reflects only the panes it covers. Viewing one pane never change
 
 Sorting is ranked differently, on purpose. Under `agent_panel_sort = "priority"` or `workspace_sort = "priority"`, a finished agent sorts *above* a working one, because it is the one waiting on you. The top of a priority-sorted list is what wants a decision; the state on each row is what its agents are actually doing.
 
+To change that order, set `agent_panel_order` (agent panel) or `workspace_order` (Spaces list) under `[ui]`. Each is a comma list of `blocked`, `working`, `background`, `done` (finished, not seen yet) and `idle` (seen, or no state):
+
+```toml
+[ui]
+agent_panel_sort = "priority"
+agent_panel_order = "blocked, working, background, done, idle"
+workspace_sort = "priority"
+workspace_order = "blocked, working, background, done, idle"
+```
+
+An agent takes the slot of the first token it matches, and `background` matches any agent with background activity whatever its state, so where you put it decides whether background work beats `working` or `done`. Tokens you leave out follow the listed ones in the usual order (blocked, done, working, idle); a left-out `background` matches nothing. Unknown or repeated tokens are skipped with a config warning. A space ranks by its best agent, after pinned spaces, and the overflow hint names hidden states in the same order. Unset keeps the usual order. Both lines apply only while the matching `*_sort` is `"priority"` and reload without a restart.
+
 The `agent_status` that `workspace.info` and `tab.info` report follows the same rollup as the sidebar row. Per-pane `agent_status` is that pane's own state, with no rollup.
 
 This is the main Herdr workflow: start several agents, let them work in parallel, and use the sidebar to see which project needs a decision, which one is still running, and which one is ready to review.
