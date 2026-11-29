@@ -4927,4 +4927,29 @@ mod tests {
         );
         pane.shutdown();
     }
+
+    // Fork issue 408 (review P2): a pane closed while its attach on the new
+    // connection is in flight has no stream to detach then; the stream that
+    // attach gets is detached once it is answered, so core keeps no viewer
+    // for a closed pane while the connection stays up.
+    #[test]
+    fn a_pane_closed_while_it_reattaches_detaches_the_stream_it_gets() {
+        let core = FakeCore::start();
+        // The test keeps the connection up, as another pane would.
+        let connector = shared_connection(&core);
+        let (pane, _) = reading_pane("w1-p6", Arc::clone(&connector));
+        core.hold_replies(vec!["terminal.attach"]);
+        core.hang_up();
+        wait_for("the pane asked to attach on the new connection", || {
+            core.channel_of(2, "t1").is_some()
+        });
+        pane.shutdown();
+        core.release_replies();
+        let channel = core.channel_of(2, "t1").expect("the pane's new channel");
+        wait_for("the pane detached the stream its attach got", || {
+            core.received_on(2)
+                .iter()
+                .any(|frame| frame.channel == channel && frame.kind == kind::CLOSE)
+        });
+    }
 }
