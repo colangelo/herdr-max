@@ -383,6 +383,26 @@ Generated keys form complete taps when the application requests key-release
 events. Client-shell callers must advertise/check this method separately;
 unavailable, hidden, popup-blocked or stale targets cannot receive its input.
 
+`pane.scroll_to_last_answer` scrolls an agent's own alternate-screen view so
+the first line of its last answer is the top row, for agents whose detection
+manifest declares an `[answer_anchor]` (the bundled Claude Code manifest
+does). Herdr jumps the agent to its bottom, pages up until the last submitted
+prompt is on screen, then scrolls down until the answer's first line is at the
+top, reading the screen after each step. It responds `type: "ok"` once the
+view is there; when the whole last turn already fits on the screen it stops at
+the bottom:
+
+```json
+{"id":"req_last_answer","method":"pane.scroll_to_last_answer","params":{"pane_id":"w1:p1"}}
+```
+
+It fails at once with `answer_anchor_unavailable` (no anchor for the pane's
+agent, or not on the alternate screen), `agent_blocked` (a dialog would take
+the keys) or `answer_scroll_busy` (another scroll or history read is running
+on the pane), later with `answer_not_found` (no prompt up to the top; the view
+goes back to the bottom), `interrupted` (the pane left the alternate screen,
+resized, closed or turned blocked) or `timeout` (after 10 seconds).
+
 `pane.clear` clears the target pane's screen inside Herdr's terminal; the
 running process is untouched. `pane.clear_scrollback` (CLI `herdr pane clear`)
 purges the pane's saved scrollback with tmux `clear-history` semantics instead.

@@ -140,6 +140,7 @@ fn test_headless_server_from_app(mut app: crate::app::App) -> HeadlessServer {
         terminal_attach_owners: HashMap::new(),
         pending_alt_screen_reads: Vec::new(),
         deferred_alt_screen_reads: Vec::new(),
+        pending_answer_scrolls: Vec::new(),
         next_activity_stamp: 1,
         handoff_client_size: None,
         effective_size: no_client_size,

@@ -76,6 +76,7 @@ mod tests {
         "pane.respawn_agent",
         "pane.respawn_if_idle",
         "pane.scroll_application",
+        "pane.scroll_to_last_answer",
         "pane.split_if_terminal",
         "pane.sync",
         "pane.sync_pair",

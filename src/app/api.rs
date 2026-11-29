@@ -1733,6 +1733,13 @@ impl App {
             Method::PaneScrollApplication(params) => {
                 return self.handle_pane_scroll_application(request.id, params);
             }
+            Method::PaneScrollToLastAnswer(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "pane.scroll_to_last_answer is handled by the server loop",
+                );
+            }
             Method::PaneClear(target) => return self.handle_pane_clear(request.id, target),
             Method::PaneEditScrollback(target) => {
                 return self.handle_pane_edit_scrollback(request.id, target);

@@ -94,23 +94,27 @@ impl HeadlessServer {
             return false;
         }
 
-        if let api::schema::Method::PaneScrollApplication(params) = &request.method {
-            let viewed = self
-                .app
-                .parse_pane_id(&params.pane_id)
-                .is_some_and(|(ws, pane)| {
-                    self.shell_client_views_pane(client_id, ws, pane)
-                        && self
-                            .shell_target_for_client(client_id)
-                            .and_then(|target| {
-                                self.app
-                                    .state
-                                    .workspaces
-                                    .get(target.workspace_index)
-                                    .and_then(|workspace| workspace.tabs.get(target.tab_index))
-                            })
-                            .is_some_and(|tab| tab.layout.focused() == pane)
-                });
+        // Both scroll the application on the pane the person looks at; the
+        // last-answer scroll (fork issue 325) is a run of the same input.
+        let application_scroll_pane = match &request.method {
+            api::schema::Method::PaneScrollApplication(params) => Some(params.pane_id.as_str()),
+            api::schema::Method::PaneScrollToLastAnswer(target) => Some(target.pane_id.as_str()),
+            _ => None,
+        };
+        if let Some(pane_id) = application_scroll_pane {
+            let viewed = self.app.parse_pane_id(pane_id).is_some_and(|(ws, pane)| {
+                self.shell_client_views_pane(client_id, ws, pane)
+                    && self
+                        .shell_target_for_client(client_id)
+                        .and_then(|target| {
+                            self.app
+                                .state
+                                .workspaces
+                                .get(target.workspace_index)
+                                .and_then(|workspace| workspace.tabs.get(target.tab_index))
+                        })
+                        .is_some_and(|tab| tab.layout.focused() == pane)
+            });
             let popup_blocks = self.app.state.popup_pane.is_some()
                 && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
             // A view's pane whose far terminal changed takes no input until
@@ -119,7 +123,7 @@ impl HeadlessServer {
             let viewed = viewed
                 && !self
                     .app
-                    .parse_pane_id(&params.pane_id)
+                    .parse_pane_id(pane_id)
                     .is_some_and(|(_, pane)| self.app.view_input_held(pane, client_id));
             if self.handoff_in_progress || !viewed || popup_blocks {
                 self.send_to_client(client_id, crate::server::client_commands::error_message(

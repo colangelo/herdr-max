@@ -294,6 +294,7 @@ impl HeadlessServer {
                 | Method::PaneResize(_)
                 | Method::PaneScroll(_)
                 | Method::PaneScrollApplication(_)
+                | Method::PaneScrollToLastAnswer(_)
                 | Method::PaneClear(_)
                 | Method::PaneSplit(_)
                 | Method::PaneSplitIfTerminal(_)
