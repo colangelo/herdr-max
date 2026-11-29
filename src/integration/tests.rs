@@ -5506,3 +5506,253 @@ fn grok_dir_honors_grok_home_after_config_dir_seam() {
     clear_integration_path_env();
     let _ = fs::remove_dir_all(base);
 }
+
+fn installed_status_state(
+    target: crate::api::schema::IntegrationTarget,
+    hook_path: &Path,
+) -> IntegrationStatusKind {
+    let version = parse_integration_version(&fs::read_to_string(hook_path).unwrap())
+        .expect("installed hook carries a version marker");
+    integration_status_at(target, hook_path.to_path_buf(), version).state
+}
+
+/// Installs a target, then wipes the agent's registration of the hook while the
+/// hook script keeps its current version marker.
+fn assert_registration_drift_is_outdated(
+    target: crate::api::schema::IntegrationTarget,
+    install: &dyn Fn() -> (PathBuf, PathBuf),
+    wiped_registration: &str,
+) {
+    let (hook_path, registration_path) = install();
+    assert_eq!(
+        installed_status_state(target, &hook_path),
+        IntegrationStatusKind::Current,
+        "{target:?} hook and registration present"
+    );
+
+    fs::write(&registration_path, wiped_registration).unwrap();
+    assert_eq!(
+        installed_status_state(target, &hook_path),
+        IntegrationStatusKind::Outdated,
+        "{target:?} hook current but registration removed"
+    );
+
+    fs::remove_file(&registration_path).unwrap();
+    assert_eq!(
+        installed_status_state(target, &hook_path),
+        IntegrationStatusKind::Outdated,
+        "{target:?} hook current but registration file missing"
+    );
+
+    install();
+    assert_eq!(
+        installed_status_state(target, &hook_path),
+        IntegrationStatusKind::Current,
+        "{target:?} reinstall restores the registration"
+    );
+}
+
+#[test]
+fn status_is_outdated_when_agent_config_drops_the_hook_registration() {
+    use crate::api::schema::IntegrationTarget as T;
+
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let home = base.join("home");
+    std::env::set_var("HOME", &home);
+
+    let json_dir = |name: &str| {
+        let dir = base.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    };
+
+    std::env::set_var(CLAUDE_CONFIG_DIR_ENV_VAR, json_dir("claude"));
+    assert_registration_drift_is_outdated(
+        T::Claude,
+        &|| {
+            let paths = install_claude().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(CODEX_HOME_ENV_VAR, json_dir("codex"));
+    assert_registration_drift_is_outdated(
+        T::Codex,
+        &|| {
+            let paths = install_codex().unwrap();
+            (paths.hook_path, paths.hooks_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(KIMI_CODE_HOME_ENV_VAR, json_dir("kimi"));
+    assert_registration_drift_is_outdated(
+        T::Kimi,
+        &|| {
+            let paths = install_kimi().unwrap();
+            (paths.hook_path, paths.config_path)
+        },
+        "",
+    );
+
+    std::env::set_var(COPILOT_HOME_ENV_VAR, json_dir("copilot"));
+    assert_registration_drift_is_outdated(
+        T::Copilot,
+        &|| {
+            let paths = install_copilot().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var("XDG_CONFIG_HOME", json_dir("xdg"));
+    json_dir("xdg/devin");
+    assert_registration_drift_is_outdated(
+        T::Devin,
+        &|| {
+            let paths = install_devin().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+    std::env::remove_var("XDG_CONFIG_HOME");
+
+    json_dir("home/.factory");
+    assert_registration_drift_is_outdated(
+        T::Droid,
+        &|| {
+            let paths = install_droid().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(QODERCLI_CONFIG_DIR_ENV_VAR, json_dir("qoder"));
+    assert_registration_drift_is_outdated(
+        T::Qodercli,
+        &|| {
+            let paths = install_qodercli().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(QWEN_HOME_ENV_VAR, json_dir("qwen"));
+    assert_registration_drift_is_outdated(
+        T::Qwen,
+        &|| {
+            let paths = install_qwen().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(CURSOR_CONFIG_DIR_ENV_VAR, json_dir("cursor"));
+    assert_registration_drift_is_outdated(
+        T::Cursor,
+        &|| {
+            let paths = install_cursor().unwrap();
+            (paths.hook_path, paths.hooks_path)
+        },
+        "{}",
+    );
+
+    assert_registration_drift_is_outdated(
+        T::Mastracode,
+        &|| {
+            let paths = install_mastracode().unwrap();
+            (paths.hook_path, paths.hooks_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(ANTIGRAVITY_CLI_CONFIG_DIR_ENV_VAR, json_dir("agy"));
+    assert_registration_drift_is_outdated(
+        T::AntigravityCli,
+        &|| {
+            let paths = install_antigravity_cli().unwrap();
+            (paths.hook_path, paths.hooks_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(HERMES_HOME_ENV_VAR, json_dir("hermes"));
+    assert_registration_drift_is_outdated(
+        T::Hermes,
+        &|| {
+            let paths = install_hermes().unwrap();
+            (
+                paths.plugin_dir.join(HERMES_PLUGIN_INIT_INSTALL_NAME),
+                paths.config_path,
+            )
+        },
+        "model: keep\n",
+    );
+
+    std::env::remove_var(HERMES_HOME_ENV_VAR);
+    std::env::remove_var("HOME");
+    clear_integration_path_env();
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn status_is_outdated_when_registration_points_at_another_hook() {
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let claude_dir = base.join("claude");
+    fs::create_dir_all(&claude_dir).unwrap();
+    std::env::set_var(CLAUDE_CONFIG_DIR_ENV_VAR, &claude_dir);
+    let installed = install_claude().unwrap();
+    let target = crate::api::schema::IntegrationTarget::Claude;
+
+    // Unrelated user hooks next to the herdr entry do not disturb Current.
+    let mut settings: Value =
+        serde_json::from_str(&fs::read_to_string(&installed.settings_path).unwrap()).unwrap();
+    settings["hooks"]["Notification"] =
+        json!([{ "hooks": [{ "type": "command", "command": "echo keep" }] }]);
+    fs::write(
+        &installed.settings_path,
+        serde_json::to_string_pretty(&settings).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        installed_status_state(target, &installed.hook_path),
+        IntegrationStatusKind::Current
+    );
+
+    // Only a hook at some other location is registered.
+    let elsewhere = base.join("elsewhere").join(CLAUDE_HOOK_INSTALL_NAME);
+    fs::write(
+        &installed.settings_path,
+        json!({ "hooks": { "SessionStart": [{ "hooks": [{
+            "type": "command",
+            "command": hook_command(&elsewhere, Some("session")),
+        }] }] } })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        installed_status_state(target, &installed.hook_path),
+        IntegrationStatusKind::Outdated
+    );
+
+    clear_integration_path_env();
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn registration_check_reads_powershell_encoded_commands() {
+    let hook_path = Path::new(r"C:\Users\O'Neil\hooks\herdr-agent-state.ps1");
+    let other_path = Path::new(r"C:\Users\other\hooks\herdr-agent-state.ps1");
+    let command = powershell_encoded_hook_command(hook_path, "session");
+    let value = json!({ "hooks": [{ "command": command }] });
+
+    assert!(super::registration::json_has_hook_command(
+        &value, hook_path
+    ));
+    assert!(!super::registration::json_has_hook_command(
+        &value, other_path
+    ));
+}
