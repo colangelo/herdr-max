@@ -257,7 +257,7 @@ Verdicts: **have**, **partial** or **missing**. "Where" says where the missing p
 | 22 | herdr-app: workers in the agents sidebar and peek | app:README.md § Find your work | partial: agent panel, no peek | medium | client work |
 | 23 | herdr-app: JS mods, layouts as files, sound, telemetry | app:README.md § Make it yours; app:defaults/AGENTS.md § Mods | none (§ 2c compares mods with our plugins) | low: mods run only in the GPUI desktop window, so a TUI cannot run them | not wanted (ideas only) |
 | 25 | herdr-app: one world for every client of a machine (spaces, tabs and splits in the core doc `herdr-app`, terminals adopted by label) | app:defaults/AGENTS.md § The model | none: one `session.json` per server | medium: the TUI and the desktop app would show the same spaces (§ 2d) | client work |
-| 24 | A small upstream that is moving, while the TUI is in maintenance | core:AGENTS.md (lean rule); FORK-INVENTORY.md (673 legacy commits) | n/a | high: our weekly sync burden (#173) falls when the runtime is upstream's | free |
+| 24 | A small upstream that is moving, while the TUI is in maintenance | core:AGENTS.md (lean rule); FORK-INVENTORY.md (673 legacy commits) | n/a | high: our weekly sync burden (#173) falls when the runtime is upstream's. **Amended 2026-11-29:** ac chose a thin patch fork of herdr-core (`openspec/changes/fork-herdr-core/`, #334), so a second, smaller sync is accepted: a rebased stack of a few patches on upstream release tags, with a git-only measure step each week | free, then a thin patch fork (fork-herdr-core) |
 
 **Rows: 25.**
 
@@ -662,7 +662,7 @@ gets its own OpenSpec change (with a verifier table) and a Gitea issue before it
 
 | Layer | Owner at the end | Today |
 |---|---|---|
-| Processes, PTYs, survival across updates and restarts, remote machines, OSC 7501 status, docs, labels | **upstream herdr-core** (`hc`), used as an installed binary and its OpenRPC socket, never forked | our `src/pty/`, live handoff, `src/remote/` |
+| Processes, PTYs, survival across updates and restarts, remote machines, OSC 7501 status, docs, labels | **herdr-core** (`hc`), used as an installed binary and its OpenRPC socket: upstream's runtime with our thin patch stack on top (amended 2026-11-29, see below) | our `src/pty/`, live handoff, `src/remote/` |
 | Detection for programs that do not report 7501, agent identity and resume facts, todos, tasks, plugins, metadata tokens, notifications, the herdr JSON API and CLI the fleet drives | **herdr-max** (adapter layer) | our server |
 | Rendering, input, sidebar, overlays, layout editing | **herdr-max** client (TUI) | our client |
 | Layout (spaces, tabs, splits) | a core document (§ 2d), so every client and machine shares it | `session.json` |
@@ -670,6 +670,14 @@ gets its own OpenSpec change (with a verifier table) and a Gitea issue before it
 Repo split: herdr-max stops being a fork of the TUI repo's runtime. It becomes our own client and
 adapter that depends on `hc` at a pinned minimum version. Upstream fixes we want in the runtime go to
 herdr-core as PRs (AGENTS.md: upstream contribution objective), not into a fork.
+
+**Amended 2026-11-29 (ac's go on #334, "rec, rec, rec"):** the runtime is no longer "never forked".
+herdr-max runs our build of herdr-core: upstream's release tags plus a rebased stack of thin,
+upstreamable patches (repos `colangelo/herdr-core` and Gitea `AC-forks/herdr-core`, identity
+`dev.herdr.max.core` "Herdr Max Core", team CW56R63WQF). The plan, the patch policy and the verifier
+rows are in `openspec/changes/fork-herdr-core/`. Upstream PRs stay the first route for runtime fixes; a
+fork patch carries what we need now and is dropped when upstream ships it. herdr-max keeps working
+against upstream `hc` (fork features are used only when the core advertises them).
 
 ### 6.3 Shape: B first (adapter), A optional later
 
