@@ -210,6 +210,10 @@ pub(super) fn hold_for_quiet_link(
 /// it takes input again (its held input is delivered, oldest first), any
 /// other as soon as it is connected. `activation_pending` holds the active
 /// one while its surface activation runs or is about to.
+///
+/// A held message the endpoint does not take ends the delivery there, in order: the rest is
+/// dropped (a paste must not reach the pane as a fragment) and the failure the registry
+/// recorded takes the usual per-endpoint path, which shows it. Other endpoints are untouched.
 pub(super) fn settle_quiet_links(
     state: &mut ClientState,
     endpoints: &mut endpoint::EndpointRegistry,
@@ -252,7 +256,11 @@ pub(super) fn settle_quiet_links(
                         "remote link is back after dormancy"
                     );
                     for message in held {
-                        let _ = write_to_server(endpoints, &message);
+                        if endpoints.send_to(&endpoint_id, &message)
+                            != endpoint::EndpointSendOutcome::Sent
+                        {
+                            break;
+                        }
                     }
                 }
                 dropped => drop_held_input(state, &endpoint_id, &dropped),

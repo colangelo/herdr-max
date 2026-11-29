@@ -2,7 +2,7 @@
 //! the client loop's own steps, driven with injected time.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,8 +11,8 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use super::{snapshot, surface};
 use crate::client::endpoint::{
     ClientEndpointId, ClientEndpointStatus, EndpointNegotiation, EndpointRegistry,
-    EndpointSupervisors, EndpointTransport, InputClock, PendingEndpointActivation, ProfileId,
-    SavedSshEndpoint, REMOTE_DORMANT_AFTER,
+    EndpointSendOutcome, EndpointSupervisors, EndpointTransport, InputClock,
+    PendingEndpointActivation, ProfileId, SavedSshEndpoint, REMOTE_DORMANT_AFTER,
 };
 use crate::client::endpoint_commands::EndpointCommands;
 use crate::client::events::ClientLoopEvent;
@@ -42,6 +42,8 @@ struct FarBridge {
     closed: Arc<AtomicBool>,
     received: Arc<Mutex<Vec<ClientMessage>>>,
     pong_due: Arc<AtomicBool>,
+    /// Writes the link still takes before it breaks, for the flush tests.
+    sends_left: Arc<AtomicUsize>,
 }
 
 impl FarBridge {
@@ -53,6 +55,7 @@ impl FarBridge {
             closed: Arc::new(AtomicBool::new(false)),
             received: Arc::new(Mutex::new(Vec::new())),
             pong_due: Arc::new(AtomicBool::new(false)),
+            sends_left: Arc::new(AtomicUsize::new(usize::MAX)),
         }
     }
 
@@ -80,6 +83,13 @@ impl EndpointTransport for FarBridge {
     fn send(&mut self, message: &ClientMessage) -> io::Result<()> {
         if self.closed.load(Ordering::Acquire) {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "bridge exited"));
+        }
+        let left = self.sends_left.load(Ordering::Acquire);
+        if left == 0 {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "link broke"));
+        }
+        if left != usize::MAX {
+            self.sends_left.store(left - 1, Ordering::Release);
         }
         *self.last_bytes.lock().unwrap() = *self.clock.lock().unwrap();
         if pings(std::slice::from_ref(message)) > 0 {
@@ -311,7 +321,7 @@ impl Client {
             &mut self.state,
             &mut self.endpoints,
             self.pending_activation.is_some() || self.scheduled.is_some(),
-        );
+        )
     }
 
     /// Host terminal events, as the client loop's stdin arm takes them.
@@ -382,6 +392,16 @@ impl Client {
         &mut self,
         remote_snapshot: crate::protocol::ClientShellSnapshot,
     ) -> FarBridge {
+        self.reconnected_taking(remote_snapshot, usize::MAX)
+    }
+
+    /// As [`Self::reconnected_to`], the new link taking `sends` writes before it breaks. The
+    /// last settle delivers the held keys.
+    fn reconnected_taking(
+        &mut self,
+        remote_snapshot: crate::protocol::ClientShellSnapshot,
+        sends: usize,
+    ) -> FarBridge {
         let now = self.now();
         assert!(
             self.supervisors.reconnects_at_for_test(&self.remote, now),
@@ -416,6 +436,7 @@ impl Client {
         self.scheduled = None;
         self.endpoints.set_surface_active(&self.remote, true);
         self.endpoints.unfreeze_input();
+        far.sends_left.store(sends, Ordering::Release);
         self.settle();
         self.far = far.clone();
         far
@@ -719,6 +740,54 @@ fn held_keys_reach_the_same_terminal_after_a_quiet_reconnect() {
     let far = client.reconnected_to(remote_snapshot("remote-boot", Some("term_a")));
     assert_eq!(typed_text(&far.received()), "ls");
     client.assert_no_drop_shown();
+}
+
+// The link breaks again right at the rejoin: the keys held are not dropped silently. The
+// flush stops at the failed write, in order, for that endpoint only; its failure takes the
+// usual per-endpoint path (the endpoint shows it) and Local keeps taking input.
+#[test]
+fn a_held_key_the_endpoint_refuses_stops_its_flush_and_fails_only_that_endpoint() {
+    let mut client = Client::showing_a_saved_machine();
+    client
+        .wait(REMOTE_DORMANT_AFTER + REMOTE_BRIDGE_IDLE_TIMEOUT)
+        .unwrap();
+    client.type_keys("l");
+    client.type_keys("q");
+    // Held: l, q, and the s typed during the reconnect; the link takes one write.
+    let far = client.reconnected_taking(remote_snapshot("remote-boot", None), 1);
+    assert_eq!(typed_text(&far.received()), "l", "in order, then stopped");
+
+    client.timer_turn().unwrap();
+    assert_eq!(
+        typed_text(&far.received()),
+        "l",
+        "nothing more reaches the far side"
+    );
+    assert!(
+        client.endpoints.connection(&client.remote).is_none(),
+        "the failed endpoint is removed by the normal path"
+    );
+    assert_ne!(
+        client
+            .state
+            .shell
+            .as_ref()
+            .unwrap()
+            .endpoint_status(&client.remote),
+        Some(ClientEndpointStatus::Online),
+        "the endpoint shows its usual failure status"
+    );
+    assert!(
+        client
+            .endpoints
+            .connection(&ClientEndpointId::Local)
+            .is_some()
+            && client.endpoints.send_to(
+                &ClientEndpointId::Local,
+                &ClientMessage::ClientShellFocus { focused: true }
+            ) == EndpointSendOutcome::Sent,
+        "Local still takes input"
+    );
 }
 
 // Issue 337 review P2: EOF removed the connection, then a key came before the timer
