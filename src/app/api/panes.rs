@@ -2256,11 +2256,11 @@ impl App {
         if self.state.close_pane_would_close_workspace(ws_idx, pane_id) {
             let close_indices = self.state.workspace_close_indices(ws_idx);
             self.require_restored_group_close_ready(&id, &close_indices)?;
-            if self.state.confirm_implicit_worktree_group_close(ws_idx) {
+            if !force && self.state.confirm_implicit_worktree_group_close(ws_idx) {
                 return Err(encode_error(
                     id,
                     "confirmation_required",
-                    "closing this pane would close a worktree group",
+                    "closing this pane would close a worktree group; pass --force (force=true) to close it anyway",
                 ));
             }
             // The close cascades to the whole group: report its todos too.
@@ -4259,6 +4259,40 @@ mod tests {
             },
         );
 
+        assert_eq!(closed_todo_texts(&response), ["ship the linked fix"]);
+        assert!(app.state.workspaces.is_empty());
+    }
+
+    // Fork issue 434: `force` is the confirmation for a group close.
+    #[test]
+    fn api_pane_close_of_group_parent_needs_force_when_confirming_and_force_closes_it() {
+        let mut app = app_with_group_and_linked_todo(true);
+        let parent_pane = app.state.workspaces[0].tabs[0].root_pane;
+        let pane_id = app.public_pane_id(0, parent_pane).unwrap();
+
+        let refused = app.handle_pane_close(
+            "req".into(),
+            PaneCloseParams {
+                pane_id: pane_id.clone(),
+                force: false,
+            },
+        );
+        let error: ErrorResponse = serde_json::from_str(&refused).unwrap();
+        assert_eq!(error.error.code, "confirmation_required");
+        assert!(
+            error.error.message.contains("--force"),
+            "{}",
+            error.error.message
+        );
+        assert_eq!(app.state.workspaces.len(), 2);
+
+        let response = app.handle_pane_close(
+            "req".into(),
+            PaneCloseParams {
+                pane_id,
+                force: true,
+            },
+        );
         assert_eq!(closed_todo_texts(&response), ["ship the linked fix"]);
         assert!(app.state.workspaces.is_empty());
     }
