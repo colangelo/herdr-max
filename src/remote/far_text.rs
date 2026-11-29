@@ -50,13 +50,16 @@ pub(crate) fn json_pretty<T: serde::Serialize + ?Sized>(value: &T) -> serde_json
     Ok(escape_json(serde_json::to_string_pretty(value)?))
 }
 
+/// A raw newline in serde's output is always structural (serde escapes one inside a
+/// string), so it stays: escaping it would put `\u000a` outside any string.
 fn escape_json(text: String) -> String {
-    if !text.chars().any(is_hidden) {
+    let hidden = |ch: char| ch != '\n' && is_hidden(ch);
+    if !text.chars().any(hidden) {
         return text;
     }
     let mut out = String::with_capacity(text.len() + 8);
     for ch in text.chars() {
-        if is_hidden(ch) {
+        if hidden(ch) {
             let mut units = [0u16; 2];
             for unit in ch.encode_utf16(&mut units) {
                 out.push_str(&format!("\\u{unit:04x}"));
@@ -170,6 +173,31 @@ mod tests {
         assert_eq!(
             json_line(&serde_json::json!({"a": "é漢"})).unwrap(),
             "{\"a\":\"é漢\"}"
+        );
+    }
+
+    /// #406: pretty JSON keeps its structural newlines, so it parses back to the
+    /// same value, while hidden characters inside strings are still escaped.
+    #[test]
+    fn pretty_json_keeps_its_line_breaks_and_parses_back() {
+        let far = "a\u{9b}b\u{202e}c\x7fd\ne";
+        let value = serde_json::json!({ "machines": [{ "name": far, "n": 1 }] });
+        let pretty = json_pretty(&value).unwrap();
+        assert!(pretty.contains('\n'), "line breaks kept: {pretty:?}");
+        assert!(
+            !pretty.contains("\\u000a"),
+            "no escaped structural newline: {pretty:?}"
+        );
+        assert!(
+            pretty.contains("\\u009b") && pretty.contains("\\u202e") && pretty.contains("\\u007f")
+        );
+        assert!(
+            !pretty.chars().any(|ch| ch != '\n' && is_hidden(ch)),
+            "a control survived: {pretty:?}"
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&pretty).unwrap(),
+            value
         );
     }
 
