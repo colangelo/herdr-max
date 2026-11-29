@@ -655,8 +655,20 @@ fn unavailable_restored_terminal(
     todo_links: &mut TodoLinkRestore,
 ) -> TerminalState {
     warn!(cwd = %cwd.display(), reason = %reason, "preserving unavailable restored pane");
-    let mut terminal = TerminalState::new(TerminalId::alloc(), cwd);
+    let mut terminal = held_restored_terminal(pane, cwd, todo_links);
     terminal.restore_error = Some(reason);
+    terminal
+}
+
+/// A restored pane that starts nothing now, with everything its saved
+/// record keeps: label, launch command, agent session, resume plan, agent
+/// name and the durable metadata.
+fn held_restored_terminal(
+    pane: Option<&super::snapshot::PaneSnapshot>,
+    cwd: PathBuf,
+    todo_links: &mut TodoLinkRestore,
+) -> TerminalState {
+    let mut terminal = TerminalState::new(TerminalId::alloc(), cwd);
     if let Some(pane) = pane {
         terminal.manual_label = pane.label.clone();
         terminal.launch_argv = pane.launch_argv.clone();
@@ -753,6 +765,36 @@ fn restore_tab(
                 None => pane.cwd.clone(),
             },
         };
+        // A pane suspended outside herdr-core whose old program may still
+        // run starts nothing: it comes back suspended with its reason, and
+        // the resume starts it once that program is gone (fork issue 369,
+        // core-phase3 D2). Its folder is checked then.
+        if let Some(suspension) = saved_pane
+            .filter(|_| !has_import)
+            .and_then(|pane| still_suspended(pane, crate::platform::process_start))
+        {
+            let now = std::time::Instant::now();
+            let mut terminal = held_restored_terminal(saved_pane, cwd, todo_links);
+            if let Some(plan) = terminal.restore_plan_preview() {
+                // No other pane resumes the session its old program may hold.
+                resumed_agent_sessions.insert(plan.dedupe_key.clone());
+                if let Some(agent) = crate::detect::parse_agent_label(&plan.agent) {
+                    let _ = terminal.set_detected_state_with_screen_signals_at(
+                        Some(agent),
+                        AgentState::Idle,
+                        false,
+                        false,
+                        false,
+                        false,
+                        now,
+                    );
+                }
+            }
+            terminal.suspend(now, suspension);
+            panes.insert(*id, PaneState::new(terminal.id.clone()));
+            terminals.push(terminal);
+            continue;
+        }
         if !has_import && !on_machine && !cwd.is_dir() {
             #[cfg_attr(not(unix), allow(unused_mut))]
             let mut terminal = unavailable_restored_terminal(
@@ -1162,6 +1204,30 @@ fn restore_tab(
         )),
         failed_imports,
     )
+}
+
+/// The suspension a restored pane keeps: its saved one, while its old
+/// program may still run (core-phase3 D2). `None` starts the pane as any
+/// other: no suspension was saved (an older file, which recorded none, or a
+/// pane that was not suspended), the pane is on herdr-core, whose link
+/// decides, or its programs are proven gone. A saved suspension without a
+/// program identity may run, so the pane stays suspended.
+fn still_suspended(
+    pane: &super::snapshot::PaneSnapshot,
+    lookup: crate::platform::StartTokenLookup,
+) -> Option<crate::terminal::state::Suspension> {
+    if pane.core_link().is_some() {
+        return None;
+    }
+    let mut suspension = pane.suspension.as_ref()?.suspension();
+    let block = suspension.resume_block(lookup)?;
+    warn!(
+        cause = suspension.cause.as_str(),
+        ?block,
+        "restored pane stays suspended: its old program may still run"
+    );
+    suspension.blocked = Some(block);
+    Some(suspension)
 }
 
 /// What restore does with a pane whose saved link names a herdr-core
@@ -1709,6 +1775,7 @@ pub(crate) fn one_pane_snapshot_for_test(
             run_id: None,
             core_terminal: None,
             core_machine_terminal: None,
+            suspension: None,
         },
     );
     let mut history = SessionHistorySnapshot {
@@ -1932,6 +1999,7 @@ mod tests {
             run_id: None,
             core_terminal: None,
             core_machine_terminal: None,
+            suspension: None,
         };
         let target_pane = super::super::snapshot::PaneSnapshot {
             agent_resume: None,
@@ -1951,6 +2019,7 @@ mod tests {
             run_id: None,
             core_terminal: None,
             core_machine_terminal: None,
+            suspension: None,
         };
         let snapshot = SessionSnapshot {
             version: super::super::snapshot::SNAPSHOT_VERSION,
@@ -3068,6 +3137,7 @@ mod tests {
                             run_id: None,
                             core_terminal: None,
                             core_machine_terminal: None,
+                            suspension: None,
                         },
                     )]),
                     zoomed: false,
@@ -3161,6 +3231,7 @@ mod tests {
                             run_id: None,
                             core_terminal: None,
                             core_machine_terminal: None,
+                            suspension: None,
                         },
                     )]),
                     zoomed: false,
@@ -3245,6 +3316,7 @@ mod tests {
                                 run_id: None,
                                 core_terminal: None,
                                 core_machine_terminal: None,
+                                suspension: None,
                             },
                         ),
                         (
@@ -3267,6 +3339,7 @@ mod tests {
                                 run_id: None,
                                 core_terminal: None,
                                 core_machine_terminal: None,
+                                suspension: None,
                             },
                         ),
                     ]),
@@ -3352,6 +3425,7 @@ mod tests {
                                 run_id: None,
                                 core_terminal: None,
                                 core_machine_terminal: None,
+                                suspension: None,
                             },
                         ),
                         (
@@ -3374,6 +3448,7 @@ mod tests {
                                 run_id: None,
                                 core_terminal: None,
                                 core_machine_terminal: None,
+                                suspension: None,
                             },
                         ),
                     ]),
@@ -3441,6 +3516,7 @@ mod tests {
                     run_id: None,
                     core_terminal: None,
                     core_machine_terminal: None,
+                    suspension: None,
                 },
             )
         };
@@ -3467,6 +3543,7 @@ mod tests {
             run_id: None,
             core_terminal: None,
             core_machine_terminal: None,
+            suspension: None,
         };
         let snapshot = SessionSnapshot {
             version: super::super::snapshot::SNAPSHOT_VERSION,
@@ -3633,6 +3710,7 @@ mod tests {
                             run_id: None,
                             core_terminal: None,
                             core_machine_terminal: None,
+                            suspension: None,
                         },
                     )]),
                     zoomed: false,
