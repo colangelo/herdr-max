@@ -294,8 +294,7 @@ pub struct App {
     pub(crate) moved_second_exit: std::collections::HashSet<crate::layout::PaneId>,
     /// Idle moves whose agent is being stopped off the loop, by pane (fork
     /// issue 302). The old runtime's exits are absorbed while one waits.
-    pub(crate) idle_moves:
-        std::collections::HashMap<crate::layout::PaneId, idle_move::PendingMove>,
+    pub(crate) idle_moves: std::collections::HashMap<crate::layout::PaneId, idle_move::PendingMove>,
     pub(crate) config_reloaded_from_disk: bool,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
