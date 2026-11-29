@@ -112,34 +112,63 @@ impl ClientShellState {
         if !self.multi_endpoint_active() {
             return false;
         }
+        if let (KeybindAction::SwitchWorkspace(index), true) = (action, self.merged_spaces_active())
+        {
+            // The merged list's own numbers, across machines (fork issue 420).
+            let Some(target) = self
+                .merged_space_targets(self.mobile_layout_active())
+                .into_iter()
+                .nth(index)
+            else {
+                return true;
+            };
+            if self.focus_or_activate(
+                target.endpoint_id.clone(),
+                ClientEndpointFocusTarget::Workspace(target.workspace_id.clone()),
+                outcome,
+            ) && target.endpoint_id == self.active_endpoint_id
+            {
+                self.reveal_workspace(&target.workspace_id);
+            }
+            return true;
+        }
         if matches!(
             action,
             KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace
         ) {
-            let workspaces = self
-                .endpoints
-                .iter()
-                .filter(|endpoint| endpoint.status == ClientEndpointStatus::Online)
-                .flat_map(|endpoint| {
-                    endpoint
-                        .snapshot
-                        .as_deref()
-                        .map_or_else(Vec::new, |snapshot| {
-                            render::workspace_entries(
-                                snapshot,
-                                &HashSet::new(),
-                                Some(&self.config.sort_motion),
-                            )
-                            .into_iter()
-                            .filter_map(|entry| {
-                                snapshot.workspaces.get(entry.index).map(|workspace| {
-                                    (endpoint.endpoint_id.clone(), workspace.workspace_id.clone())
+            let workspaces = if self.merged_spaces_active() {
+                self.merged_space_targets(self.mobile_layout_active())
+                    .into_iter()
+                    .map(|target| (target.endpoint_id, target.workspace_id))
+                    .collect::<Vec<_>>()
+            } else {
+                self.endpoints
+                    .iter()
+                    .filter(|endpoint| endpoint.status == ClientEndpointStatus::Online)
+                    .flat_map(|endpoint| {
+                        endpoint
+                            .snapshot
+                            .as_deref()
+                            .map_or_else(Vec::new, |snapshot| {
+                                render::workspace_entries(
+                                    snapshot,
+                                    &HashSet::new(),
+                                    Some(&self.config.sort_motion),
+                                )
+                                .into_iter()
+                                .filter_map(|entry| {
+                                    snapshot.workspaces.get(entry.index).map(|workspace| {
+                                        (
+                                            endpoint.endpoint_id.clone(),
+                                            workspace.workspace_id.clone(),
+                                        )
+                                    })
                                 })
+                                .collect()
                             })
-                            .collect()
-                        })
-                })
-                .collect::<Vec<_>>();
+                    })
+                    .collect::<Vec<_>>()
+            };
             if workspaces.is_empty() {
                 return true;
             }

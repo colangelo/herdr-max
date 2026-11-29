@@ -47,6 +47,102 @@ pub(super) fn marker_color(rank: usize) -> Color {
     )
 }
 
+/// How the spaces of one snapshot rank against each other: a space's pin, the
+/// slot of its best agent and how recently its agents changed. A worktree group
+/// shares one rank, the best of its members.
+pub(super) struct WorkspaceRanks<'a> {
+    snapshot: &'a ClientShellSnapshot,
+    order: crate::config::StatusOrder,
+    attention: HashMap<&'a str, (u8, u64)>,
+    groups: HashMap<&'a str, (Option<u64>, u8, u64)>,
+}
+
+impl<'a> WorkspaceRanks<'a> {
+    /// `recency` is the change counter to rank ties by: the server's own
+    /// `state_change_seq` for one machine, the client's cross-machine counter
+    /// when several machines share a list.
+    pub(super) fn new(
+        snapshot: &'a ClientShellSnapshot,
+        grouped: &HashSet<&str>,
+        order: crate::config::StatusOrder,
+        recency: impl Fn(&crate::protocol::ClientShellAgent) -> u64,
+    ) -> Self {
+        // A space's slot is its best agent's; a lower slot sorts first.
+        let mut attention = HashMap::<&str, (u8, u64)>::new();
+        for agent in &snapshot.agents {
+            let entry = attention.entry(&agent.workspace_id).or_insert((u8::MAX, 0));
+            entry.0 = entry.0.min(super::state_presentation::agent_rank(
+                &order, snapshot, agent,
+            ));
+            entry.1 = entry.1.max(recency(agent));
+        }
+        let mut ranks = Self {
+            snapshot,
+            order,
+            attention,
+            groups: HashMap::new(),
+        };
+        let mut groups = HashMap::<&str, (Option<u64>, u8, u64)>::new();
+        for workspace in &snapshot.workspaces {
+            if let Some(worktree) = workspace
+                .worktree
+                .as_ref()
+                .filter(|w| grouped.contains(w.key.as_str()))
+            {
+                let entry = groups.entry(&worktree.key).or_insert((None, u8::MAX, 0));
+                if let Some(pin) = workspace_pin(snapshot, &workspace.workspace_id) {
+                    entry.0 = Some(entry.0.map_or(pin, |old| old.min(pin)));
+                }
+                let state = ranks.own(workspace);
+                entry.1 = entry.1.min(state.1);
+                entry.2 = entry.2.max(state.2);
+            }
+        }
+        ranks.groups = groups;
+        ranks
+    }
+
+    /// (pin, slot, recency) of one space on its own.
+    fn own(&self, workspace: &ClientShellWorkspace) -> (Option<u64>, u8, u64) {
+        let (state, seq) = self
+            .attention
+            .get(workspace.workspace_id.as_str())
+            .copied()
+            .unwrap_or((self.order.rank(workspace.agent_status, false), 0));
+        (
+            workspace_pin(self.snapshot, &workspace.workspace_id),
+            state,
+            seq,
+        )
+    }
+
+    /// (pin, slot, recency) of a space, or of its group when it has one.
+    pub(super) fn of(&self, workspace: &ClientShellWorkspace) -> (Option<u64>, u8, u64) {
+        workspace
+            .worktree
+            .as_ref()
+            .and_then(|w| self.groups.get(w.key.as_str()))
+            .copied()
+            .unwrap_or_else(|| self.own(workspace))
+    }
+}
+
+/// Gives each entry the rank of its pin among the machine's distinct pins.
+pub(super) fn assign_pin_ranks(snapshot: &ClientShellSnapshot, entries: &mut [WorkspaceEntry]) {
+    let mut pins = snapshot
+        .resource_facts
+        .as_ref()
+        .and_then(|f| f.workspace_pins.as_ref())
+        .map(|pins| pins.values().copied().collect::<Vec<_>>())
+        .unwrap_or_default();
+    pins.sort_unstable();
+    pins.dedup();
+    for entry in entries {
+        entry.pin_rank = workspace_pin(snapshot, &snapshot.workspaces[entry.index].workspace_id)
+            .and_then(|pin| pins.binary_search(&pin).ok());
+    }
+}
+
 pub(super) fn order_workspaces(
     snapshot: &ClientShellSnapshot,
     grouped: &HashSet<&str>,
@@ -66,52 +162,10 @@ pub(super) fn order_workspaces(
     if !priority && !has_pins {
         return;
     }
-    // A space's slot is its best agent's; a lower slot sorts first.
-    let mut attention = HashMap::<&str, (u8, u64)>::new();
-    for agent in &snapshot.agents {
-        let entry = attention.entry(&agent.workspace_id).or_insert((u8::MAX, 0));
-        entry.0 = entry.0.min(super::state_presentation::agent_rank(
-            &order, snapshot, agent,
-        ));
-        entry.1 = entry.1.max(agent.state_change_seq);
-    }
-    let no_agents = |status| order.rank(status, false);
-    let mut group_ranks = HashMap::<&str, (Option<u64>, u8, u64)>::new();
-    for workspace in &snapshot.workspaces {
-        if let Some(worktree) = workspace
-            .worktree
-            .as_ref()
-            .filter(|w| grouped.contains(w.key.as_str()))
-        {
-            let entry = group_ranks
-                .entry(&worktree.key)
-                .or_insert((None, u8::MAX, 0));
-            if let Some(pin) = workspace_pin(snapshot, &workspace.workspace_id) {
-                entry.0 = Some(entry.0.map_or(pin, |old| old.min(pin)));
-            }
-            let state = attention
-                .get(workspace.workspace_id.as_str())
-                .copied()
-                .unwrap_or((no_agents(workspace.agent_status), 0));
-            entry.1 = entry.1.min(state.0);
-            entry.2 = entry.2.max(state.1);
-        }
-    }
+    let ranks = WorkspaceRanks::new(snapshot, grouped, order, |agent| agent.state_change_seq);
     // Every member of a group has one rank and the stable sort keeps its tree intact.
     entries.sort_by_key(|entry| {
-        let ws = &snapshot.workspaces[entry.index];
-        let rank = ws
-            .worktree
-            .as_ref()
-            .and_then(|w| group_ranks.get(w.key.as_str()))
-            .copied()
-            .unwrap_or_else(|| {
-                let (state, seq) = attention
-                    .get(ws.workspace_id.as_str())
-                    .copied()
-                    .unwrap_or((no_agents(ws.agent_status), 0));
-                (workspace_pin(snapshot, &ws.workspace_id), state, seq)
-            });
+        let rank = ranks.of(&snapshot.workspaces[entry.index]);
         (
             rank.0.is_none(),
             rank.0.unwrap_or(u64::MAX),
@@ -119,18 +173,7 @@ pub(super) fn order_workspaces(
             std::cmp::Reverse(if priority { rank.2 } else { 0 }),
         )
     });
-    let mut pins = snapshot
-        .resource_facts
-        .as_ref()
-        .and_then(|f| f.workspace_pins.as_ref())
-        .map(|pins| pins.values().copied().collect::<Vec<_>>())
-        .unwrap_or_default();
-    pins.sort_unstable();
-    pins.dedup();
-    for entry in entries {
-        entry.pin_rank = workspace_pin(snapshot, &snapshot.workspaces[entry.index].workspace_id)
-            .and_then(|pin| pins.binary_search(&pin).ok());
-    }
+    assign_pin_ranks(snapshot, entries);
 }
 
 pub(super) fn marker_rect(rect: Rect, lead: u16, config: &ClientShellConfig) -> Option<Rect> {

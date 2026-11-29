@@ -12,6 +12,91 @@ fn collapsed_groups_for_endpoint<'a>(
     }
 }
 
+/// Whether the spaces are drawn as one list across machines.
+fn spaces_merged(state: &ShellRenderState<'_>, config: &ClientShellConfig) -> bool {
+    state.endpoints.len() > 1
+        && config.spaces_grouping == crate::config::SpacesGroupingConfig::Merged
+}
+
+fn merged_spaces<'a>(
+    state: &ShellRenderState<'a>,
+    config: &ClientShellConfig,
+) -> super::merged_spaces::MergedSpaces<'a> {
+    super::merged_spaces::merged_space_rows(
+        state.endpoints,
+        config,
+        super::merged_spaces::CollapsedGroups {
+            local: state.collapsed_groups,
+            remote: state.remote_collapsed_groups,
+            ignore: false,
+        },
+        true,
+    )
+}
+
+/// One row of the sidebar's spaces list: a machine's status row, or a space.
+#[derive(Clone, Copy)]
+enum Row {
+    Endpoint(usize),
+    Workspace {
+        endpoint: usize,
+        entry: WorkspaceEntry,
+    },
+}
+
+/// The rows of the spaces list in drawn order. Per host, each machine's row is
+/// followed by its spaces. Merged, the online spaces come first as one list and
+/// a status row follows for each machine that is not online, with its cached
+/// spaces under it (fork issue 420).
+fn sidebar_rows(state: &ShellRenderState<'_>, config: &ClientShellConfig) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if spaces_merged(state, config) {
+        let spaces = merged_spaces(state, config);
+        rows.extend(spaces.rows.iter().map(|row| Row::Workspace {
+            endpoint: row.endpoint.endpoint_index,
+            entry: row.entry,
+        }));
+        for block in spaces.offline {
+            rows.push(Row::Endpoint(block.endpoint_index));
+            if state
+                .collapsed_endpoints
+                .contains(&block.endpoint.endpoint_id)
+            {
+                continue;
+            }
+            rows.extend(block.entries.into_iter().map(|entry| Row::Workspace {
+                endpoint: block.endpoint_index,
+                entry,
+            }));
+        }
+        return rows;
+    }
+    let empty_groups = HashSet::new();
+    for (endpoint_index, endpoint) in state.endpoints.iter().enumerate() {
+        rows.push(Row::Endpoint(endpoint_index));
+        if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
+            continue;
+        }
+        if let Some(snapshot) = endpoint.snapshot.as_deref() {
+            let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
+                .unwrap_or(&empty_groups);
+            rows.extend(
+                super::sidebar::workspace_entries(
+                    snapshot,
+                    collapsed_groups,
+                    Some(&config.sort_motion),
+                )
+                .into_iter()
+                .map(|entry| Row::Workspace {
+                    endpoint: endpoint_index,
+                    entry,
+                }),
+            );
+        }
+    }
+    rows
+}
+
 pub(super) fn render_collapsed(
     buffer: &mut Buffer,
     area: Rect,
@@ -22,38 +107,28 @@ pub(super) fn render_collapsed(
     let palette = &config.palette;
     super::render::render_sidebar_background(buffer, area, palette);
     let (workspace_area, divider_y, detail_area) = super::sidebar::collapsed_sidebar_sections(area);
-    let empty_groups = HashSet::new();
-    let mut total_rows = 0usize;
+    let rows = sidebar_rows(state, config);
+    let merged = spaces_merged(state, config);
     let mut selected_row = None;
     let reveal = std::mem::take(state.reveal_navigation_workspace);
-    for endpoint in state.endpoints {
-        total_rows += 1;
-        if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
-            continue;
-        }
-        if let Some(snapshot) = endpoint.snapshot.as_deref() {
-            let entries = super::sidebar::workspace_entries(
-                snapshot,
-                collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
-                    .unwrap_or(&empty_groups),
-                Some(&config.sort_motion),
-            );
-            if reveal {
-                if let Some(target) = state
-                    .selected_workspace_id
-                    .filter(|target| target.endpoint_id == endpoint.endpoint_id)
-                {
-                    selected_row = entries
-                        .iter()
-                        .position(|entry| {
-                            snapshot.workspaces[entry.index].workspace_id == target.workspace_id
+    if reveal {
+        if let Some(target) = state.selected_workspace_id {
+            selected_row = rows.iter().position(|row| match row {
+                Row::Workspace { endpoint, entry } => {
+                    let endpoint = &state.endpoints[*endpoint];
+                    endpoint
+                        .snapshot
+                        .as_deref()
+                        .and_then(|snapshot| snapshot.workspaces.get(entry.index))
+                        .is_some_and(|workspace| {
+                            target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
                         })
-                        .map(|index| total_rows + index);
                 }
-            }
-            total_rows += entries.len();
+                Row::Endpoint(_) => false,
+            });
         }
     }
+    let total_rows = rows.len();
     let height = usize::from(workspace_area.height);
     let max_scroll = total_rows.saturating_sub(height);
     *state.workspace_scroll = (*state.workspace_scroll).min(max_scroll);
@@ -67,151 +142,152 @@ pub(super) fn render_collapsed(
     hits.workspace_max_scroll = max_scroll;
     let mut skip = *state.workspace_scroll;
     let mut y = workspace_area.y;
-    for (index, endpoint) in state.endpoints.iter().enumerate() {
+    for row in &rows {
         if y >= workspace_area.bottom() {
             break;
         }
-        let rect = Rect::new(workspace_area.x, y, workspace_area.width, 1);
-        let active = &endpoint.endpoint_id == state.active_endpoint_id;
-        let collapsed = state.collapsed_endpoints.contains(&endpoint.endpoint_id);
         if skip > 0 {
             skip -= 1;
-        } else {
-            if active && collapsed {
-                buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
-            }
-            let label = if endpoint.endpoint_id.is_local() {
-                "L".to_owned()
-            } else {
-                (index + 1).to_string()
-            };
-            let marker = if collapsed { "▸" } else { "▾" };
-            put_text(
-                buffer,
-                rect.x,
-                rect.y,
-                rect.width.saturating_sub(1),
-                &format!("{marker}{label}"),
-                Style::default().fg(if endpoint.status == ClientEndpointStatus::Online {
-                    palette.text
+            continue;
+        }
+        let rect = Rect::new(workspace_area.x, y, workspace_area.width, 1);
+        match *row {
+            Row::Endpoint(index) => {
+                let endpoint = &state.endpoints[index];
+                let active = &endpoint.endpoint_id == state.active_endpoint_id;
+                let collapsed = state.collapsed_endpoints.contains(&endpoint.endpoint_id);
+                if active && collapsed {
+                    buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
+                }
+                let label = if endpoint.endpoint_id.is_local() {
+                    "L".to_owned()
                 } else {
-                    palette.overlay0
-                }),
-            );
-            let mut status_badge = Rect::default();
-            if !endpoint.endpoint_id.is_local() {
-                let (glyph, _, color) = endpoint_status_presentation(endpoint.status, palette);
-                let width = display_width(glyph).min(rect.width);
-                status_badge = Rect::new(rect.right().saturating_sub(width), rect.y, width, 1);
-                put_right_text(
+                    (index + 1).to_string()
+                };
+                let marker = if collapsed { "▸" } else { "▾" };
+                put_text(
                     buffer,
-                    rect,
+                    rect.x,
                     rect.y,
-                    glyph,
-                    state.machine_diagnostics.badge_style(
-                        endpoint,
-                        palette,
-                        Style::default().fg(color),
-                    ),
-                );
-            }
-            hits.machines.push(MachineHit {
-                rect,
-                status_badge,
-                collapse_toggle: Rect::new(rect.x, rect.y, u16::from(rect.width > 1), 1),
-                endpoint_id: endpoint.endpoint_id.clone(),
-            });
-            y = y.saturating_add(1);
-        }
-        if collapsed {
-            continue;
-        }
-        let Some(snapshot) = endpoint.snapshot.as_deref() else {
-            continue;
-        };
-        let entries = super::sidebar::workspace_entries(
-            snapshot,
-            collapsed_groups_for_endpoint(state, &endpoint.endpoint_id).unwrap_or(&empty_groups),
-            Some(&config.sort_motion),
-        );
-        for entry in &entries {
-            let workspace = &snapshot.workspaces[entry.index];
-            if skip > 0 {
-                skip -= 1;
-                continue;
-            }
-            if y >= workspace_area.bottom() {
-                break;
-            }
-            let rect = Rect::new(workspace_area.x, y, workspace_area.width, 1);
-            let focused = active && workspace.focused;
-            let selected = state.selected_workspace_id.is_some_and(|target| {
-                target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
-            });
-            let selection_background = if palette.selection_bg == ratatui::style::Color::Reset {
-                palette.active_row_bg
-            } else {
-                palette.selection_bg
-            };
-            if selected {
-                buffer.set_style(rect, Style::default().bg(selection_background));
-            } else if focused {
-                buffer.set_style(
-                    rect,
-                    Style::default().bg(super::sidebar::workspace_active_background(
-                        palette,
-                        state.selected_workspace_id.is_some(),
-                    )),
-                );
-            }
-            let stale = endpoint.status != ClientEndpointStatus::Online;
-            let number = format!(
-                " {}",
-                crate::config::jump_symbol(entry.visible_index).unwrap_or(' ')
-            );
-            let number_width = super::render::display_width(&number).min(rect.width);
-            let dim = if stale {
-                Modifier::DIM
-            } else {
-                Modifier::empty()
-            };
-            put_text(
-                buffer,
-                rect.x,
-                rect.y,
-                number_width,
-                &number,
-                Style::default()
-                    .fg(if focused && !stale {
+                    rect.width.saturating_sub(1),
+                    &format!("{marker}{label}"),
+                    Style::default().fg(if endpoint.status == ClientEndpointStatus::Online {
                         palette.text
                     } else {
                         palette.overlay0
-                    })
-                    .add_modifier(dim),
-            );
-            put_text(
-                buffer,
-                rect.x.saturating_add(number_width),
-                rect.y,
-                rect.width.saturating_sub(number_width),
-                config.state_icon(workspace.agent_status),
-                Style::default()
-                    .fg(if stale {
-                        palette.overlay0
-                    } else {
-                        config.state_color(workspace.agent_status)
-                    })
-                    .add_modifier(dim),
-            );
-            hits.workspaces.push(WorkspaceHit {
-                rect,
-                endpoint_id: endpoint.endpoint_id.clone(),
-                workspace_id: workspace.workspace_id.clone(),
-                indented: false,
-                group_toggle: None,
-            });
-            y = y.saturating_add(1);
+                    }),
+                );
+                let mut status_badge = Rect::default();
+                if !endpoint.endpoint_id.is_local() {
+                    let (glyph, _, color) = endpoint_status_presentation(endpoint.status, palette);
+                    let width = display_width(glyph).min(rect.width);
+                    status_badge = Rect::new(rect.right().saturating_sub(width), rect.y, width, 1);
+                    put_right_text(
+                        buffer,
+                        rect,
+                        rect.y,
+                        glyph,
+                        state.machine_diagnostics.badge_style(
+                            endpoint,
+                            palette,
+                            Style::default().fg(color),
+                        ),
+                    );
+                }
+                hits.machines.push(MachineHit {
+                    rect,
+                    status_badge,
+                    collapse_toggle: Rect::new(rect.x, rect.y, u16::from(rect.width > 1), 1),
+                    endpoint_id: endpoint.endpoint_id.clone(),
+                });
+            }
+            Row::Workspace { endpoint, entry } => {
+                let endpoint = &state.endpoints[endpoint];
+                let Some(snapshot) = endpoint.snapshot.as_deref() else {
+                    continue;
+                };
+                let workspace = &snapshot.workspaces[entry.index];
+                let active = &endpoint.endpoint_id == state.active_endpoint_id;
+                let focused = active && workspace.focused;
+                let selected = state.selected_workspace_id.is_some_and(|target| {
+                    target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
+                });
+                let selection_background = if palette.selection_bg == ratatui::style::Color::Reset {
+                    palette.active_row_bg
+                } else {
+                    palette.selection_bg
+                };
+                if selected {
+                    buffer.set_style(rect, Style::default().bg(selection_background));
+                } else if focused {
+                    buffer.set_style(
+                        rect,
+                        Style::default().bg(super::sidebar::workspace_active_background(
+                            palette,
+                            state.selected_workspace_id.is_some(),
+                        )),
+                    );
+                }
+                let stale = endpoint.status != ClientEndpointStatus::Online;
+                // Merged rows lead with the machine's initial where per-host
+                // rows have a space: {initial}{jump}{icon}.
+                let lead = if merged {
+                    endpoint
+                        .label
+                        .chars()
+                        .next()
+                        .map_or_else(|| " ".to_owned(), |initial| initial.to_string())
+                } else {
+                    " ".to_owned()
+                };
+                let number = format!(
+                    "{lead}{}",
+                    crate::config::jump_symbol(entry.visible_index).unwrap_or(' ')
+                );
+                let number_width = super::render::display_width(&number).min(rect.width);
+                let dim = if stale {
+                    Modifier::DIM
+                } else {
+                    Modifier::empty()
+                };
+                put_text(
+                    buffer,
+                    rect.x,
+                    rect.y,
+                    number_width,
+                    &number,
+                    Style::default()
+                        .fg(if focused && !stale {
+                            palette.text
+                        } else {
+                            palette.overlay0
+                        })
+                        .add_modifier(dim),
+                );
+                put_text(
+                    buffer,
+                    rect.x.saturating_add(number_width),
+                    rect.y,
+                    rect.width.saturating_sub(number_width),
+                    config.state_icon(workspace.agent_status),
+                    Style::default()
+                        .fg(if stale {
+                            palette.overlay0
+                        } else {
+                            config.state_color(workspace.agent_status)
+                        })
+                        .add_modifier(dim),
+                );
+                hits.workspaces.push(WorkspaceHit {
+                    rect,
+                    endpoint_id: endpoint.endpoint_id.clone(),
+                    workspace_id: workspace.workspace_id.clone(),
+                    indented: false,
+                    group_toggle: None,
+                });
+            }
         }
+        y = y.saturating_add(1);
     }
     if let Some(divider_y) = divider_y {
         put_text(
@@ -275,42 +351,21 @@ pub(super) fn render_expanded(
         workspace_area.x,
         workspace_area.y,
         workspace_area.width,
-        &super::sidebar_chrome::header_label(config, "machines", state.endpoints.len()),
+        &if spaces_merged(state, config) {
+            super::sidebar_chrome::header_label(
+                config,
+                "spaces",
+                super::merged_spaces::MergedSpaces::total(state.endpoints),
+            )
+        } else {
+            super::sidebar_chrome::header_label(config, "machines", state.endpoints.len())
+        },
         super::sidebar_chrome::header_style(config),
     );
 
     let empty_collapsed_groups = HashSet::new();
-
-    enum Row {
-        Endpoint(usize),
-        Workspace {
-            endpoint: usize,
-            entry: WorkspaceEntry,
-        },
-    }
-    let mut rows = Vec::new();
-    for (endpoint_index, endpoint) in state.endpoints.iter().enumerate() {
-        rows.push(Row::Endpoint(endpoint_index));
-        if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
-            continue;
-        }
-        if let Some(snapshot) = endpoint.snapshot.as_deref() {
-            let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
-                .unwrap_or(&empty_collapsed_groups);
-            rows.extend(
-                super::sidebar::workspace_entries(
-                    snapshot,
-                    collapsed_groups,
-                    Some(&config.sort_motion),
-                )
-                .into_iter()
-                .map(|entry| Row::Workspace {
-                    endpoint: endpoint_index,
-                    entry,
-                }),
-            );
-        }
-    }
+    let merged = spaces_merged(state, config);
+    let rows = sidebar_rows(state, config);
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -343,6 +398,7 @@ pub(super) fn render_expanded(
                                     collapsed_groups,
                                 ),
                                 entry.indented,
+                                merged.then_some(endpoint.label.as_str()),
                                 &config.spaces,
                             )
                             .len()
@@ -364,7 +420,9 @@ pub(super) fn render_expanded(
                     endpoint: next_endpoint,
                     entry,
                 }),
-            ) if endpoint == next_endpoint => u16::from(!entry.indented) * config.spaces.row_gap,
+            ) if merged || endpoint == next_endpoint => {
+                u16::from(!entry.indented) * config.spaces.row_gap
+            }
             _ => 0,
         })
         .collect::<Vec<_>>();
@@ -506,6 +564,7 @@ pub(super) fn render_expanded(
                     workspace,
                     status,
                     entry.indented,
+                    merged.then_some(endpoint.label.as_str()),
                     &config.spaces,
                 );
                 let height = (tokens.len().max(1).min(u16::MAX as usize) as u16)

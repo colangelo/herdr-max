@@ -26,19 +26,25 @@ pub(super) fn cached_endpoint_snapshots(
     endpoints
         .iter()
         .enumerate()
-        .filter_map(|(endpoint_index, endpoint)| {
-            endpoint
-                .snapshot
-                .as_deref()
-                .map(|snapshot| CachedEndpointSnapshot {
-                    endpoint_index,
-                    endpoint_id: &endpoint.endpoint_id,
-                    label: &endpoint.label,
-                    status: endpoint.status,
-                    snapshot,
-                    agent_recency: &endpoint.agent_recency,
-                    agent_presentation: &endpoint.agent_presentation,
-                })
+        .filter_map(|(endpoint_index, endpoint)| cached_snapshot(endpoint_index, endpoint))
+}
+
+/// The cached snapshot of one machine, when it has sent one.
+pub(super) fn cached_snapshot(
+    endpoint_index: usize,
+    endpoint: &ClientShellEndpoint,
+) -> Option<CachedEndpointSnapshot<'_>> {
+    endpoint
+        .snapshot
+        .as_deref()
+        .map(|snapshot| CachedEndpointSnapshot {
+            endpoint_index,
+            endpoint_id: &endpoint.endpoint_id,
+            label: &endpoint.label,
+            status: endpoint.status,
+            snapshot,
+            agent_recency: &endpoint.agent_recency,
+            agent_presentation: &endpoint.agent_presentation,
         })
 }
 
