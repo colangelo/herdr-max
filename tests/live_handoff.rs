@@ -602,7 +602,44 @@ fn unused_local_port() -> u16 {
         .port()
 }
 
+/// Starts `python3 -m http.server` in the pane on a free port and waits until it serves `needle`.
+///
+/// The probe listener in `unused_local_port` is dropped before python binds, so another process
+/// can take the port in between. A taken port makes python exit (or answer without `needle`), so
+/// retry on a fresh port instead of failing the test on the race.
+fn start_python_http_server(api_socket: &Path, pane_id: &str, needle: &str) -> u16 {
+    let mut last_error = String::new();
+    for _attempt in 0..3 {
+        let port = unused_local_port();
+        assert_ok(request(
+            api_socket,
+            serde_json::json!({
+                "id": "test:pane:run-python",
+                "method": "pane.send_input",
+                "params": {
+                    "pane_id": pane_id,
+                    "text": format!("python3 -m http.server {port} --bind 127.0.0.1"),
+                    "keys": ["Enter"]
+                }
+            }),
+        ));
+        match try_wait_for_http_contains(port, needle, Duration::from_secs(10)) {
+            Ok(_) => return port,
+            Err(error) => last_error = error,
+        }
+    }
+    panic!("python http server never came up after 3 ports: {last_error}");
+}
+
 fn wait_for_http_contains(port: u16, needle: &str, timeout: Duration) -> String {
+    try_wait_for_http_contains(port, needle, timeout).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn try_wait_for_http_contains(
+    port: u16,
+    needle: &str,
+    timeout: Duration,
+) -> Result<String, String> {
     let deadline = Instant::now() + timeout;
     let mut last_response = String::new();
     while Instant::now() < deadline {
@@ -613,14 +650,14 @@ fn wait_for_http_contains(port: u16, needle: &str, timeout: Duration) -> String 
             let _ = stream.read_to_string(&mut response);
             last_response = response;
             if last_response.contains(needle) {
-                return last_response;
+                return Ok(last_response);
             }
         }
         thread::sleep(Duration::from_millis(50));
     }
-    panic!(
+    Err(format!(
         "http server on port {port} did not return {needle:?}; last response was {last_response:?}"
-    );
+    ))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1944,7 +1981,6 @@ fn live_handoff_preserves_python_http_server() {
         "hello-from-python-before-and-after",
     )
     .unwrap();
-    let port = unused_local_port();
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket);
     wait_for_socket(&api_socket);
@@ -1963,23 +1999,8 @@ fn live_handoff_preserves_python_http_server() {
         .unwrap()
         .to_string();
 
-    assert_ok(request(
-        &api_socket,
-        serde_json::json!({
-            "id": "test:pane:run-python",
-            "method": "pane.send_input",
-            "params": {
-                "pane_id": pane_id,
-                "text": format!("python3 -m http.server {port} --bind 127.0.0.1"),
-                "keys": ["Enter"]
-            }
-        }),
-    ));
-    wait_for_http_contains(
-        port,
-        "hello-from-python-before-and-after",
-        Duration::from_secs(10),
-    );
+    let port =
+        start_python_http_server(&api_socket, &pane_id, "hello-from-python-before-and-after");
 
     assert_ok(request(
         &api_socket,
@@ -2025,7 +2046,6 @@ fn live_handoff_preserves_http_servers_across_multiple_sessions() {
             format!("hello-from-{}", session_name.unwrap_or("default")),
         )
         .unwrap();
-        let port = unused_local_port();
         let server = if let Some(session_name) = session_name {
             spawn_named_session_server(&config_home, &runtime_dir, session_name)
         } else {
@@ -2044,22 +2064,10 @@ fn live_handoff_preserves_http_servers_across_multiple_sessions() {
             .as_str()
             .unwrap()
             .to_string();
-        assert_ok(request(
+        let port = start_python_http_server(
             api_socket,
-            serde_json::json!({
-                "id": "test:pane:run-python",
-                "method": "pane.send_input",
-                "params": {
-                    "pane_id": pane_id,
-                    "text": format!("python3 -m http.server {port} --bind 127.0.0.1"),
-                    "keys": ["Enter"]
-                }
-            }),
-        ));
-        wait_for_http_contains(
-            port,
+            &pane_id,
             &format!("hello-from-{}", session_name.unwrap_or("default")),
-            Duration::from_secs(10),
         );
         spawned.push(server);
         ports.push((port, session_name.unwrap_or("default").to_string()));
