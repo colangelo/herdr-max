@@ -2432,19 +2432,11 @@ impl App {
             .into_iter()
             .flat_map(|pane| pane.todos)
             .collect::<Vec<_>>();
-        // A suspended pane has no runtime, but the program it ran may still
-        // run: the check a resume makes first (fork issue 369, core-phase3
-        // D2), recording nothing. Only asked without `force`, which starts
-        // it anyway.
-        let lookup = self.program_start_token;
-        let old_program = (!params.force)
-            .then(|| {
-                self.state
-                    .pane_terminal(pane_id)?
-                    .suspension()?
-                    .resume_block(lookup)
-            })
-            .flatten();
+        let old_program = if params.force {
+            None
+        } else {
+            self.respawn_old_program_block(pane_id)
+        };
         if !params.force
             && (stopped_process.is_some() || !open_todos.is_empty() || old_program.is_some())
         {
@@ -2517,6 +2509,23 @@ impl App {
             },
         );
         true
+    }
+
+    /// Whether a pane with no runtime may still have its old program running
+    /// somewhere a respawn would start a second copy beside it: a suspended
+    /// pane whose program is not confirmed gone (the check a resume makes
+    /// first, recording nothing; fork issue 369), or a pane waiting for its
+    /// herdr-core, whose program keeps running there until core answers (fork
+    /// issue 425). Only asked without `force`, which starts the pane anyway.
+    fn respawn_old_program_block(&self, pane_id: PaneId) -> Option<OldProgramBlock> {
+        let terminal = self.state.pane_terminal(pane_id)?;
+        if terminal.core_waiting().is_some() {
+            return Some(OldProgramBlock::CoreWaiting);
+        }
+        terminal
+            .suspension()?
+            .resume_block(self.program_start_token)
+            .map(OldProgramBlock::Suspended)
     }
 
     /// The pane's running process as a refusal or a forced respawn names it:
@@ -2852,13 +2861,19 @@ pub(super) fn open_todos_refusal(id: String, what: &str, open: &[ClosedPaneTodos
     )
 }
 
+/// Why a pane with no runtime may still have its old program running.
+enum OldProgramBlock {
+    Suspended(crate::terminal::state::ResumeBlock),
+    CoreWaiting,
+}
+
 /// `confirmation_required` for a respawn that would stop a running process or
 /// leave open todos behind, naming both.
 fn respawn_refusal(
     id: String,
     pane_ref: &str,
     process: Option<&StoppedProcess>,
-    old_program: Option<crate::terminal::state::ResumeBlock>,
+    old_program: Option<OldProgramBlock>,
     open_todos: &[TodoInfo],
 ) -> String {
     let mut reasons = Vec::new();
@@ -2869,12 +2884,17 @@ fn respawn_refusal(
         });
     }
     match old_program {
-        Some(crate::terminal::state::ResumeBlock::StillRuns(pid)) => reasons.push(format!(
-            "is suspended and the program it ran still runs (pid {pid})"
-        )),
-        Some(crate::terminal::state::ResumeBlock::CannotConfirm) => {
+        Some(OldProgramBlock::Suspended(crate::terminal::state::ResumeBlock::StillRuns(pid))) => {
+            reasons.push(format!(
+                "is suspended and the program it ran still runs (pid {pid})"
+            ))
+        }
+        Some(OldProgramBlock::Suspended(crate::terminal::state::ResumeBlock::CannotConfirm)) => {
             reasons.push("is suspended and the program it ran may still run".to_owned())
         }
+        Some(OldProgramBlock::CoreWaiting) => reasons.push(
+            "is waiting for Herdr Core and the program it ran may still run there".to_owned(),
+        ),
         None => {}
     }
     if !open_todos.is_empty() {
