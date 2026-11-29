@@ -405,7 +405,7 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
         use crate::server::instance_lock::{holder_at, lock_path_in};
         if holder_at(&lock_path_in(&dir)).is_some() {
             return Err(format!(
-                "session {name} is running or handing off; stop it first"
+                "session {name} is running or handing off; stop it before deleting"
             ));
         }
     }
