@@ -40,9 +40,10 @@ pub(crate) use runtime_io::{
     core_attach_failure, find_pane_core_terminals, CoreAttachFailure, PaneCoreSearch,
 };
 pub(crate) use runtime_io::{
-    core_gave_up, core_session_answers, herdr_session_label, note_core_loss, primary_core_answers,
-    reset_core_loss_guard, set_core_events, set_core_pty_panes, stable_name, starts_on_core,
-    unclaimed_core_terminals, RuntimeChoice, UnclaimedCoreTerminal, UnendedCoreProgram,
+    core_gave_up, core_session_answers, herdr_session_label, note_core_loss, orphan_core_terminals,
+    primary_core_answers, reset_core_loss_guard, set_core_events, set_core_pty_panes, stable_name,
+    starts_on_core, unclaimed_core_terminals, RuntimeChoice, UnclaimedCoreTerminal,
+    UnendedCoreProgram,
 };
 #[cfg(unix)]
 pub(crate) use runtime_io::{end_orphan_core_terminal, orphan_core_link};

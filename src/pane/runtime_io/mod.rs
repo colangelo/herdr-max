@@ -193,6 +193,20 @@ pub(crate) fn unclaimed_core_terminals(claimed: &[(String, String)]) -> Vec<Uncl
     }
 }
 
+/// `unclaimed_core_terminals` whether or not this server uses core now: the
+/// ones a person's `pane.orphan.*` request looks through (fork issue 347).
+pub(crate) fn orphan_core_terminals(claimed: &[(String, String)]) -> Vec<UnclaimedCoreTerminal> {
+    #[cfg(unix)]
+    {
+        core_backend::orphan_terminals(claimed)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = claimed;
+        Vec::new()
+    }
+}
+
 /// Hands herdr-max's spaces for the `herdr-app` document (an empty list
 /// removes them) to the background writer (openspec/changes/core-spaces-doc,
 /// D5). Without a core backend, nothing. Test builds reach it only from the

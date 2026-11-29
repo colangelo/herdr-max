@@ -12,10 +12,17 @@ use super::responses::{encode_error, encode_success};
 const ORPHAN_NOT_FOUND: &str = "orphan_not_found";
 
 impl App {
+    /// This session's core terminals no pane shows, whether or not this
+    /// server uses core now: a person asking sees every one a core that
+    /// answers holds.
+    fn orphan_core_terminals(&self) -> Vec<crate::pane::UnclaimedCoreTerminal> {
+        crate::pane::orphan_core_terminals(&self.core_terminal_claims())
+    }
+
     /// `pane.orphan.list`.
     pub(super) fn handle_pane_orphan_list(&self, id: String) -> String {
         let orphans = self
-            .unclaimed_core_terminals()
+            .orphan_core_terminals()
             .into_iter()
             .map(|terminal| PaneOrphanInfo {
                 on_machine: crate::app::core_terminals::on_machine(&terminal.address),
@@ -35,7 +42,7 @@ impl App {
         params: &PaneOrphanParams,
     ) -> Result<crate::pane::UnclaimedCoreTerminal, String> {
         let mut found: Vec<_> = self
-            .unclaimed_core_terminals()
+            .orphan_core_terminals()
             .into_iter()
             .filter(|terminal| terminal.address == params.terminal)
             .filter(|terminal| {
@@ -679,5 +686,34 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(session.state("t3"), "live");
+    }
+
+    // Review P2 (fork issue 347): after a switch to `runtime = "pty"`, the
+    // close of the last core panes, whose kills core did not confirm, says
+    // to look in `herdr pane orphans`. The commands then list and act on
+    // those programs: a core that answers holds them, whether or not this
+    // server prefers core now.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_orphan_commands_see_core_programs_after_a_switch_to_pty() {
+        let mut session = session_with(true);
+        crate::pane::set_preferred_runtime(false);
+        for _ in 0..2 {
+            let workspace = session.app.public_workspace_id(0);
+            let closed = session.call("workspace.close", json!({"workspace_id": workspace}));
+            assert!(closed["result"].is_object(), "{closed}");
+        }
+        assert_eq!(session.app.terminal_runtimes.len(), 0, "no core pane is left");
+        let listed = session.call("pane.orphan.list", json!({}));
+        let terminals: Vec<&str> = listed["result"]["orphans"]
+            .as_array()
+            .expect("orphans")
+            .iter()
+            .filter_map(|orphan| orphan["terminal"].as_str())
+            .collect();
+        assert_eq!(terminals, ["t1", "t2", "t3"], "{listed}");
+
+        let adopted = session.call("pane.orphan.adopt", json!({"terminal": "t2"}));
+        assert!(adopted["result"]["pane"]["pane_id"].is_string(), "{adopted}");
+        assert_eq!(session.state("t2"), "live");
     }
 }

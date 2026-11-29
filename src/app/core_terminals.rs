@@ -81,9 +81,15 @@ pub(crate) const ORPHANS_HINT: &str = "Adopt or end one: herdr pane orphans";
 
 impl App {
     /// Live core terminals labelled for this session that no pane shows, now
-    /// (D10 "Orphans"; `pane.orphan.list`, fork issue 347). Asks each known
-    /// core session on the server loop, as the startup check does.
+    /// (D10 "Orphans"): the startup check's, which looks only when this
+    /// server uses core. Asks each known core session on the server loop.
     pub(crate) fn unclaimed_core_terminals(&self) -> Vec<crate::pane::UnclaimedCoreTerminal> {
+        crate::pane::unclaimed_core_terminals(&self.core_terminal_claims())
+    }
+
+    /// The `(session, address)` of every core terminal a pane shows or
+    /// waits for: none of them is an orphan.
+    pub(crate) fn core_terminal_claims(&self) -> Vec<(String, String)> {
         // Claims are `(session, address)`: addresses are per core session
         // (core-phase3 D6). A pane waiting for its core claims its terminal
         // too, in case that core answers by now.
@@ -91,14 +97,12 @@ impl App {
             .core_waiting_panes()
             .into_iter()
             .map(|(_, waiting)| waiting.link);
-        let claimed: Vec<(String, String)> = self
-            .terminal_runtimes
+        self.terminal_runtimes
             .values()
             .filter_map(|runtime| runtime.core_terminal())
             .chain(waiting)
             .map(|link| (link.session, link.address))
-            .collect();
-        crate::pane::unclaimed_core_terminals(&claimed)
+            .collect()
     }
 }
 
