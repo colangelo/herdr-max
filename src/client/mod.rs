@@ -1147,14 +1147,24 @@ async fn run_client_loop(
                         supervisors.user_activity(now);
                     }
                     if events_wake_remotes(&events) {
-                        wake_remotes_on_input(
+                        wake_remotes(
+                            &mut state,
+                            &mut write_stream,
+                            &mut endpoint_commands,
+                            &mut supervisors,
+                            &mut pending_activation,
                             &mut input_clock,
                             &mut presence,
-                            &mut supervisors,
-                            &mut write_stream,
                             now,
                             events_are_person_acts(&events),
-                        );
+                            DormantLinkPolicy {
+                                dormant: true,
+                                federated,
+                                remote_local: remote_local_path.as_deref(),
+                            },
+                            &host_mouse_capture_active,
+                            &host_sgr_pixels_active,
+                        )?;
                     }
                     if crate::raw_input::events_require_host_mode_refresh(&events) {
                         refresh_host_mouse_capture(
@@ -1237,14 +1247,24 @@ async fn run_client_loop(
                 } else {
                     let events = crate::raw_input::parse_framed_input(&data);
                     if events_wake_remotes(&events) {
-                        wake_remotes_on_input(
+                        wake_remotes(
+                            &mut state,
+                            &mut write_stream,
+                            &mut endpoint_commands,
+                            &mut supervisors,
+                            &mut pending_activation,
                             &mut input_clock,
                             &mut presence,
-                            &mut supervisors,
-                            &mut write_stream,
                             now,
                             events_are_person_acts(&events),
-                        );
+                            DormantLinkPolicy {
+                                dormant: true,
+                                federated,
+                                remote_local: remote_local_path.as_deref(),
+                            },
+                            &host_mouse_capture_active,
+                            &host_sgr_pixels_active,
+                        )?;
                     }
                     if crate::raw_input::events_require_host_surface_redraw(
                         &events,

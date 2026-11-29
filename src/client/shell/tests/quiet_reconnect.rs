@@ -18,7 +18,7 @@ use crate::client::endpoint_commands::EndpointCommands;
 use crate::client::events::ClientLoopEvent;
 use crate::client::quiet_reconnect::{
     end_quiet_link_on_failure, handle_transport_failures, settle_quiet_links, tick_remote_dormancy,
-    DormantLinkPolicy,
+    wake_remotes, DormantLinkPolicy,
 };
 use crate::client::shell_runtime::{
     finish_client_shell_input, present_endpoint_connection_failure,
@@ -317,14 +317,25 @@ impl Client {
     fn host_input(&mut self, events: Vec<RawInputEvent>) {
         let now = self.now();
         if crate::client::events_wake_remotes(&events) {
-            crate::client::wake_remotes_on_input(
+            wake_remotes(
+                &mut self.state,
+                &mut self.endpoints,
+                &mut self.commands,
+                &mut self.supervisors,
+                &mut self.pending_activation,
                 &mut self.input_clock,
                 &mut self.presence,
-                &mut self.supervisors,
-                &mut self.endpoints,
                 now,
                 crate::client::events_are_person_acts(&events),
-            );
+                DormantLinkPolicy {
+                    dormant: true,
+                    federated: true,
+                    remote_local: None,
+                },
+                &AtomicBool::new(false),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
         }
         let outcome = self.state.shell.as_mut().unwrap().handle_raw_events(events);
         let mut prefix_input_source = crate::platform::RealPrefixInputSource::default();
@@ -706,5 +717,28 @@ fn held_keys_reach_the_same_terminal_after_a_quiet_reconnect() {
     client.type_keys("l");
     let far = client.reconnected_to(remote_snapshot("remote-boot", Some("term_a")));
     assert_eq!(typed_text(&far.received()), "ls");
+    client.assert_no_drop_shown();
+}
+
+// Issue 337 review P2: EOF removed the connection, then a key came before the timer
+// drained the failure. The key is held and the loss stays quiet.
+#[test]
+fn a_key_between_a_dormant_eof_and_the_timer_is_held_and_the_loss_stays_quiet() {
+    let mut client = Client::showing_a_saved_machine();
+    client.wait(REMOTE_DORMANT_AFTER).unwrap();
+    // The reader thread saw EOF; no timer turn has drained it yet.
+    client.endpoints.fail(
+        &client.remote,
+        io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
+    );
+    client.type_keys("l");
+    client.wait(Duration::from_secs(1)).unwrap();
+    client.assert_no_drop_shown();
+    let far = client.reconnected();
+    assert_eq!(
+        typed_text(&far.received()),
+        "ls",
+        "the first key is not lost"
+    );
     client.assert_no_drop_shown();
 }
