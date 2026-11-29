@@ -2758,7 +2758,16 @@ fn download_release_asset(platform: &RemotePlatform) -> io::Result<InstallSource
     let dir = private_download_dir(&asset_key)?;
     let path = dir.join("herdr.tmp");
     let status = crate::noninteractive_process::curl_command()
-        .args(["-sfL", "--max-time", "120", "-o"])
+        .args([
+            "-sfL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "120",
+            "-o",
+        ])
         .arg(&path)
         .arg(&asset.url)
         .status()
@@ -2832,17 +2841,7 @@ fn remote_release_asset(asset_key: &str) -> io::Result<RemoteReleaseAsset> {
             serde_json::from_slice(&manifest_bytes).map_err(|err| {
                 io::Error::other(format!("failed to parse preview manifest JSON: {err}"))
             })?;
-        let (protocol, assets) = preview_assets_for_build(&manifest, build_id)?;
-        if protocol != CURRENT_PROTOCOL {
-            return Err(io::Error::other(format!(
-                "preview manifest has build {build_id} protocol {protocol}, but this client needs protocol {CURRENT_PROTOCOL}; set {REMOTE_BINARY_ENV_VAR}=target/release/herdr or install a matching Herdr on the remote host manually"
-            )));
-        }
-        return assets.get(asset_key).map(remote_asset_info).ok_or_else(|| {
-            io::Error::other(format!(
-                "no {asset_key} binary in the preview manifest for build {build_id}"
-            ))
-        });
+        return preview_release_asset(&manifest, build_id, asset_key);
     }
 
     let current_version = current_version();
@@ -2871,9 +2870,38 @@ fn remote_release_asset(asset_key: &str) -> io::Result<RemoteReleaseAsset> {
     asset.sha256 = asset
         .sha256
         .or_else(|| release.sha256.get(asset_key).cloned());
+    require_asset_checksum(asset, asset_key, "release")
+}
+
+/// Resolves the preview-channel asset for `build_id`. Like the stable channel, it refuses an
+/// asset without a SHA-256 checksum so no remote binary is ever installed unverified.
+fn preview_release_asset(
+    manifest: &RemotePreviewManifest,
+    build_id: &str,
+    asset_key: &str,
+) -> io::Result<RemoteReleaseAsset> {
+    let (protocol, assets) = preview_assets_for_build(manifest, build_id)?;
+    if protocol != CURRENT_PROTOCOL {
+        return Err(io::Error::other(format!(
+            "preview manifest has build {build_id} protocol {protocol}, but this client needs protocol {CURRENT_PROTOCOL}; set {REMOTE_BINARY_ENV_VAR}=target/release/herdr or install a matching Herdr on the remote host manually"
+        )));
+    }
+    let asset = assets.get(asset_key).ok_or_else(|| {
+        io::Error::other(format!(
+            "no {asset_key} binary in the preview manifest for build {build_id}"
+        ))
+    })?;
+    require_asset_checksum(remote_asset_info(asset), asset_key, "preview")
+}
+
+fn require_asset_checksum(
+    asset: RemoteReleaseAsset,
+    asset_key: &str,
+    manifest_kind: &str,
+) -> io::Result<RemoteReleaseAsset> {
     if asset.sha256.is_none() {
         return Err(io::Error::other(format!(
-            "release manifest asset {asset_key} is missing a SHA-256 checksum"
+            "{manifest_kind} manifest asset {asset_key} is missing a SHA-256 checksum"
         )));
     }
     Ok(asset)
@@ -6191,6 +6219,33 @@ function Get-Process {
                 .and_then(|release| release.protocol),
             None
         );
+    }
+
+    #[test]
+    fn preview_release_asset_refuses_assets_without_a_checksum() {
+        let manifest: RemotePreviewManifest = serde_json::from_str(&format!(
+            r#"{{
+                "build_id": "2026-06-06-new",
+                "protocol": {CURRENT_PROTOCOL},
+                "assets": {{
+                    "linux-x86_64": "https://example.com/bare-url",
+                    "linux-aarch64": {{ "url": "https://example.com/blank", "sha256": " " }},
+                    "macos-aarch64": {{ "url": "https://example.com/ok", "sha256": "abc" }}
+                }}
+            }}"#
+        ))
+        .unwrap();
+
+        for key in ["linux-x86_64", "linux-aarch64"] {
+            let err = preview_release_asset(&manifest, "2026-06-06-new", key)
+                .expect_err("an unverifiable preview asset must be refused");
+            assert_eq!(
+                err.to_string(),
+                format!("preview manifest asset {key} is missing a SHA-256 checksum")
+            );
+        }
+        let asset = preview_release_asset(&manifest, "2026-06-06-new", "macos-aarch64").unwrap();
+        assert_eq!(asset.sha256.as_deref(), Some("abc"));
     }
 
     #[test]
