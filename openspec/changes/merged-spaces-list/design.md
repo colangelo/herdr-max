@@ -312,3 +312,38 @@ can override either one before the build.
    other option keeps the rows where they were, dimmed, with their last
    (stale) rank. **Recommendation, decided:** to the bottom. A stale "blocked" row
    pinned to the top would point you at something you cannot act on.
+
+## Build notes
+
+Where the code differed from the plan above. Behaviour is as planned; these are
+shapes the build settled on.
+
+- **D2, the builder's signature.** `merged_spaces::merged_space_rows(endpoints,
+  config, collapsed, project)` takes the client config (for `workspace_sort`,
+  `workspace_order` and the motion engine), a `CollapsedGroups` value (the
+  local and remote group sets, or `ignore` for the phone) and a `project` flag
+  (false only for the sorted target the motion tick compares against). It needs
+  no active endpoint. It returns `rows` (each a `CachedEndpointSnapshot` and a
+  `WorkspaceEntry` whose `visible_index` is the jump index), `offline` blocks
+  (entries carry `WorkspaceEntry::UNNUMBERED`) and `units`, the motion key of
+  each unit in drawn order.
+- **D2/D3, shared ranking.** The per-machine `pins::order_workspaces` and the
+  merged sort share one `pins::WorkspaceRanks` (pin, slot of the best agent,
+  recency, group-aware). Only the recency source differs: the server's
+  `state_change_seq` per machine, the client's `agent_recency` when merged.
+- **D4, offline rows.** Rows under an offline machine's status row also carry
+  the `machine` tag, because the same row builder draws them. They stay dim and
+  unnumbered.
+- **D5, header count.** `spaces (N)` counts every space of every machine that
+  has a snapshot, collapsed worktree children included, as the per-host header
+  does for one machine.
+- **D7, keys.** `switch_workspace N` in merged mode is routed through
+  `handle_endpoint_navigation` and `focus_or_activate`, and `reveal_workspace`
+  scrolls to the row in the merged list. Collapsed worktree groups are honoured
+  by the keys (the drawn sequence); the per-host `next_workspace` keeps ignoring
+  them as before.
+- **V3.** The test applies the reloaded config through
+  `ClientShellConfig::apply_live_config`, the call `reload_client_config` makes
+  after reading the file. Reading the real file would need the config path
+  environment variable, which a unit test must not touch.
+
