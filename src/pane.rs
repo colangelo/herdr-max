@@ -4484,6 +4484,10 @@ impl PaneRuntime {
         self.terminal.alternate_screen_active()
     }
 
+    pub fn input_line_empty(&self) -> Option<bool> {
+        self.terminal.input_line_empty()
+    }
+
     pub fn cursor_state(&self, area: Rect, show_cursor: bool) -> Option<TerminalCursorState> {
         if !show_cursor {
             return None;

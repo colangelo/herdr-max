@@ -2409,6 +2409,10 @@ mod tests {
         assert_eq!(response["result"]["process_info"]["pane_id"], target);
         // No process to inspect: never claimed to be at a prompt.
         assert_eq!(response["result"]["process_info"]["shell_at_prompt"], false);
+        // A test terminal has seen no OSC 133 marks: unknown, so absent.
+        assert!(response["result"]["process_info"]
+            .get("line_empty")
+            .is_none());
         assert!(response["result"]["process_info"]
             .get("nested_foreground_processes")
             .is_none());

@@ -475,6 +475,13 @@ impl PaneTerminal {
         self.ghostty.alternate_screen_active()
     }
 
+    /// Whether the shell's input line is empty, from OSC 133 marks; `None`
+    /// when the terminal cannot tell. Computed on demand, never per byte.
+    pub fn input_line_empty(&self) -> Option<bool> {
+        let core = self.ghostty.core.lock().ok()?;
+        core.terminal.input_line_empty().ok().flatten()
+    }
+
     pub fn wheel_routing(&self) -> Option<crate::pane::WheelRouting> {
         self.ghostty.wheel_routing()
     }
