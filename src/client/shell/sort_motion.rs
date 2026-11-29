@@ -27,6 +27,8 @@ pub(crate) struct SortMotion {
     agents: HashMap<String, ListMotion<String>>,
     /// The federated agent list, keyed by (boot id, pane id).
     aggregate: ListMotion<(String, String)>,
+    /// The merged spaces list (fork issue 420), keyed by (boot id, unit key).
+    merged_workspaces: ListMotion<(String, String)>,
     /// When the next step is due, for the client timer.
     pub(super) deadline: Option<Instant>,
     /// `ui.workspace_order`. It rides here because every drawn-order reader of the
@@ -140,6 +142,14 @@ impl SortMotion {
         }
     }
 
+    /// The merged spaces list's unit keys through its displayed order.
+    pub(super) fn project_merged(&self, target: &[(String, String)]) -> Vec<(String, String)> {
+        if self.timing.is_none() {
+            return target.to_vec();
+        }
+        self.merged_workspaces.project(target)
+    }
+
     /// Reorders the priority-sorted federated agent list through its
     /// displayed order.
     pub(super) fn project_aggregate<'a>(
@@ -250,6 +260,22 @@ impl ClientShellState {
             ))
         });
 
+        let merged_target = (self.merged_spaces_active()
+            && self.config.workspace_sort == crate::config::WorkspaceSortConfig::Priority)
+            .then(|| {
+                let spaces = super::merged_spaces::merged_space_rows(
+                    &self.endpoints,
+                    &self.config,
+                    super::merged_spaces::CollapsedGroups {
+                        local: &self.collapsed_groups,
+                        remote: &self.remote_collapsed_groups,
+                        ignore: false,
+                    },
+                    false,
+                );
+                spaces.units
+            });
+
         let motion = &mut self.config.sort_motion;
         motion.deadline = None;
         let mut changed = false;
@@ -266,6 +292,18 @@ impl ClientShellState {
         for (boot, target) in &agent_targets {
             let engine = motion.agents.entry(boot.clone()).or_default();
             changed |= advance(engine, now, target, timing, &mut motion.deadline);
+        }
+        match merged_target {
+            Some(target) => {
+                changed |= advance(
+                    &mut motion.merged_workspaces,
+                    now,
+                    &target,
+                    timing,
+                    &mut motion.deadline,
+                );
+            }
+            None => motion.merged_workspaces.reset(),
         }
         match aggregate_target {
             Some(target) => {

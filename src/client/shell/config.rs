@@ -215,6 +215,8 @@ impl ClientShellConfig {
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
             agent_panel_order: config.ui.agent_panel_status_order(),
+            spaces_grouping: config.ui.spaces_grouping,
+            workspace_sort: config.ui.workspace_sort,
             state_presentation: super::state_presentation::StatePresentation::from_config(config),
             status_spinner: config.ui.status_spinner,
             status_spinner_interval: std::time::Duration::from_millis(
@@ -505,6 +507,8 @@ impl ClientShellConfig {
                 self.agents = ui.sidebar.agents.clone();
                 self.agent_panel_sort = ui.agent_panel_sort;
                 self.agent_panel_order = ui.agent_panel_status_order();
+                self.spaces_grouping = ui.spaces_grouping;
+                self.workspace_sort = ui.workspace_sort;
                 diagnostics.extend(ui.status_order_diagnostics());
                 self.state_presentation =
                     super::state_presentation::StatePresentation::from_config(config);

@@ -54,6 +54,10 @@ pub(crate) struct ClientShellConfig {
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
     pub(super) agent_panel_order: crate::config::StatusOrder,
+    /// `ui.spaces_grouping`: one group per machine or one merged list (fork issue 420).
+    pub(super) spaces_grouping: crate::config::SpacesGroupingConfig,
+    /// `ui.workspace_sort`, which the merged spaces list sorts under.
+    pub(super) workspace_sort: crate::config::WorkspaceSortConfig,
     pub(super) state_presentation: super::state_presentation::StatePresentation,
     pub(super) status_spinner: crate::config::StatusSpinnerConfig,
     pub(super) status_spinner_interval: std::time::Duration,
@@ -1250,6 +1254,11 @@ pub(super) struct WorkspaceEntry {
     pub(super) last_child: bool,
 }
 
+impl WorkspaceEntry {
+    /// The `visible_index` of a row that has no jump number.
+    pub(super) const UNNUMBERED: usize = usize::MAX;
+}
+
 impl ClientShellState {
     pub(crate) fn new(mut config: ClientShellConfig) -> Self {
         let preferences = config.preferences.clone();
@@ -1489,11 +1498,21 @@ impl ClientShellState {
         {
             return;
         }
-        let target = self.snapshot.as_deref().and_then(|snapshot| {
-            self.navigation_workspace_entries(snapshot)
+        let target = if self.merged_spaces_active() {
+            self.merged_spaces(self.mobile_layout_active())
+                .rows
                 .iter()
-                .position(|entry| snapshot.workspaces[entry.index].workspace_id == workspace_id)
-        });
+                .position(|row| {
+                    row.endpoint.endpoint_id == &self.active_endpoint_id
+                        && row.workspace().workspace_id == workspace_id
+                })
+        } else {
+            self.snapshot.as_deref().and_then(|snapshot| {
+                self.navigation_workspace_entries(snapshot)
+                    .iter()
+                    .position(|entry| snapshot.workspaces[entry.index].workspace_id == workspace_id)
+            })
+        };
         if let Some(target) = target {
             self.workspace_scroll = target.min(self.hits.workspace_max_scroll);
         }

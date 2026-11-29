@@ -928,11 +928,17 @@ impl ClientShellState {
                 (KeyCode::Char(digit), KeyModifiers::empty()),
             )
         }) {
-            let valid = self.snapshot.as_deref().is_some_and(|snapshot| {
-                self.navigation_workspace_entries(snapshot)
+            let valid = if self.merged_spaces_active() {
+                self.merged_space_targets(self.mobile_layout_active())
                     .get(index)
                     .is_some()
-            });
+            } else {
+                self.snapshot.as_deref().is_some_and(|snapshot| {
+                    self.navigation_workspace_entries(snapshot)
+                        .get(index)
+                        .is_some()
+                })
+            };
             if valid {
                 self.mode = ClientShellMode::Terminal;
                 self.navigate_workspace_id = None;
@@ -1089,6 +1095,13 @@ impl ClientShellState {
         use crate::input::{KeybindAction, KeybindMatch};
 
         match binding {
+            KeybindMatch::Action(KeybindAction::SwitchWorkspace(index))
+                if self.merged_spaces_active() =>
+            {
+                self.merged_space_targets(self.mobile_layout_active())
+                    .get(*index)
+                    .is_some()
+            }
             KeybindMatch::Action(KeybindAction::SwitchWorkspace(index)) => {
                 self.snapshot.as_deref().is_some_and(|snapshot| {
                     self.navigation_workspace_entries(snapshot)

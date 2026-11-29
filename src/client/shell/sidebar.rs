@@ -263,6 +263,7 @@ pub(crate) fn render_sidebar(
                         workspace,
                         displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
                         entry.indented,
+                        None,
                         &config.spaces,
                     )
                     .len()
@@ -343,7 +344,14 @@ pub(crate) fn render_sidebar(
             continue;
         };
         let status = displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
-        let rows = workspace_rows(snapshot, workspace, status, entry.indented, &config.spaces);
+        let rows = workspace_rows(
+            snapshot,
+            workspace,
+            status,
+            entry.indented,
+            None,
+            &config.spaces,
+        );
         let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16)
             .min(body.height.saturating_sub(reserve.top + reserve.bottom));
         if y.saturating_add(row_height) > bottom {
@@ -563,6 +571,24 @@ pub(crate) fn workspace_entries_in(
     motion: Option<&crate::client::shell::sort_motion::SortMotion>,
     order: crate::config::StatusOrder,
 ) -> Vec<WorkspaceEntry> {
+    let mut entries = workspace_tree_entries(snapshot, collapsed_groups);
+    let grouped = grouped_worktree_keys(snapshot);
+    super::pins::order_workspaces(snapshot, &grouped, order, &mut entries);
+    if let Some(motion) = motion {
+        motion.project_workspaces(snapshot, &grouped, &mut entries);
+    }
+    number_workspace_entries(snapshot, collapsed_groups, &mut entries);
+    entries
+}
+
+/// The spaces of one machine as a tree in snapshot order, before any pin or
+/// priority ordering: each worktree group is its parent followed by its
+/// children, a collapsed group shows only its focused child. The merged spaces
+/// list (fork issue 420) takes this and orders the units itself.
+pub(crate) fn workspace_tree_entries(
+    snapshot: &ClientShellSnapshot,
+    collapsed_groups: &HashSet<String>,
+) -> Vec<WorkspaceEntry> {
     let mut members = HashMap::<&str, Vec<usize>>::new();
     for (index, workspace) in snapshot.workspaces.iter().enumerate() {
         if let Some(worktree) = &workspace.worktree {
@@ -650,10 +676,17 @@ pub(crate) fn workspace_entries_in(
             });
         }
     }
-    super::pins::order_workspaces(snapshot, &grouped, order, &mut entries);
-    if let Some(motion) = motion {
-        motion.project_workspaces(snapshot, &grouped, &mut entries);
-    }
+    entries
+}
+
+/// Gives each entry its drawn position and, for a group parent, whether the
+/// group is collapsed.
+pub(crate) fn number_workspace_entries(
+    snapshot: &ClientShellSnapshot,
+    collapsed_groups: &HashSet<String>,
+    entries: &mut [WorkspaceEntry],
+) {
+    let grouped = grouped_worktree_keys(snapshot);
     for (visible_index, entry) in entries.iter_mut().enumerate() {
         entry.visible_index = visible_index;
         entry.group_collapsed = snapshot.workspaces[entry.index]
@@ -664,7 +697,6 @@ pub(crate) fn workspace_entries_in(
             })
             .map(|worktree| collapsed_groups.contains(&worktree.key));
     }
-    entries
 }
 
 fn parent_group_key(snapshot: &ClientShellSnapshot, index: usize) -> Option<String> {
@@ -825,6 +857,7 @@ pub(in crate::client::shell) fn workspace_rows(
     workspace: &ClientShellWorkspace,
     status: crate::api::schema::AgentStatus,
     indented: bool,
+    machine: Option<&str>,
     config: &SpacesSidebarConfig,
 ) -> Vec<Vec<crate::ui::ResolvedToken>> {
     let head = snapshot
@@ -844,6 +877,7 @@ pub(in crate::client::shell) fn workspace_rows(
     crate::ui::sidebar_space_rows(
         config,
         crate::ui::SpaceTokenContext {
+            machine,
             workspace: label,
             branch: head,
             state_text: status_text(status),
@@ -1007,6 +1041,7 @@ mod head_host_tests {
             &snapshot.workspaces[0],
             crate::api::schema::AgentStatus::Idle,
             false,
+            None,
             &config.spaces,
         );
         assert_eq!(rows.len(), 2);
@@ -1018,6 +1053,7 @@ mod head_host_tests {
             &snapshot.workspaces[0],
             crate::api::schema::AgentStatus::Idle,
             false,
+            None,
             &config.spaces,
         );
         assert_eq!(rows.len(), 1, "older endpoints retain the no-branch layout");
