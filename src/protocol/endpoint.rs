@@ -394,6 +394,115 @@ mod tests {
         );
     }
 
+    fn json_kind(value: &serde_json::Value) -> &'static str {
+        match value {
+            serde_json::Value::Null => "null",
+            serde_json::Value::Bool(_) => "bool",
+            serde_json::Value::Number(_) => "number",
+            serde_json::Value::String(_) => "string",
+            serde_json::Value::Array(_) => "array",
+            serde_json::Value::Object(_) => "object",
+        }
+    }
+
+    /// Every key path of `frozen` (the published fixture) must exist in
+    /// `current` with the same JSON type; array elements are matched by index.
+    /// Extra keys in `current` are allowed (compatible additions).
+    fn assert_covers_fixture(frozen: &serde_json::Value, current: &serde_json::Value, path: &str) {
+        assert_eq!(
+            json_kind(frozen),
+            json_kind(current),
+            "{path}: current encoder emits a different JSON type than the v1 fixture"
+        );
+        match (frozen, current) {
+            (serde_json::Value::Object(frozen), serde_json::Value::Object(current)) => {
+                for (key, frozen_value) in frozen {
+                    let child = format!("{path}.{key}");
+                    let current_value = current.get(key).unwrap_or_else(|| {
+                        panic!(
+                            "{child}: v1 fixture key is no longer emitted by the current encoder"
+                        )
+                    });
+                    assert_covers_fixture(frozen_value, current_value, &child);
+                }
+            }
+            (serde_json::Value::Array(frozen), serde_json::Value::Array(current)) => {
+                assert!(
+                    current.len() >= frozen.len(),
+                    "{path}: current encoder emits fewer array elements than the v1 fixture"
+                );
+                for (index, frozen_value) in frozen.iter().enumerate() {
+                    assert_covers_fixture(
+                        frozen_value,
+                        &current[index],
+                        &format!("{path}[{index}]"),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Fails if the current client hello encoder drops, renames or retypes a
+    /// field of the published generation-1 hello (for example a
+    /// `skip_serializing_if` on a required field, or a rename kept alive only
+    /// by a decode-side alias).
+    #[test]
+    fn current_hello_encoder_covers_the_frozen_v1_fixture() {
+        let fixture = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-hello-v1.json"
+        ));
+        let frozen: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let decoded: EndpointClientHello = serde_json::from_str(fixture).unwrap();
+        let current = serde_json::to_value(&decoded).unwrap();
+        assert_covers_fixture(&frozen, &current, "hello");
+        let reread: EndpointClientHello = serde_json::from_value(current).unwrap();
+        assert_eq!(reread, decoded);
+    }
+
+    /// Fails if `EndpointServerWelcome::compatible` stops emitting (or
+    /// retypes) any key of the published generation-1 welcome, which an old
+    /// client requires.
+    #[test]
+    fn current_welcome_encoder_covers_the_frozen_v1_fixture() {
+        let frozen: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-welcome-v1.json"
+        )))
+        .unwrap();
+        let current =
+            serde_json::to_value(EndpointServerWelcome::compatible(vec!["pane.focus".into()]))
+                .unwrap();
+        assert_covers_fixture(&frozen, &current, "welcome");
+        let reread: EndpointServerWelcome = serde_json::from_value(current).unwrap();
+        assert_eq!(reread.methods, vec!["pane.focus".to_string()]);
+        assert_eq!(reread.generation, ENDPOINT_PROTOCOL_GENERATION);
+    }
+
+    /// Fails if the current snapshot JSON encoder (the real
+    /// `snapshot_message` path) drops, renames or retypes any key path of the
+    /// published generation-1 snapshot, including nested workspace, tab, pane,
+    /// agent and command members. The value encoded is the fixture decoded by
+    /// the current structs, so it exercises every fixture field.
+    #[test]
+    fn current_snapshot_encoder_covers_the_frozen_v1_fixture() {
+        let fixture = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-snapshot-v1.json"
+        ));
+        let frozen: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let decoded = decode_snapshot(fixture).unwrap();
+        let ServerMessage::EndpointControl { kind, data } = snapshot_message(&decoded).unwrap()
+        else {
+            panic!("snapshot is an endpoint control");
+        };
+        assert_eq!(kind, ENDPOINT_SNAPSHOT_KIND);
+        let current: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_covers_fixture(&frozen, &current, "snapshot");
+        assert_eq!(decode_snapshot(&data).unwrap(), decoded);
+    }
+
     /// V14 (fork issue 288): the suspended state is optional JSON beside the
     /// frozen generation-1 snapshot, and a state a client does not know reads
     /// as `Unknown`.
