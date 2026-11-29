@@ -13,11 +13,20 @@ macro_rules! print {
     }};
 }
 
-macro_rules! println {
+/// The CLI's `println!`: output to stdout puts SIGPIPE back to its default first, so a
+/// closed stdout ends the command quietly instead of a panic. `named_println!` is built on it.
+macro_rules! cli_println {
     ($($arg:tt)*) => {{
-        crate::platform::begin_cli_output();
-        std::println!($($arg)*);
+        $crate::platform::begin_cli_output();
+        ::std::println!($($arg)*);
     }};
+}
+pub(crate) use cli_println;
+
+macro_rules! println {
+    ($($arg:tt)*) => {
+        cli_println!($($arg)*)
+    };
 }
 
 pub(crate) mod agent;
