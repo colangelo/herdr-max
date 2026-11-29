@@ -60,6 +60,14 @@ ci-tests filter='all()':
     just ui-hot-path-architecture-test
     just integration-assets-test
 
+# Linux only: host shutdown saves the layout before it releases the delay lock
+# (tests/host_shutdown.rs). It is #[ignore]d because it needs `dbus-daemon`;
+# it runs a private bus and a disposable named server, never the host's.
+# https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/387
+[linux]
+test-host-shutdown:
+    cargo nextest run --locked --run-ignored ignored-only -E 'binary(host_shutdown)' --status-level fail --final-status-level slow --failure-output final --success-output never
+
 # Download the Windows SDK once (requires xwin; prompts for Microsoft's SDK license)
 [unix]
 setup-windows-cross *args:

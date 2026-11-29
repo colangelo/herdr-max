@@ -197,6 +197,15 @@ jobs:
         if: runner.os == 'Linux'
         run: CARGO_INCREMENTAL=1 just ci-tests '${{ matrix.nextest_filter }}'
 
+      # Ignored in the run above because it needs dbus-daemon; the build is
+      # shared with the tests above.
+      # https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/387
+      - name: Run host shutdown proof
+        if: runner.os == 'Linux'
+        run: |
+          command -v dbus-daemon >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus; }
+          CARGO_INCREMENTAL=1 just test-host-shutdown
+
       - name: Run macOS checks
         if: runner.os == 'macOS'
         run: CARGO_INCREMENTAL=1 just ci '${{ matrix.nextest_filter }}'
