@@ -216,6 +216,18 @@ pub enum WorkspaceSortConfig {
     Priority,
 }
 
+/// How the spaces list is grouped when the client knows more than one machine
+/// (fork issue 420).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpacesGroupingConfig {
+    /// One group per machine, each sorted by that machine's own rules.
+    #[default]
+    PerHost,
+    /// One list across every connected machine, under the client's own sort.
+    Merged,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SidebarStyleConfig {
@@ -1564,6 +1576,10 @@ pub struct UiConfig {
     /// Slot order of the spaces list under `workspace_sort = "priority"`, same tokens as
     /// `agent_panel_order`. A space ranks by its best agent. Unset keeps the built-in order.
     pub workspace_order: Option<String>,
+    /// How the spaces list is grouped when the client knows more than one machine:
+    /// "per-host" draws one group per machine, "merged" one list across machines
+    /// under the client's own `workspace_sort`. Default: "per-host".
+    pub spaces_grouping: SpacesGroupingConfig,
     /// How priority-sorted lists (spaces, agents panel) apply reorders.
     /// "bubble" holds a row in place for `sort_motion_settle_ms`, then moves
     /// it one position per `sort_motion_step_ms` so the list never teleports
@@ -2175,6 +2191,7 @@ impl Default for UiConfig {
             sidebar: SidebarConfig::default(),
             workspace_sort: WorkspaceSortConfig::Manual,
             workspace_order: None,
+            spaces_grouping: SpacesGroupingConfig::PerHost,
             sort_motion: SortMotionConfig::Bubble,
             sort_motion_settle_ms: 2000,
             sort_motion_step_ms: 150,
@@ -2640,6 +2657,25 @@ agent_panel_scope = "current"
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.ui.workspace_sort, WorkspaceSortConfig::Manual);
+    }
+
+    #[test]
+    fn spaces_grouping_parses_defaults_and_falls_back_on_an_unknown_value() {
+        assert_eq!(
+            Config::default().ui.spaces_grouping,
+            SpacesGroupingConfig::PerHost
+        );
+        for (value, expected) in [
+            ("per-host", SpacesGroupingConfig::PerHost),
+            ("merged", SpacesGroupingConfig::Merged),
+        ] {
+            let config: Config =
+                toml::from_str(&format!("[ui]\nspaces_grouping = \"{value}\"\n")).unwrap();
+            assert_eq!(config.ui.spaces_grouping, expected);
+        }
+        let config: Config = toml::from_str("[ui]\nsidebar_width = 31\n").unwrap();
+        assert_eq!(config.ui.spaces_grouping, SpacesGroupingConfig::PerHost);
+        assert!(toml::from_str::<Config>("[ui]\nspaces_grouping = \"flat\"\n").is_err());
     }
 
     #[test]
