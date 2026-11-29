@@ -1071,3 +1071,110 @@ async fn core_extras_doc_is_written_whole_and_removed() {
     runtime_io::publish_core_extras(serde_json::Value::Null);
     wait_for(serde_json::Value::Null).await;
 }
+
+impl ScratchCore {
+    /// One `hc` command's JSON answer, in this scratch core only.
+    fn hc(&self, args: &[&str]) -> serde_json::Value {
+        // `--json` right after the subcommand: after a program's argv it
+        // would be the program's own argument.
+        let (command, rest) = args.split_first().expect("a subcommand");
+        let out = std::process::Command::new("hc")
+            .arg(command)
+            .arg("--json")
+            .args(rest)
+            .env("HC_SESSION", &self.session)
+            .env("XDG_STATE_HOME", &self.state)
+            .env_remove("XDG_RUNTIME_DIR")
+            .output()
+            .expect("run hc");
+        assert!(out.status.success(), "hc {args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null)
+    }
+
+    /// Runs `sleep` in a new terminal (`keep` as asked) and says its
+    /// address and its program's pid.
+    fn run_sleep(&self, keep: bool) -> (String, u64) {
+        let mut args = vec!["run", "--bg", "--no-parent"];
+        if keep {
+            args.push("--keep");
+        }
+        args.extend(["/bin/sleep", "600"]);
+        let address = self.hc(&args)["address"]
+            .as_str()
+            .expect("an address")
+            .to_string();
+        // Core may list the terminal before its program's pid.
+        self.wait_for_record(&address, |record| {
+            record["state"] == "live" && record["pid"].as_u64().is_some_and(|pid| pid > 0)
+        });
+        let pid = self.record(&address)["pid"].as_u64().unwrap_or(0);
+        (address, pid)
+    }
+
+    fn wait_for_record(&self, address: &str, done: impl Fn(&serde_json::Value) -> bool) {
+        let until = std::time::Instant::now() + WAIT;
+        loop {
+            let record = self.record(address);
+            if done(&record) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "{address}: last {record}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+// Fork issue 321 (security's read of PR 102, item 2): the facts the reattach
+// and close checks stand on, measured live instead of only written down
+// (hc 0.1.21, fork issue 317). Within one core, and across a `hc server
+// restart` that keeps its state, an address that was removed is never given
+// to a new terminal; a terminal someone set `keep` on gets a new program, a
+// new pid, at the same address. So a pane's address alone never proves its
+// program: that is why a pane compares pid and launch label (fork issue 320)
+// and a guarded close checks them right before its kill.
+#[test]
+#[ignore = "needs hc; set HERDR_TEST_HC=1"]
+fn core_never_gives_a_removed_address_again_and_keep_changes_the_pid() {
+    let Some(core) = ScratchCore::start() else {
+        return;
+    };
+    let mut used = Vec::new();
+    for _ in 0..3 {
+        let (address, _) = core.run_sleep(false);
+        assert!(!used.contains(&address), "{address} given again: {used:?}");
+        used.push(address.clone());
+        core.hc(&["kill", &address]);
+        core.wait_for_record(&address, |record| record["state"] == "finished");
+        core.hc(&["rm", &address]);
+    }
+    core.restart();
+    let (after_restart, _) = core.run_sleep(false);
+    assert!(
+        !used.contains(&after_restart),
+        "{after_restart} given again after a restart: {used:?}"
+    );
+
+    let (kept, pid) = core.run_sleep(true);
+    assert!(!used.contains(&kept) && kept != after_restart, "{kept}");
+    // Never 0 or a negative pid, which would signal a process group.
+    let target = libc::pid_t::try_from(pid).expect("a pid");
+    assert!(target > 1, "{pid}");
+    // SAFETY: a plain kill(2) of the scratch core's own program.
+    assert_eq!(
+        unsafe { libc::kill(target, libc::SIGKILL) },
+        0,
+        "{}: {}",
+        std::io::Error::last_os_error(),
+        core.record(&kept)
+    );
+    core.wait_for_record(&kept, |record| {
+        record["state"] == "live" && record["pid"].as_u64().is_some_and(|now| now != pid)
+    });
+    assert_eq!(core.record(&kept)["address"], kept, "the same address");
+    for address in [&after_restart, &kept] {
+        core.hc(&["kill", address]);
+    }
+}
