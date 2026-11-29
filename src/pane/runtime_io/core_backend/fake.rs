@@ -266,6 +266,11 @@ impl FakeCore {
         shared.terminals.insert(address, record);
     }
 
+    /// Core's record of `address` now, as `terminal.get` would show it.
+    pub(crate) fn terminal(&self, address: &str) -> Option<Value> {
+        lock(&self.shared).terminals.get(address).cloned()
+    }
+
     /// The most `terminal.run` calls that waited for an answer at once.
     pub(crate) fn most_runs_at_once(&self) -> usize {
         lock(&self.shared).runs_pending_max
@@ -538,6 +543,33 @@ fn answer(
         "machine.list" => {
             let machines: Vec<Value> = lock(shared).machines.values().cloned().collect();
             (Ok(json!({"machines": machines})), None)
+        }
+        // Merges labels into the terminal's own; an empty value removes one.
+        "terminal.label" => {
+            let address = params["terminal"].as_str().unwrap_or_default();
+            let mut shared = lock(shared);
+            match shared.terminals.get_mut(address) {
+                Some(record) => {
+                    if !record["labels"].is_object() {
+                        record["labels"] = json!({});
+                    }
+                    for (key, value) in params["labels"].as_object().into_iter().flatten() {
+                        if value == "" {
+                            if let Some(labels) = record["labels"].as_object_mut() {
+                                labels.remove(key);
+                            }
+                        } else {
+                            record["labels"][key] = value.clone();
+                        }
+                    }
+                    (Ok(record.clone()), None)
+                }
+                None => (
+                    Err(json!({"code": -32000, "message": "no such terminal",
+                                "data": {"kind": "not_found", "hint": ""}})),
+                    None,
+                ),
+            }
         }
         "terminal.kill" => {
             let address = params["terminal"].as_str().unwrap_or_default();

@@ -259,3 +259,258 @@ fn end_orphan(orphan: &crate::pane::UnclaimedCoreTerminal) -> Result<(), String>
 fn end_orphan(_orphan: &crate::pane::UnclaimedCoreTerminal) -> Result<(), String> {
     Err("Herdr Core runs only on macOS and Linux".into())
 }
+
+// Fork issue 347: no herdr-core terminal outlives its pane unseen. Each
+// removal of a core-backed pane ends its program (or keeps the pane), and a
+// program no pane shows is listed, adopted or ended by a person, never
+// killed silently.
+#[cfg(all(test, unix))]
+mod tests {
+    use serde_json::{json, Value};
+
+    use crate::api::schema::Request;
+    use crate::app::App;
+    use crate::layout::PaneId;
+    use crate::pane::FakeCore;
+
+    struct Session {
+        app: App,
+        core: FakeCore,
+        panes: Vec<PaneId>,
+    }
+
+    impl Drop for Session {
+        fn drop(&mut self) {
+            for (_, runtime) in self.app.terminal_runtimes.drain() {
+                let _ = runtime.shutdown();
+            }
+        }
+    }
+
+    /// Workspace `split` with two panes and workspace `alone` with one, each
+    /// pane's program in a fake herdr-core (`t1`, `t2`, `t3`).
+    fn session_with(kill_leaves_live: bool) -> Session {
+        let core = FakeCore::start_with(|config| {
+            config.distinct_addresses = true;
+            config.kill_leaves_live = kill_leaves_live;
+        });
+        let mut split = crate::workspace::Workspace::test_new("split");
+        let first = split.tabs[0].root_pane;
+        let second = split.test_split(ratatui::layout::Direction::Horizontal);
+        let alone = crate::workspace::Workspace::test_new("alone");
+        let third = alone.tabs[0].root_pane;
+        let panes = vec![first, second, third];
+        let app =
+            super::super::guarded_panes::test_app_on_fake_core(&core, vec![split, alone], &panes);
+        Session { app, core, panes }
+    }
+
+    fn session() -> Session {
+        session_with(false)
+    }
+
+    impl Session {
+        fn call(&mut self, method: &str, params: Value) -> Value {
+            let request: Request =
+                serde_json::from_value(json!({"id": "t:1", "method": method, "params": params}))
+                    .expect("a request");
+            serde_json::from_str(&self.app.handle_api_request(request)).expect("json")
+        }
+
+        fn pane_id(&self, nth: usize) -> String {
+            let (ws, _) = self.app.find_pane(self.panes[nth]).expect("a pane");
+            self.app
+                .public_pane_id(ws, self.panes[nth])
+                .expect("a public id")
+        }
+
+        /// The fake core's state of terminal `address` (`live`, `finished`).
+        fn state(&self, address: &str) -> Value {
+            self.core.terminal(address).expect("a terminal")["state"].clone()
+        }
+
+        fn kills_of(&self, address: &str) -> usize {
+            self.core
+                .requests()
+                .iter()
+                .filter(|request| {
+                    request["method"] == "terminal.kill" && request["params"]["terminal"] == address
+                })
+                .count()
+        }
+    }
+
+    /// An orphan in the fake core: live, labelled for this herdr session
+    /// and for pane `pane`, with launch label `launch`.
+    fn orphan(core: &FakeCore, address: &str, pane: &str, launch: &str) {
+        core.add_terminal(json!({"address": address, "pid": 4242, "state": "live",
+            "labels": {"herdr.session": crate::pane::herdr_session_label(),
+                       "herdr.pane_id": pane, "herdr.launch": launch}}));
+    }
+
+    // Row 1: closing a workspace that holds a core-backed pane ends its
+    // terminal; the other workspace's programs run on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_a_workspace_ends_its_core_terminals() {
+        let mut session = session();
+        let workspace = session.app.public_workspace_id(1);
+        let closed = session.call("workspace.close", json!({"workspace_id": workspace}));
+        assert!(closed["result"].is_object(), "{closed}");
+        assert_eq!(
+            session.state("t3"),
+            "finished",
+            "{:?}",
+            session.core.methods()
+        );
+        assert_eq!(session.state("t1"), "live");
+        assert_eq!(session.state("t2"), "live");
+    }
+
+    // Row 2: a pane's close and a tab's close end the terminal they drop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_a_pane_or_a_tab_ends_its_core_terminal() {
+        let mut session = session();
+        let pane = session.pane_id(1);
+        let closed = session.call("pane.close", json!({"pane_id": pane}));
+        assert!(closed["result"].is_object(), "{closed}");
+        assert_eq!(session.state("t2"), "finished");
+        assert_eq!(session.state("t1"), "live");
+
+        // A second tab in `alone`, then its close.
+        let workspace = session.app.public_workspace_id(1);
+        let created = session.call("tab.create", json!({"workspace_id": workspace}));
+        let tab = created["result"]["tab"]["tab_id"].clone();
+        assert!(tab.is_string(), "{created}");
+        let closed = session.call("tab.close", json!({"tab_id": tab}));
+        assert!(closed["result"].is_object(), "{closed}");
+        assert_eq!(
+            session.state("t4"),
+            "finished",
+            "{:?}",
+            session.core.methods()
+        );
+        assert_eq!(session.state("t3"), "live");
+    }
+
+    // Row 2: a close whose kill core does not confirm cannot end the
+    // program, so it says so, naming where to find it, instead of leaving it
+    // running unseen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_close_core_does_not_confirm_names_the_program_left_running() {
+        let mut session = session_with(true);
+        let pane = session.pane_id(1);
+        let closed = session.call("pane.close", json!({"pane_id": pane}));
+        assert!(closed["result"].is_object(), "{closed}");
+        assert_eq!(session.kills_of("t2"), 1);
+        let toast = session.app.state.toast.clone().expect("a notice");
+        assert!(toast.context.contains("t2"), "{}", toast.context);
+        assert!(
+            toast.context.contains("herdr pane orphans"),
+            "{}",
+            toast.context
+        );
+    }
+
+    // Row 2: a move to another workspace keeps the pane and its program,
+    // and labels the terminal for the pane's new id, which the next
+    // server's restore checks (see restore's
+    // `a_terminal_labelled_for_a_former_id_attaches_and_takes_the_new_one`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pane_moved_to_another_workspace_keeps_its_program_and_takes_its_new_id() {
+        let mut session = session();
+        let pane = session.pane_id(1);
+        let moved = session.call(
+            "pane.move",
+            json!({"pane_id": pane, "destination": {"type": "new_workspace"}}),
+        );
+        let new_id = moved["result"]["move_result"]["pane"]["pane_id"].clone();
+        assert!(new_id.is_string(), "{moved}");
+        assert_ne!(new_id, json!(pane));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while session.core.terminal("t2").expect("t2")["labels"]["herdr.pane_id"] != new_id {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "not relabelled: {:?}",
+                session.core.terminal("t2")
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(session.state("t2"), "live");
+        assert_eq!(session.kills_of("t2"), 0);
+    }
+
+    // Row 2: a restart keeps only the programs of panes the session saves
+    // for the next server. A runtime no pane shows (a popup's) ends with
+    // the server, as any other stop's programs do, instead of running on
+    // where the next server never looks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restart_keeps_only_the_programs_of_saved_panes() {
+        let mut session = session();
+        // `alone` leaves the layout; its runtime stays, as a popup's does.
+        session.app.state.workspaces.remove(1);
+        session.app.keep_core_programs_for_stop(true);
+        for (_, runtime) in session.app.terminal_runtimes.drain() {
+            drop(runtime);
+        }
+        assert_eq!(session.state("t3"), "finished");
+        assert_eq!(session.kills_of("t1"), 0, "{:?}", session.core.methods());
+        assert_eq!(session.kills_of("t2"), 0);
+    }
+
+    // Row 3: an orphan at startup is reported and listed by
+    // `pane.orphan.list`, never killed; a person adopts one into a new pane
+    // or ends one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_orphan_at_startup_is_listed_not_killed_and_can_be_adopted_or_ended() {
+        let mut session = session();
+        orphan(&session.core, "t8", "w9:p2", "L8");
+        orphan(&session.core, "t9", "w9:p3", "L9");
+
+        session.app.report_unclaimed_core_terminals();
+        let toast = session.app.state.toast.clone().expect("the startup notice");
+        assert!(
+            toast.context.contains("herdr pane orphans"),
+            "{}",
+            toast.context
+        );
+        let listed = session.call("pane.orphan.list", json!({}));
+        let terminals: Vec<&str> = listed["result"]["orphans"]
+            .as_array()
+            .expect("orphans")
+            .iter()
+            .filter_map(|orphan| orphan["terminal"].as_str())
+            .collect();
+        assert_eq!(terminals, ["t8", "t9"], "{listed}");
+        assert_eq!(listed["result"]["orphans"][0]["pane_id"], "w9:p2");
+        assert_eq!(session.kills_of("t8") + session.kills_of("t9"), 0);
+
+        // A pane's own program is no orphan: refused, nothing killed.
+        let refused = session.call("pane.orphan.end", json!({"terminal": "t1"}));
+        assert_eq!(refused["error"]["code"], "orphan_not_found", "{refused}");
+        assert_eq!(session.kills_of("t1"), 0);
+
+        let workspaces = session.app.state.workspaces.len();
+        let adopted = session.call("pane.orphan.adopt", json!({"terminal": "t8"}));
+        let pane = adopted["result"]["pane"]["pane_id"].clone();
+        assert!(pane.is_string(), "{adopted}");
+        assert_eq!(session.app.state.workspaces.len(), workspaces + 1);
+        assert!(session
+            .core
+            .requests()
+            .iter()
+            .any(|request| request["method"] == "terminal.attach"
+                && request["params"]["terminal"] == "t8"));
+        assert_eq!(session.state("t8"), "live");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while session.core.terminal("t8").expect("t8")["labels"]["herdr.pane_id"] != pane {
+            assert!(std::time::Instant::now() < deadline, "not relabelled");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let ended = session.call("pane.orphan.end", json!({"terminal": "t9"}));
+        assert!(ended["result"].is_object(), "{ended}");
+        assert_eq!(session.state("t9"), "finished");
+        let listed = session.call("pane.orphan.list", json!({}));
+        assert_eq!(listed["result"]["orphans"], json!([]), "{listed}");
+    }
+}
