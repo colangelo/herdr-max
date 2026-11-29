@@ -6216,26 +6216,21 @@ fn a_client_typing_moves_the_human_input_stamp_and_a_mouse_report_does_not() {
         );
     });
 
-    let typed: [Box<dyn Fn(&crate::terminal::TerminalRuntime)>; 3] = [
-        Box::new(|runtime| {
-            apply_terminal_attach_input(runtime, b"x".to_vec()).expect("attach key")
-        }),
-        Box::new(|runtime| {
-            apply_terminal_attach_input(runtime, b"\x1b[200~pasted\x1b[201~".to_vec())
-                .expect("attach paste")
-        }),
-        Box::new(|runtime| {
-            let _ = apply_client_pane_input_events(
-                runtime,
-                &[crate::protocol::ClientPaneInputEvent::Paste(
-                    "pasted".into(),
-                )],
-            );
-        }),
-    ];
-    for type_it in typed {
+    for which in 0..3 {
         with_terminal_attach_runtime(b"", 0, |runtime, _input_rx| {
-            type_it(runtime);
+            match which {
+                0 => apply_terminal_attach_input(runtime, b"x".to_vec()).expect("attach key"),
+                1 => apply_terminal_attach_input(runtime, b"\x1b[200~pasted\x1b[201~".to_vec())
+                    .expect("attach paste"),
+                _ => {
+                    let _ = apply_client_pane_input_events(
+                        runtime,
+                        &[crate::protocol::ClientPaneInputEvent::Paste(
+                            "pasted".into(),
+                        )],
+                    );
+                }
+            }
             let human = runtime.last_human_input_at_ms().expect("typing is human");
             assert!(runtime.last_input_at_ms() >= Some(human));
         });
