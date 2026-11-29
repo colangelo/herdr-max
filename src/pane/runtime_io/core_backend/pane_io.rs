@@ -178,7 +178,7 @@ struct Attach {
 
 /// A pid from core, or 0 when it is missing or out of range (a pid_t is
 /// signed; security review M2).
-fn core_pid(value: &Value) -> u32 {
+pub(super) fn core_pid(value: &Value) -> u32 {
     value
         .as_u64()
         .filter(|pid| (1..=i32::MAX as u64).contains(pid))
@@ -1658,7 +1658,7 @@ impl CorePaneIo {
 }
 
 /// The core server's and its holders' pids in a `server.status` answer.
-fn status_pids(status: &Value) -> Vec<u32> {
+pub(super) fn status_pids(status: &Value) -> Vec<u32> {
     let mut pids: Vec<u32> = status["holders"]
         .as_array()
         .into_iter()
