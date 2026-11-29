@@ -1096,6 +1096,8 @@ mod tests {
         }
     }
 
+    type JobRow<'a> = (&'a str, &'a [&'a str], Option<(Agent, &'a str)>);
+
     fn job_of(name: &str, argv: &[&str]) -> crate::platform::ForegroundJob {
         crate::platform::ForegroundJob {
             process_group_id: 123,
@@ -1105,7 +1107,7 @@ mod tests {
 
     /// Asserts each `(process name, argv, expected agent and label)` row;
     /// `None` means the job is not an agent.
-    fn assert_jobs(rows: &[(&str, &[&str], Option<(Agent, &str)>)]) {
+    fn assert_jobs(rows: &[JobRow]) {
         for (name, argv, expected) in rows {
             assert_eq!(
                 identify_agent_in_job(&job_of(name, argv)),
