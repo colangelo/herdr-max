@@ -219,6 +219,12 @@ operations::define_operations! {
     // last answer, steering its scroll keys from the server
     // (https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/325).
     PaneScrollToLastAnswer(PaneTarget) => "pane.scroll_to_last_answer", true, true;
+    // Fork: herdr-core terminals of this session that no pane shows, to see,
+    // adopt into a new pane, or end
+    // (https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/347).
+    PaneOrphanList(EmptyParams) => "pane.orphan.list", false, false;
+    PaneOrphanAdopt(PaneOrphanParams) => "pane.orphan.adopt", true, false;
+    PaneOrphanEnd(PaneOrphanParams) => "pane.orphan.end", false, false;
 }
 
 #[cfg(test)]

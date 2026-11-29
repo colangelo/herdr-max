@@ -150,6 +150,23 @@ pub(crate) struct UnclaimedCoreTerminal {
     pub pane_id: Option<String>,
 }
 
+/// The link a new pane attaches to the orphan `address` of core session
+/// `session` with, and its folder (fork issue 347). `Err` says why it is
+/// not adopted.
+#[cfg(unix)]
+pub(crate) fn orphan_core_link(
+    session: &str,
+    address: &str,
+) -> Result<(CoreTerminalLink, Option<std::path::PathBuf>), String> {
+    core_backend::orphan_link(session, address)
+}
+
+/// Ends the orphan `address` of core session `session` (fork issue 347).
+#[cfg(unix)]
+pub(crate) fn end_orphan_core_terminal(session: &str, address: &str) -> Result<(), String> {
+    core_backend::end_orphan(session, address)
+}
+
 /// A herdr-core program a pane's close could not confirm ended (fork issue
 /// 347): it may run on with no pane.
 #[derive(Debug, Clone, PartialEq, Eq)]

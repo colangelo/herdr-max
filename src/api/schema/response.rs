@@ -309,6 +309,10 @@ pub enum ResponseResult {
     Closed {
         closed_todos: Vec<super::todos::ClosedPaneTodos>,
     },
+    /// `pane.orphan.list`: this session's herdr-core terminals no pane shows.
+    PaneOrphanList {
+        orphans: Vec<super::common::PaneOrphanInfo>,
+    },
     /// `pane.respawn_if_idle`: whether the pane moved, else every reason it
     /// did not (core-phase3 D9).
     PaneRespawnIfIdle {

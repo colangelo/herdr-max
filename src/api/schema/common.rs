@@ -100,6 +100,37 @@ pub struct PaneTerminalExpectation {
     pub tab: String,
 }
 
+/// `pane.orphan.adopt` and `pane.orphan.end`: one herdr-core terminal of
+/// this herdr session that no pane shows, as `pane.orphan.list` names it
+/// (fork issue 347). Only a terminal that is still such an orphan, on this
+/// Mac's core, is adopted or ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneOrphanParams {
+    /// The terminal's address in its core session (`t7`).
+    pub terminal: String,
+    /// The core session it lives in; needed only when two list `terminal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_session: Option<String>,
+    /// `pane.orphan.adopt` only: the workspace that shows it in a new tab. A
+    /// new workspace when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+}
+
+/// A herdr-core terminal labelled for this herdr session that no pane
+/// shows (`pane.orphan.list`, fork issue 347).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneOrphanInfo {
+    pub core_session: String,
+    pub terminal: String,
+    /// The pane it was started for (its `herdr.pane_id` label), when labelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    /// It runs on a core machine: listed, but only its machine's rules end it.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub on_machine: bool,
+}
+
 /// `pane.close_if_terminal`: `pane.close` of a pane that still shows the
 /// program `expect` names, and only of that one pane. A close that would
 /// close its workspace (the pane is the workspace's last), and with it a
