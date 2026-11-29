@@ -311,14 +311,21 @@ async fn v3_drop_escalates_hangup_terminate_kill_in_order() {
 
     let started = Instant::now();
     drop(runtime);
-    eprintln!("v3: drop returned after {:?}", started.elapsed());
+    let dropped = started.elapsed();
+    eprintln!("v3: drop returned after {dropped:?}");
 
     assert!(
         wait_until_gone(pid).await,
         "the program is gone after the drop"
     );
     let log = std::fs::read_to_string(scratch.path("sig.log")).unwrap_or_default();
-    assert_eq!(log, "HUP\nTERM\n");
+    // A shell that the machine does not schedule before the KILL lands never
+    // runs its traps, so a short log is a late shell, not a wrong send order.
+    // The log and the drop time are in the message so such a run says which.
+    assert_eq!(
+        log, "HUP\nTERM\n",
+        "signal log after a drop that returned in {dropped:?}"
+    );
 }
 
 // The first hangup here comes from the kernel: `Drop` shuts the reader down,
