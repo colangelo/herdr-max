@@ -236,6 +236,61 @@ pub(crate) struct MovePlan {
     absorbed: bool,
     /// Whether the move set the second-exit mark (fork issue 351).
     marked: bool,
+    /// Which move this is, so a stop thread's late answer cannot finish a
+    /// later move of the same pane.
+    serial: u64,
+    /// The pid of the runtime the plan was made for: a runtime another
+    /// operation put under the terminal since is not ours to kill.
+    child_pid: Option<u32>,
+}
+
+static MOVE_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Sends `IdleMoveStopped` when dropped, so a stop thread that panics still
+/// lets the loop finish the move.
+struct StopDone {
+    events: tokio::sync::mpsc::Sender<crate::events::AppEvent>,
+    pane_id: PaneId,
+    serial: u64,
+}
+
+impl Drop for StopDone {
+    fn drop(&mut self) {
+        let _ = self
+            .events
+            .blocking_send(crate::events::AppEvent::IdleMoveStopped {
+                pane_id: self.pane_id,
+                serial: self.serial,
+            });
+    }
+}
+
+#[cfg(test)]
+impl PendingMove {
+    /// A move that waits for nothing, for the handoff test.
+    pub(crate) fn for_test(pane_id: PaneId) -> Self {
+        let (respond_to, _) = std::sync::mpsc::channel();
+        Self {
+            plan: MovePlan {
+                pane_id,
+                terminal_id: crate::terminal::TerminalId::alloc(),
+                agent: true,
+                program: None,
+                agent_program: None,
+                lookup: crate::platform::process_start,
+                cwd: None,
+                history: None,
+                absorbed: false,
+                marked: false,
+                serial: 0,
+                child_pid: None,
+            },
+            reply: MoveReply {
+                id: "test".into(),
+                respond_to,
+            },
+        }
+    }
 }
 
 impl MovePlan {
@@ -310,11 +365,16 @@ impl App {
         };
         let events = self.event_tx.clone();
         let lookup = plan.lookup;
+        let serial = plan.serial;
         let worker = std::thread::Builder::new()
             .name("idle-move-stop".into())
             .spawn(move || {
+                let _done = StopDone {
+                    events,
+                    pane_id,
+                    serial,
+                };
                 stop_agent(pane_id, Some(stopping), lookup);
-                let _ = events.blocking_send(crate::events::AppEvent::IdleMoveStopped { pane_id });
             });
         match worker {
             Ok(_) => {
@@ -330,11 +390,59 @@ impl App {
 
     /// The stop thread's answer: ends the old program and starts the
     /// replacement on the loop, then answers the request.
-    pub(crate) fn idle_move_stopped(&mut self, pane_id: PaneId) {
+    pub(crate) fn idle_move_stopped(&mut self, pane_id: PaneId, serial: u64) {
+        if self
+            .idle_moves
+            .get(&pane_id)
+            .is_none_or(|pending| pending.plan.serial != serial)
+        {
+            return;
+        }
         let Some(PendingMove { plan, reply }) = self.idle_moves.remove(&pane_id) else {
             return;
         };
         self.finish_and_reply(plan, reply);
+    }
+
+    /// Another operation takes the terminal's runtime (a respawn, a worktree
+    /// removal's shutdown): the move waiting on it is dropped first, with
+    /// its marks, and answered as not moved (fork issue 302).
+    pub(crate) fn cancel_idle_moves_of(&mut self, terminal_id: &crate::terminal::TerminalId) {
+        let panes: Vec<PaneId> = self
+            .idle_moves
+            .iter()
+            .filter(|(_, pending)| &pending.plan.terminal_id == terminal_id)
+            .map(|(pane_id, _)| *pane_id)
+            .collect();
+        for pane_id in panes {
+            self.cancel_idle_move(pane_id);
+        }
+    }
+
+    /// Drops `pane_id`'s waiting move and answers it as not moved.
+    pub(crate) fn cancel_idle_move(&mut self, pane_id: PaneId) {
+        if let Some(PendingMove { plan, reply }) = self.idle_moves.remove(&pane_id) {
+            self.clear_move_marks(pane_id, plan.absorbed, plan.marked);
+            reply.send(false, vec![Refusal::NotMovable]);
+        }
+    }
+
+    /// A shutdown does not wait for the moves in flight: their requests are
+    /// answered so no client hangs.
+    pub(crate) fn answer_idle_moves_for_shutdown(&mut self) {
+        let panes: Vec<PaneId> = self.idle_moves.keys().copied().collect();
+        for pane_id in panes {
+            self.cancel_idle_move(pane_id);
+        }
+    }
+
+    fn clear_move_marks(&mut self, pane_id: PaneId, absorbed: bool, marked: bool) {
+        if absorbed {
+            self.respawn_replaced_runtimes.remove(&pane_id);
+        }
+        if marked {
+            self.moved_second_exit.remove(&pane_id);
+        }
     }
 
     fn finish_and_reply(&mut self, plan: MovePlan, reply: MoveReply) {
@@ -463,6 +571,7 @@ impl App {
         let cwd = runtime.cwd_for_persistence().or_else(|| runtime.cwd());
         let history = (!agent).then(|| runtime.snapshot_history()).flatten();
         let lookup = self.program_start_token;
+        let child_pid = runtime.child_pid();
         // The exit the killed program reports belongs to the old runtime.
         let absorbed =
             runtime.child_pid().is_some() && self.respawn_replaced_runtimes.insert(pane_id);
@@ -480,6 +589,8 @@ impl App {
             history,
             absorbed,
             marked,
+            serial: MOVE_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            child_pid,
         })
     }
 
@@ -497,16 +608,32 @@ impl App {
             history,
             absorbed,
             marked,
+            serial: _,
+            child_pid,
         } = plan;
-        let Some((ws_idx, pane_state)) = self.find_pane(pane_id) else {
-            return Err(self.move_vanished(pane_id, absorbed, marked));
-        };
-        if pane_state.attached_terminal_id != terminal_id {
-            return Err(self.move_vanished(pane_id, absorbed, marked));
+        let attached = self
+            .find_pane(pane_id)
+            .is_some_and(|(_, pane)| pane.attached_terminal_id == terminal_id);
+        if !attached {
+            self.clear_move_marks(pane_id, absorbed, marked);
+            return Err(Refusal::NotMovable);
         }
         let Some(runtime) = self.terminal_runtimes.get(&terminal_id) else {
-            return Err(self.move_vanished(pane_id, absorbed, marked));
+            // The agent was signalled, so the move is past its point of no
+            // return: the pane waits suspended and starts again in place.
+            self.clear_move_marks(pane_id, absorbed, marked);
+            self.suspend_after_failed_move(pane_id, &terminal_id, program, agent_program);
+            return Ok(());
         };
+        if runtime.child_pid() != child_pid {
+            // Another operation put its own runtime here: not ours to kill.
+            self.clear_move_marks(pane_id, absorbed, marked);
+            return Err(Refusal::NotMovable);
+        }
+        let ws_idx = self
+            .find_pane(pane_id)
+            .map(|(ws_idx, _)| ws_idx)
+            .unwrap_or_default();
         let killed = match runtime.end_program_for_move() {
             Ok(()) => true,
             Err(kill) if !agent && !kill.maybe_ended => {
@@ -564,19 +691,6 @@ impl App {
         );
         self.emit_pane_updated(ws_idx, pane_id);
         Ok(())
-    }
-
-    /// The pane or its runtime went while its agent was being stopped (a
-    /// close, a suspension): nothing is left to move, and the marks that
-    /// absorbed the old runtime's exits go with it.
-    fn move_vanished(&mut self, pane_id: PaneId, absorbed: bool, marked: bool) -> Refusal {
-        if absorbed {
-            self.respawn_replaced_runtimes.remove(&pane_id);
-        }
-        if marked {
-            self.moved_second_exit.remove(&pane_id);
-        }
-        Refusal::NotMovable
     }
 
     /// A shell in the pane's directory, seeded with herdr's scrollback (D8).
@@ -1499,6 +1613,125 @@ mod tests {
         app.state.assert_invariants_for_test();
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();
+        }
+    }
+
+    /// Starts a move of a stubborn agent in a PTY pane and returns what the
+    /// tests of the window need.
+    #[cfg(unix)]
+    fn move_in_flight() -> (
+        App,
+        PaneId,
+        crate::terminal::TerminalId,
+        StandInAgent,
+        std::sync::mpsc::Receiver<String>,
+    ) {
+        let agent = StandInAgent::start(STUBBORN_AGENT);
+        let (mut app, pane) = pty_pane();
+        give_agent(&mut app, pane, &agent);
+        let terminal_id = app.find_pane(pane).unwrap().1.attached_terminal_id.clone();
+        let (respond_to, answer) = std::sync::mpsc::channel();
+        app.start_move(
+            pane,
+            true,
+            MoveReply {
+                id: "move".into(),
+                respond_to,
+            },
+        );
+        assert!(app.idle_moves.contains_key(&pane), "the move waits");
+        (app, pane, terminal_id, agent, answer)
+    }
+
+    // Fork issue 302 (review 2): a worktree removal shuts the pane's runtime
+    // down while its agent is being stopped: the move is dropped with its
+    // marks and answered, and the removal's own exit count is untouched.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_runtime_shutdown_during_a_move_cancels_the_move() {
+        let (mut app, pane, terminal_id, _agent, answer) = move_in_flight();
+        // As a worktree removal marks the exit it waits for.
+        app.pending_worktree_remove_runtime_exits.insert(pane, 1);
+        app.shutdown_terminal_runtime(terminal_id);
+        assert!(app.idle_moves.is_empty(), "the move was dropped");
+        assert!(!app.respawn_replaced_runtimes.contains(&pane));
+        assert!(!app.moved_second_exit.contains(&pane));
+        let reply = answer.try_recv().expect("the cancelled move answered");
+        assert!(reply.contains("not_movable"), "{reply}");
+        // The stop thread's late answer finishes nothing.
+        handle_events_for(&mut app, Duration::from_secs(4)).await;
+        assert!(app.find_pane(pane).is_some());
+        assert!(
+            app.pending_worktree_remove_runtime_exits.is_empty(),
+            "the removal's exit was counted: {:?}",
+            app.pending_worktree_remove_runtime_exits
+        );
+        assert!(answer.try_recv().is_err(), "answered once");
+    }
+
+    // Fork issue 302 (review 3): a respawn during the window puts another
+    // runtime under the terminal; the move must not kill it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_respawn_during_a_move_is_not_killed_by_it() {
+        let (mut app, pane, terminal_id, _agent, answer) = move_in_flight();
+        assert!(app.respawn_pane_runtime(pane, super::super::api::RespawnTarget::Shell));
+        let reply = answer.try_recv().expect("the cancelled move answered");
+        assert!(reply.contains("not_movable"), "{reply}");
+        handle_events_for(&mut app, Duration::from_secs(5)).await;
+        let runtime = app
+            .terminal_runtimes
+            .get(&terminal_id)
+            .expect("the respawned runtime stays");
+        assert!(!runtime.exit_reported(), "the move killed the respawn");
+        assert!(app.find_pane(pane).is_some());
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
+    // Fork issue 302 (review 4): the agent was signalled, so a pane that
+    // lost its runtime meanwhile is suspended to resume in place, and the
+    // answer is the move's, not a refusal.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pane_that_lost_its_runtime_mid_move_is_suspended_and_answers_ok() {
+        let (mut app, pane, terminal_id, agent, answer) = move_in_flight();
+        if let Some(runtime) = app.terminal_runtimes.remove(&terminal_id) {
+            runtime.shutdown();
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let reply = loop {
+            if let Ok(reply) = answer.try_recv() {
+                break reply;
+            }
+            assert!(Instant::now() < deadline, "the move never answered");
+            handle_events_for(&mut app, Duration::from_millis(50)).await;
+        };
+        assert!(reply.contains("\"refusals\":[]"), "{reply}");
+        assert!(app.find_pane(pane).is_some(), "the pane stays");
+        assert!(suspension_of(&app, pane).is_some(), "the pane is suspended");
+        assert!(agent.exited());
+    }
+
+    // Fork issue 302 (review 1): a panicking stop thread still tells the
+    // loop, so no move stays pending forever.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_thread_that_panics_still_reports() {
+        let (events, mut received) = tokio::sync::mpsc::channel(1);
+        let pane_id = PaneId::alloc();
+        let worker = std::thread::spawn(move || {
+            let _done = StopDone {
+                events,
+                pane_id,
+                serial: 7,
+            };
+            panic!("the stop thread failed");
+        });
+        assert!(worker.join().is_err());
+        match received.recv().await {
+            Some(crate::events::AppEvent::IdleMoveStopped { serial: 7, .. }) => {}
+            other => panic!("expected the stop report, got {other:?}"),
         }
     }
 

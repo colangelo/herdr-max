@@ -255,7 +255,7 @@ pub enum AppEvent {
         outcome: ResumeOutcome,
     },
     /// The thread that stops a moved pane's agent has finished (fork issue 302).
-    IdleMoveStopped { pane_id: PaneId },
+    IdleMoveStopped { pane_id: PaneId, serial: u64 },
     /// Of the core sessions panes wait for, the ones that answered a probe
     /// (core-phase3 D1b).
     #[cfg(unix)]
