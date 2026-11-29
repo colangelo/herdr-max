@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, RwLock},
 };
 
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 
 use super::{
@@ -288,6 +288,12 @@ const MAX_TOTAL_GATES: usize = 512;
 const MAX_MATCHERS_PER_GATE: usize = 32;
 const MAX_TOTAL_MATCHERS: usize = 1024;
 const MAX_MATCHER_CHARS: usize = 512;
+/// Compiled-program cap per manifest regex (the regex crate default is about
+/// 10 MB). Bundled and remote manifests share it, so it is sized with room
+/// over the largest bundled pattern while rejecting `\w{500}`-style bombs.
+pub(super) const MAX_REGEX_SIZE_BYTES: usize = 2 * 1024 * 1024;
+/// Lazy-DFA cache cap per manifest regex (the regex crate default is 2 MiB).
+pub(super) const MAX_REGEX_DFA_SIZE_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) fn reload_manifests() -> Vec<AgentManifestSummary> {
     let _reload_guard = MANIFEST_RELOAD_LOCK
@@ -1181,9 +1187,18 @@ fn validate_matcher_limits(
     Ok(())
 }
 
+/// Single entry point for compiling a manifest regex, with explicit size caps
+/// so a remote or cached manifest cannot make the server hold huge programs.
+fn compile_manifest_regex(pattern: &str) -> Result<Regex, regex::Error> {
+    RegexBuilder::new(pattern)
+        .size_limit(MAX_REGEX_SIZE_BYTES)
+        .dfa_size_limit(MAX_REGEX_DFA_SIZE_BYTES)
+        .build()
+}
+
 fn validate_regex_patterns(patterns: &[String], context: &str, field: &str) -> Result<(), String> {
     for pattern in patterns {
-        Regex::new(pattern).map_err(|err| {
+        compile_manifest_regex(pattern).map_err(|err| {
             format!("{context} contains invalid {field} pattern {pattern:?}: {err}")
         })?;
     }
@@ -1298,12 +1313,12 @@ fn compile_gate(gate: &ManifestGate) -> Result<CompiledGate, String> {
         regex: gate
             .regex
             .iter()
-            .map(|pattern| Regex::new(pattern).map_err(|err| err.to_string()))
+            .map(|pattern| compile_manifest_regex(pattern).map_err(|err| err.to_string()))
             .collect::<Result<_, _>>()?,
         line_regex: gate
             .line_regex
             .iter()
-            .map(|pattern| Regex::new(pattern).map_err(|err| err.to_string()))
+            .map(|pattern| compile_manifest_regex(pattern).map_err(|err| err.to_string()))
             .collect::<Result<_, _>>()?,
     })
 }

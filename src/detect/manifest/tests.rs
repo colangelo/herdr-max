@@ -1092,3 +1092,42 @@ fn bundled_answer_anchors_compile() {
         }
     }
 }
+
+// Fork issue 454: manifest regexes compile under an explicit size cap.
+fn regex_rule_manifest(pattern: &str) -> String {
+    format!(
+        r#"
+id = "codex"
+version = "9999.01.01.1"
+min_engine_version = 1
+updated_at = "2026-06-10T12:00:00Z"
+
+[[rules]]
+id = "test"
+state = "blocked"
+regex = ['{pattern}']
+"#
+    )
+}
+
+#[test]
+fn manifest_regex_over_the_size_cap_is_refused_at_parse() {
+    let err = parse_manifest(&regex_rule_manifest(r"\p{L}{1000}"))
+        .expect_err("an oversized compiled regex must be refused");
+    assert!(err.contains("invalid regex pattern"), "{err}");
+
+    parse_manifest(&regex_rule_manifest(r"(?i)ready\s+to\s+go[ \t]*$"))
+        .expect("an ordinary pattern still parses");
+}
+
+#[test]
+fn cached_remote_manifest_with_oversized_regex_keeps_the_bundled_manifest() {
+    with_manifest_dirs("oversized-regex-remote", || {
+        write_remote_codex(&regex_rule_manifest(r"\p{L}{1000}"));
+
+        let explain = explain(Agent::Codex, "anything");
+
+        assert!(matches!(explain.source, Some(ManifestSource::Bundled)));
+        assert!(explain.warning.is_some());
+    });
+}
