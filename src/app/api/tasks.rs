@@ -1402,7 +1402,6 @@ mod tests {
         let mut h = harness().loaded();
         let key = h.add("being started");
         h.app.tasks.set_clock(clock);
-        let task_key = key.parse::<crate::tasks::TaskKey>().unwrap();
         let record = serde_json::json!({
             "id": "rn-1", "task": key, "state": "starting", "engine": "claude_code"
         });
@@ -1428,23 +1427,5 @@ mod tests {
             .filter(|data| data["key"] == key.as_str())
             .collect();
         assert_eq!(announced.len(), 1, "told once, for that task");
-        let _ = task_key;
-    }
-
-    #[test]
-    fn unused_event_shapes_stay_in_the_schema() {
-        // The outcome and event types are part of the wire contract; keep them
-        // reachable from here so a rename fails loudly.
-        let data = EventData::TaskChanged {
-            key: None,
-            revision: 1,
-            write_id: Some("w".into()),
-            outcome: Some(TaskOutcomeInfo::Applied { rev: 1 }),
-            ticket: None,
-            resolution: None,
-        };
-        let json = serde_json::to_value(data).unwrap();
-        assert_eq!(json["type"], "task_changed");
-        assert_eq!(json["outcome"]["status"], "applied");
     }
 }

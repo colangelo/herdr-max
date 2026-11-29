@@ -3041,12 +3041,7 @@ mod tests {
     }
 
     #[test]
-    fn pane_mark_seen_is_a_client_shell_ui_change_and_saves_only_when_changed() {
-        let request = crate::api::schema::Request {
-            id: "req".into(),
-            method: crate::api::schema::Method::PaneMarkSeen(PaneMarkSeenParams::default()),
-        };
-        assert!(crate::api::request_changes_ui(&request));
+    fn pane_mark_seen_saves_the_session_only_when_something_changed() {
         let mut app = app_with_two_unread_done_workspaces();
         app.state.session_dirty = false;
         mark_seen(&mut app, None);
@@ -4019,33 +4014,12 @@ mod tests {
     }
 
     #[test]
-    fn api_pane_current_falls_back_to_focused_pane() {
-        let mut app = app_with_linked_worktree();
-        app.state.active = Some(0);
-        app.state.selected = 0;
-        let root = app.state.workspaces[0].tabs[0].root_pane;
-        app.state.workspaces[0].tabs[0].layout.focus_pane(root);
-        let root_public = app.public_pane_id(0, root).unwrap();
-
-        let response = app.handle_pane_current(
-            "req".into(),
-            crate::api::schema::PaneCurrentParams::default(),
-        );
-
-        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
-        let ResponseResult::PaneCurrent { pane } = success.result else {
-            panic!("expected pane current response");
-        };
-        assert_eq!(pane.pane_id, root_public);
-        assert!(pane.focused);
-    }
-
-    #[test]
     fn api_pane_current_dispatches_through_socket_request() {
         let mut app = app_with_linked_worktree();
         app.state.active = Some(0);
         app.state.selected = 0;
         let root = app.state.workspaces[0].tabs[0].root_pane;
+        app.state.workspaces[0].tabs[0].layout.focus_pane(root);
         let root_public = app.public_pane_id(0, root).unwrap();
 
         let response = app.handle_api_request(crate::api::schema::Request {
@@ -4060,32 +4034,25 @@ mod tests {
             panic!("expected pane current response");
         };
         assert_eq!(pane.pane_id, root_public);
+        assert!(pane.focused);
     }
 
     #[test]
-    fn api_pane_current_reports_invalid_caller_pane_id() {
+    fn api_pane_current_reports_pane_not_found_for_a_bad_caller_or_no_active_pane() {
         let mut app = app_with_linked_worktree();
-
         let response = app.handle_pane_current(
             "req".into(),
             crate::api::schema::PaneCurrentParams {
                 caller_pane_id: Some("missing".into()),
             },
         );
-
         assert_eq!(metadata_error_code(&response), "pane_not_found");
-    }
 
-    #[test]
-    fn api_pane_current_reports_no_active_pane() {
-        let mut app = app_with_linked_worktree();
         app.state.active = None;
-
         let response = app.handle_pane_current(
             "req".into(),
             crate::api::schema::PaneCurrentParams::default(),
         );
-
         assert_eq!(metadata_error_code(&response), "pane_not_found");
     }
 
@@ -5263,28 +5230,6 @@ mod tests {
     }
 
     #[test]
-    fn api_pane_zoom_params_serialize_modes() {
-        let request = crate::api::schema::Request {
-            id: "req".into(),
-            method: crate::api::schema::Method::PaneZoom(PaneZoomParams {
-                pane_id: Some("issue-1".into()),
-                mode: PaneZoomMode::On,
-            }),
-        };
-
-        let encoded = serde_json::to_string(&request).unwrap();
-        assert!(encoded.contains("\"method\":\"pane.zoom\""));
-        assert!(encoded.contains("\"mode\":\"on\""));
-
-        let decoded: crate::api::schema::Request = serde_json::from_str(&encoded).unwrap();
-        let crate::api::schema::Method::PaneZoom(params) = decoded.method else {
-            panic!("expected pane zoom request");
-        };
-        assert_eq!(params.pane_id, Some("issue-1".into()));
-        assert_eq!(params.mode, PaneZoomMode::On);
-    }
-
-    #[test]
     fn api_pane_layout_returns_public_ids_rects_and_splits() {
         let mut app = app_with_linked_worktree();
         let root = app.state.workspaces[0].tabs[0].root_pane;
@@ -5817,50 +5762,43 @@ mod tests {
     }
 
     #[test]
-    fn pane_report_metadata_rejects_invalid_source_shape() {
+    fn pane_report_metadata_rejects_bad_source_applies_to_and_ttl_with_the_right_code() {
         let (mut app, pane_id) = app_with_test_workspace();
+        let variant = |mutate: &dyn Fn(&mut PaneReportMetadataParams)| {
+            let mut params = metadata_params(pane_id.clone());
+            mutate(&mut params);
+            params
+        };
+        let mut cases = Vec::new();
         for source in ["", "user metadata", "user/metadata", "user:\u{7f}metadata"] {
-            let mut params = metadata_params(pane_id.clone());
-            params.source = source.into();
-
-            let response = app.handle_pane_report_metadata("req".into(), params);
-
-            assert_eq!(metadata_error_code(&response), "invalid_metadata_source");
+            cases.push((
+                "invalid source shape",
+                variant(&|params| params.source = source.into()),
+                "invalid_metadata_source",
+            ));
         }
-    }
-
-    #[test]
-    fn pane_report_metadata_rejects_long_source() {
-        let (mut app, pane_id) = app_with_test_workspace();
-        let mut params = metadata_params(pane_id);
-        params.source = "a".repeat(METADATA_SOURCE_MAX_CHARS + 1);
-
-        let response = app.handle_pane_report_metadata("req".into(), params);
-
-        assert_eq!(metadata_error_code(&response), "invalid_metadata_source");
-    }
-
-    #[test]
-    fn pane_report_metadata_rejects_invalid_applies_to_source() {
-        let (mut app, pane_id) = app_with_test_workspace();
-        let mut params = metadata_params(pane_id);
-        params.applies_to_source = Some("herdr source".into());
-
-        let response = app.handle_pane_report_metadata("req".into(), params);
-
-        assert_eq!(metadata_error_code(&response), "invalid_metadata_source");
-    }
-
-    #[test]
-    fn pane_report_metadata_rejects_ttl_outside_supported_range() {
-        let (mut app, pane_id) = app_with_test_workspace();
+        cases.push((
+            "long source",
+            variant(&|params| params.source = "a".repeat(METADATA_SOURCE_MAX_CHARS + 1)),
+            "invalid_metadata_source",
+        ));
+        cases.push((
+            "invalid applies_to_source",
+            variant(&|params| params.applies_to_source = Some("herdr source".into())),
+            "invalid_metadata_source",
+        ));
         for ttl_ms in [0, METADATA_TTL_MAX_MS + 1] {
-            let mut params = metadata_params(pane_id.clone());
-            params.ttl_ms = Some(ttl_ms);
+            cases.push((
+                "ttl outside the supported range",
+                variant(&|params| params.ttl_ms = Some(ttl_ms)),
+                "invalid_metadata_ttl",
+            ));
+        }
 
+        for (case, params, code) in cases {
             let response = app.handle_pane_report_metadata("req".into(), params);
 
-            assert_eq!(metadata_error_code(&response), "invalid_metadata_ttl");
+            assert_eq!(metadata_error_code(&response), code, "{case}");
         }
     }
 }

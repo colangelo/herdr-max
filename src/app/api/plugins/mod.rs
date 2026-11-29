@@ -1511,7 +1511,7 @@ command = ["echo", "b"]
     }
 
     #[test]
-    fn startup_hook_manifest_loads() {
+    fn manifest_with_startup_action_event_and_pane_loads() {
         let root = unique_temp_path("plugin-startup-manifest");
         write_manifest_content(
             &root,
@@ -1525,11 +1525,31 @@ platforms = ["linux", "macos", "windows"]
 [[startup]]
 command = ["node", "restore.js"]
 platforms = ["linux", "macos"]
+
+[[actions]]
+id = "workspace-list"
+title = "List workspaces"
+contexts = ["workspace"]
+command = ["herdr", "workspace", "list"]
+
+[[events]]
+on = "worktree.created"
+command = ["herdr", "plugin", "log", "list", "--plugin", "example.startup-manifest"]
+
+[[panes]]
+id = "board"
+title = "Board"
+placement = "overlay"
+command = ["herdr", "workspace", "list"]
 "#,
         );
 
         let plugin = load_plugin_manifest(&root.display().to_string(), true).unwrap();
 
+        assert_eq!(plugin.actions.len(), 1);
+        assert_eq!(plugin.events.len(), 1);
+        assert_eq!(plugin.panes.len(), 1);
+        assert!(plugin.warnings.is_empty());
         assert_eq!(plugin.startup.len(), 1);
         assert_eq!(plugin.startup[0].command, ["node", "restore.js"]);
         assert_eq!(
@@ -1540,17 +1560,6 @@ platforms = ["linux", "macos"]
             ])
         );
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn smoke_fixture_manifest_loads() {
-        let plugin = load_plugin_manifest("tests/fixtures/plugin-smoke", true)
-            .expect("smoke fixture should load");
-        assert_eq!(plugin.plugin_id, "example.smoke");
-        assert_eq!(plugin.actions.len(), 1);
-        assert_eq!(plugin.events.len(), 1);
-        assert_eq!(plugin.panes.len(), 1);
-        assert!(plugin.warnings.is_empty());
     }
 
     #[test]

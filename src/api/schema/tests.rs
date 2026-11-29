@@ -1753,3 +1753,41 @@ fn read_choices_cover_every_api_value() {
     crate::cli::projection::assert_choices_cover_api_enum(READ_SOURCES);
     crate::cli::projection::assert_choices_cover_api_enum(READ_FORMATS);
 }
+
+#[test]
+fn pane_zoom_params_round_trip_through_the_request_envelope() {
+    let request = Request {
+        id: "req".into(),
+        method: Method::PaneZoom(PaneZoomParams {
+            pane_id: Some("issue-1".into()),
+            mode: PaneZoomMode::On,
+        }),
+    };
+
+    let encoded = serde_json::to_string(&request).unwrap();
+    assert!(encoded.contains("\"method\":\"pane.zoom\""));
+    assert!(encoded.contains("\"mode\":\"on\""));
+
+    let decoded: Request = serde_json::from_str(&encoded).unwrap();
+    let Method::PaneZoom(params) = decoded.method else {
+        panic!("expected pane zoom request");
+    };
+    assert_eq!(params.pane_id, Some("issue-1".into()));
+    assert_eq!(params.mode, PaneZoomMode::On);
+}
+
+// The task event shapes are part of the wire contract.
+#[test]
+fn task_changed_event_serializes_its_outcome() {
+    let data = EventData::TaskChanged {
+        key: None,
+        revision: 1,
+        write_id: Some("w".into()),
+        outcome: Some(TaskOutcomeInfo::Applied { rev: 1 }),
+        ticket: None,
+        resolution: None,
+    };
+    let json = serde_json::to_value(data).unwrap();
+    assert_eq!(json["type"], "task_changed");
+    assert_eq!(json["outcome"]["status"], "applied");
+}
