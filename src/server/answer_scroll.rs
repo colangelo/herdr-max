@@ -467,6 +467,49 @@ mod tests {
 
     const VIEW: usize = 20;
 
+    /// The anchor the scroll tests use, parsed from a local manifest through
+    /// the real loader: one prompt pattern, one answer pattern, one pinned row.
+    fn test_anchor() -> Arc<AnswerAnchor> {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let old_config = std::env::var_os("XDG_CONFIG_HOME");
+        let dir =
+            std::env::temp_dir().join(format!("herdr-answer-scroll-anchor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("XDG_CONFIG_HOME", &dir);
+        let path = crate::config::config_dir()
+            .join("agent-detection")
+            .join("codex.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"
+id = "codex"
+
+[[rules]]
+id = "test"
+state = "idle"
+contains = ["ready"]
+
+[answer_anchor]
+region = "above_prompt_box"
+prompt_line_regex = ['^> \S']
+answer_line_regex = ['^\* ']
+pinned_top_rows = 1
+bottom = "ctrl_end"
+"#,
+        )
+        .unwrap();
+        crate::detect::manifest::reload_manifests();
+        let anchor = crate::detect::manifest::answer_anchor(crate::detect::Agent::Codex);
+        match old_config {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        crate::detect::manifest::reload_manifests();
+        let _ = std::fs::remove_dir_all(&dir);
+        anchor.expect("the test manifest declares an answer anchor")
+    }
+
     /// A made-up app in the shape measured on Claude Code: a scrolled view
     /// pins the prompt of the turn at its top on row 0 and overlays a pill
     /// on its last row; PageUp/PageDown move half the view, a wheel notch
@@ -589,7 +632,7 @@ mod tests {
     ) -> String {
         let (respond_to, response_rx) = mpsc::channel();
         let mut now = Instant::now();
-        let anchor = Arc::new(AnswerAnchor::test_new("^> \\S", "^\\* ", 1));
+        let anchor = test_anchor();
         let mut pending = match PendingAnswerScroll::start(
             TerminalId::alloc(),
             "req".into(),
@@ -697,7 +740,7 @@ mod tests {
             TerminalId::alloc(),
             "req".into(),
             respond_to,
-            Arc::new(AnswerAnchor::test_new("^> \\S", "^\\* ", 1)),
+            test_anchor(),
             &runtime,
             now,
         ) else {
