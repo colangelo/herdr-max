@@ -107,7 +107,7 @@ pub(super) fn print_read_response(
     requested_lines: Option<u32>,
 ) -> std::io::Result<i32> {
     if response.get("error").is_some() {
-        named_eprintln!("{response}");
+        named_eprintln!("{}", json_text(response));
         return Ok(1);
     }
     if let Some(text) = response["result"]["read"]["text"].as_str() {
@@ -782,9 +782,19 @@ pub(super) fn parse_attach_target(args: &[String], usage: &str) -> Result<(Strin
 /// `value` as one line of JSON for the terminal: C1 controls and bidi marks
 /// escaped, which serde leaves raw (#315).
 pub(super) fn json_text(value: &impl Serialize) -> String {
-    crate::remote::json_line(value).unwrap_or_else(|err| {
-        format!("{{\"error\":{{\"code\":\"render_failed\",\"message\":\"{err}\"}}}}")
-    })
+    crate::remote::json_line(value).unwrap_or_else(render_failed)
+}
+
+/// Like `json_text`, indented over several lines.
+pub(super) fn json_text_pretty(value: &impl Serialize) -> String {
+    crate::remote::json_pretty(value).unwrap_or_else(render_failed)
+}
+
+fn render_failed(err: serde_json::Error) -> String {
+    let failure = serde_json::json!({
+        "error": {"code": "render_failed", "message": err.to_string()}
+    });
+    crate::remote::json_line(&failure).unwrap_or_default()
 }
 
 #[cfg(test)]

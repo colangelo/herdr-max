@@ -129,10 +129,7 @@ fn list(args: &[String]) -> std::io::Result<i32> {
         })
         .collect::<Vec<_>>();
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rows).map_err(std::io::Error::other)?
-        );
+        println!("{}", super::json_text_pretty(&rows));
         return Ok(0);
     }
     if rows.is_empty() {
@@ -209,10 +206,7 @@ fn status(args: &[String]) -> std::io::Result<i32> {
         })
         .collect::<Vec<_>>();
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rows).map_err(std::io::Error::other)?
-        );
+        println!("{}", super::json_text_pretty(&rows));
     } else {
         for row in &rows {
             println!("{}\t{}\t{}", row.id, row.label, row.status);

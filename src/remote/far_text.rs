@@ -42,9 +42,17 @@ pub(crate) fn far_text(text: &str) -> String {
 /// result is the same JSON value. Such a character can only sit inside a
 /// string, since every structural character is ASCII and not hidden.
 pub(crate) fn json_line<T: serde::Serialize + ?Sized>(value: &T) -> serde_json::Result<String> {
-    let text = serde_json::to_string(value)?;
+    Ok(escape_json(serde_json::to_string(value)?))
+}
+
+/// `json_line`, indented over several lines as `serde_json::to_string_pretty`.
+pub(crate) fn json_pretty<T: serde::Serialize + ?Sized>(value: &T) -> serde_json::Result<String> {
+    Ok(escape_json(serde_json::to_string_pretty(value)?))
+}
+
+fn escape_json(text: String) -> String {
     if !text.chars().any(is_hidden) {
-        return Ok(text);
+        return text;
     }
     let mut out = String::with_capacity(text.len() + 8);
     for ch in text.chars() {
@@ -57,7 +65,7 @@ pub(crate) fn json_line<T: serde::Serialize + ?Sized>(value: &T) -> serde_json::
             out.push(ch);
         }
     }
-    Ok(out)
+    out
 }
 
 fn escape(text: &str, backslash: bool) -> Cow<'_, str> {
@@ -84,7 +92,7 @@ fn escape(text: &str, backslash: bool) -> Cow<'_, str> {
 /// break a line on screen: the Arabic letter mark, the left-to-right and
 /// right-to-left marks, the bidirectional embeddings, overrides and
 /// isolates, and the line and paragraph separators.
-fn is_hidden(ch: char) -> bool {
+pub(crate) fn is_hidden(ch: char) -> bool {
     ch.is_control()
         || matches!(
             ch,
