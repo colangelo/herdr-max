@@ -402,6 +402,13 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # "workspaces" is accepted as an alias for "spaces".
 # agent_panel_sort = "spaces"
 
+# Slot order of the agent panel under agent_panel_sort = "priority": a comma list of
+# blocked, working, background, done, idle. An agent takes the slot of the first token
+# it matches; "background" matches any agent with background activity. Tokens left out
+# follow in the built-in order (blocked, done, working, idle); unknown and repeated
+# tokens are skipped with a warning. Unset keeps the built-in order. Reloads live.
+# agent_panel_order = "blocked, working, background, done, idle"
+
 # Agent status indicators: "dots" preserves the compact color marks; "symbols" uses
 # distinct static glyphs for blocked, working, done, idle, and unknown states.
 # status_indicators = "dots"
@@ -452,6 +459,10 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Workspace list ordering: "manual" (your drag order) or "priority"
 # (attention-needing workspaces bubble to the top, like agent_panel_sort).
 # workspace_sort = "manual"
+
+# Slot order for workspace_sort = "priority", same tokens as agent_panel_order. A space
+# takes the slot of its best agent. Unset keeps the built-in order. Reloads live.
+# workspace_order = "blocked, working, background, done, idle"
 
 # How priority-sorted lists (spaces, agents panel) apply reorders: "bubble"
 # holds a row in place for sort_motion_settle_ms, then moves it one position
