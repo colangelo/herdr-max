@@ -2253,16 +2253,10 @@ impl App {
         let layout_update_target = self.layout_update_target_after_pane_removal(ws_idx, pane_id);
         let mut todo_panes = vec![(ws_idx, pane_id)];
         let mut what = "this pane";
-        if self.state.close_pane_would_close_workspace(ws_idx, pane_id) {
+        let closes_workspace = self.state.close_pane_would_close_workspace(ws_idx, pane_id);
+        if closes_workspace {
             let close_indices = self.state.workspace_close_indices(ws_idx);
             self.require_restored_group_close_ready(&id, &close_indices)?;
-            if !force && self.state.confirm_implicit_worktree_group_close(ws_idx) {
-                return Err(encode_error(
-                    id,
-                    "confirmation_required",
-                    "closing this pane would close a worktree group; pass --force (force=true) to close it anyway",
-                ));
-            }
             // The close cascades to the whole group: report its todos too.
             todo_panes = self.panes_in_workspaces(&close_indices);
             if close_indices.len() >= 2 {
@@ -2270,9 +2264,18 @@ impl App {
             }
         }
         if !force {
+            // Open todos first: a forced retry of the group question would
+            // drop them unseen.
             let open = self.open_todos_in(todo_panes.iter().copied());
             if !open.is_empty() {
                 return Err(open_todos_refusal(id, what, &open));
+            }
+            if closes_workspace && self.state.confirm_implicit_worktree_group_close(ws_idx) {
+                return Err(encode_error(
+                    id,
+                    "confirmation_required",
+                    "closing this pane would close a worktree group; pass --force (force=true) to close it anyway",
+                ));
             }
         }
         let dropped = self.open_todos_in(todo_panes);
@@ -4183,26 +4186,30 @@ mod tests {
     // Fork issue 433: the report covers the whole group.
     #[test]
     fn api_pane_close_of_group_parent_refuses_over_a_linked_workspace_todo() {
-        let mut app = app_with_group_and_linked_todo(false);
-        let parent_pane = app.state.workspaces[0].tabs[0].root_pane;
-        let pane_id = app.public_pane_id(0, parent_pane).unwrap();
+        // With the group question on too, the todos are named first: a forced
+        // answer to that question would drop them unseen.
+        for confirm_close in [false, true] {
+            let mut app = app_with_group_and_linked_todo(confirm_close);
+            let parent_pane = app.state.workspaces[0].tabs[0].root_pane;
+            let pane_id = app.public_pane_id(0, parent_pane).unwrap();
 
-        let response = app.handle_pane_close(
-            "req".into(),
-            PaneCloseParams {
-                pane_id,
-                force: false,
-            },
-        );
+            let response = app.handle_pane_close(
+                "req".into(),
+                PaneCloseParams {
+                    pane_id,
+                    force: false,
+                },
+            );
 
-        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
-        assert_eq!(error.error.code, "confirmation_required");
-        assert!(
-            error.error.message.contains("ship the linked fix"),
-            "{}",
-            error.error.message
-        );
-        assert_eq!(app.state.workspaces.len(), 2, "nothing may close");
+            let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+            assert_eq!(error.error.code, "confirmation_required");
+            assert!(
+                error.error.message.contains("ship the linked fix"),
+                "confirm_close={confirm_close}: {}",
+                error.error.message
+            );
+            assert_eq!(app.state.workspaces.len(), 2, "nothing may close");
+        }
     }
 
     #[test]
@@ -4225,25 +4232,27 @@ mod tests {
 
     #[test]
     fn api_tab_close_of_group_parent_refuses_over_a_linked_workspace_todo() {
-        let mut app = app_with_group_and_linked_todo(false);
-        let tab_id = app.public_tab_id(0, 0).unwrap();
+        for confirm_close in [false, true] {
+            let mut app = app_with_group_and_linked_todo(confirm_close);
+            let tab_id = app.public_tab_id(0, 0).unwrap();
 
-        let response = app.handle_tab_close(
-            "req".into(),
-            crate::api::schema::TabCloseParams {
-                tab_id,
-                force: false,
-            },
-        );
+            let response = app.handle_tab_close(
+                "req".into(),
+                crate::api::schema::TabCloseParams {
+                    tab_id,
+                    force: false,
+                },
+            );
 
-        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
-        assert_eq!(error.error.code, "confirmation_required");
-        assert!(
-            error.error.message.contains("ship the linked fix"),
-            "{}",
-            error.error.message
-        );
-        assert_eq!(app.state.workspaces.len(), 2, "nothing may close");
+            let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+            assert_eq!(error.error.code, "confirmation_required");
+            assert!(
+                error.error.message.contains("ship the linked fix"),
+                "confirm_close={confirm_close}: {}",
+                error.error.message
+            );
+            assert_eq!(app.state.workspaces.len(), 2, "nothing may close");
+        }
     }
 
     #[test]

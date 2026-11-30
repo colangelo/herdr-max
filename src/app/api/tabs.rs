@@ -312,16 +312,18 @@ impl App {
         };
 
         if !target.force {
+            // Open todos first: a forced retry of the group question would
+            // drop them unseen.
+            let open = self.open_todos_in(todo_panes.iter().copied());
+            if !open.is_empty() {
+                return super::panes::open_todos_refusal(id, what, &open);
+            }
             if closes_workspace && self.would_ask_before_closing_worktree_group(ws_idx) {
                 return encode_error(
                     id,
                     "confirmation_required",
                     "closing this tab would close a worktree group; pass --force (force=true) to close it anyway",
                 );
-            }
-            let open = self.open_todos_in(todo_panes.iter().copied());
-            if !open.is_empty() {
-                return super::panes::open_todos_refusal(id, what, &open);
             }
         }
         let dropped = self.open_todos_in(todo_panes);
