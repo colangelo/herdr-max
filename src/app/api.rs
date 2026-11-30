@@ -3322,6 +3322,15 @@ mod tests {
         let (mut app, (_, first_terminal), (second, second_terminal)) =
             app_with_two_panes_on_one_session();
         app.state.default_shell = "/bin/cat".into();
+        // A resume into a directory that is gone settles with a restore error
+        // and starts nothing, so this one needs a real directory.
+        for terminal in [&first_terminal, &second_terminal] {
+            app.state
+                .terminals
+                .get_mut(terminal)
+                .expect("test terminal should exist")
+                .cwd = std::env::temp_dir();
+        }
         run_claude_in(&mut app, &first_terminal);
 
         let response = respawn_resume(&mut app, second, true);
