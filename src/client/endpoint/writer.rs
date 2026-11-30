@@ -215,11 +215,7 @@ fn write_batch(
     Ok(())
 }
 
-fn write_frame(
-    writer: &mut impl io::Write,
-    mut frame: &[u8],
-    stopped: &AtomicBool,
-) -> io::Result<()> {
+fn write_frame(writer: &mut impl io::Write, frame: &[u8], stopped: &AtomicBool) -> io::Result<()> {
     write_frame_with_stall_timeout(writer, frame, stopped, WRITE_TIMEOUT)
 }
 
