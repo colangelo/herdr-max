@@ -324,3 +324,12 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
 pub fn show_desktop_notification(_title: &str, _body: Option<&str>) -> std::io::Result<bool> {
     Ok(false)
 }
+
+/// Unsupported platform stub: no rename that refuses to replace.
+#[cfg(unix)]
+pub(crate) fn rename_no_replace(
+    _source: &std::path::Path,
+    _destination: &std::path::Path,
+) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}

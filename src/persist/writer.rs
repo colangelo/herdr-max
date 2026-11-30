@@ -256,12 +256,11 @@ fn copy_recovery(source: &mut impl io::Read, backup: &Path) -> io::Result<()> {
         io::copy(source, &mut output)?;
         output.sync_all()?;
         drop(output);
-        // A hard link never replaces a name that exists (link(2) on Unix,
-        // CreateHardLinkW on Windows): a copy that appeared since the check
-        // above is kept and this try fails with AlreadyExists.
-        std::fs::hard_link(&pending, backup)?;
+        // publish_file never replaces a name that exists: a copy that
+        // appeared since the check above is kept and this try fails with
+        // AlreadyExists. On Windows it writes the move through to disk.
+        crate::platform::publish_file(&pending, backup)?;
         published = true;
-        std::fs::remove_file(&pending)?;
         crate::platform::sync_parent_directory(directory)?;
         crate::platform::sync_parent_directory(directory.parent().unwrap_or_else(|| Path::new(".")))
     })();
