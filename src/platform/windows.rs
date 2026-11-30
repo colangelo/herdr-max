@@ -1549,6 +1549,13 @@ pub(crate) fn configure_background_command_platform(command: &mut std::process::
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
+/// Windows children get no process group here; a timeout stops the child only.
+pub(crate) fn isolate_background_command(_command: &mut std::process::Command) {}
+
+pub(crate) fn kill_background_child(child: &mut std::process::Child) {
+    let _ = child.kill();
+}
+
 pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std::io::Result<u32> {
     if current_job_kills_processes_on_close()? {
         launch_server_daemon_with_wmi(command)
