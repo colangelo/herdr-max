@@ -772,21 +772,22 @@ fn render_onboarding_overlay(
             .remove_modifier(Modifier::DIM),
     );
     let skip_x = primary.right().saturating_add(1);
-    put_text(
-        b,
+    let skip_room = stack
+        .actions
+        .unwrap_or_default()
+        .right()
+        .saturating_sub(skip_x);
+    let skip = Rect::new(
         skip_x,
         primary.y,
-        stack
-            .actions
-            .unwrap_or_default()
-            .right()
-            .saturating_sub(skip_x),
-        "esc skip",
-        muted,
+        display_width("esc skip").min(skip_room),
+        1,
     );
+    put_text(b, skip.x, skip.y, skip.width, "esc skip", muted);
     Some(OverlayRender {
         area: outer,
         primary,
+        cancel: skip,
         ..OverlayRender::default()
     })
 }

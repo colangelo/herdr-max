@@ -1370,18 +1370,18 @@ fn frame_text(frame: &crate::client::frame_output::ComposedFrame) -> String {
         .join("\n")
 }
 
+// Never drawn offline, so Esc hides it without saving: the next start shows it.
 #[test]
-fn onboarding_esc_closes_it_without_a_snapshot() {
+fn onboarding_esc_without_a_snapshot_hides_it_without_saving_it_as_done() {
     let (mut state, path) = onboarding_state_with_temp_config("esc-offline");
     assert!(state.snapshot.is_none());
 
     let outcome = state.handle_input_bytes(b"\x1b");
 
     assert!(state.overlay.is_none());
-    assert!(!state.config.startup_onboarding);
+    assert!(state.config.startup_onboarding);
     assert!(outcome.actions.is_empty());
-    let persisted = std::fs::read_to_string(&path).expect("read onboarding config");
-    assert!(persisted.contains("onboarding = false"));
+    assert!(!path.exists(), "nothing persisted");
     let _ = std::fs::remove_file(path);
 }
 
@@ -1395,6 +1395,9 @@ fn onboarding_esc_closes_it_with_a_snapshot_without_opening_settings() {
 
     assert!(state.overlay.is_none());
     assert!(outcome.actions.is_empty());
+    assert!(!state.config.startup_onboarding);
+    let persisted = std::fs::read_to_string(&path).expect("read onboarding config");
+    assert!(persisted.contains("onboarding = false"));
     let _ = std::fs::remove_file(path);
 }
 
@@ -1438,5 +1441,28 @@ fn onboarding_footer_names_the_esc_skip() {
     let frame = state.compose(106, 20).expect("onboarding frame");
 
     assert!(frame_text(&frame).contains("esc skip"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn onboarding_click_on_esc_skip_closes_it() {
+    let (mut state, path) = onboarding_state_with_temp_config("click-skip");
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("onboarding frame");
+    let skip = state.hits.overlay_cancel;
+    assert!(skip.width > 0, "esc skip has a click target");
+
+    state.handle_raw_events(vec![crate::raw_input::RawInputEvent::Mouse(
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: skip.x,
+            row: skip.y,
+            modifiers: crossterm::event::KeyModifiers::empty(),
+        },
+    )]);
+
+    assert!(state.overlay.is_none());
+    assert!(!state.config.startup_onboarding);
     let _ = std::fs::remove_file(path);
 }

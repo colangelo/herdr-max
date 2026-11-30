@@ -198,18 +198,22 @@ impl ClientShellState {
             ClientEndpointNoticeKind::Rejected,
             "onboarding.waiting",
             "waiting for the server",
-            "onboarding continues once the server connects; esc skips it",
+            "onboarding opens once the server connects; esc hides it for now",
         ) {
             outcome.repaint = true;
         }
     }
 
-    /// Esc: close onboarding at any time, connected or not, without opening settings.
+    /// Esc or a click on `esc skip`: close onboarding without opening settings.
+    /// Connected, the person saw it, so skipping is saved. Without a snapshot
+    /// it was never drawn: nothing is saved, so the next start shows it again.
     pub(super) fn skip_onboarding(&mut self, outcome: &mut ClientShellInput) {
         if !matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
             return;
         }
-        self.persist_onboarding_done();
+        if self.snapshot.is_some() {
+            self.persist_onboarding_done();
+        }
         self.overlay = None;
         outcome.repaint = true;
     }
