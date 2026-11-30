@@ -704,10 +704,12 @@ impl ClientShellState {
             outcome.repaint = true;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
-            if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                && super::contains(self.hits.overlay_primary, point)
-            {
-                self.complete_onboarding(outcome);
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                if super::contains(self.hits.overlay_primary, point) {
+                    self.complete_onboarding(outcome);
+                } else if super::contains(self.hits.overlay_cancel, point) {
+                    self.skip_onboarding(outcome);
+                }
             }
             return;
         }
