@@ -390,6 +390,7 @@ fn current_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
 pub(super) fn read_capped_plugin_output(mut reader: impl Read, cap: usize) -> String {
     let capture = std::sync::Mutex::new(PluginCapture::default());
     read_capped_into(&mut reader, cap, &capture);
