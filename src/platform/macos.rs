@@ -539,21 +539,72 @@ fn controlling_terminal(pid: u32) -> Option<u64> {
     (terminal != u32::MAX).then_some(u64::from(terminal))
 }
 
+/// The device id of `pid`'s controlling terminal, read from the process
+/// table alone: no filesystem lookup (fork issue 471).
+pub(super) fn controlling_terminal_id(pid: u32) -> Option<u64> {
+    controlling_terminal(pid)
+}
+
 /// The controlling terminal of `pid` as a path under `/dev` and its device id
-/// (openspec/changes/core-status-mirror, D4).
+/// (openspec/changes/core-status-mirror, D4). The path comes from the
+/// program's own standard streams through `proc_pidfdinfo`, as `lsof` reads
+/// it, never from `devname`: that scans `/dev` and stats every node, and one
+/// wedged tty node there hung the whole server loop (fork issue 471).
 pub(super) fn controlling_terminal_device(pid: u32) -> Option<(PathBuf, u64)> {
-    // `devname` answers in one static buffer.
-    static DEVNAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let device = controlling_terminal(pid)?;
-    let _guard = DEVNAME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let name = unsafe { libc::devname(device as libc::dev_t, libc::S_IFCHR) };
-    if name.is_null() {
+    (0..3).find_map(|fd| {
+        let (path, rdev) = open_fd_vnode_path(pid, fd)?;
+        (rdev == device && path.starts_with("/dev/")).then_some((path, device))
+    })
+}
+
+/// `struct proc_fileinfo` from `<sys/proc_info.h>`; the libc crate has no
+/// binding for it.
+#[repr(C)]
+struct ProcFileInfo {
+    fi_openflags: u32,
+    fi_status: u32,
+    fi_offset: libc::off_t,
+    fi_type: i32,
+    fi_guardflags: u32,
+}
+
+/// `struct vnode_fdinfowithpath` from `<sys/proc_info.h>`.
+#[repr(C)]
+struct VnodeFdInfoWithPath {
+    pfi: ProcFileInfo,
+    pvip: libc::vnode_info_path,
+}
+
+/// `PROC_PIDFDVNODEPATHINFO` from `<sys/proc_info.h>`.
+const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+
+/// The path and device id of the vnode behind descriptor `fd` of `pid`, when
+/// it is one this user may read.
+fn open_fd_vnode_path(pid: u32, fd: libc::c_int) -> Option<(PathBuf, u64)> {
+    let mut info = std::mem::MaybeUninit::<VnodeFdInfoWithPath>::zeroed();
+    let size = std::mem::size_of::<VnodeFdInfoWithPath>() as libc::c_int;
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let returned = unsafe {
+        libc::proc_pidfdinfo(
+            pid,
+            fd,
+            PROC_PIDFDVNODEPATHINFO,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if returned != size {
         return None;
     }
-    let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_str().ok()?;
-    (!name.contains('/')).then(|| (Path::new("/dev").join(name), device))
+    let info = unsafe { info.assume_init() };
+    let rdev = u64::from(info.pvip.vip_vi.vi_stat.vst_rdev);
+    let raw = &info.pvip.vip_path;
+    let bytes = unsafe {
+        std::slice::from_raw_parts(raw.as_ptr().cast::<u8>(), std::mem::size_of_val(raw))
+    };
+    let end = bytes.iter().position(|&byte| byte == 0)?;
+    (end > 0).then(|| (PathBuf::from(OsStr::from_bytes(&bytes[..end])), rdev))
 }
 
 fn process_group_pids(process_group_id: u32) -> Vec<u32> {
@@ -1350,6 +1401,37 @@ pub fn process_exists(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_descriptor_names_its_terminal_without_a_dev_scan() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (mut master_fd, mut slave_fd) = (-1, -1);
+        let opened = unsafe {
+            libc::openpty(
+                &mut master_fd,
+                &mut slave_fd,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(opened, 0, "openpty");
+        let slave = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(slave_fd) };
+        let master = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(master_fd) };
+        let name = unsafe { std::ffi::CStr::from_ptr(libc::ptsname(master_fd)) }
+            .to_str()
+            .expect("pty name")
+            .to_owned();
+        let device = slave.metadata().expect("fstat slave").rdev();
+
+        let (path, rdev) =
+            open_fd_vnode_path(std::process::id(), slave_fd).expect("our own descriptor");
+        assert_eq!(path, PathBuf::from(&name));
+        assert_eq!(rdev, device);
+        assert_eq!(open_fd_vnode_path(std::process::id(), -1), None);
+        drop((slave, master));
+    }
 
     #[test]
     fn nofile_target_raises_low_soft_limit_to_cap_when_hard_is_unlimited() {
