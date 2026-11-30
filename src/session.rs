@@ -379,6 +379,22 @@ fn stop_socket_with_method(
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+    // A process can stop being visible before the kernel has closed its
+    // files, so the session lock beside the socket, the one a delete checks,
+    // is waited for too (fork issue 470).
+    #[cfg(unix)]
+    if let Some(dir) = socket_path.parent() {
+        let lock_path = crate::server::instance_lock::lock_path_in(dir);
+        while crate::server::instance_lock::holder_at(&lock_path).is_some() {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "{label} still holds its session lock after {}ms; its final session save may not be done",
+                    timeout.as_millis()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     Ok(())
 }
 
@@ -684,6 +700,61 @@ mod tests {
             "the stop returned while the server process still ran"
         );
         assert!(child.wait().unwrap().success());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Fork issue 470: the delete after a stop checks the session lock, so a
+    // stop waits for the lock as well as for the process. The server here
+    // runs in this process (no pid to wait for) and keeps the lock 400 ms
+    // after its socket is gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_returns_only_once_the_session_lock_is_free() {
+        use std::io::Write as _;
+        let dir = PathBuf::from(format!("/tmp/hs-stop-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket_path = dir.join("herdr.sock");
+        let lock_path = crate::server::instance_lock::lock_path_in(&dir);
+        let lock = crate::server::instance_lock::take_at(&lock_path, Duration::ZERO)
+            .unwrap()
+            .expect("lock is free");
+        let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        let server_socket = socket_path.clone();
+        let server = std::thread::spawn(move || {
+            let mut stream = loop {
+                let (stream, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                let read = BufReader::new(stream.try_clone().unwrap()).read_line(&mut request);
+                if matches!(read, Ok(n) if n > 0) {
+                    break stream;
+                }
+            };
+            stream
+                .write_all(b"{\"id\":\"cli:session:stop\",\"result\":{}}\n")
+                .unwrap();
+            drop(stream);
+            drop(listener);
+            std::fs::remove_file(&server_socket).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            drop(lock);
+        });
+
+        let started = Instant::now();
+        stop_socket_with_timeout(
+            socket_path.clone(),
+            vec![socket_path],
+            Duration::from_secs(10),
+            "test server",
+        )
+        .expect("the server stops");
+
+        assert!(
+            started.elapsed() >= Duration::from_millis(400),
+            "the stop returned while the session lock was still held"
+        );
+        assert!(crate::server::instance_lock::holder_at(&lock_path).is_none());
+        server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
