@@ -393,9 +393,9 @@ pub(in crate::remote) mod tests {
                     .unwrap();
             }
             if mode == "flood" {
-                io::stdout()
-                    .write_all(&vec![b'x'; 2 * NONINTERACTIVE_STDOUT_LIMIT])
-                    .unwrap();
+                // A closed pipe must not end the fixture: only the
+                // supervisor's kill may, which is what the tests check.
+                let _ = io::stdout().write_all(&vec![b'x'; 2 * NONINTERACTIVE_STDOUT_LIMIT]);
             }
             if mode == "output-limit" {
                 eprintln!("Permission denied (publickey)");
@@ -498,6 +498,7 @@ pub(in crate::remote) mod tests {
             .unwrap();
         let pid = child.id();
         fixture.ready();
+        let started = Instant::now();
         let error = wait_with_output_timeout(
             child,
             None,
@@ -506,6 +507,10 @@ pub(in crate::remote) mod tests {
         )
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the overflow did not stop the child"
+        );
         assert!(!crate::platform::process_exists(pid));
     }
 
