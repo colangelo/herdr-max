@@ -628,6 +628,9 @@ impl HeadlessServer {
                     .clients
                     .get(&client_id)
                     .and_then(|client| client.shell_location.clone());
+                let config_diagnostic = self.clients.get(&client_id).and_then(|client| {
+                    self.shell_config_diagnostic(client.shell_uses_endpoint_keybindings)
+                });
                 let agent_view = self.app.state.agent_view_override.clone();
                 let Some(client) = self.clients.get_mut(&client_id) else {
                     continue;
@@ -639,8 +642,7 @@ impl HeadlessServer {
                     None,
                     location.as_ref(),
                 );
-                candidate.config_diagnostic =
-                    self.shell_config_diagnostic(client.shell_uses_endpoint_keybindings);
+                candidate.config_diagnostic = config_diagnostic;
                 // A view's notice goes beside the config diagnostic, never
                 // in its place (core-phase5 D6).
                 #[cfg(unix)]

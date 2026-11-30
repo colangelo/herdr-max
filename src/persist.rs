@@ -12,8 +12,9 @@ mod writer;
 
 #[cfg(unix)]
 pub(crate) use self::io::classify_for_handoff;
+#[cfg(test)]
 pub use self::io::load;
-pub(crate) use self::io::{load_saved, LoadedHistory, LoadedSession, Preserved};
+pub(crate) use self::io::{load_saved, LoadedHistory, LoadedSession};
 
 pub(crate) use self::restore::restored_worktree_space_membership;
 #[cfg(unix)]
