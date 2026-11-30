@@ -822,10 +822,11 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     Some(format!("{:x}", Sha256::digest(bytes)))
 }
 
-/// Fingerprint of the session structure only: workspace ids and names, tab
-/// names and layouts, pane ids and counts. Fields that change while the user
-/// works (cwd, last input time, todos, selection, client size) are left out so
-/// the recovery ring only takes a new entry when the layout itself changed.
+/// Fingerprint of what a restore rebuilds: workspace ids, names and pins, tab
+/// names and layouts, and each pane's name, pin and agent (identity, session,
+/// resume and launch). Fields that change while the user works (cwd, last
+/// input time, todos, selection, client size) are left out so the recovery
+/// ring only takes a new entry when one of those changed.
 pub(super) fn structure_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     use sha2::{Digest, Sha256};
 
@@ -837,18 +838,35 @@ pub(super) fn structure_fingerprint(snapshot: &SessionSnapshot) -> Option<String
                 .tabs
                 .iter()
                 .map(|tab| {
-                    let mut pane_ids: Vec<u32> = tab.panes.keys().copied().collect();
-                    pane_ids.sort_unstable();
+                    let mut panes: Vec<_> = tab.panes.iter().collect();
+                    panes.sort_unstable_by_key(|(id, _)| **id);
+                    let panes: Vec<_> = panes
+                        .into_iter()
+                        .map(|(id, pane)| {
+                            serde_json::json!({
+                                "id": id,
+                                "label": pane.label,
+                                "pin": pane.pin_order,
+                                "agent_name": pane.agent_name,
+                                "managed_agent_kind": pane.managed_agent_kind,
+                                "agent_session": pane.agent_session,
+                                "agent_resume": pane.agent_resume,
+                                "agent_launch": pane.agent_launch,
+                                "launch_argv": pane.launch_argv,
+                            })
+                        })
+                        .collect();
                     serde_json::json!({
                         "name": tab.custom_name,
                         "layout": tab.layout,
-                        "panes": pane_ids,
+                        "panes": panes,
                     })
                 })
                 .collect();
             serde_json::json!({
                 "id": workspace.id,
                 "name": workspace.custom_name,
+                "pin": workspace.pin_order,
                 "tabs": tabs,
             })
         })
@@ -1215,6 +1233,29 @@ mod tests {
         assert_ne!(
             structure_fingerprint(&resized).as_deref(),
             Some(expected.as_str())
+        );
+
+        let changed = |edit: &dyn Fn(&mut PaneSnapshot)| {
+            let mut snapshot = parse_snapshot(&serde_json::to_string(&base).unwrap()).unwrap();
+            let pane = snapshot.workspaces[0].tabs[0]
+                .panes
+                .values_mut()
+                .next()
+                .unwrap();
+            edit(pane);
+            structure_fingerprint(&snapshot).unwrap()
+        };
+        assert_ne!(
+            changed(&|pane| pane.label = Some("renamed".into())),
+            expected
+        );
+        assert_ne!(
+            changed(&|pane| pane.launch_argv = Some(vec!["another-agent".into()])),
+            expected
+        );
+        assert_ne!(
+            changed(&|pane| pane.agent_name = Some("another".into())),
+            expected
         );
     }
 
