@@ -731,6 +731,8 @@ mod tests {
             std::fs::remove_dir_all(writer.path.parent().unwrap()).unwrap();
         }
     }
+
+    #[cfg(unix)]
     const PARTLY_BAD: &str = r#"{"version":3,"workspaces":[
         {"custom_name":"first","identity_cwd":"/tmp","tabs":[]},
         {"custom_name":"BROKEN-MARKER","identity_cwd":"/tmp","tabs":"not a list"}
