@@ -494,6 +494,24 @@ impl ProcessIdentity {
 }
 
 /// The parent of process `pid`, when it can be read.
+/// Starts a background command in a process group of its own, so
+/// `kill_background_child` also reaches what it starts.
+pub(crate) fn isolate_background_command(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+/// Stops a child started by `isolate_background_command` and every process
+/// still in its group. The group outlives a reaped leader while any member
+/// lives, so this also reaches a grandchild after the child itself exited.
+pub(crate) fn kill_background_child(child: &mut std::process::Child) {
+    if let Ok(group) = i32::try_from(child.id()) {
+        // SAFETY: kill only sends a signal; a negative id names the child's own group.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+}
+
 pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
     super::process_name_and_parent(pid).map(|(_, parent)| parent)
 }
