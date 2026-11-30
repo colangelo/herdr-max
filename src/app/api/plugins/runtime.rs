@@ -259,14 +259,19 @@ impl App {
     }
 }
 
-/// How long output is still drained after the command itself has exited.
-/// A descendant that keeps the pipes open must not hold the in-flight slot.
+/// How long output is still collected after the command itself has exited.
+/// A descendant that keeps the pipes open holds the in-flight slot at most
+/// this long past the command's exit.
 const PLUGIN_OUTPUT_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
 
 #[derive(Default)]
 struct PluginCapture {
     kept: Vec<u8>,
     truncated: bool,
+    /// The result was taken: the reader keeps draining the pipe, so a
+    /// descendant that writes to it later is never stopped by a closed pipe,
+    /// but keeps nothing more.
+    detached: bool,
 }
 
 impl PluginCapture {
@@ -305,13 +310,17 @@ impl PluginOutputReader {
     }
 
     /// Waits until `deadline` for EOF, then returns whatever was captured.
-    /// A reader still blocked on a held-open pipe is detached.
+    /// A reader still blocked on a held-open pipe is detached: it drains the
+    /// pipe until EOF and keeps nothing.
     fn collect(self, deadline: std::time::Instant) -> String {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         // The channel never carries a value; only the sender's drop matters.
         let _ = self.done.recv_timeout(remaining);
-        let capture = self.capture.lock().unwrap_or_else(|err| err.into_inner());
-        capture.render(PLUGIN_COMMAND_OUTPUT_MAX_BYTES)
+        let mut capture = self.capture.lock().unwrap_or_else(|err| err.into_inner());
+        let output = capture.render(PLUGIN_COMMAND_OUTPUT_MAX_BYTES);
+        capture.detached = true;
+        capture.kept = Vec::new();
+        output
     }
 }
 
@@ -395,6 +404,9 @@ fn read_capped_into(reader: &mut impl Read, cap: usize, capture: &std::sync::Mut
             Ok(0) => break,
             Ok(n) => {
                 let mut capture = capture.lock().unwrap_or_else(|err| err.into_inner());
+                if capture.detached {
+                    continue;
+                }
                 let remaining = cap.saturating_sub(capture.kept.len());
                 if remaining > 0 {
                     capture.kept.extend_from_slice(&buf[..n.min(remaining)]);
