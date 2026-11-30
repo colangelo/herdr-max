@@ -2835,25 +2835,6 @@ fn session_processes_from_snapshot(
     pids
 }
 
-pub fn signal_processes(pids: &[u32], signal: Signal) {
-    if signal == Signal::Hangup {
-        return;
-    }
-
-    for &pid in pids {
-        // TerminateProcess needs PROCESS_TERMINATE on the handle; with a
-        // query-only handle it fails with access denied and the process lives on.
-        let Some(process) =
-            ProcessHandle::open(pid, PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION)
-        else {
-            continue;
-        };
-        unsafe {
-            TerminateProcess(process.0, 1);
-        }
-    }
-}
-
 /// Whether `pid` still runs: it exists and is not a zombie that its parent
 /// has yet to reap. A process that exited is gone for a caller waiting on it,
 /// even while its parent holds its exit status.
