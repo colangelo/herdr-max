@@ -339,11 +339,18 @@ impl IndexedKeybind {
 /// that cannot be pressed, so they are skipped in the sequence entirely.
 const MACOS_DEAD_KEY_LETTERS: [char; 4] = ['e', 'i', 'n', 'u'];
 
+/// `prefix+h/j/k/l` move pane focus by default, so a jump entry labelled with
+/// one of them could never be pressed for its space or agent. They are left
+/// out of the sequence on every platform (fork issue 465, ac 2026-11-29: "hjkl
+/// need to be removed as they're not usable").
+const PANE_FOCUS_LETTERS: [char; 4] = ['h', 'j', 'k', 'l'];
+
 /// The letters used for indexed jump entries, in order. Pure cross-platform
 /// policy — both branches compile everywhere — so this is one of the cases
 /// `cfg!` is preferred over a `#[cfg]` split.
 fn jump_letters() -> impl Iterator<Item = char> {
     ('a'..='z')
+        .filter(|letter| !PANE_FOCUS_LETTERS.contains(letter))
         .filter(|letter| !(cfg!(target_os = "macos") && MACOS_DEAD_KEY_LETTERS.contains(letter)))
 }
 
@@ -2681,6 +2688,18 @@ focus_agent = ["prefix+alt+1..9", "prefix+alt+a..z"]
                 "symbol {symbol:?} for index {index} did not round-trip"
             );
         }
+    }
+
+    /// The pane-focus letters are never jump labels and never resolve to an
+    /// index, on any platform.
+    #[test]
+    fn pane_focus_letters_are_absent_from_the_jump_sequence() {
+        let letters: Vec<char> = jump_letters().collect();
+        for letter in PANE_FOCUS_LETTERS {
+            assert!(!letters.contains(&letter), "{letter} is a jump letter");
+            assert_eq!(index_for_jump_symbol(letter), None, "{letter}");
+        }
+        assert_eq!(jump_symbol(9), Some('a'));
     }
 
     /// macOS Option dead keys never arrive, so they must not appear as labels
