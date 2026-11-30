@@ -993,6 +993,28 @@ struct ExecResult {
 /// How every failure after a request may have reached the far side ends.
 const MAY_HAVE_RUN: &str = "it may have run there, and it is not sent again";
 
+/// herdr-core error kinds that refuse a `machine.exec` before anything runs
+/// on the machine. Only these count as not sent: a spent confirmation comes
+/// back only when nothing can have run.
+const REFUSED_BEFORE_RUNNING: &[&str] = &[
+    "invalid_params",
+    "usage",
+    "not_found",
+    "machine_unknown",
+    "needs_target",
+    "refused",
+    "denied",
+    "busy",
+    "config",
+    "unreachable",
+    "needs_update",
+    "needs_login",
+    "needs_framed",
+    "unsupported_generation",
+    "instance_mismatch",
+    "spawn_failed",
+];
+
 /// Why one `machine.exec` gave no whole run, by what it says of the
 /// program: never started, may have run, or ran.
 #[derive(Debug, PartialEq)]
@@ -1057,9 +1079,20 @@ fn exec(
                 message
             )))
         }
-        Err(CallError::Rpc { kind, message }) => {
+        Err(CallError::Rpc { kind, message })
+            if REFUSED_BEFORE_RUNNING.contains(&kind.as_str()) =>
+        {
             return Err(NotSent(format!(
                 "herdr-core refused the request for {name}: {}: {}",
+                kind, message
+            )))
+        }
+        // Any other kind may come after the program started (`internal`,
+        // `io`, `cancelled`), from this client after the request went out
+        // (`protocol`), or from a core this list predates.
+        Err(CallError::Rpc { kind, message }) => {
+            return Err(MayHaveRun(format!(
+                "herdr-core failed the request for {name}: {}: {}",
                 kind, message
             )))
         }
