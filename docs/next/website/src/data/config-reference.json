@@ -598,25 +598,25 @@
         {
           "key": "keys.navigate_pane_left",
           "type": "keybinding",
-          "default": "unset",
+          "default": "\"h\"",
           "description": "Focus the pane to the left in navigate mode. Left arrow is always an alias."
         },
         {
           "key": "keys.navigate_pane_down",
           "type": "keybinding",
-          "default": "unset",
+          "default": "\"j\"",
           "description": "Focus the pane below in navigate mode."
         },
         {
           "key": "keys.navigate_pane_up",
           "type": "keybinding",
-          "default": "unset",
+          "default": "\"k\"",
           "description": "Focus the pane above in navigate mode."
         },
         {
           "key": "keys.navigate_pane_right",
           "type": "keybinding",
-          "default": "unset",
+          "default": "\"l\"",
           "description": "Focus the pane to the right in navigate mode. Right arrow is always an alias."
         },
         {
