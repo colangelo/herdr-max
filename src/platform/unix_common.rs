@@ -645,8 +645,8 @@ pub(crate) fn link_no_replace(
     std::fs::remove_file(source)
 }
 
-/// Publishes `source` as `destination` by copying it into a file created
-/// only if the name is free (O_EXCL), synced, then removes `source`. For
+/// Publishes `source` as `destination` by copying it into a private file
+/// created only if the name is free, synced, then removes `source`. For
 /// storage with neither a no-replace rename nor hard links. An error of kind
 /// `AlreadyExists` means `destination` was kept; on any other error a
 /// `destination` this call created is removed again, so no partial copy
@@ -655,10 +655,8 @@ pub(crate) fn copy_no_replace(
     source: &std::path::Path,
     destination: &std::path::Path,
 ) -> std::io::Result<()> {
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
+    // Created only if the name is free, private like the pending copy.
+    let mut output = super::create_config_temporary(destination, true)?;
     let copied = (|| {
         let mut input = std::fs::File::open(source)?;
         std::io::copy(&mut input, &mut output)?;
