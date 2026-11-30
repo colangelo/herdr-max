@@ -462,7 +462,9 @@ mod tests {
         let start = std::time::Instant::now();
         let reconnect = Reconnect::begin_at(start);
         let rollback_done = crate::server::handoff::EXPORTER_WAIT_WORST_CASE;
-        assert!(rollback_done > Duration::from_secs(30));
+        // The probe (3 s), five 30 s waits (connection, token, validation,
+        // restored, ready) and the owned ack (0.5 s), one after another.
+        assert!(rollback_done >= Duration::from_millis(153_500));
         assert!(
             reconnect.remaining_at(start + rollback_done) >= RECONNECT_MARGIN,
             "the window must still be open, with the margin to spare, when the exporter gives up"
