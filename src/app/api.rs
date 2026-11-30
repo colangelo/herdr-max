@@ -3254,7 +3254,7 @@ mod tests {
 
         let response = respawn_resume(&mut app, second, false);
 
-        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+        let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(error.error.code, "agent_session_held");
         assert!(
             error
@@ -3286,7 +3286,7 @@ mod tests {
 
         let response = respawn_resume(&mut app, second, false);
 
-        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+        let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(error.error.code, "agent_session_held");
         assert!(
             error
