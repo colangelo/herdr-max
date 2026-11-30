@@ -52,12 +52,21 @@ const SINGLE_MESSAGE_FD_LIMIT: usize = 253;
 pub(crate) const MAX_REPLAY_BYTES_PER_PANE: usize = 8 * 1024;
 #[cfg(unix)]
 pub(crate) const COMMIT_TIMEOUT: Duration = READY_TIMEOUT;
-/// The longest the exporter waits on the importer before it rolls back: the
-/// version probe, then `restored`, `ready` and `committed`, each bounded by
-/// [`READY_TIMEOUT`]. A client reconnect window has to outlast it (fork issue 447).
+/// The waits on the importer the exporter makes one after another, each
+/// bounded by [`READY_TIMEOUT`]: its connection, its token, its validation
+/// (`accept_and_validate_as`), `restored` and `ready`. `committed` is sent,
+/// not waited for.
 #[cfg(unix)]
-pub(crate) const EXPORTER_WAIT_WORST_CASE: Duration =
-    Duration::from_secs(VERSION_PROBE_TIMEOUT.as_secs() + 3 * READY_TIMEOUT.as_secs());
+const EXPORTER_READY_WAITS: u64 = 5;
+/// The longest the exporter waits on the importer before it rolls back: the
+/// version probe, the [`EXPORTER_READY_WAITS`] and the owned ack. A client
+/// reconnect window has to outlast it (fork issue 447).
+#[cfg(unix)]
+pub(crate) const EXPORTER_WAIT_WORST_CASE: Duration = Duration::from_millis(
+    VERSION_PROBE_TIMEOUT.as_millis() as u64
+        + EXPORTER_READY_WAITS * READY_TIMEOUT.as_millis() as u64
+        + OWNED_ACK_TIMEOUT.as_millis() as u64,
+);
 /// Carries the import token to the replacement server; the environment,
 /// unlike the arguments, is not visible to other users (security review H5).
 const IMPORT_TOKEN_ENV: &str = "HERDR_HANDOFF_TOKEN";
