@@ -623,6 +623,56 @@ fn write_bounded(file: &std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
     Err(std::io::ErrorKind::WriteZero.into())
 }
 
+/// Publishes `source` as `destination` by a hard link, then removes `source`.
+/// A link never replaces a name, so an error of kind `AlreadyExists` means
+/// `destination` was kept; `Unsupported` means the filesystem has no hard
+/// links (some network shares).
+pub(crate) fn link_no_replace(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    if let Err(err) = std::fs::hard_link(source, destination) {
+        // ENOTSUP and EOPNOTSUPP are one value on Linux and two on macOS.
+        let unsupported = err
+            .raw_os_error()
+            .is_some_and(|code| [libc::EPERM, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code));
+        return Err(if unsupported {
+            std::io::Error::new(std::io::ErrorKind::Unsupported, err)
+        } else {
+            err
+        });
+    }
+    std::fs::remove_file(source)
+}
+
+/// Publishes `source` as `destination` by copying it into a file created
+/// only if the name is free (O_EXCL), synced, then removes `source`. For
+/// storage with neither a no-replace rename nor hard links. An error of kind
+/// `AlreadyExists` means `destination` was kept; on any other error a
+/// `destination` this call created is removed again, so no partial copy
+/// stays under the name.
+pub(crate) fn copy_no_replace(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    let copied = (|| {
+        let mut input = std::fs::File::open(source)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.sync_all()
+    })();
+    if let Err(err) = copied {
+        drop(output);
+        let _ = std::fs::remove_file(destination);
+        return Err(err);
+    }
+    drop(output);
+    std::fs::remove_file(source)
+}
+
 #[cfg(test)]
 fn write_to_terminal_device(path: &Path, device: u64, bytes: &[u8]) -> std::io::Result<()> {
     write_bounded(&open_terminal_device(path, device)?, bytes)

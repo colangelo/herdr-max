@@ -1409,6 +1409,32 @@ pub fn signal_listed_process(process: super::ProgramIdentity, signal: Signal) {
     }
 }
 
+/// Moves `source` to `destination` unless a file is already there
+/// (renamex_np with RENAME_EXCL). An error of kind `AlreadyExists` means
+/// `destination` was kept; `Unsupported` means the filesystem has no such
+/// rename.
+pub(crate) fn rename_no_replace(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
+    let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and live across the call.
+    let result =
+        unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOTSUP) => {
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, err))
+        }
+        _ => Err(err),
+    }
+}
+
 pub fn process_exists(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -1671,31 +1697,5 @@ printf '%s\n' "$@" > "$HERDR_NOTIFY_ARGS"
         assert_eq!(argv[1], "-c");
         assert!(argv[2].contains("EDITOR:-vi"));
         assert!(argv[2].contains("/tmp/herdr scrollback.txt"));
-    }
-}
-
-/// Moves `source` to `destination` unless a file is already there
-/// (renamex_np with RENAME_EXCL). An error of kind `AlreadyExists` means
-/// `destination` was kept; `Unsupported` means the filesystem has no such
-/// rename.
-pub(crate) fn rename_no_replace(
-    source: &std::path::Path,
-    destination: &std::path::Path,
-) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
-    let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
-    // SAFETY: both paths are NUL-terminated and live across the call.
-    let result =
-        unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
-    if result == 0 {
-        return Ok(());
-    }
-    let err = std::io::Error::last_os_error();
-    match err.raw_os_error() {
-        Some(libc::EINVAL | libc::ENOTSUP) => {
-            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, err))
-        }
-        _ => Err(err),
     }
 }

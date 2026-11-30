@@ -24,10 +24,10 @@ pub(crate) fn replace_file(source: &Path, destination: &Path) -> std::io::Result
 /// of kind `AlreadyExists` means `destination` was kept and `source` is still
 /// in place. Unix callers sync the parent directory afterwards.
 ///
-/// Uses the platform's rename that refuses to replace. On a filesystem
-/// without one it publishes a hard link and removes `source`, and on one
-/// with neither (some network shares) it checks for `destination` right
-/// before an ordinary rename, the only step left with a window.
+/// Uses the platform's rename that refuses to replace; on a filesystem
+/// without one, a hard link; on one with neither (some network shares), a
+/// copy into a file created only if the name is free. None of them ever
+/// replaces `destination`.
 #[cfg(not(windows))]
 pub(crate) fn publish_file(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::io::ErrorKind;
@@ -35,27 +35,11 @@ pub(crate) fn publish_file(source: &Path, destination: &Path) -> std::io::Result
         Err(err) if err.kind() == ErrorKind::Unsupported => {}
         done => return done,
     }
-    match std::fs::hard_link(source, destination) {
-        Ok(()) => return std::fs::remove_file(source),
-        Err(err) if !hard_link_unsupported(&err) => return Err(err),
-        Err(_) => {}
+    match super::unix_common::link_no_replace(source, destination) {
+        Err(err) if err.kind() == ErrorKind::Unsupported => {}
+        done => return done,
     }
-    if std::fs::symlink_metadata(destination).is_ok() {
-        return Err(std::io::Error::new(
-            ErrorKind::AlreadyExists,
-            "destination already exists",
-        ));
-    }
-    std::fs::rename(source, destination)
-}
-
-#[cfg(not(windows))]
-fn hard_link_unsupported(err: &std::io::Error) -> bool {
-    // ENOTSUP and EOPNOTSUPP are one value on Linux and two on macOS.
-    err.kind() == std::io::ErrorKind::Unsupported
-        || err
-            .raw_os_error()
-            .is_some_and(|code| [libc::EPERM, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code))
+    super::unix_common::copy_no_replace(source, destination)
 }
 
 #[cfg(windows)]
@@ -115,5 +99,43 @@ mod tests {
         assert_eq!(std::fs::read(&destination).expect("read"), b"older copy");
         assert_eq!(std::fs::read(&source).expect("read"), b"new");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The fallbacks for storage without a no-replace rename publish the same
+    // way: the free name gets the data, a taken name is never replaced.
+    #[cfg(unix)]
+    #[test]
+    fn the_unix_fallbacks_never_replace_a_name() {
+        type Publish = fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
+        let fallbacks: [(&str, Publish); 2] = [
+            ("link", crate::platform::unix_common::link_no_replace),
+            ("copy", crate::platform::unix_common::copy_no_replace),
+        ];
+        for (name, publish) in fallbacks {
+            let dir = scratch(&format!("fallback-{name}"));
+            let source = dir.join("copy.pending");
+            let free = dir.join("free");
+            let taken = dir.join("taken");
+            std::fs::write(&source, b"new").expect("write source");
+            std::fs::write(&taken, b"older copy").expect("write taken");
+
+            let err = publish(&source, &taken).expect_err("a taken name is refused");
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::AlreadyExists,
+                "{name}: {err}"
+            );
+            assert_eq!(
+                std::fs::read(&taken).expect("read"),
+                b"older copy",
+                "{name}"
+            );
+            assert_eq!(std::fs::read(&source).expect("read"), b"new", "{name}");
+
+            publish(&source, &free).expect("a free name is published");
+            assert!(!source.exists(), "{name}: the pending file is gone");
+            assert_eq!(std::fs::read(&free).expect("read"), b"new", "{name}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

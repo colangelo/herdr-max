@@ -1082,6 +1082,40 @@ pub fn signal_listed_process(process: super::ProgramIdentity, signal: Signal) {
     }
 }
 
+/// Moves `source` to `destination` unless a file is already there
+/// (renameat2 with RENAME_NOREPLACE). An error of kind `AlreadyExists` means
+/// `destination` was kept; `Unsupported` means the filesystem or kernel has
+/// no such rename.
+pub(crate) fn rename_no_replace(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
+    let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and live across the call.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            destination.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => {
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, err))
+        }
+        _ => Err(err),
+    }
+}
+
 pub fn process_exists(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -2503,39 +2537,5 @@ mod tests {
         assert_eq!(argv[1], "-c");
         assert!(argv[2].contains("EDITOR:-vi"));
         assert!(argv[2].contains("/tmp/herdr scrollback.txt"));
-    }
-}
-
-/// Moves `source` to `destination` unless a file is already there
-/// (renameat2 with RENAME_NOREPLACE). An error of kind `AlreadyExists` means
-/// `destination` was kept; `Unsupported` means the filesystem or kernel has
-/// no such rename.
-pub(crate) fn rename_no_replace(
-    source: &std::path::Path,
-    destination: &std::path::Path,
-) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
-    let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
-    // SAFETY: both paths are NUL-terminated and live across the call.
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            source.as_ptr(),
-            libc::AT_FDCWD,
-            destination.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        return Ok(());
-    }
-    let err = std::io::Error::last_os_error();
-    match err.raw_os_error() {
-        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => {
-            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, err))
-        }
-        _ => Err(err),
     }
 }
