@@ -367,8 +367,8 @@ fn an_imported_session_is_saved_without_waiting_for_the_debounce() {
 // Fork issue 445: a popup is outside the handoff manifest and its program would
 // end at commit, so the handoff is refused before anything is paused.
 #[cfg(unix)]
-#[test]
-fn a_live_handoff_is_refused_while_a_popup_is_open() {
+#[tokio::test]
+async fn a_live_handoff_is_refused_while_a_popup_is_open() {
     let mut server = test_headless_server();
     let popup_runtime = crate::terminal::TerminalRuntime::test_with_screen_bytes(40, 12, b"POPUP");
     let (_, popup_terminal_id) = server.app.install_test_popup_runtime(popup_runtime);
