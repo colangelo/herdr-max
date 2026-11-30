@@ -105,14 +105,16 @@ impl ManifestAnswerAnchor {
                 self.pinned_top_rows
             ));
         }
-        Ok(())
+        // Compile here too, so a cached manifest with a bad anchor is refused
+        // before it replaces a working one.
+        self.compile().map(|_| ())
     }
 
     pub(super) fn compile(&self) -> Result<AnswerAnchor, String> {
         let compile = |name: &str, list: &[String]| {
             list.iter()
                 .map(|pattern| {
-                    Regex::new(pattern)
+                    super::manifest::compile_manifest_regex(pattern)
                         .map_err(|err| format!("answer_anchor.{name} {pattern:?}: {err}"))
                 })
                 .collect::<Result<Vec<_>, _>>()
@@ -343,7 +345,7 @@ mod tests {
         assert!(pinned.validate().is_err());
         let mut regex = base;
         regex.prompt_line_regex = vec!["(".into()];
-        assert!(regex.validate().is_ok());
+        assert!(regex.validate().unwrap_err().contains("prompt_line_regex"));
         assert!(regex.compile().unwrap_err().contains("prompt_line_regex"));
     }
 }
