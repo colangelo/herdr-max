@@ -520,7 +520,7 @@ impl ProcessTerminal {
     /// changed while it was read.
     pub(crate) fn of(pid: u32) -> Option<Self> {
         let identity = ProcessIdentity::of(pid)?;
-        let (_, device) = super::controlling_terminal_device(pid)?;
+        let device = super::controlling_terminal_id(pid)?;
         (ProcessIdentity::of(pid) == Some(identity)).then_some(Self {
             pid,
             identity,

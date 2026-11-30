@@ -35,6 +35,11 @@ pub(super) fn process_name_and_parent(_pid: u32) -> Option<(String, u32)> {
 }
 
 #[cfg(unix)]
+pub(super) fn controlling_terminal_id(_pid: u32) -> Option<u64> {
+    None
+}
+
+#[cfg(unix)]
 pub(super) fn controlling_terminal_device(_pid: u32) -> Option<(PathBuf, u64)> {
     None
 }

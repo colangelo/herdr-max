@@ -392,6 +392,11 @@ fn controlling_terminal(pid: u32) -> Option<u64> {
     controlling_terminal_from_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
+/// The device id of `pid`'s controlling terminal, from `/proc` alone.
+pub(super) fn controlling_terminal_id(pid: u32) -> Option<u64> {
+    controlling_terminal(pid)
+}
+
 /// The controlling terminal of `pid` and its device id, found among the
 /// program's standard streams (openspec/changes/core-status-mirror, D4).
 pub(super) fn controlling_terminal_device(pid: u32) -> Option<(std::path::PathBuf, u64)> {
