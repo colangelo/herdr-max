@@ -1048,10 +1048,15 @@ fn invalid_answer_anchor_refuses_the_manifest() {
         let err = parse_manifest(&anchor_manifest(anchor)).unwrap_err();
         assert!(err.contains(expected), "{anchor}: {err}");
     }
-    let content = anchor_manifest("prompt_line_regex = ['(']\nanswer_line_regex = ['^\\* ']");
-    let manifest = parse_manifest(&content).expect("regex syntax is checked at compile");
-    let err = loaded_manifest(manifest, ManifestSource::Bundled, None, None, false).unwrap_err();
-    assert!(err.contains("prompt_line_regex"), "{err}");
+    // Anchor regexes compile at parse, under the manifest size cap, so a bad
+    // one is refused before a cached manifest replaces a working one.
+    for pattern in ["(", r"\p{L}{100}"] {
+        let content = anchor_manifest(&format!(
+            "prompt_line_regex = ['{pattern}']\nanswer_line_regex = ['^\\* ']"
+        ));
+        let err = parse_manifest(&content).unwrap_err();
+        assert!(err.contains("prompt_line_regex"), "{pattern}: {err}");
+    }
 }
 
 /// The checker (scripts/agent_detection_manifest_check.py) holds the same bounds.
@@ -1110,9 +1115,11 @@ regex = ['{pattern}']
     )
 }
 
+// `\p{L}{100}` compiles under the regex crate's default 10 MiB cap but not
+// under MAX_REGEX_SIZE_BYTES, so these tests fail without the cap.
 #[test]
 fn manifest_regex_over_the_size_cap_is_refused_at_parse() {
-    let err = parse_manifest(&regex_rule_manifest(r"\p{L}{1000}"))
+    let err = parse_manifest(&regex_rule_manifest(r"\p{L}{100}"))
         .expect_err("an oversized compiled regex must be refused");
     assert!(err.contains("invalid regex pattern"), "{err}");
 
@@ -1123,7 +1130,7 @@ fn manifest_regex_over_the_size_cap_is_refused_at_parse() {
 #[test]
 fn cached_remote_manifest_with_oversized_regex_keeps_the_bundled_manifest() {
     with_manifest_dirs("oversized-regex-remote", || {
-        write_remote_codex(&regex_rule_manifest(r"\p{L}{1000}"));
+        write_remote_codex(&regex_rule_manifest(r"\p{L}{100}"));
 
         let explain = explain(Agent::Codex, "anything");
 

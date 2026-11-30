@@ -540,6 +540,11 @@ fn is_loopback_http_url(lower_url: &str) -> bool {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // `user@host` sends the request to `host`: a loopback name before the
+    // `@` is only credentials, so any userinfo is refused.
+    if authority.contains('@') {
+        return false;
+    }
     let host = if let Some(bracketed) = authority.strip_prefix('[') {
         bracketed.split(']').next().unwrap_or("")
     } else {
@@ -1144,6 +1149,7 @@ path = "codex-2.toml"
             "http://herdr.dev/agent-detection/index.toml",
             "http://localhost.evil.example/index.toml",
             "http://127.0.0.1@evil.example/index.toml",
+            "http://localhost:80@evil.example/index.toml",
             "ftp://herdr.dev/index.toml",
             "herdr.dev/index.toml",
         ] {
