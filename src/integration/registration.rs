@@ -12,7 +12,9 @@ use base64::Engine;
 use serde_json::Value;
 
 use super::command::hook_command;
-use super::config_edit::{ensure_hermes_plugin_enabled, kimi_hook_table};
+use super::config_edit::{
+    build_codex_config_with_hooks, ensure_hermes_plugin_enabled, kimi_hook_table,
+};
 use super::KIMI_HOOK_EVENTS;
 use crate::api::schema::IntegrationTarget;
 
@@ -22,7 +24,7 @@ use crate::api::schema::IntegrationTarget;
 pub(super) fn hook_registered(target: IntegrationTarget, hook_path: &Path) -> bool {
     let hooks_subdir_root = || hook_path.parent().and_then(Path::parent);
     let json_in = |dir: Option<&Path>, file: &str| {
-        dir.is_some_and(|dir| json_file_registers_hook(&dir.join(file), hook_path))
+        dir.is_some_and(|dir| json_file_registers_hook(&dir.join(file), hook_path, target))
     };
     match target {
         IntegrationTarget::Claude
@@ -33,9 +35,14 @@ pub(super) fn hook_registered(target: IntegrationTarget, hook_path: &Path) -> bo
         IntegrationTarget::Mastracode | IntegrationTarget::AntigravityCli => {
             json_in(hooks_subdir_root(), "hooks.json")
         }
-        IntegrationTarget::Codex | IntegrationTarget::Cursor => {
+        // Codex runs hooks only with `[features] hooks = true` in config.toml.
+        IntegrationTarget::Codex => {
             json_in(hook_path.parent(), "hooks.json")
+                && hook_path
+                    .parent()
+                    .is_some_and(|dir| codex_config_enables_hooks(&dir.join("config.toml")))
         }
+        IntegrationTarget::Cursor => json_in(hook_path.parent(), "hooks.json"),
         IntegrationTarget::Devin => json_in(hook_path.parent(), "config.json"),
         IntegrationTarget::Kimi => hooks_subdir_root()
             .is_some_and(|dir| kimi_config_registers_hook(&dir.join("config.toml"), hook_path)),
@@ -52,19 +59,26 @@ pub(super) fn hook_registered(target: IntegrationTarget, hook_path: &Path) -> bo
     }
 }
 
-fn json_file_registers_hook(config_path: &Path, hook_path: &Path) -> bool {
-    let Ok(content) = fs::read_to_string(config_path) else {
+/// Looks for the hook command among the file's registrations only: the
+/// `hooks` object, or the whole file for targets whose file is that object.
+/// A file that is not strict JSON is not registered: the installer cannot
+/// read it either, so `herdr integration install` reports the parse error.
+fn json_file_registers_hook(
+    config_path: &Path,
+    hook_path: &Path,
+    target: IntegrationTarget,
+) -> bool {
+    let Some(value) = fs::read_to_string(config_path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<Value>(&content).ok())
+    else {
         return false;
     };
-    match serde_json::from_str::<Value>(&content) {
-        Ok(value) => json_has_hook_command(&value, hook_path),
-        // Not strict JSON (comments, trailing commas): fall back to the bare
-        // script name so an unusual but intact file is not flagged.
-        Err(_) => hook_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| content.contains(name)),
-    }
+    let registrations = match target {
+        IntegrationTarget::Mastracode | IntegrationTarget::AntigravityCli => Some(&value),
+        _ => value.get("hooks"),
+    };
+    registrations.is_some_and(|hooks| json_has_hook_command(hooks, hook_path))
 }
 
 pub(super) fn json_has_hook_command(value: &Value, hook_path: &Path) -> bool {
@@ -113,6 +127,11 @@ fn kimi_config_registers_hook(config_path: &Path, hook_path: &Path) -> bool {
     KIMI_HOOK_EVENTS.iter().all(|(event, matcher, action)| {
         content.contains(&kimi_hook_table(event, *matcher, hook_path, action))
     })
+}
+
+fn codex_config_enables_hooks(config_path: &Path) -> bool {
+    fs::read_to_string(config_path)
+        .is_ok_and(|content| build_codex_config_with_hooks(&content) == content)
 }
 
 fn hermes_config_enables_plugin(config_path: &Path) -> bool {

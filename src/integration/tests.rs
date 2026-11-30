@@ -5655,6 +5655,70 @@ fn status_is_outdated_when_agent_config_drops_the_hook_registration() {
 }
 
 #[test]
+fn status_is_outdated_for_a_registration_outside_hooks_an_unparsable_file_or_disabled_codex_hooks()
+{
+    use crate::api::schema::IntegrationTarget as T;
+
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    std::env::set_var("HOME", base.join("home"));
+    let claude_dir = base.join("claude");
+    let codex_dir = base.join("codex");
+    fs::create_dir_all(&claude_dir).unwrap();
+    fs::create_dir_all(&codex_dir).unwrap();
+
+    std::env::set_var(CLAUDE_CONFIG_DIR_ENV_VAR, &claude_dir);
+    let claude = install_claude().unwrap();
+    let command = hook_command(&claude.hook_path, None);
+    // The command only outside the `hooks` object registers nothing.
+    let outside = serde_json::json!({"hooks": {}, "note": command}).to_string();
+    fs::write(&claude.settings_path, outside).unwrap();
+    assert_eq!(
+        installed_status_state(T::Claude, &claude.hook_path),
+        IntegrationStatusKind::Outdated
+    );
+    // Not strict JSON: the installer cannot read it, so it is not registered.
+    fs::write(
+        &claude.settings_path,
+        format!("// {command}\n{{\"hooks\": {{}}}}\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        installed_status_state(T::Claude, &claude.hook_path),
+        IntegrationStatusKind::Outdated
+    );
+
+    std::env::set_var(CODEX_HOME_ENV_VAR, &codex_dir);
+    let codex = install_codex().unwrap();
+    assert_eq!(
+        installed_status_state(T::Codex, &codex.hook_path),
+        IntegrationStatusKind::Current
+    );
+    let config_path = codex_dir.join("config.toml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    assert!(config.contains("hooks = true"), "{config}");
+    fs::write(
+        &config_path,
+        config.replace("hooks = true", "hooks = false"),
+    )
+    .unwrap();
+    assert_eq!(
+        installed_status_state(T::Codex, &codex.hook_path),
+        IntegrationStatusKind::Outdated,
+        "codex hooks registered but the feature is off"
+    );
+    install_codex().unwrap();
+    assert_eq!(
+        installed_status_state(T::Codex, &codex.hook_path),
+        IntegrationStatusKind::Current
+    );
+
+    std::env::remove_var("HOME");
+    clear_integration_path_env();
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
 fn status_is_outdated_when_registration_points_at_another_hook() {
     let _lock = integration_env_lock();
     let base = unique_base();
