@@ -6238,7 +6238,8 @@ function Get-Process {
 
         for key in ["linux-x86_64", "linux-aarch64"] {
             let err = preview_release_asset(&manifest, "2026-06-06-new", key)
-                .expect_err("an unverifiable preview asset must be refused");
+                .err()
+                .expect("an unverifiable preview asset must be refused");
             assert_eq!(
                 err.to_string(),
                 format!("preview manifest asset {key} is missing a SHA-256 checksum")
