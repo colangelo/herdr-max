@@ -255,10 +255,10 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # They are independent from focus_pane_*. Do not include prefix+, esc, enter, tab, or 1..9 here.
 # navigate_workspace_up = "up"
 # navigate_workspace_down = "down"
-# navigate_pane_left = "h"      # unset by default; left arrow always focuses the pane to the left
-# navigate_pane_down = "j"      # unset by default
-# navigate_pane_up = "k"        # unset by default
-# navigate_pane_right = "l"     # unset by default; right arrow always focuses the pane to the right
+# navigate_pane_left = "h"      # left arrow always focuses the pane to the left
+# navigate_pane_down = "j"
+# navigate_pane_up = "k"
+# navigate_pane_right = "l"     # right arrow always focuses the pane to the right
 
 # Custom commands use the same binding syntax.
 # type = "shell" runs detached in the background.
