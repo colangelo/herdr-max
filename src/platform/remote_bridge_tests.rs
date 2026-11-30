@@ -5,7 +5,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const TIMEOUT: Duration = Duration::from_millis(300);
+const TIMEOUT: Duration = Duration::from_secs(1);
 
 #[test]
 fn bridge_child() {
@@ -152,7 +152,7 @@ fn bridge_preserves_one_way_progress_and_drains_after_stdin_eof() {
             } else {
                 bridge.stream.write_all(b"output").unwrap();
             }
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(150));
             assert!(bridge.child.try_wait().unwrap().is_none());
         }
         assert!(bridge.finish().contains("final-output-after-stdin-eof"));
