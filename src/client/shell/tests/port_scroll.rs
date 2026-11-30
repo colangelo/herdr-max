@@ -445,6 +445,34 @@ fn last_answer_key_enters_the_scroll_mode_and_queues_keys_behind_it() {
 }
 
 #[test]
+fn a_second_last_answer_press_refused_as_busy_keeps_the_scroll_mode() {
+    let mut state = state(Some("claude"), None);
+    let first = last_answer_key(&mut state);
+    let first_id = last_answer_request(&first.actions).to_owned();
+    let again = last_answer_key(&mut state);
+    let again_id = last_answer_request(&again.actions).to_owned();
+    let refused = state
+        .handle_endpoint_result(
+            "boot-1",
+            &again_id,
+            Err(ClientShellEndpointError {
+                code: Some("answer_scroll_busy".into()),
+                message: "another scroll, history read or direct attach is using this pane".into(),
+            }),
+        )
+        .1;
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(state.mode, ClientShellMode::Scroll);
+    assert!(state.application_scroll.is_some());
+    assert!(state.visible_endpoint_notice.is_none());
+    let late = state
+        .handle_endpoint_result("boot-1", &first_id, Ok(ResponseResult::Ok {}))
+        .1;
+    assert!(late.is_empty(), "{late:?}");
+    assert_eq!(state.mode, ClientShellMode::Scroll);
+}
+
+#[test]
 fn a_refused_last_answer_scroll_leaves_the_mode() {
     let mut state = state(Some("claude"), None);
     let outcome = last_answer_key(&mut state);

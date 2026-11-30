@@ -712,6 +712,20 @@ impl ClientShellState {
                 self.pending_workspace_highlight = None;
             }
             let code = error.code.as_deref().unwrap_or("invalid_response");
+            // A second last-answer press goes through the prefix, which
+            // leaves the scroll mode, so the new run reaches the server while
+            // the first still scrolls the pane and is refused as busy. The
+            // pane is scrolling: keep the mode and say so.
+            if let PendingEndpointKind::ApplicationScroll { generation } = pending.kind {
+                if code == "answer_scroll_busy"
+                    && pending.method_name == "pane.scroll_to_last_answer"
+                {
+                    let mut outcome = ClientShellInput::default();
+                    self.complete_application_scroll(generation, true, &mut outcome);
+                    self.push_feedback_toast("last answer", "already scrolling this pane");
+                    return (true, outcome.actions);
+                }
+            }
             if !matches!(
                 code,
                 "confirmation_required" | "stale_content" | "stale_target"
