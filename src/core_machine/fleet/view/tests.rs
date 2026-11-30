@@ -815,5 +815,32 @@ fn a_refusal_by_core_gives_the_spent_confirmation_back() {
         1,
         "a request that may have run stays spent"
     );
+
+    // Kinds that can follow a start (`internal`), that this client makes
+    // after the request went out (`protocol`), or that are unknown keep it
+    // spent too: only a proven refusal gives it back.
+    for (index, kind) in ["internal", "protocol", "something_new"]
+        .into_iter()
+        .enumerate()
+    {
+        let core = refusing(kind);
+        core.set_machine("loop", "connected");
+        let (counter, held) = spent_now();
+        let err = send(
+            &route(&core, &root),
+            &machine(),
+            &tab_create(&format!("view:{}", 28 + index)),
+            soon(),
+            fine(),
+            counted(&counter),
+        )
+        .expect_err("core failed the request");
+        assert!(err.contains("may have run"), "{kind}: {err}");
+        assert_eq!(
+            held.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "{kind}: a request that may have run stays spent"
+        );
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
