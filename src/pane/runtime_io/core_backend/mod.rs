@@ -246,7 +246,9 @@ pub(crate) fn core_spawn_from(
         KEEP_ENV_SCRIPT.to_string(),
         "herdr-core-env".to_string(),
     ];
-    argv.extend(program);
+    // The wrapper ends in `env`, which would read a program word with `=` in
+    // it as an assignment (#451).
+    argv.extend(machine_spawn::machine_program_words(program));
     let cwd = match command.get_cwd() {
         Some(cwd) => Some(cwd.to_str()?.to_string()),
         None => None,
@@ -759,6 +761,25 @@ mod tests {
             Some(&Value::String("w1:p2".into()))
         );
         assert!(spawn.labels.contains_key("herdr.session"));
+    }
+
+    // Fork issue 451: on this Mac's core too, a program word with `=` in it
+    // runs as a program (not found), not as an assignment before `true`.
+    #[test]
+    fn a_local_core_program_word_with_an_equals_sign_is_not_an_env_assignment() {
+        let mut command = portable_pty::CommandBuilder::new("FOO=1");
+        command.arg("true");
+        command.env_clear();
+        command.env("PATH", "/usr/bin:/bin");
+        let spawn = core_spawn_from(PaneId::from_raw(1), &command, 24, 80).expect("spawn");
+        let output = std::process::Command::new(&spawn.argv[0])
+            .args(&spawn.argv[1..])
+            .env_clear()
+            .env(KEEP_ENV_VAR, "PATH")
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("run the wrapper");
+        assert_eq!(output.status.code(), Some(127), "{output:?}");
     }
 
     // Security review M1: whatever core's own environment holds (its starter's

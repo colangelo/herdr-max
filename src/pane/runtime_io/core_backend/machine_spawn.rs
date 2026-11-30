@@ -82,19 +82,22 @@ pub(crate) fn machine_env_wrapper() -> Vec<String> {
 /// `words` as they follow the wrapper's `--`. `env` reads a word with `=`
 /// in it as `NAME=VALUE` even after `--`, so a program word like that (an
 /// argv `FOO=1 claude`, a far path `/home/u/a=b/bin/herdr`) goes through
-/// `sh -c 'exec "$0" "$@"'`, which runs it as a program the way a local
-/// spawn does (`FOO=1` is then not found, not an assignment). Other
-/// programs are unchanged.
+/// [`EXEC_PROGRAM_WORD`], which runs it as a program the way a local spawn
+/// does (`FOO=1` is then not found, not an assignment). Other programs are
+/// unchanged.
+/// Runs `$0` with its arguments. `exec` would read a leading `-` word (such
+/// as `-a=foo`) as its own option and run the next word, and dash's `exec`
+/// takes no `--`, so such a word is reported not found, as a local spawn of
+/// it is (review P2).
+const EXEC_PROGRAM_WORD: &str =
+    r#"case $0 in -*) printf '%s: not found\n' "$0" >&2; exit 127;; esac; exec "$0" "$@""#;
+
 pub(crate) fn machine_program_words(words: impl IntoIterator<Item = String>) -> Vec<String> {
     let words: Vec<String> = words.into_iter().collect();
     if !words.first().is_some_and(|first| first.contains('=')) {
         return words;
     }
-    let mut guarded = vec![
-        "/bin/sh".to_string(),
-        "-c".into(),
-        r#"exec "$0" "$@""#.into(),
-    ];
+    let mut guarded = vec!["/bin/sh".to_string(), "-c".into(), EXEC_PROGRAM_WORD.into()];
     guarded.extend(words);
     guarded
 }
@@ -315,6 +318,11 @@ mod tests {
         // Not found, as a local spawn of it is; `true` is not run.
         let output = run(vec!["FOO=1".into(), "true".into()]);
         assert!(!output.status.success(), "{output:?}");
+        // A leading `-` is not taken as an option of `exec`: the next word
+        // does not run.
+        let output = run(vec!["-a=foo".into(), "/bin/echo".into(), "RAN".into()]);
+        assert_eq!(output.status.code(), Some(127), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("RAN"));
         // A far path with `=` runs as the program, with its arguments.
         let dir = std::env::temp_dir().join(format!("herdr-451-{}=x", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
