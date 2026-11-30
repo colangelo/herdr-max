@@ -23,6 +23,8 @@ pub(crate) const MIN_CORE_VERSION: (u64, u64, u64) = (0, 1, 21);
 const PROTOCOL_GENERATION: u64 = 1;
 /// How long one frame's write may block before the connection is given up.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Detach writes for late attach replies that may wait on the writer at once.
+const MAX_DETACH_WRITERS: usize = 4;
 /// The longest a connect waits for core's hello, and for its version.
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(5);
 /// The longest `hello` reply line this client reads.
@@ -177,6 +179,9 @@ struct Inner {
     /// comes later has made core attach a channel nobody reads, so the
     /// reader detaches it (fork issue 411).
     abandoned: Mutex<HashSet<u64>>,
+    /// Detach writes running off the reader thread, at most
+    /// `MAX_DETACH_WRITERS` (review P2).
+    detaching: AtomicUsize,
     next_id: AtomicU64,
     closed: AtomicBool,
     automatic_input: bool,
@@ -301,6 +306,7 @@ impl CoreClient {
             pending: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
             abandoned: Mutex::new(HashSet::new()),
+            detaching: AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             automatic_input,
@@ -451,10 +457,10 @@ impl CoreClient {
                     gone
                 };
                 if gone.is_none() {
-                    // The reply came as the wait ended: take it.
-                    if let Ok(reply) = reply_rx.try_recv() {
-                        return reply;
-                    }
+                    // The reader took the call as the wait ended and sends
+                    // its reply next (or drops the sender if it stops), so
+                    // the stream it registers has a reader (review P2).
+                    return reply_rx.recv().unwrap_or(Err(CoreError::Closed));
                 }
                 Err(CoreError::Timeout("a call"))
             }
@@ -709,7 +715,7 @@ fn read_loop(inner: Arc<Inner>, mut socket: UnixStream, leftover: Vec<u8>) {
     }
 }
 
-fn route(inner: &Inner, frame: Frame) {
+fn route(inner: &Arc<Inner>, frame: Frame) {
     if frame.channel == 0 {
         if frame.kind == kind::DATA {
             route_rpc(inner, &frame.payload);
@@ -781,7 +787,7 @@ fn message_id(payload: &[u8]) -> Option<u64> {
 /// viewer attached on it for the life of the connection. Nothing routes the
 /// channel, so its frames are dropped as they come (fork issue 411). A reply
 /// that is not an abandoned call's does nothing.
-fn detach_abandoned(inner: &Inner, payload: &[u8]) {
+fn detach_abandoned(inner: &Arc<Inner>, payload: &[u8]) {
     let Some(id) = message_id(payload) else {
         return;
     };
@@ -806,14 +812,39 @@ fn detach_abandoned(inner: &Inner, payload: &[u8]) {
     {
         return;
     }
-    let mut writer = lock(&inner.writer);
-    if let Err(err) = writer.write_all(&bytes) {
-        warn!(err = %err, "herdr-core write failed; closing the connection");
-        let _ = writer.shutdown(std::net::Shutdown::Both);
+    // Written off the reader thread: a stalled write holds the writer lock,
+    // and the reader must keep routing meanwhile. A stalled writer shuts the
+    // connection within its write timeout, so a few writers waiting is the
+    // most there is; past that, or when no thread can start, the channel
+    // stays attached until the connection ends (review P2).
+    if inner.detaching.fetch_add(1, Ordering::AcqRel) >= MAX_DETACH_WRITERS {
+        inner.detaching.fetch_sub(1, Ordering::AcqRel);
+        warn!(
+            channel,
+            "herdr-core detach skipped: too many detaches waiting to write"
+        );
+        return;
+    }
+    let writer_inner = Arc::clone(inner);
+    let started = std::thread::Builder::new()
+        .name("herdr-core-detach".into())
+        .spawn(move || {
+            {
+                let mut writer = lock(&writer_inner.writer);
+                if let Err(err) = writer.write_all(&bytes) {
+                    warn!(err = %err, "herdr-core write failed; closing the connection");
+                    let _ = writer.shutdown(std::net::Shutdown::Both);
+                }
+            }
+            writer_inner.detaching.fetch_sub(1, Ordering::AcqRel);
+        });
+    if let Err(err) = started {
+        inner.detaching.fetch_sub(1, Ordering::AcqRel);
+        warn!(err = %err, channel, "herdr-core detach skipped: no thread for the write");
     }
 }
 
-fn route_rpc(inner: &Inner, payload: &[u8]) {
+fn route_rpc(inner: &Arc<Inner>, payload: &[u8]) {
     if payload.len() > SMALL_REPLY {
         if let Some(id) = message_id(payload) {
             let mut pending = lock(&inner.pending);
