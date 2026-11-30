@@ -3265,6 +3265,9 @@ mod tests {
             error.error.message
         );
         assert!(app.terminal_runtimes.get(&second_terminal).is_none());
+        assert!(app.state.terminals[&second_terminal]
+            .pending_agent_resume_plan
+            .is_none());
     }
 
     // Fork issue 426: the same guard, for a pane that holds the session suspended.
@@ -3297,6 +3300,9 @@ mod tests {
             error.error.message
         );
         assert!(app.terminal_runtimes.get(&second_terminal).is_none());
+        assert!(app.state.terminals[&second_terminal]
+            .pending_agent_resume_plan
+            .is_none());
         // A suspended pane resuming itself does not count its own kind.
         assert_eq!(app.agent_session_holder(first, false), None);
     }
@@ -3324,9 +3330,16 @@ mod tests {
             !response.contains("agent_session_held"),
             "force resumes it anyway: {response}"
         );
+        // The resume starts at once when the pane has a screen size, else
+        // waits as a pending resume; either way it went ahead.
+        let pending = app
+            .state
+            .terminals
+            .get(&second_terminal)
+            .is_some_and(|terminal| terminal.pending_agent_resume_plan.is_some());
         assert!(
-            app.terminal_runtimes.get(&second_terminal).is_some(),
-            "the forced resume started the pane"
+            app.terminal_runtimes.get(&second_terminal).is_some() || pending,
+            "the forced resume started the pane or queued its start"
         );
         shutdown_test_runtimes(&mut app);
     }
