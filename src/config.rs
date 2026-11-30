@@ -28,7 +28,6 @@ pub use self::{
         format_prefix_combos, jump_symbol, normalize_key_combo, terminal_key_matches_combo,
         ActionKeybinds, BindingConfig, CommandKeybindConfig, CustomCommandAction,
         CustomCommandKeybind, IndexedKeybind, KeyCombo, Keybinds, LiveKeybindConfig,
-        NavigateKeybinds,
     },
     model::{
         clamp_display_panes_ms, clamp_repeat_time_ms, validated_sidebar_bounds,
