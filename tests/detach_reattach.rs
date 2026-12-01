@@ -476,12 +476,24 @@ fn reattaching_client_snapshot_shows_state_changed_while_detached() {
         snapshot_labels(&snapshot_a, "workspaces").contains(&"before-detach".to_string()),
         "client A should start from the current state: {snapshot_a}"
     );
-    send_detach(&mut stream_a).expect("send detach");
     assert!(
-        wait_until(Duration::from_secs(2), Duration::from_millis(25), || {
-            ping_socket(&api_socket).contains("pong")
+        wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            attached_clients(&api_socket) == Some(1)
         }),
-        "server should persist after detach"
+        "client A should show as attached first"
+    );
+    send_detach(&mut stream_a).expect("send detach");
+    // Detach is only a request: change nothing until the server reports no
+    // attached client, or A could see the changes live.
+    assert!(
+        wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            attached_clients(&api_socket) == Some(0)
+        }),
+        "client A should be detached: {}",
+        send_json_request(
+            &api_socket,
+            r#"{"id":"clients","method":"client.list","params":{}}"#
+        )
     );
 
     // Change state while nobody is attached: rename the workspace and its
@@ -538,6 +550,15 @@ fn reattaching_client_snapshot_shows_state_changed_while_detached() {
     );
 
     cleanup_spawned_herdr(spawned, base);
+}
+
+/// How many shell clients the server reports attached; `None` on an error.
+fn attached_clients(api_socket: &PathBuf) -> Option<usize> {
+    let reply = send_json_request(
+        api_socket,
+        r#"{"id":"clients","method":"client.list","params":{}}"#,
+    );
+    reply["result"]["clients"].as_array().map(Vec::len)
 }
 
 fn snapshot_labels(snapshot: &Value, field: &str) -> Vec<String> {
