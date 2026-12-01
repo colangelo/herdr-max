@@ -740,9 +740,19 @@ mod tests {
     // M4.1 (core-phase5 D6): in a view, a custom command would run on this
     // Mac with its API socket and the far side's pane ids; every action is
     // refused and nothing runs.
+    /// What a started custom command leaves in the app: detached children,
+    /// and terminals (a pane or popup command runs in one).
     #[cfg(unix)]
-    #[test]
-    fn a_view_runs_no_custom_command() {
+    fn started(app: &crate::app::App) -> (usize, usize) {
+        (
+            app.detached_process_children.len(),
+            app.terminal_runtimes.len(),
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_view_runs_no_custom_command() {
         for action in [
             crate::config::CustomCommandAction::Shell,
             crate::config::CustomCommandAction::Popup,
@@ -765,26 +775,33 @@ mod tests {
                 .execute_custom_command_binding(&command, None)
                 .expect_err("refused in a view");
             assert!(error.to_string().contains("view of loop"), "{error}");
-            // Barrier instead of a sleep: a shell command run after the refusal
-            // from an app that is not a view has finished, so a command the
-            // view wrongly started would have written its file by now too.
-            let sentinel = std::path::PathBuf::from(format!("{}-sentinel", path.display()));
-            let _ = std::fs::remove_file(&sentinel);
-            let mut plain = binding(crate::config::CustomCommandAction::Shell);
-            plain.command = format!("printf ran > {}", sentinel.display());
-            test_app()
-                .execute_custom_command_binding(&plain, None)
-                .expect("the sentinel command runs outside a view");
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while std::fs::read_to_string(&sentinel).unwrap_or_default() != "ran" {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the sentinel command never ran"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            let _ = std::fs::remove_file(&sentinel);
+            // Whatever starts a command leaves it in the app in the same call:
+            // a detached child, or a terminal for a pane or popup. The view
+            // has none, so nothing started; no process to wait for.
+            assert_eq!(started(&app), (0, 0), "{action:?} started in a view");
             assert!(!path.exists(), "{action:?} ran");
+        }
+        // The control: the same shell, pane and popup actions outside a view
+        // do leave what `started` counts.
+        for action in [
+            crate::config::CustomCommandAction::Shell,
+            crate::config::CustomCommandAction::Popup,
+            crate::config::CustomCommandAction::Pane,
+        ] {
+            let mut plain = test_app();
+            plain
+                .state
+                .workspaces
+                .push(crate::workspace::Workspace::test_new("near"));
+            plain.state.ensure_test_terminals();
+            plain.state.active = Some(0);
+            let before = started(&plain);
+            let mut command = binding(action);
+            command.command = "true".into();
+            plain
+                .execute_custom_command_binding(&command, None)
+                .expect("runs outside a view");
+            assert_ne!(started(&plain), before, "{action:?} left nothing to count");
         }
     }
 
