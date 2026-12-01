@@ -2929,6 +2929,9 @@ mod tests {
         );
     }
 
+    // Unix only: Windows named pipes have no receive timeout, so the
+    // handshake time cannot end a silent client there.
+    #[cfg(unix)]
     #[test]
     fn a_client_that_sends_no_hello_is_closed_when_the_handshake_time_is_up() {
         let (mut client_stream, server_stream, _path) =

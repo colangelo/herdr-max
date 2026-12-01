@@ -549,6 +549,7 @@ fn a_failed_reconnect_after_dormancy_shows_the_usual_error() {
         .unwrap();
     client.type_keys("l");
     let remote = client.remote.clone();
+    let now = client.now();
     // The loop's own answer to the supervisor's failed attempt.
     handle_endpoint_status(
         &mut client.state,
@@ -557,7 +558,7 @@ fn a_failed_reconnect_after_dormancy_shows_the_usual_error() {
         client.generation,
         ClientEndpointStatus::Reconnecting,
         "connection refused".into(),
-        client.now(),
+        now,
         true,
         false,
     )
