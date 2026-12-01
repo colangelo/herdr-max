@@ -432,6 +432,12 @@ mod tests {
             .collect()
     }
 
+    /// Core's stored `herdr.seen` label of t1, `null` when unset.
+    fn seen(core: &super::super::fake::FakeCore) -> Value {
+        core.terminal("t1")
+            .map_or(Value::Null, |t| t["labels"]["herdr.seen"].clone())
+    }
+
     fn subscriptions(core: &super::super::fake::FakeCore) -> usize {
         core.methods()
             .iter()
@@ -453,6 +459,7 @@ mod tests {
     #[test]
     fn an_enabled_label_thread_writes_seen_and_a_disabled_one_ends_and_drops_writes() {
         let core = fake_core();
+        core.add_terminal(json!({"address": "t1", "state": "live", "labels": {}}));
         let (events, mut facts) = tokio::sync::mpsc::channel(64);
         set_enabled(true, events);
         assert!(
@@ -469,6 +476,11 @@ mod tests {
         assert_eq!(
             label_requests(&core),
             vec![json!({"terminal": "t1", "labels": {"herdr.seen": "3"}})]
+        );
+        assert!(
+            wait_for(|| seen(&core) == json!("3")),
+            "{:?}",
+            core.terminal("t1")
         );
 
         set_enabled(false, tokio::sync::mpsc::channel(1).0);
@@ -491,6 +503,7 @@ mod tests {
             "{:?}",
             label_requests(&core)
         );
+        assert_eq!(seen(&core), json!("3"));
     }
 
     // Fork issue 390: after a reload (disable, enable) one write reaches core
@@ -498,15 +511,19 @@ mod tests {
     #[test]
     fn a_reloaded_label_thread_has_one_writer() {
         let core = fake_core();
-        let (events, _facts) = tokio::sync::mpsc::channel(64);
-        set_enabled(true, events.clone());
+        core.add_terminal(json!({"address": "t1", "state": "live", "labels": {}}));
+        // Each generation gets its own channel, so the first one's closing
+        // proves its thread ended rather than lingering beside the second.
+        let (first, mut first_facts) = tokio::sync::mpsc::channel(64);
+        set_enabled(true, first);
         assert!(
             wait_for(|| subscriptions(&core) == 1),
             "{:?}",
             core.methods()
         );
-        set_enabled(false, events.clone());
-        set_enabled(true, events);
+        set_enabled(false, tokio::sync::mpsc::channel(1).0);
+        let (second, _second_facts) = tokio::sync::mpsc::channel(64);
+        set_enabled(true, second);
         assert!(
             wait_for(|| subscriptions(&core) == 2),
             "{:?}",
@@ -517,11 +534,19 @@ mod tests {
             address: "t1".into(),
             turn: 5,
         });
+        assert!(
+            wait_for(|| matches!(
+                first_facts.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+            )),
+            "the first label thread outlived the reload"
+        );
         assert!(wait_for(|| !label_requests(&core).is_empty()));
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(
             label_requests(&core),
             vec![json!({"terminal": "t1", "labels": {"herdr.seen": "5"}})]
         );
+        assert_eq!(seen(&core), json!("5"));
     }
 }
