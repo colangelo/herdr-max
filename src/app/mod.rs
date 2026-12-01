@@ -251,9 +251,9 @@ pub struct App {
     /// `pane_suspension.rs` says a program is gone, still running or
     /// unknowable and asserts the `ResumeBlock` it gets; `idle_move.rs`
     /// asserts a move keeps the pane suspended while the old program runs and
-    /// goes ahead once it is gone; `pane_resume.rs` and
-    /// `api/guarded_panes.rs` say the old program is gone so a resume or a
-    /// respawn may start.
+    /// goes ahead once it is gone; the test apps in `pane_resume.rs` and
+    /// `api/guarded_panes.rs` set a table where every program is gone, so no
+    /// test there reads the machine's real process table.
     program_start_token: crate::platform::StartTokenLookup,
     /// When panes waiting for Herdr Core next try to attach (core-phase3 D1b).
     core_waiting_retry_at: Option<std::time::Instant>,

@@ -899,13 +899,13 @@ pub(super) fn send_ok_request(method: Method) -> std::io::Result<i32> {
 /// Sends one request after the server protocol guard.
 ///
 /// The `cfg(test)` branch is a test-only seam, compiled out of release builds.
-/// It lets the dispatcher tests in `task.rs`, `target.rs` and `agent.rs` run
-/// the real argument parsers and request builders and read back the request
-/// they produced (`fork_inventory_tests::Capture`) without a server or env
-/// mutation. Those tests prove what request each command builds, not the
-/// transport: `api_client`, `ensure_server_protocol_compatible` and the error
-/// mapping are skipped there and are covered by the protocol-guard and socket
-/// contract tests. Injecting the transport would mean threading a parameter
+/// While a test holds a `fork_inventory_tests::Capture`, requests go to it
+/// instead of a server: `task.rs` tests run the real argument parsers and
+/// request builders and read back the request they produced; `target.rs`
+/// and `agent.rs` tests feed canned replies to check what a command prints
+/// or how a wait ends. None of them cover the transport: `api_client`,
+/// `ensure_server_protocol_compatible` and the error mapping are skipped
+/// there and are covered by the protocol-guard and socket contract tests. Injecting the transport would mean threading a parameter
 /// through every `send_request` caller (about 35 call sites), so the seam stays.
 pub(super) fn send_request(request: &Request) -> std::io::Result<serde_json::Value> {
     #[cfg(test)]
