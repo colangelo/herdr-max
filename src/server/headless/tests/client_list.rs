@@ -85,10 +85,11 @@ fn type_in(server: &mut HeadlessServer, client_id: u64, pane_id: &str) {
     });
 }
 
-/// Waits for the clock to move on, so two inputs never share an `Instant`.
+/// Waits a millisecond, the resolution `last_input_age_ms` reports, so two
+/// inputs never round to the same age.
 fn tick() {
     let before = Instant::now();
-    while Instant::now() <= before {
+    while before.elapsed() < Duration::from_millis(1) {
         std::hint::spin_loop();
     }
 }

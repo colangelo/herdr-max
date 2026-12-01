@@ -831,4 +831,74 @@ mod tests {
     fn separator_preserves_printable_spacing_and_drops_controls() {
         assert_eq!(sanitize_separator(" \x1b|\n "), " | ");
     }
+
+    // M1 (core-phase5 D6): a view's folders are the far Mac's. A tab-bar
+    // status command would run here with one as its cwd and
+    // `HERDR_ACTIVE_PANE_CWD`: in a view none runs, and none is due, so the
+    // loop does not wake for one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_view_runs_no_tab_bar_status_command() {
+        if !crate::platform::status_commands_supported() {
+            return;
+        }
+        let marker = std::path::PathBuf::from(format!(
+            "/var/tmp/herdr-view-status-{}-{}",
+            std::process::id(),
+            std::time::Instant::now().elapsed().as_nanos()
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let mut app = test_app();
+        app.view = Some(crate::app::view_layout::ViewApp::new(
+            crate::core_machine::MachineName::parse("loop").unwrap(),
+        ));
+        let mut far = crate::workspace::Workspace::test_new("far");
+        far.identity_cwd = std::env::temp_dir();
+        app.state.workspaces.push(far);
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.configure_tab_bar_status(
+            &[crate::config::TabBarRightEntryConfig::Command {
+                command: format!("printf ran > {}", marker.display()),
+                interval_seconds: 1,
+                timeout_seconds: 2,
+            }],
+            " ",
+        );
+        assert_eq!(app.next_tab_bar_status_deadline(), None, "none is due");
+        app.handle_tab_bar_status_tasks(std::time::Instant::now() + Duration::from_secs(10));
+        // Starting a status command records its task in the same call, so the
+        // view's own state shows nothing started; no process to wait for.
+        assert!(
+            app.tab_bar_commands
+                .iter()
+                .all(|runtime| runtime.task.is_none()),
+            "a status command was started in a view"
+        );
+        // The control: the same call on an app that is not a view starts it.
+        let sentinel = std::path::PathBuf::from(format!("{}-sentinel", marker.display()));
+        let mut plain = test_app();
+        let mut near = crate::workspace::Workspace::test_new("near");
+        near.identity_cwd = std::env::temp_dir();
+        plain.state.workspaces.push(near);
+        plain.state.ensure_test_terminals();
+        plain.state.active = Some(0);
+        plain.configure_tab_bar_status(
+            &[crate::config::TabBarRightEntryConfig::Command {
+                command: format!("printf ran > {}", sentinel.display()),
+                interval_seconds: 1,
+                timeout_seconds: 2,
+            }],
+            " ",
+        );
+        plain.handle_tab_bar_status_tasks(std::time::Instant::now() + Duration::from_secs(10));
+        assert!(
+            plain
+                .tab_bar_commands
+                .iter()
+                .any(|runtime| runtime.task.is_some()),
+            "the same status command starts outside a view"
+        );
+        assert!(!marker.exists(), "a status command ran in a view");
+    }
 }
