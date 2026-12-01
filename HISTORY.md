@@ -241,3 +241,4 @@ hold this note only. From 0.17.10 on, a tag is the full source.
 - 2026-11-30 0.16.8 (tap c29973c)
 - 2026-12-01 0.16.9 (tap a879179)
 - 2026-12-01 0.16.10 (tap ea4debb)
+- 2026-12-01 0.16.11 (tap b2d9d8b)
