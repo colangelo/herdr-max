@@ -652,8 +652,8 @@ pub fn wait_for_client_shell_bootstrap(
     wait_for_client_shell_bootstrap_snapshot(stream, timeout).map(|_| ())
 }
 
-/// Same wait as `wait_for_client_shell_bootstrap`, returning the snapshot the
-/// server sent as its decoded JSON (`workspaces`, `tabs`, ...).
+/// Same wait as `wait_for_client_shell_bootstrap`, returning the first
+/// snapshot the server sent as its decoded JSON (`workspaces`, `tabs`, ...).
 pub fn wait_for_client_shell_bootstrap_snapshot(
     stream: &mut UnixStream,
     timeout: Duration,
@@ -669,10 +669,11 @@ pub fn wait_for_client_shell_bootstrap_snapshot(
                 let mut offset = 0;
                 if decode_string(&payload, &mut offset).as_deref() == Ok("shell.snapshot.v1") {
                     let data = decode_string(&payload, &mut offset)?;
-                    snapshot = Some(
-                        serde_json::from_str(&data)
-                            .map_err(|e| format!("decode client shell snapshot: {e}"))?,
-                    );
+                    let decoded = serde_json::from_str(&data)
+                        .map_err(|e| format!("decode client shell snapshot: {e}"))?;
+                    // The first one is the bootstrap; a later one may already
+                    // correct it and must not hide a stale first.
+                    snapshot.get_or_insert(decoded);
                 }
             }
             Ok((SERVER_MESSAGE_PANE_SURFACE, _)) => {
