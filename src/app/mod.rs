@@ -246,11 +246,14 @@ pub struct App {
     /// The process table the dead-program check reads (core-phase3 D2).
     ///
     /// OS dependency injection: release and test builds both default to
-    /// `platform::process_start` (no `cfg(test)` branch). Tests in
-    /// `pane_suspension.rs`, `pane_resume.rs`, `idle_move.rs` and
-    /// `api/guarded_panes.rs` swap in a fake table to say a program is gone,
-    /// still running, or unknowable; each asserts the resulting
-    /// `ResumeBlock`, so a wrong lookup result fails them.
+    /// `platform::process_start` (no `cfg(test)` branch). The real table
+    /// answers from processes a test cannot control, so tests swap in a fake:
+    /// `pane_suspension.rs` says a program is gone, still running or
+    /// unknowable and asserts the `ResumeBlock` it gets; `idle_move.rs`
+    /// asserts a move keeps the pane suspended while the old program runs and
+    /// goes ahead once it is gone; `pane_resume.rs` and
+    /// `api/guarded_panes.rs` say the old program is gone so a resume or a
+    /// respawn may start.
     program_start_token: crate::platform::StartTokenLookup,
     /// When panes waiting for Herdr Core next try to attach (core-phase3 D1b).
     core_waiting_retry_at: Option<std::time::Instant>,
