@@ -5370,6 +5370,14 @@ mod tests {
         }
     }
 
+    /// Waits until the parser took the record waiting in the pane's slot: it
+    /// offers it and tries the write in that same wake.
+    fn wait_mirror_taken(pane: &CorePaneIo) {
+        wait_for("the parser took the mirrored record", || {
+            lock(&pane.shared.mirror_slot).is_none()
+        });
+    }
+
     fn status(word: crate::pane::runtime_io::CoreStatusWord) -> CoreStatusRecord {
         CoreStatusRecord::Report {
             word,
@@ -5400,8 +5408,10 @@ mod tests {
 
         // The same record again wakes the parser; nothing is written. The
         // next, different record shows nothing came between.
+        // The parser offers it and, quiet long since, writes it in the same
+        // wake if it is not suppressed, so before the next record.
         pane.mirror_status(status(Working));
-        std::thread::sleep(Duration::from_millis(300));
+        wait_mirror_taken(&pane);
         pane.mirror_status(status(Idle));
         assert_eq!(
             program.read_for(Duration::from_millis(800)),
@@ -5425,8 +5435,11 @@ mod tests {
         program.fill_output_buffer();
 
         pane.mirror_status(status(Blocked));
-        // Reading starts only now, so the record can have been written after
-        // the buffer drained at the earliest.
+        // The first write must meet the full buffer: once the parser took the
+        // record, nothing drains the terminal until the quiet gate and a busy
+        // retry have both had ample time to pass.
+        wait_mirror_taken(&pane);
+        std::thread::sleep(super::super::status_mirror::QUIET + Duration::from_millis(600));
         let record = status(Blocked).encode();
         let mut got = Vec::new();
         let until = Instant::now() + Duration::from_secs(10);
