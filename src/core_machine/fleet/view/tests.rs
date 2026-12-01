@@ -541,8 +541,10 @@ fn a_core_that_does_not_answer_holds_no_call_past_the_deadline() {
     assert!(err.contains("nothing was sent to loop"), "{err}");
     assert!(execs(&core).is_empty() && dir.leases().is_empty());
 
-    // A call with no time left is not sent at all.
-    let before = core.requests().len();
+    // A call with no time left is not sent at all. The stalled call above
+    // may still be recorded a moment after it gave up: count from a settled
+    // total, and give a late request time to land before comparing.
+    let before = settled_requests(&core);
     let refused = core::call_running_by(
         &core.socket,
         "machine.list",
@@ -554,8 +556,23 @@ fn a_core_that_does_not_answer_holds_no_call_past_the_deadline() {
         matches!(refused, Err(core::CallError::NotSent(_))),
         "{refused:?}"
     );
-    assert_eq!(core.requests().len(), before, "nothing reached core");
+    assert_eq!(settled_requests(&core), before, "nothing reached core");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The fake core's request count once it has held still for 300 ms.
+fn settled_requests(core: &FakeCore) -> usize {
+    let mut count = core.requests().len();
+    let mut still_since = Instant::now();
+    while still_since.elapsed() < Duration::from_millis(300) {
+        std::thread::sleep(Duration::from_millis(25));
+        let now = core.requests().len();
+        if now != count {
+            count = now;
+            still_since = Instant::now();
+        }
+    }
+    count
 }
 
 // Fork issue 316, M7: the view server's graceful end removes the lease of
