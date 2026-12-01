@@ -276,14 +276,23 @@ mod tests {
     }
 
     // R6 on this Mac: the wrapper unsets the names even when the parent
-    // has them, and passes the rest.
+    // has them, and passes the rest. The names come from where herdr reads
+    // them, not from MACHINE_UNSET_VARS, so a misspelled entry there lets a
+    // real variable through and fails here.
     #[test]
     fn the_wrapper_unsets_the_names_from_the_environment_it_inherits() {
         let mut argv = machine_env_wrapper();
         argv.extend(["/usr/bin/env".into()]);
         let mut command = std::process::Command::new(&argv[0]);
         command.args(&argv[1..]).env_clear().env("KEPT", "1");
-        for name in MACHINE_UNSET_VARS {
+        for name in [
+            crate::HERDR_ENV_VAR,
+            crate::integration::HERDR_PANE_ID_ENV_VAR,
+            crate::integration::HERDR_TAB_ID_ENV_VAR,
+            crate::integration::HERDR_WORKSPACE_ID_ENV_VAR,
+            crate::api::SOCKET_PATH_ENV_VAR,
+            crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR,
+        ] {
             command.env(name, "fake");
         }
         let output = command.output().expect("run the wrapper");
