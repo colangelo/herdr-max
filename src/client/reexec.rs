@@ -342,6 +342,8 @@ mod tests {
             )
         };
         assert_eq!(follow(Some(OLD), None), Follow::Stay);
+        // The loop guard reaches the decision: already exec'd for this build.
+        assert_eq!(follow(Some(NEW), Some(NEW)), Follow::Stay);
         let Follow::Restart { build, target } = follow(Some(NEW), None) else {
             panic!("an older client restarts onto a newer server");
         };

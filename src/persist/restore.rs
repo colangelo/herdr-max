@@ -2495,6 +2495,10 @@ mod tests {
 
         assert!(first.restore_plan.is_some());
         assert!(first.initial_history_ansi.is_none());
+        assert!(
+            !first.duplicate_agent_session,
+            "the first resume is not a duplicate"
+        );
         assert!(duplicate.restore_plan.is_none());
         assert!(duplicate.initial_history_ansi.is_none());
         assert!(duplicate.duplicate_agent_session);

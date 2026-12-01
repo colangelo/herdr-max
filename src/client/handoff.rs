@@ -302,7 +302,23 @@ mod tests {
             Some(NEW),
             None
         ));
-        // Which builds count as a differing server is `reexec::decide`'s table.
+        // Which builds count as a differing server is `reexec::decide`'s table;
+        // the loop guard must still reach it: one for this server build
+        // stays, one for an earlier build does not block a later handoff.
+        assert!(!federated_local_follows_build(
+            true,
+            true,
+            OLD,
+            Some(NEW),
+            Some(NEW)
+        ));
+        assert!(federated_local_follows_build(
+            true,
+            true,
+            OLD,
+            Some(NEW),
+            Some("0.9.5-ac-beta.180-milik")
+        ));
         // Only Local, and only after a live handoff: a reconnect after a network
         // drop or a saved machine's server never moves this client.
         assert!(!federated_local_follows_build(
