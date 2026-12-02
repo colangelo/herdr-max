@@ -94,7 +94,14 @@ pub(crate) fn render_collapsed_sidebar(
             rect.x.saturating_add(bar),
             rect.y,
             rect.width.saturating_sub(bar).min(2),
-            &format!("{:<2}", crate::config::jump_symbol(index).unwrap_or(' ')),
+            &format!(
+                "{:<2}",
+                config
+                    .keybinds
+                    .keybinds
+                    .workspace_jump_symbol(index)
+                    .unwrap_or(' ')
+            ),
             number_style.fg(config
                 .workspace_number_color
                 .unwrap_or(number_style.fg.unwrap_or(palette.overlay0))),
@@ -905,7 +912,12 @@ pub(in crate::client::shell) fn render_workspace_rows(
     let editorial = config.sidebar_style == SidebarStyleConfig::Editorial;
     let jump = config
         .show_workspace_numbers
-        .then(|| crate::config::jump_symbol(entry.visible_index))
+        .then(|| {
+            config
+                .keybinds
+                .keybinds
+                .workspace_jump_symbol(entry.visible_index)
+        })
         .flatten();
     let label = super::sidebar_chrome::number_label(jump, &config.workspace_number_prefix);
     let number_color = config.workspace_number_color.unwrap_or(palette.overlay0);

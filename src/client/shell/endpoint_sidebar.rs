@@ -242,7 +242,11 @@ pub(super) fn render_collapsed(
                 };
                 let number = format!(
                     "{lead}{}",
-                    crate::config::jump_symbol(entry.visible_index).unwrap_or(' ')
+                    config
+                        .keybinds
+                        .keybinds
+                        .workspace_jump_symbol(entry.visible_index)
+                        .unwrap_or(' ')
                 );
                 let number_width = super::render::display_width(&number).min(rect.width);
                 let dim = if stale {

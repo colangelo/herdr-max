@@ -134,7 +134,14 @@ mod tests {
     }
     #[test]
     fn editorial_name_truncates_before_jump_without_breaking_active_band() {
-        let mut config = Config::default();
+        // Space row 10 shows `a` only because a binding reaches it (fork issue 481).
+        let mut config: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+a"]
+"#,
+        )
+        .unwrap();
         config.ui.sidebar_style = SidebarStyleConfig::Editorial;
         config.ui.show_workspace_numbers = true;
         config.ui.workspace_number_prefix = "₽".into();

@@ -202,7 +202,9 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # move_tab_previous = ""   # optional, e.g. "alt+shift+left" moves the tab toward the front
 # move_tab_next = ""       # optional, e.g. "alt+shift+right" moves the tab toward the back
 # switch_tab = "prefix+1..9"
-# switch_workspace = ""   # optional indexed binding, e.g. "prefix+shift+1..9"
+# switch_workspace = ""   # optional indexed binding, e.g. "prefix+shift+1..9";
+#                          # letters reach spaces 10, 11, ... in list order, e.g.
+#                          # ["prefix+1..9", "prefix+a", "prefix+d", "prefix+f"]
 # close_tab = "prefix+shift+x"
 # rename_pane = "prefix+shift+p"
 # break_pane = "prefix+!"
@@ -535,8 +537,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # frame's bottom-right corner with the dropdown opening above it.
 # notification_center_position = "top-right"
 
-# Show each workspace's jump symbol (1-9, then a-z; the switch_workspace
-# target) on the sidebar branch line.
+# Show each workspace's jump symbol on the sidebar branch line: 1-9, then the
+# letter of the switch_workspace binding that reaches the space, if one does.
 # show_workspace_numbers = false
 
 # Show each agent's jump symbol (1-9, then a-z; the focus_agent target) on

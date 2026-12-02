@@ -310,24 +310,89 @@ impl ActionKeybinds {
 pub struct IndexedKeybind {
     pub trigger: BindingTrigger,
     pub label: String,
+    /// The row (0-based entry) a press of this binding reaches, resolved once
+    /// when the binding is parsed. `None` when no press can reach a row, such
+    /// as a letter the action's [`JumpRows`] rule leaves out. Matching and the
+    /// spaces sidebar label both read this field, so they cannot disagree.
+    pub row: Option<usize>,
 }
 
 impl IndexedKeybind {
     pub fn matched_index(&self, key: &TerminalKey) -> Option<usize> {
+        let row = self.row?;
         let combo = self.trigger.combo();
-        let (expected_code, _) = normalize_key_combo(combo);
-        let KeyCode::Char(key_symbol @ ('1'..='9' | 'a'..='z')) = expected_code else {
-            return None;
-        };
+        let key_symbol = jump_key_symbol(self.trigger)?;
         let legacy_shifted_number = matches!(key.code, KeyCode::Char(c)
             if shifted_number_symbol(c) == Some(key_symbol)
                 && indexed_shifted_number_matches(key, combo, key_symbol));
-        if terminal_key_matches_combo(key, combo) || legacy_shifted_number {
-            index_for_jump_symbol(key_symbol)
-        } else {
-            None
+        (terminal_key_matches_combo(key, combo) || legacy_shifted_number).then_some(row)
+    }
+}
+
+/// The digit or letter an indexed binding is pressed with, if it is one.
+fn jump_key_symbol(trigger: BindingTrigger) -> Option<char> {
+    match normalize_key_combo(trigger.combo()).0 {
+        KeyCode::Char(symbol @ ('1'..='9' | 'a'..='z')) => Some(symbol),
+        _ => None,
+    }
+}
+
+/// How the letter bindings of an indexed action pick the row they reach.
+/// Digits always reach rows 1-9 (`1` is row 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JumpRows {
+    /// A letter reaches the row of its place in [`jump_letters`], whatever the
+    /// configuration binds. `focus_agent` and `switch_tab`.
+    Sequence,
+    /// Letters reach rows 10, 11, ... in the order they are bound, counted per
+    /// trigger kind and modifiers, so `["prefix+a", "prefix+c"]` sends `c` to
+    /// row 11. A key another action holds is never bound here (the binding
+    /// registry gives each key one action), so it never takes a row.
+    /// `switch_workspace` (fork issue 481).
+    BindingOrder,
+}
+
+impl JumpRows {
+    /// The row `trigger` reaches when it is appended after `earlier`, the
+    /// action's bindings resolved so far.
+    fn row_for(self, trigger: BindingTrigger, earlier: &[IndexedKeybind]) -> Option<usize> {
+        let symbol = jump_key_symbol(trigger)?;
+        if symbol.is_ascii_digit() {
+            return index_for_jump_symbol(symbol);
+        }
+        match self {
+            Self::Sequence => index_for_jump_symbol(symbol),
+            Self::BindingOrder => {
+                if !letter_reaches_herdr(trigger, symbol) {
+                    return None;
+                }
+                let family = jump_family(trigger);
+                let earlier_letters = earlier
+                    .iter()
+                    .filter(|binding| jump_family(binding.trigger) == family)
+                    .filter(|binding| binding.row.is_some_and(|row| row >= 9))
+                    .count();
+                Some(9 + earlier_letters)
+            }
         }
     }
+}
+
+/// Bindings of one family share a row numbering: `prefix+a` and `prefix+alt+a`
+/// count their letters separately, the same way `prefix+1` and `ctrl+1` both
+/// reach row 0.
+fn jump_family(trigger: BindingTrigger) -> (bool, KeyModifiers) {
+    (trigger.is_prefix(), normalize_key_combo(trigger.combo()).1)
+}
+
+/// Whether a press of this letter binding arrives at all. An alt+letter on a
+/// macOS Option dead key is composed into an accent by the OS and never sent;
+/// any other letter, prefix+letter included, arrives.
+fn letter_reaches_herdr(trigger: BindingTrigger, letter: char) -> bool {
+    let alt = normalize_key_combo(trigger.combo())
+        .1
+        .contains(KeyModifiers::ALT);
+    !(alt && cfg!(target_os = "macos") && MACOS_DEAD_KEY_LETTERS.contains(&letter))
 }
 
 /// Letters macOS Latin keyboard layouts consume as Option dead keys for
@@ -336,29 +401,32 @@ impl IndexedKeybind {
 /// nothing at all, arming a pending accent instead — even with Ghostty's
 /// `macos-option-as-alt`, which defeats the plain Option translation but not
 /// dead-key composition. Advertising these as jump letters promises a shortcut
-/// that cannot be pressed, so they are skipped in the sequence entirely.
+/// that cannot be pressed, so [`jump_letters`] skips them entirely and
+/// [`JumpRows::BindingOrder`] gives an alt binding on one of them no row.
+/// `prefix+e` is a plain `e` after the prefix and is not affected.
 const MACOS_DEAD_KEY_LETTERS: [char; 4] = ['e', 'i', 'n', 'u'];
 
 /// `prefix+h/j/k/l` move pane focus by default, so a jump entry labelled with
-/// one of them could never be pressed for its space or agent. They are left
-/// out of the sequence on every platform (fork issue 465, ac 2026-11-29: "hjkl
+/// one of them could never be pressed for its agent or tab. They are left out
+/// of [`jump_letters`] on every platform (fork issue 465, ac 2026-11-29: "hjkl
 /// need to be removed as they're not usable").
 const PANE_FOCUS_LETTERS: [char; 4] = ['h', 'j', 'k', 'l'];
 
-/// The letters used for indexed jump entries, in order. Pure cross-platform
-/// policy — both branches compile everywhere — so this is one of the cases
-/// `cfg!` is preferred over a `#[cfg]` split.
+/// The fixed letter sequence of [`JumpRows::Sequence`], in order. Pure
+/// cross-platform policy — both branches compile everywhere — so this is one
+/// of the cases `cfg!` is preferred over a `#[cfg]` split.
 fn jump_letters() -> impl Iterator<Item = char> {
     ('a'..='z')
         .filter(|letter| !PANE_FOCUS_LETTERS.contains(letter))
         .filter(|letter| !(cfg!(target_os = "macos") && MACOS_DEAD_KEY_LETTERS.contains(letter)))
 }
 
-/// Jump symbol for an indexed entry: rows 1-9 use digits, then rows continue
-/// with [`jump_letters`]. Beyond that there is no symbol. Single source of
-/// truth for indexed keybind matching and the sidebar jump labels — both
-/// directions derive from `jump_letters`, so a label can never advertise a
-/// letter that matching does not accept.
+/// Jump symbol for an agent or tab entry under [`JumpRows::Sequence`]: rows
+/// 1-9 use digits, then rows continue with [`jump_letters`]. Beyond that there
+/// is no symbol. Both this label and `focus_agent` / `switch_tab` matching
+/// derive from `jump_letters`, so the label never advertises a letter that
+/// matching does not accept. Space rows use
+/// [`Keybinds::workspace_jump_symbol`] instead.
 pub fn jump_symbol(index: usize) -> Option<char> {
     match index {
         0..=8 => char::from_digit(index as u32 + 1, 10),
@@ -488,6 +556,23 @@ pub struct Keybinds {
 impl Default for Keybinds {
     fn default() -> Self {
         Config::default().keybinds()
+    }
+}
+
+impl Keybinds {
+    /// The jump symbol a space row shows: its digit for rows 1-9, and past
+    /// that the letter of the `switch_workspace` binding that reaches the row,
+    /// or nothing when no binding does. The label comes from the same resolved
+    /// [`IndexedKeybind::row`] that a keypress matches, so it never names a
+    /// key that does not switch to that space (fork issue 481).
+    pub fn workspace_jump_symbol(&self, index: usize) -> Option<char> {
+        if index < 9 {
+            return jump_symbol(index);
+        }
+        self.switch_workspace
+            .iter()
+            .find(|binding| binding.row == Some(index))
+            .and_then(|binding| jump_key_symbol(binding.trigger))
     }
 }
 
@@ -744,6 +829,7 @@ impl Config {
                 $target:expr,
                 $field:ident,
                 $legacy_config:expr,
+                $rows:expr,
                 $source:expr
             ) => {
                 if field_source!($field) == $source {
@@ -754,6 +840,7 @@ impl Config {
                         $target = parse_indexed_bindings(
                             concat!("keys.", stringify!($field)),
                             &self.keys.$field,
+                            $rows,
                             &mut registry,
                             &mut diagnostics,
                             $source,
@@ -833,6 +920,7 @@ impl Config {
                 keybinds.focus_agent,
                 focus_agent,
                 &self.keys.indexed.agents,
+                JumpRows::Sequence,
                 source
             );
             apply_action!(keybinds.new_tab, new_tab, source);
@@ -845,12 +933,14 @@ impl Config {
                 keybinds.switch_tab,
                 switch_tab,
                 &self.keys.indexed.tabs,
+                JumpRows::Sequence,
                 source
             );
             apply_indexed!(
                 keybinds.switch_workspace,
                 switch_workspace,
                 &self.keys.indexed.workspaces,
+                JumpRows::BindingOrder,
                 source
             );
             apply_action!(keybinds.close_tab, close_tab, source);
@@ -1160,6 +1250,7 @@ fn parse_navigate_bindings(
 fn parse_indexed_bindings(
     field: &'static str,
     config: &BindingConfig,
+    rows: JumpRows,
     registry: &mut BindingRegistry,
     diagnostics: &mut Vec<String>,
     source: BindingSource,
@@ -1172,13 +1263,22 @@ fn parse_indexed_bindings(
         }
         match parse_binding_string(raw) {
             Some(ParsedBinding::Single(binding)) => {
-                push_indexed_binding(field, binding, registry, diagnostics, source, &mut bindings);
+                push_indexed_binding(
+                    field,
+                    binding,
+                    rows,
+                    registry,
+                    diagnostics,
+                    source,
+                    &mut bindings,
+                );
             }
             Some(ParsedBinding::Range(range)) => {
                 for binding in range {
                     push_indexed_binding(
                         field,
                         binding,
+                        rows,
                         registry,
                         diagnostics,
                         source,
@@ -1199,6 +1299,7 @@ fn parse_indexed_bindings(
 fn push_indexed_binding(
     field: &str,
     binding: ResolvedBinding,
+    rows: JumpRows,
     registry: &mut BindingRegistry,
     diagnostics: &mut Vec<String>,
     source: BindingSource,
@@ -1220,9 +1321,11 @@ fn push_indexed_binding(
         return;
     }
     registry.register(&binding, field, source);
+    let row = rows.row_for(binding.trigger, bindings);
     bindings.push(IndexedKeybind {
         trigger: binding.trigger,
         label: binding.label,
+        row,
     });
 }
 
@@ -1262,6 +1365,7 @@ fn append_legacy_indexed_bindings(
         target.push(IndexedKeybind {
             trigger: binding.trigger,
             label: binding.label,
+            row: Some(idx as usize - 1),
         });
     }
 }
@@ -2725,6 +2829,205 @@ focus_agent = ["prefix+alt+1..9", "prefix+alt+a..z"]
                 );
             }
         }
+    }
+
+    /// The `switch_workspace` list of a real 20-space config (fork issue 481).
+    const SPACE_LETTERS_CONFIG: &str = r#"
+[keys]
+switch_workspace = ["prefix+1..9", "prefix+a", "prefix+b", "prefix+c", "prefix+d", "prefix+f", "prefix+g"]
+"#;
+
+    /// What prefix+<key> does, through the real prefix-mode resolver.
+    fn prefix_press(kb: &Keybinds, key: char) -> Option<crate::input::KeybindAction> {
+        let key = TerminalKey::new(KeyCode::Char(key), KeyModifiers::empty());
+        match crate::input::resolve_prefix_binding(kb, &key)? {
+            crate::input::KeybindMatch::Action(action) => Some(action),
+            crate::input::KeybindMatch::Command(_) => None,
+        }
+    }
+
+    /// Space rows 10-15 keep the letters they had before issue 481, on every
+    /// platform. `f` used to be space 14 only because macOS skipped `e`; now it
+    /// is 14 because it is the fifth letter in the list.
+    #[test]
+    fn explicit_space_letters_keep_reaching_spaces_ten_to_fifteen() {
+        use crate::input::KeybindAction::SwitchWorkspace;
+        let kb = toml::from_str::<Config>(SPACE_LETTERS_CONFIG)
+            .unwrap()
+            .keybinds();
+
+        for (letter, space) in [
+            ('a', 10),
+            ('b', 11),
+            ('c', 12),
+            ('d', 13),
+            ('f', 14),
+            ('g', 15),
+        ] {
+            assert_eq!(prefix_press(&kb, letter), Some(SwitchWorkspace(space - 1)));
+            assert_eq!(kb.workspace_jump_symbol(space - 1), Some(letter));
+        }
+        assert_eq!(prefix_press(&kb, '3'), Some(SwitchWorkspace(2)));
+        assert_eq!(kb.workspace_jump_symbol(2), Some('3'));
+    }
+
+    /// Spaces 16-20 used to be labelled m o p q r, keys that belong to other
+    /// actions. No binding reaches them, so they show no letter, and the keys
+    /// keep doing what they did.
+    #[test]
+    fn space_rows_no_binding_reaches_show_no_letter() {
+        use crate::input::KeybindAction;
+        let kb = toml::from_str::<Config>(SPACE_LETTERS_CONFIG)
+            .unwrap()
+            .keybinds();
+
+        for row in 15..40 {
+            assert_eq!(kb.workspace_jump_symbol(row), None, "row {row}");
+        }
+        assert_eq!(prefix_press(&kb, 'm'), Some(KeybindAction::MovePaneToTab));
+        assert_eq!(prefix_press(&kb, 'q'), Some(KeybindAction::Detach));
+        assert_eq!(prefix_press(&kb, 'r'), Some(KeybindAction::EnterResizeMode));
+    }
+
+    /// `u` is a macOS Option dead key, but prefix+u is a plain `u` after the
+    /// prefix, so it reaches the next space on every platform.
+    #[test]
+    fn appending_prefix_u_reaches_space_sixteen_and_shows_u() {
+        use crate::input::KeybindAction::SwitchWorkspace;
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+1..9", "prefix+a", "prefix+b", "prefix+c", "prefix+d", "prefix+f", "prefix+g", "prefix+u"]
+"#,
+        )
+        .unwrap();
+        assert!(config.collect_diagnostics().is_empty());
+        let kb = config.keybinds();
+
+        assert_eq!(prefix_press(&kb, 'u'), Some(SwitchWorkspace(15)));
+        assert_eq!(kb.workspace_jump_symbol(15), Some('u'));
+        assert_eq!(prefix_press(&kb, 'g'), Some(SwitchWorkspace(14)));
+        assert_eq!(kb.workspace_jump_symbol(16), None);
+    }
+
+    /// A letter another user binding already holds is refused with a
+    /// diagnostic, keeps doing that other action, and takes no space row: the
+    /// next letter in the list moves up into the row instead.
+    #[test]
+    fn space_letter_held_by_another_user_binding_is_refused_and_takes_no_row() {
+        use crate::input::KeybindAction;
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+next_workspace = "prefix+n"
+switch_workspace = ["prefix+a", "prefix+n", "prefix+u"]
+"#,
+        )
+        .unwrap();
+        let diagnostics = config.collect_diagnostics();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d == "prefix+n: kept keys.next_workspace, disabled keys.switch_workspace"),
+            "{diagnostics:?}"
+        );
+        let kb = config.keybinds();
+
+        assert_eq!(prefix_press(&kb, 'n'), Some(KeybindAction::NextWorkspace));
+        assert_eq!(
+            prefix_press(&kb, 'u'),
+            Some(KeybindAction::SwitchWorkspace(10))
+        );
+        assert_eq!(kb.workspace_jump_symbol(9), Some('a'));
+        assert_eq!(kb.workspace_jump_symbol(10), Some('u'));
+        assert_eq!(kb.workspace_jump_symbol(11), None);
+    }
+
+    /// A letter whose only owner is a default binding goes to the space, as
+    /// any user binding beats a default, and `config check` warns that the
+    /// default action lost its key.
+    #[test]
+    fn space_letter_taking_a_default_key_switches_and_warns() {
+        use crate::input::KeybindAction::SwitchWorkspace;
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+a", "prefix+m"]
+"#,
+        )
+        .unwrap();
+        assert!(config.collect_diagnostics().is_empty());
+        let kb = config.keybinds();
+
+        assert_eq!(prefix_press(&kb, 'm'), Some(SwitchWorkspace(10)));
+        assert_eq!(kb.workspace_jump_symbol(10), Some('m'));
+        let warnings = config.keybind_warnings();
+        assert!(
+            warnings.iter().any(|w| w.starts_with(
+                "keys.move_pane_to_tab has no keybinding: its default prefix+m is taken by keys.switch_workspace"
+            )),
+            "{warnings:?}"
+        );
+    }
+
+    /// The macOS dead-key filter still applies to alt-based space letters,
+    /// which the OS composes into accents instead of sending.
+    #[test]
+    fn alt_space_letters_skip_macos_dead_keys() {
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+alt+d", "prefix+alt+e", "prefix+alt+f"]
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        let alt_press = |letter| {
+            let key = TerminalKey::new(KeyCode::Char(letter), KeyModifiers::ALT);
+            kb.switch_workspace
+                .iter()
+                .find_map(|binding| binding.matched_index(&key))
+        };
+
+        assert_eq!(alt_press('d'), Some(9));
+        assert_eq!(kb.workspace_jump_symbol(9), Some('d'));
+        if cfg!(target_os = "macos") {
+            assert_eq!(alt_press('e'), None);
+            assert_eq!(alt_press('f'), Some(10));
+            assert_eq!(kb.workspace_jump_symbol(10), Some('f'));
+        } else {
+            assert_eq!(alt_press('e'), Some(10));
+            assert_eq!(alt_press('f'), Some(11));
+            assert_eq!(kb.workspace_jump_symbol(10), Some('e'));
+        }
+    }
+
+    /// Letter rows are numbered per trigger family, so a prefix list and a
+    /// direct list both start their letters at row 10.
+    #[test]
+    fn each_space_binding_family_numbers_its_own_letters() {
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+a", "prefix+b", "ctrl+alt+x"]
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        let rows: Vec<_> = kb
+            .switch_workspace
+            .iter()
+            .map(|binding| (binding.label.as_str(), binding.row))
+            .collect();
+
+        assert_eq!(
+            rows,
+            vec![
+                ("prefix+a", Some(9)),
+                ("prefix+b", Some(10)),
+                ("ctrl+alt+x", Some(9)),
+            ]
+        );
     }
 
     #[test]

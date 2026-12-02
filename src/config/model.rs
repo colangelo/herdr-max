@@ -807,7 +807,8 @@ pub struct KeysConfig {
     pub move_tab_next: BindingConfig,
     /// Switch to tab 1-9. Default: "prefix+1..9".
     pub switch_tab: BindingConfig,
-    /// Switch to workspace 1-9 from prefix mode. Unset by default.
+    /// Switch to workspace 1-9 by digit, then 10, 11, ... by each listed letter
+    /// in order. Unset by default.
     pub switch_workspace: BindingConfig,
     /// Close the active tab. Default: "prefix+shift+x".
     pub close_tab: BindingConfig,
@@ -1547,10 +1548,9 @@ pub struct UiConfig {
     /// Format for the outer terminal window title. Empty leaves the title alone.
     /// Default: "{hostname}: {workspace}".
     pub window_title: String,
-    /// Show the workspace jump number (1-9, the `switch_workspace` target) on the
-    /// sidebar branch line. Default: false.
-    /// Show the workspace jump symbol (1-9, then a-z; the `switch_workspace`
-    /// target) on the sidebar branch line. Default: false.
+    /// Show the workspace jump symbol on the sidebar branch line: 1-9, then the
+    /// letter of the `switch_workspace` binding that reaches the space, if one
+    /// does. Default: false.
     pub show_workspace_numbers: bool,
     /// Show each agent's jump symbol (1-9, then a-z; the `focus_agent`
     /// target) on the agent panel status line. Default: false.
