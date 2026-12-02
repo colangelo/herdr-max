@@ -1,0 +1,36 @@
+# herdr-max homelab CI, Linux gate. Tracking: https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/477
+# (ac: "set everything up and switch as soon as it's ready").
+#
+# The build logic is the Dagger module in .dagger/modules/herdr (house rule dagger-ci-internal); this file only says
+# when to run it and where. `dagger check` runs every check in that module: lint, test (nextest plus the maintenance,
+# UI hot-path and integration asset tests), tasks-kv, the docs contract tests and the scalar libghostty build, i.e.
+# what `just check` runs on Linux plus the GitHub ubuntu job's scalar step. Windows lint is not ours (ac 2026-11-30).
+# The macOS half is .woodpecker/ci-macos.yml.
+#
+# Shape: ac/direction-clipper's .woodpecker/check.yml (a tenant repo with its own Dagger agent and engine; ac/infra
+# docs/2026-11-03-ci-dagger-test-plan.md § 7). The step runs the CLI that ships inside the pinned engine image and
+# talks to the agent's own engine; it never starts one.
+labels:
+  # The herdr Dagger agent on VM 150 ci-dagger-herdr (px4, ac/infra#370); infra pins it to this repo server-side.
+  ci: dagger-herdr
+
+when:
+  - event: push
+  - event: pull_request
+  - event: manual
+
+steps:
+  - name: gate
+    # The fleet pin, v1.0.0-beta.27 (the same engine digest and CLI sha256 as direction-clipper's gate). There is no
+    # separate CLI image: the CLI is /usr/local/bin/dagger inside the engine image, and the first command refuses a
+    # CLI whose bytes are not the pinned one.
+    image: harbor.cat-bluegill.ts.net/ghcr-proxy/dagger/engine@sha256:ad121f720ed9bfb8e740f99dd783fa8472965a5e262fc64ff3ef2634cea1e6dd
+    environment:
+      # The herdr engine on the agent's step network (wpci), as clipper reaches its own: no socket mount.
+      _EXPERIMENTAL_DAGGER_RUNNER_HOST: tcp://172.30.0.2:1234
+      DO_NOT_TRACK: "1"
+      DAGGER_NO_NAG: "1"
+    commands:
+      - echo "d8a5c186090f92062fe773508f3b4d609ea75658802d5f5b75d6f627f2f2a075  /usr/local/bin/dagger" | sha256sum -c -
+      - dagger check -l
+      - dagger check

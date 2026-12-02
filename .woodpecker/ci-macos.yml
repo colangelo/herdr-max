@@ -1,0 +1,41 @@
+# herdr-max homelab CI, macOS gate. Tracking: https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/477.
+#
+# Runs `just check` natively on m4m's Woodpecker local-backend agent (label platform=darwin/arm64): no Dagger, no
+# containers, since Dagger runs Linux containers and this half exists to test macOS. `just check` skips windows-lint
+# on macOS by itself (AC-forks/herdr-max#83). The Linux half is .woodpecker/ci.yml.
+#
+# The agent wraps `bash` so each step already takes /tmp/m4m-heavy.lock at nice 15; do not add another lockf here
+# (the lock is not re-entrant). HOME is a per-workflow temp dir, so the warm target dir has an absolute path.
+labels:
+  platform: darwin/arm64
+
+when:
+  - event: push
+  - event: pull_request
+  - event: manual
+
+steps:
+  - name: check
+    image: bash
+    environment:
+      CARGO_BUILD_JOBS: "6"
+      NEXTEST_TEST_THREADS: "6"
+      ZIG: /opt/homebrew/opt/zig@0.16/bin/zig
+      CARGO_TARGET_DIR: /Users/ac/.local/state/woodpecker-herdr/target
+    commands:
+      # Homebrew's cargo (/opt/homebrew/bin, Rust 1.100) ignores rust-toolchain.toml; rustup's proxies honour it and
+      # give 1.96.1, the version GitHub CI and the Linux gate use.
+      - export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+      - cargo --version && cargo clippy --version
+      - just check
+
+  # Keep the warm target dir from growing without bound: the incremental state is rebuilt cheaply and is most of
+  # the growth.
+  - name: trim-incremental
+    image: bash
+    environment:
+      CARGO_TARGET_DIR: /Users/ac/.local/state/woodpecker-herdr/target
+    commands:
+      - rm -rf "$CARGO_TARGET_DIR/debug/incremental"
+    when:
+      - status: [success, failure]
