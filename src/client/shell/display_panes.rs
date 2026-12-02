@@ -128,20 +128,18 @@ enum LabelPart {
     Size,
     /// The pane id, plain grey.
     Id,
-    /// The herdr-max version, plain green like the bar's version chip (fork issue 331).
-    Version,
 }
 
 const LABEL_GAP: &str = "  ";
 
-/// A pane label's parts in order: [digit] name, size, version, id. When they do not fit
-/// `maximum` cells the name is shortened first, then the id is dropped, then the name, then the
-/// version; the size always stays.
+/// A pane label's parts in order: [digit] name, size, id. When they do not fit `maximum` cells
+/// the name is shortened first, then the id is dropped, then the name; the size always stays.
+/// The version is not repeated here: every pane shares the one server, and the mode bar shows
+/// its version once (fork issue 484).
 fn label_parts(
     index: usize,
     address: &str,
     name: &str,
-    version: &str,
     inner: Rect,
     maximum: usize,
     numbered: bool,
@@ -161,7 +159,7 @@ fn label_parts(
             .sum::<usize>()
             + LABEL_GAP.len() * parts.len().saturating_sub(1)
     };
-    let build = |name: Option<String>, id: bool, with_version: bool| {
+    let build = |name: Option<String>, id: bool| {
         let mut parts = Vec::new();
         if let Some(digit) = &digit {
             parts.push((LabelPart::Digit, digit.clone()));
@@ -170,35 +168,23 @@ fn label_parts(
             parts.push((LabelPart::Name, name));
         }
         parts.push((LabelPart::Size, size.clone()));
-        if with_version {
-            parts.push((LabelPart::Version, version.to_owned()));
-        }
         if id {
             parts.push((LabelPart::Id, address.to_owned()));
         }
         parts
     };
-    let full = build(Some(name.to_owned()), true, true);
+    let full = build(Some(name.to_owned()), true);
     if width(&full) <= maximum {
         return full;
     }
     for id in [true, false] {
-        let without_name = width(&build(None, id, true)) + LABEL_GAP.len();
+        let without_name = width(&build(None, id)) + LABEL_GAP.len();
         let budget = maximum.saturating_sub(without_name);
         if budget >= 4 {
-            return build(
-                Some(crate::ui::truncate_end(name, budget).to_string()),
-                id,
-                true,
-            );
+            return build(Some(crate::ui::truncate_end(name, budget).to_string()), id);
         }
     }
-    let bare = build(None, false, true);
-    if width(&bare) <= maximum {
-        bare
-    } else {
-        build(None, false, false)
-    }
+    build(None, false)
 }
 
 /// The label's spans: the name bold in the toast's green, the size reversed in
@@ -223,7 +209,6 @@ fn label_spans(parts: Vec<(LabelPart, String)>, mode_colour: Color, p: &Palette)
                 .bg(mode_colour)
                 .add_modifier(Modifier::BOLD),
             LabelPart::Id => Style::default().fg(p.overlay1).bg(p.panel_bg),
-            LabelPart::Version => Style::default().fg(p.green).bg(p.panel_bg),
         };
         spans.push(Span::styled(text, style));
     }
@@ -235,12 +220,11 @@ fn label_text(
     index: usize,
     address: &str,
     name: &str,
-    version: &str,
     inner: Rect,
     maximum: usize,
     numbered: bool,
 ) -> String {
-    label_parts(index, address, name, version, inner, maximum, numbered)
+    label_parts(index, address, name, inner, maximum, numbered)
         .into_iter()
         .map(|(_, text)| text)
         .collect::<Vec<_>>()
@@ -306,8 +290,9 @@ pub(super) fn paint(
     let mut covered = Vec::new();
     let p = &state.config.palette;
     let resize = state.mode == ClientShellMode::Resize;
-    // Info mode and resize mode are one overlay (fork issue 331): the same number, size and
-    // version labels, and only the colour tells them apart. PANES is red and RESIZE violet:
+    // Info mode and resize mode are one overlay (fork issue 331): the same number and size
+    // labels, and only the colour tells them apart; the version is once in the mode bar (fork
+    // issue 484). PANES is red and RESIZE violet:
     // each mode paints its chip, its keys, its size badges and its borders in its own colour
     // (docs/ui-style.md, Mode colour).
     let numbered = state.pane_labels_explicit || resize;
@@ -332,7 +317,6 @@ pub(super) fn paint(
             index,
             &pane.pane_id,
             name,
-            version,
             inner,
             usize::from(if boxed {
                 inner.width - chrome
@@ -715,44 +699,34 @@ mod tests {
     fn label_reads_name_size_id_and_shortens_the_name_then_drops_the_id() {
         // Fork issue 263: title first, then the size chip, then the pane id.
         let inner = Rect::new(0, 0, 80, 20);
-        let parts = label_parts(0, "w5:p16", "herdr", "0.11.0", inner, 80, false);
+        let parts = label_parts(0, "w5:p16", "herdr", inner, 80, false);
         assert_eq!(
             parts,
             vec![
                 (LabelPart::Name, "herdr".to_owned()),
                 (LabelPart::Size, " 80x20 ".to_owned()),
-                (LabelPart::Version, "0.11.0".to_owned()),
                 (LabelPart::Id, "w5:p16".to_owned()),
             ]
         );
         assert_eq!(
-            label_text(0, "w5:p16", "herdr", "0.11.0", inner, 80, true),
-            "1  herdr   80x20   0.11.0  w5:p16"
+            label_text(0, "w5:p16", "herdr", inner, 80, true),
+            "1  herdr   80x20   w5:p16"
         );
 
-        let text = label_text(0, "w5:p16", "very long name", "0.11.0", inner, 30, true);
+        let text = label_text(0, "w5:p16", "very long name", inner, 22, true);
         assert!(text.contains(" 80x20 "), "the size always stays: {text}");
-        assert!(text.contains("0.11.0"), "the version stays: {text}");
         assert!(
             !text.contains("w5:p16"),
             "the id goes before the name: {text}"
         );
-        assert!(super::super::render::display_width(&text) <= 30);
+        assert!(super::super::render::display_width(&text) <= 22);
     }
 
     #[test]
     fn label_styles_name_green_size_reversed_id_plain_grey() {
         let p = Palette::catppuccin();
         let line = label_spans(
-            label_parts(
-                0,
-                "w5:pV",
-                "herdr",
-                "0.11.0",
-                Rect::new(0, 0, 138, 52),
-                80,
-                false,
-            ),
+            label_parts(0, "w5:pV", "herdr", Rect::new(0, 0, 138, 52), 80, false),
             p.red,
             &p,
         );

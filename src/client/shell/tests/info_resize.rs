@@ -1,5 +1,6 @@
-//! Info mode (prefix+i, alt+i) and resize mode (prefix+r) share one overlay: the same number,
-//! size and version label on every pane, and only the colour tells them apart (fork issue 331).
+//! Info mode (prefix+i, alt+i) and resize mode (prefix+r) share one overlay: the same number and
+//! size label on every pane (the version once, in the bar: fork issue 484), and only the colour
+//! tells them apart (fork issue 331).
 //! https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/331
 use super::*;
 use crate::client::frame_output::ComposedFrame;
@@ -89,7 +90,7 @@ fn label_rows(state: &mut ClientShellState) -> (ComposedFrame, Vec<String>) {
 }
 
 #[test]
-fn info_and_resize_overlays_both_show_number_size_and_version_per_pane() {
+fn info_and_resize_overlays_show_number_and_size_per_pane_and_the_version_once_in_the_bar() {
     let mut state = three_panes();
     // The unified overlay's text capture, printed for the PR (cargo test -- --nocapture).
     for mode in ["info", "resize"] {
@@ -101,8 +102,9 @@ fn info_and_resize_overlays_both_show_number_size_and_version_per_pane() {
         let (_, rows) = label_rows(&mut state);
         let text = rows.join("\n");
         for pane in 1..=3 {
-            // Each pane's label: the number, then the 48x24 size chip and the version.
-            let label = format!("{pane}  terminal   48x24   0.11.0  pane_{pane}");
+            // Each pane's label: the number, then the 48x24 size chip and the id; no version
+            // (every pane shares the server, the bar shows it once: fork issue 484).
+            let label = format!("{pane}  terminal   48x24   pane_{pane}");
             assert!(
                 text.contains(&label),
                 "{mode}: pane {pane} label {label:?}:\n{text}"
@@ -114,6 +116,15 @@ fn info_and_resize_overlays_both_show_number_size_and_version_per_pane() {
         }
         let bar = rows.iter().find(|row| row.contains("window")).unwrap();
         println!("{}", bar.trim_end());
+        assert_eq!(
+            text.matches("0.11.0").count(),
+            1,
+            "{mode}: the version once:\n{text}"
+        );
+        assert!(
+            bar.contains("0.11.0"),
+            "{mode}: the version is in the bar: {bar}"
+        );
     }
 }
 
