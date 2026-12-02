@@ -209,16 +209,42 @@ switch_workspace = "prefix+shift+1..9"
 focus_agent = "prefix+alt+1..9"
 ```
 
-A range can also continue past nine with letters, so lists longer than nine entries stay reachable:
+Entries 1–9 take the digits. Letters reach entries 10 and later, so lists longer than nine entries stay reachable. How a letter picks its entry depends on the action.
+
+### Space letters
+
+`switch_workspace` letters reach spaces in the order you list them. The first letter reaches space 10, the second reaches space 11, and so on, on every platform:
+
+```toml
+[keys]
+switch_workspace = ["prefix+1..9", "prefix+a", "prefix+b", "prefix+c", "prefix+d", "prefix+f", "prefix+g"]
+```
+
+Here `prefix+a` switches to space 10 and `prefix+g` to space 15. Add `"prefix+u"` to the list and it switches to space 16.
+
+With `show_workspace_numbers` on, the sidebar shows a space's letter only when a binding reaches that space. In the example, spaces 16 and later show no letter. Spaces 1–9 always show their digit.
+
+Each key belongs to one action:
+
+- A letter that another binding of yours already holds is refused. `herdr config check` reports it, for example `prefix+n: kept keys.next_workspace, disabled keys.switch_workspace`. The refused letter reaches no space, and the next letter in the list takes its place.
+- A letter that only a default binding uses goes to the space, as with any key you bind yourself. If that leaves the default action with no key, `herdr config check` prints a warning that names it.
+
+By default, `prefix+` followed by `b`, `c`, `e`, `g`, `h`, `i`, `j`, `k`, `l`, `m`, `n`, `o`, `p`, `q`, `r`, `s`, `v`, `w`, `x`, or `z` already runs another action. A range such as `prefix+a..z` takes every letter it names in the same way, so list the letters you want one by one.
+
+Letters count separately for each form of binding. For example, `prefix+` letters and `ctrl+alt+` letters each start again at space 10.
+
+On macOS, an `alt+` letter on `e`, `i`, `n`, or `u` reaches no space, for the reason given below. A `prefix+` letter is not affected: after the prefix, `u` is a plain `u`.
+
+### Agent and tab letters
+
+`focus_agent` and `switch_tab` letters follow a fixed sequence. Entry 10 is `a`, and each later entry takes the next letter of the sequence, whether or not you bind it:
 
 ```toml
 [keys]
 focus_agent = ["prefix+alt+1..9", "prefix+alt+a..z"]
 ```
 
-Entries 1–9 take the digits, then the letters continue from entry 10.
-
-On **every platform**, the letters `h`, `j`, `k`, and `l` are **skipped**: `prefix+h/j/k/l` move pane focus, so a jump letter there could never reach its row.
+On **every platform**, the letters `h`, `j`, `k`, and `l` are **skipped** in this sequence: `prefix+h/j/k/l` move pane focus, so a jump letter there could never reach its row.
 
 On **macOS**, the letters `e`, `i`, `n`, and `u` are also **skipped**. Those are Option dead keys on ABC and most Latin layouts — Option+e produces `´` and Option+i produces a pending `ˆ` rather than `alt+e` or `alt+i`, so the keypress never reaches Herdr. Ghostty's `macos-option-as-alt` does not change this: it defeats the plain Option translation but not dead-key composition. Skipping them means every jump letter Herdr shows is one you can actually press, at the cost of the entry-to-letter mapping differing from Linux and Windows, which keep the rest of `a..z`. So on macOS entry 14 is `alt+f`, not `alt+e`.
 
