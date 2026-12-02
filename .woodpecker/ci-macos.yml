@@ -9,10 +9,12 @@
 labels:
   platform: darwin/arm64
 
+# Not on push or pull_request (fork issue 487): the fast release path runs this same `just check` on this same
+# m4m right after each deploy (post-deploy suite with automatic rollback), and a push-triggered run held the
+# heavy lock for ~20 min, so every release build queued behind it. Run it by hand or on a schedule.
 when:
-  - event: push
-  - event: pull_request
   - event: manual
+  - event: cron
 
 steps:
   - name: check
