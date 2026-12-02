@@ -1,0 +1,276 @@
+"""
+The herdr-max Linux gate (https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/477): what `just check`
+runs on Linux, plus the scalar libghostty step of the GitHub ubuntu job, in Dagger so any CI can call it.
+
+`dagger check` runs every check below. `lint`, `test` and `tasksKv` share one cargo target cache, which is LOCKED,
+so they take turns on it instead of rebuilding three times; `docsContract` and `ghosttyScalar` run beside them.
+Not here: `windows-lint` (we do not use Windows; ac 2026-11-30) and the macOS half, which the Woodpecker
+darwin agent runs natively (.woodpecker/ci-macos.yml).
+
+Every download is pinned by version and sha256, and none comes from GitHub (the CI engines' squid refuses it):
+the base image from Harbor's Docker Hub proxy, apt from deb.debian.org, clippy and rustfmt from
+static.rust-lang.org, crates (and `just`, `cargo-nextest`) from crates.io, zig from ziglang.org, bun from
+registry.npmjs.org, and libghostty-vt's zig packages from deps.files.ghostty.org.
+"""
+type Herdr {
+  """
+  The repository from the workspace, without git metadata, build output or caches. The git metadata is left out on
+  purpose: a worktree's `.git` is a file that points outside the workspace, and a CI clone's history is not
+  needed; `checkout` gives the tree a git repository of its own.
+  """
+  pub source: Directory!
+
+  new(ws: Workspace!) {
+    self.source = ws.directory("/", exclude: [
+      ".git",
+      "target",
+      "**/node_modules",
+      "**/.zig-cache",
+      "vendor/libghostty-vt/zig-pkg",
+      ".local",
+      "result",
+      "result-*",
+      "backlog",
+    ])
+    self
+  }
+
+  """
+  Rust 1.96.1 (rust-toolchain.toml) with clippy and rustfmt, zig 0.16.0 (the vendored libghostty-vt needs exactly
+  this version), bun 1.3.14 (the GitHub CI's pin), just and cargo-nextest, and the tools the tests call: git,
+  python3, dbus-daemon (with the session bus config), ps, openssl. The tests run as the unprivileged user `ci`,
+  because some of them chmod a file to 0o000 and expect a refusal that root would never get.
+  Base image: the OCI index of rust:1.96.1-slim-trixie, read from Harbor's dockerhub-proxy on 2026-11-30 (linux/amd64
+  child sha256:d8f0d5c0..., linux/arm64 child sha256:bfa306c1...). A bump is a new digest.
+  bun is the x64 *baseline* build: the default one needs AVX2, which a Proxmox VM's default CPU type lacks.
+  """
+  toolchain: Container! {
+    container
+      .from("harbor.cat-bluegill.ts.net/dockerhub-proxy/library/rust:1.96.1-slim-trixie@sha256:31ee7fc65186be7e0e0ccb3f2ca305f14e4739e7642a1ae65753aa5d7b874523")
+      .withExec(["bash", "-c", """
+        set -euo pipefail
+        export DEBIAN_FRONTEND=noninteractive
+        # The CI engine's egress proxy is CONNECT/443 only (the engine hands execs https_proxy), so
+        # apt must use https: the image's plain-http sources have no route and hang (pipeline 7).
+        sed -i 's#http://#https://#g' /etc/apt/sources.list.d/debian.sources
+        apt-get update
+        apt-get install -y --no-install-recommends \
+          ca-certificates curl dbus-daemon dbus-session-bus-common git nodejs openssh-client openssl procps python3 xz-utils
+        rm -rf /var/lib/apt/lists/*
+
+        rustup component add clippy rustfmt
+
+        case "$(uname -m)" in
+          x86_64)
+            zig_url=https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+            zig_sha=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
+            bun_pkg=bun-linux-x64-baseline
+            bun_sha=1d58ab332bf81a31ef3d59d0ddaf2d60e8889b7da9e6a41762492bf5675a2be5
+            ;;
+          aarch64)
+            zig_url=https://ziglang.org/download/0.16.0/zig-aarch64-linux-0.16.0.tar.xz
+            zig_sha=ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17
+            bun_pkg=bun-linux-aarch64
+            bun_sha=97631ecfb616c248a4662599c555a59e2a18140a2ec1c0038a89bff08b815169
+            ;;
+          *)
+            echo "unsupported architecture: $(uname -m)" >&2
+            exit 1
+            ;;
+        esac
+
+        curl -fsSL --retry 3 -o /tmp/zig.tar.xz "$zig_url"
+        echo "$zig_sha  /tmp/zig.tar.xz" | sha256sum -c -
+        mkdir -p /opt/zig
+        tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+        test "$(/opt/zig/zig version)" = 0.16.0
+
+        curl -fsSL --retry 3 -o /tmp/bun.tgz "https://registry.npmjs.org/@oven/$bun_pkg/-/$bun_pkg-1.3.14.tgz"
+        echo "$bun_sha  /tmp/bun.tgz" | sha256sum -c -
+        tar -xzf /tmp/bun.tgz -C /tmp
+        install -m 0755 /tmp/package/bin/bun /usr/local/bin/bun
+        rm -rf /tmp/zig.tar.xz /tmp/bun.tgz /tmp/package
+
+        cargo install --locked --version 1.59.0 just
+        cargo install --locked --version 0.9.152 cargo-nextest
+        rm -rf "$CARGO_HOME/registry" "$CARGO_HOME/git"
+
+        useradd --create-home --uid 1000 --shell /bin/bash ci
+        chown -R ci:ci "$CARGO_HOME" "$RUSTUP_HOME"
+        """])
+  }
+
+  """
+  The source at /src as user `ci`, with the environment the GitHub CI sets, as a git repository of one commit with a
+  fixed date (scripts/test_beta_build_id.py reads HEAD; the fixed date keeps the commit, and so this layer,
+  the same for the same tree). Cargo's registry and git caches and zig's caches are cache volumes.
+  Incremental compilation is off: the target dir is a cache volume that nothing trims.
+  """
+  checkout: Container! {
+    toolchain
+      .withEnvVariable("PATH", "/opt/zig:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+      .withEnvVariable("HOME", "/home/ci")
+      .withEnvVariable("USER", "ci")
+      .withEnvVariable("ZIG", "/opt/zig/zig")
+      .withEnvVariable("LANG", "C.UTF-8")
+      .withEnvVariable("CARGO_INCREMENTAL", "0")
+      .withEnvVariable("CARGO_PROFILE_DEV_DEBUG", "1")
+      .withEnvVariable("CARGO_PROFILE_TEST_DEBUG", "1")
+      .withEnvVariable("ZIG_GLOBAL_CACHE_DIR", "/cache/zig")
+      .withEnvVariable("ZIG_LOCAL_CACHE_DIR", "/cache/zig")
+      .withDirectory("/src", source, owner: "ci")
+      .withWorkdir("/src")
+      .withUser("ci")
+      .withExec(["bash", "-c", """
+        set -euo pipefail
+        export GIT_AUTHOR_DATE=2000-01-01T00:00:00Z GIT_COMMITTER_DATE=2000-01-01T00:00:00Z
+        git init -q -b master
+        git add -A
+        git -c user.name=herdr-ci -c user.email=ci@invalid commit -q --no-verify -m "ci: workspace snapshot"
+        """])
+      # The whole CARGO_HOME is one volume, so cargo's package-cache lock (.package-cache) is shared too: with only
+      # registry/ and git/ mounted, parallel checks unpacked the same crate at once ("File exists", pipeline 8).
+      # The binaries stay in /usr/local/cargo/bin (PATH); rustup finds its toolchains through RUSTUP_HOME.
+      .withMountedCache(
+        path: "/cache/cargo-home",
+        cache: cacheVolume("herdr-cargo-home"),
+        sharing: CacheSharingMode.SHARED,
+        owner: "ci",
+      )
+      .withEnvVariable("CARGO_HOME", "/cache/cargo-home")
+      .withMountedCache(
+        path: "/cache/zig",
+        cache: cacheVolume("herdr-zig"),
+        sharing: CacheSharingMode.SHARED,
+        owner: "ci",
+      )
+      .withMountedCache(
+        path: "/src/vendor/libghostty-vt/zig-pkg",
+        cache: cacheVolume("herdr-zig-pkg"),
+        sharing: CacheSharingMode.SHARED,
+        owner: "ci",
+      )
+      # zig's own fetcher gets "400 Bad Request" from the CONNECT-only egress proxy (pipeline 8), so the packages
+      # the libghostty-vt build reads are fetched with curl and handed to `zig fetch <file>`, which stores each under
+      # its content hash in the global cache and unpacks it into the project's zig-pkg (zig 0.16 runs `fetch` only
+      # inside a project, hence the cd); the build then finds them and fetches nothing. A hash that does not match
+      # fails here. The list is vendor/libghostty-vt/zig-pkg on a machine that built it (refresh it when
+      # libghostty-vt is re-vendored). translate-c (codeberg) and arocc (GitHub) come from our Gitea mirror: the CI
+      # proxy allows neither host (security G4).
+      .withExec(["bash", "-c", """
+        set -euo pipefail
+        cd /src/vendor/libghostty-vt
+        set -- \
+          uucode-0.2.0-ZZjBPlK5VADj7fdoq7G8LIHzD5o6FSkcBXXrRWr4jnrA https://deps.files.ghostty.org/uucode-2826a37a4562284fdacd8fa029d49509cc9bffcd.tar.gz \
+          translate_c-0.0.0-Q_BUWhVNBwDOEcIqub4VFPJPB6D9dgwzUMHTX5KWr8Xr https://gitea.cat-bluegill.ts.net/ac/zig-deps-mirror/releases/download/deps-2026-12-02/translate-c-4e879eb8aba615de112eabd1231ea6e01920cead.tar.gz \
+          aro-0.0.0-JSD1Qk6lNgDdcDV4Vh7Sfy-34m2TluIVOdPzMmj_0BjX https://gitea.cat-bluegill.ts.net/ac/zig-deps-mirror/releases/download/deps-2026-12-02/arocc-f97cdfc3779aec4b242299e2fc9a1c828c3547c6.tar.gz \
+          N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o https://deps.files.ghostty.org/zlib-1220fed0c74e1019b3ee29edae2051788b080cd96e90d56836eea857b0b966742efb.tar.gz \
+          N-V-__8AADYiAAB_80AWnH1AxXC0tql9thT-R-DYO1gBqTLc https://deps.files.ghostty.org/pixels-12207ff340169c7d40c570b4b6a97db614fe47e0d83b5801a932dcd44917424c8806.tar.gz \
+          N-V-__8AAEFmBABuDGOKxAI6VMg41b9euMZ-z7HS9EcUdaor https://deps.files.ghostty.org/ghostty-themes-release-20260831-151010-752a9c0.tgz \
+          N-V-__8AAGmZhABbsPJLfbqrh6JTHsXhY6qCaLAQyx25e0XE https://deps.files.ghostty.org/highway-66486a10623fa0d72fe91260f96c892e41aceb06.tar.gz \
+          N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI https://deps.files.ghostty.org/wuffs-7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz
+        while [ "$#" -gt 0 ]; do
+          hash=$1 url=$2
+          shift 2
+          if [ -e "zig-pkg/$hash" ]; then continue; fi
+          name=$(basename "$url")
+          curl -fsSL --retry 3 -o "/tmp/$name" "$url"
+          got=$(zig fetch "/tmp/$name")
+          rm -f "/tmp/$name"
+          if [ "$got" != "$hash" ]; then echo "zig package hash mismatch for $url: got $got, want $hash" >&2; exit 1; fi
+        done
+        """])
+  }
+
+  """
+  `checkout` with the shared cargo target dir. LOCKED: one cargo run at a time, so the checks that use it never
+  fight over it or rebuild what another one just built.
+  """
+  cargoShared: Container! {
+    checkout
+      # One cargo build on the VM at a time: two at once (this and ghostty-scalar's) ran it out of memory
+      # (pipeline 10, OOM killer). Every cargo check takes this LOCKED volume, which holds nothing.
+      .withMountedCache(
+        path: "/cache/build-slot",
+        cache: cacheVolume("herdr-build-slot"),
+        sharing: CacheSharingMode.LOCKED,
+        owner: "ci",
+      )
+      .withMountedCache(
+        path: "/cache/target",
+        cache: cacheVolume("herdr-target"),
+        sharing: CacheSharingMode.LOCKED,
+        owner: "ci",
+      )
+      .withEnvVariable("CARGO_TARGET_DIR", "/cache/target")
+  }
+
+  """
+  rustfmt and clippy with warnings as errors (just lint).
+  """
+  pub lint: Void @check {
+    cargoShared.withExec(["just", "lint"]).sync
+    null
+  }
+
+  """
+  The nextest suite, the maintenance, UI hot-path and integration asset tests (just ci-tests 'all()', as the GitHub
+  ubuntu job runs it).
+  """
+  pub test: Void @check {
+    cargoShared.withExec(["just", "ci-tests", "all()"]).sync
+    null
+  }
+
+  """
+  clippy and the task tests with the kv task store built in, which betas ship (just tasks-kv-check).
+  """
+  pub tasksKv: Void @check {
+    cargoShared.withExec(["just", "tasks-kv-check"]).sync
+    null
+  }
+
+  """
+  The documentation snapshot and release lifecycle tests (just docs-contract-test).
+  """
+  pub docsContract: Void @check {
+    checkout.withExec(["just", "docs-contract-test"]).sync
+    null
+  }
+
+  """
+  libghostty-vt without SIMD and with runtime safety, and the tests that touch it (the GitHub ubuntu job's
+  "Check scalar libghostty with runtime safety"). Its own target cache: these settings rebuild libghostty-vt and
+  everything above it, and sharing the target dir would rebuild it back and forth on every run.
+  """
+  pub ghosttyScalar: Void @check {
+    checkout
+      # One cargo build on the VM at a time: two at once (this and ghostty-scalar's) ran it out of memory
+      # (pipeline 10, OOM killer). Every cargo check takes this LOCKED volume, which holds nothing.
+      .withMountedCache(
+        path: "/cache/build-slot",
+        cache: cacheVolume("herdr-build-slot"),
+        sharing: CacheSharingMode.LOCKED,
+        owner: "ci",
+      )
+      .withMountedCache(
+        path: "/cache/target",
+        cache: cacheVolume("herdr-target-scalar"),
+        sharing: CacheSharingMode.LOCKED,
+        owner: "ci",
+      )
+      .withEnvVariable("CARGO_TARGET_DIR", "/cache/target")
+      .withEnvVariable("LIBGHOSTTY_VT_SIMD", "false")
+      .withEnvVariable("LIBGHOSTTY_VT_OPTIMIZE", "ReleaseSafe")
+      .withExec([
+        "cargo", "nextest", "run", "--locked",
+        "-E", "package(ghostty-vt) | test(ghostty)",
+        "--status-level", "fail",
+        "--final-status-level", "fail",
+        "--failure-output", "final",
+        "--success-output", "never",
+      ])
+      .sync
+    null
+  }
+}

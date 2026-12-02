@@ -1,0 +1,15 @@
+# Dagger workspace for the homelab CI gate (https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/477, house
+# rule dagger-ci-internal). Same shape as ac/direction-clipper: the Dang SDK is the commit ac/images runs, read from
+# our Gitea mirror, because the CI engines' squid refuses github.com. A bump is a new sha that security reads.
+[modules.dang-sdk]
+source = "gitea.cat-bluegill.ts.net/ac/dang-sdk@14ba9d349167cb32b3a06f4229f534509a30ac62"
+
+[sdks.dang]
+module = "dang-sdk"
+
+[modules.herdr]
+source = ".dagger/modules/herdr"
+
+[sdks.dang.scopes.".dagger/modules/herdr"]
+is-module = true
+name = "herdr"
