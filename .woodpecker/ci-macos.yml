@@ -4,8 +4,8 @@
 # containers, since Dagger runs Linux containers and this half exists to test macOS. `just check` skips windows-lint
 # on macOS by itself (AC-forks/herdr-max#83). The Linux half is .woodpecker/ci.yml.
 #
-# The agent wraps `bash` so each step already takes /tmp/m4m-heavy.lock at nice 15; do not add another lockf here
-# (the lock is not re-entrant). HOME is a per-workflow temp dir, so the warm target dir has an absolute path.
+# The agent wraps `bash` so each step already runs in an m4m-heavy slot at nice 15 (macos-setup #137); do not add
+# another m4m-heavy or lockf here. HOME is a per-workflow temp dir, so the warm target dir has an absolute path.
 labels:
   platform: darwin/arm64
 

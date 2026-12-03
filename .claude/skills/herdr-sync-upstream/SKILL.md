@@ -54,11 +54,11 @@ endpoint contract" decides what may change on the wire.
   What it runs, which you can also run by hand from the worktree:
 
   ```bash
-  lockf -k /tmp/m4m-heavy.lock nice -n 15 env CARGO_BUILD_JOBS=6 CARGO_INCREMENTAL=0 \
+  m4m-heavy --repo herdr -- env CARGO_BUILD_JOBS=6 CARGO_INCREMENTAL=0 \
     NEXTEST_TEST_THREADS=6 ZIG=/opt/homebrew/opt/zig@0.16/bin/zig timeout 2400 just check
   ```
 
-  The lock is `/tmp/m4m-heavy.lock`; one heavy job at a time on the Mac. Cap jobs at 6
+  `m4m-heavy` (macos-setup #137) runs it in one of the Mac's FIFO heavy-job slots at nice 15. Cap jobs at 6
   (4 when the load is high). The runner only scans worktrees named `port-*`, `fix-*` and
   `sync-v0.9.3` under `~/dev/worktrees/herdr/`; for a new name, add it to its `for wt in`
   line or use the manual command above. Check `df -h /System/Volumes/Data` first; it stops

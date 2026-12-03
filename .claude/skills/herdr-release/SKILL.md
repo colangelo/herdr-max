@@ -24,7 +24,7 @@ before cutting the stable `X.Y.Z-ac`.
 
 Two builders publish the same rolling build. **`just release-local` is the default
 on m4m** (#235): it builds the Apple-silicon binary there under
-`/tmp/m4m-heavy.lock` (~2 min cold, ~1 min warm, against ~8–9 min on GitHub)
+an `m4m-heavy` slot (~2 min cold, ~1 min warm, against ~8–9 min on GitHub)
 and publishes it through the same `scripts/beta_publish.sh` and
 `scripts/beta_formula.sh`. Its formula is arm64-only (`depends_on arch:
 :arm64`; no Intel Mac is left). The ref must be pushed to GitHub; the build

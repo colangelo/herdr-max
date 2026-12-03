@@ -14,7 +14,7 @@
 #   BETA_LOCAL_STATE      build clone, tap clone and output (default
 #                         ~/.local/state/herdr-beta-local); kept between runs
 #                         so a rebuild only compiles what changed
-#   BETA_LOCAL_LOCK       the shared heavy-build lock (default /tmp/m4m-heavy.lock)
+#   BETA_LOCAL_HEAVY      the m4m heavy-job slot runner (default m4m-heavy when on PATH; macos-setup #137)
 #   BETA_LOCAL_JOBS       cargo jobs (default 6)
 #   BETA_SIGN_IDENTITY    codesign identity (default the keychain's first
 #                         "Apple Development" one)
@@ -25,7 +25,7 @@ REF=${1:-master}
 REPO=colangelo/herdr-max
 TAP=colangelo/homebrew-tap
 STATE=${BETA_LOCAL_STATE:-$HOME/.local/state/herdr-beta-local}
-LOCK=${BETA_LOCAL_LOCK:-/tmp/m4m-heavy.lock}
+HEAVY=${BETA_LOCAL_HEAVY:-$(command -v m4m-heavy || true)}
 JOBS=${BETA_LOCAL_JOBS:-6}
 DRY_RUN=${BETA_LOCAL_DRY_RUN:-}
 TARGET=aarch64-apple-darwin
@@ -68,10 +68,12 @@ TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
 ids=$(GH_REPO=$REPO "$SCRIPTS/beta_version.sh")
 BUILD_ID=$(sed -n 's/^build_id=//p' <<<"$ids")
 VERSION=$(sed -n 's/^version=//p' <<<"$ids")
-step "2/6 build ${VERSION} at ${SHA:0:8} (${TARGET}, ${JOBS} jobs, waits for ${LOCK})"
+step "2/6 build ${VERSION} at ${SHA:0:8} (${TARGET}, ${JOBS} jobs, waits for an m4m-heavy slot)"
 started=$(date +%s)
 # Builds carry the kv task store the work panel reads (fork issue 265).
-lockf -k "$LOCK" nice -n 15 env \
+# m4m-heavy hands out one of its FIFO slots and runs the command at nice 15; without it (another Mac), plain nice.
+if [ -n "$HEAVY" ]; then RUNNER=("$HEAVY" --repo herdr --); else RUNNER=(nice -n 15); fi
+"${RUNNER[@]}" env \
   CARGO_BUILD_JOBS="$JOBS" CARGO_INCREMENTAL=0 ZIG="$ZIG" \
   LIBGHOSTTY_VT_OPTIMIZE=ReleaseFast LIBGHOSTTY_VT_SIMD=true \
   HERDR_BUILD_CHANNEL=max HERDR_BUILD_ID="$BUILD_ID" \
