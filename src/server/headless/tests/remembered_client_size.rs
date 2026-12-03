@@ -158,3 +158,93 @@ async fn cold_start_spawns_restored_panes_at_remembered_size() {
     );
     shutdown_test_runtimes(&mut server);
 }
+
+#[tokio::test]
+async fn a_small_only_client_leaves_tabs_it_does_not_view_at_their_size() {
+    let mut server = test_headless_server();
+    let mut workspace = crate::workspace::Workspace::test_new("small-viewer");
+    let viewed_pane = workspace.tabs[0].root_pane;
+    let other_tab = workspace.test_add_tab(Some("other"));
+    let other_pane = workspace.tabs[other_tab].root_pane;
+    for pane in [viewed_pane, other_pane] {
+        workspace.insert_test_runtime(
+            pane,
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b""),
+        );
+    }
+    server.app.state.workspaces = vec![workspace];
+    server.app.state.active = Some(0);
+    server.app.state.selected = 0;
+    server.app.state.mode = crate::app::Mode::Terminal;
+    let size = |server: &HeadlessServer, pane| {
+        server.app.state.workspaces[0].test_runtimes[&pane].current_size()
+    };
+
+    let (wide_control, _wide_render) = connect_test_shell(&mut server, 1, 200, 50);
+    let _ = wide_control.recv().expect("wide snapshot");
+    let wide = size(&server, other_pane);
+    assert_eq!(
+        size(&server, viewed_pane),
+        wide,
+        "a normal only client sizes every tab"
+    );
+    server.remove_client_and_resize_if_needed(1);
+
+    let (small_control, _small_render) = connect_test_shell(&mut server, 2, 47, 23);
+    let _ = small_control.recv().expect("small snapshot");
+    assert_ne!(
+        size(&server, viewed_pane),
+        wide,
+        "the viewed tab follows the small client"
+    );
+    assert_eq!(
+        size(&server, other_pane),
+        wide,
+        "a tab it does not view keeps its size"
+    );
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
+async fn a_normal_resize_with_two_clients_regrows_tabs_nobody_views() {
+    let mut server = test_headless_server();
+    let mut workspace = crate::workspace::Workspace::test_new("two-viewers");
+    let viewed_pane = workspace.tabs[0].root_pane;
+    let other_tab = workspace.test_add_tab(Some("other"));
+    let other_pane = workspace.tabs[other_tab].root_pane;
+    for pane in [viewed_pane, other_pane] {
+        workspace.insert_test_runtime(
+            pane,
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b""),
+        );
+    }
+    server.app.state.workspaces = vec![workspace];
+    server.app.state.active = Some(0);
+    server.app.state.selected = 0;
+    server.app.state.mode = crate::app::Mode::Terminal;
+    let size = |server: &HeadlessServer, pane| {
+        server.app.state.workspaces[0].test_runtimes[&pane].current_size()
+    };
+
+    let (small_control, _small_render) = connect_test_shell(&mut server, 1, 47, 23);
+    let _ = small_control.recv().expect("small snapshot");
+    let (second_control, _second_render) = connect_test_shell(&mut server, 2, 200, 50);
+    let _ = second_control.recv().expect("second snapshot");
+    let shrunk = size(&server, other_pane);
+
+    assert!(server.handle_server_event(ServerEvent::ClientShellResize {
+        client_id: 1,
+        surface_cols: 200,
+        surface_rows: 50,
+        cell_width_px: 0,
+        cell_height_px: 0,
+        pixel_mouse: false,
+    }));
+    assert_ne!(size(&server, other_pane), shrunk);
+    assert_eq!(
+        size(&server, other_pane),
+        size(&server, viewed_pane),
+        "the tab nobody views is laid out at the normal size again"
+    );
+    shutdown_test_runtimes(&mut server);
+}

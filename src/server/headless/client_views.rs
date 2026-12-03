@@ -644,9 +644,42 @@ impl HeadlessServer {
             crate::kitty_graphics::HostCellSize::default()
         };
         let area = Rect::new(0, 0, cols, rows);
-        if self.app_client_count() == 1 {
-            for (workspace_index, workspace) in self.app.state.workspaces.iter().enumerate() {
-                for tab_index in 0..workspace.tabs.len() {
+        // Tabs no client views are sized too, so switching is instant and agents read whole
+        // lines from them, but only at a size worth remembering: a phone or a small window
+        // would leave every hidden pane that narrow (#488).
+        let size_unviewed_tabs =
+            crate::app::state::rememberable_client_size((cols, rows)).is_some();
+        let viewed_by_others = if self.app_client_count() == 1 {
+            std::collections::HashSet::new()
+        } else {
+            crate::ui::compute_tab_surface_for(
+                &self.app.state,
+                &self.app.terminal_runtimes,
+                Some(target),
+                area,
+                true,
+                cell_size,
+            );
+            self.clients
+                .iter()
+                .filter(|(&id, client)| {
+                    id != client_id && client.is_active_shell_client() && client.writer.is_some()
+                })
+                .filter_map(|(&id, _)| self.shell_target_for_client(id))
+                .map(|t| (t.workspace_index, t.tab_index))
+                .collect::<std::collections::HashSet<_>>()
+        };
+        let only_client = self.app_client_count() == 1;
+        for (workspace_index, workspace) in self.app.state.workspaces.iter().enumerate() {
+            for tab_index in 0..workspace.tabs.len() {
+                let own =
+                    workspace_index == target.workspace_index && tab_index == target.tab_index;
+                let size_it = if own {
+                    only_client
+                } else {
+                    size_unviewed_tabs && !viewed_by_others.contains(&(workspace_index, tab_index))
+                };
+                if size_it {
                     crate::ui::resize_tab_surface(
                         &self.app.state,
                         &self.app.terminal_runtimes,
@@ -657,15 +690,6 @@ impl HeadlessServer {
                     );
                 }
             }
-        } else {
-            crate::ui::compute_tab_surface_for(
-                &self.app.state,
-                &self.app.terminal_runtimes,
-                Some(target),
-                area,
-                true,
-                cell_size,
-            );
         }
         if self
             .popup_owner_tab_id

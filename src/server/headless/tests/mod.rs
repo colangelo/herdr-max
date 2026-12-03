@@ -2836,8 +2836,11 @@ async fn client_shell_tabs_render_accept_input_and_resize_independently() {
     let singleton_first = server.app.state.workspaces[0].test_runtimes[&first_pane].current_size();
     let singleton_second =
         server.app.state.workspaces[0].test_runtimes[&second_pane].current_size();
-    assert_ne!(singleton_first, first_size);
-    assert_eq!(singleton_first, singleton_second);
+    assert_eq!(
+        singleton_first, first_size,
+        "a small only client leaves the tab it does not view at its size"
+    );
+    assert_eq!(singleton_second, resized_second);
     shutdown_test_runtimes(&mut server);
 }
 
