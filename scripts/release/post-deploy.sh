@@ -11,7 +11,7 @@ BIN=$(cd "$(dirname "$0")" && pwd)
 REPO=/Users/ac/_sync/dev/herdr
 BELL=/Users/ac/_sync/dev/infra/tools/agent-bell/agent-bell
 WT=/Users/ac/dev/worktrees/herdr/post-deploy-$VER
-HEAVY=(m4m-heavy --repo herdr -- env CARGO_BUILD_JOBS=6 NEXTEST_TEST_THREADS=6 NEXTEST_RETRIES=2 ZIG=/opt/homebrew/opt/zig@0.16/bin/zig CARGO_TARGET_DIR=/Users/ac/dev/worktrees/herdr/.target-shared)
+HEAVY=(m4m-heavy --repo herdr -- env NEXTEST_RETRIES=2 ZIG=/opt/homebrew/opt/zig@0.16/bin/zig CARGO_TARGET_DIR=/Users/ac/dev/worktrees/herdr/.target-shared)
 # say <to> <flags> <text>: <flags> is one word list, split on purpose (--queue, or --wake --urgent).
 say() { local to=$1 flags=$2 text=$3; # shellcheck disable=SC2086
   "$BELL" send --to "$to" $flags "$text" 2>&1 | tail -1 | jq -r '.to+" "+.state' 2>/dev/null; }

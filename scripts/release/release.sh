@@ -25,7 +25,7 @@ VER=$1; shift
 S=$HOME/.local/state/herdr-land
 R=colangelo/herdr-max
 BELL=/Users/ac/_sync/dev/infra/tools/agent-bell/agent-bell
-HEAVY=(m4m-heavy --repo herdr -- env CARGO_BUILD_JOBS=6 NEXTEST_TEST_THREADS=6 ZIG=/opt/homebrew/opt/zig@0.16/bin/zig)
+HEAVY=(m4m-heavy --repo herdr -- env ZIG=/opt/homebrew/opt/zig@0.16/bin/zig)
 # The targeted gate is a fast gate: no m4m-heavy slot, nice 15, at most 4 workers (CONTEXT MACHINES/m4m.md).
 FAST=(nice -n 15 env CARGO_BUILD_JOBS=4 NEXTEST_TEST_THREADS=4 ZIG=/opt/homebrew/opt/zig@0.16/bin/zig)
 T0=$(date +%s)

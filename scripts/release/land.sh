@@ -85,7 +85,7 @@ for P in "${PRS[@]}"; do
 done
 "$BIN/trim-target.sh" || true
 CAP_GIB=12 "$BIN/trim-target.sh" /Users/ac/_sync/dev/herdr/target.noindex || true
-if ! m4m-heavy --repo herdr -- sh -c 'env CARGO_BUILD_JOBS=6 NEXTEST_TEST_THREADS=6 just check; rc=$?; "$HERDR_RELEASE_RUN/trim.sh" >&2; exit $rc' > /tmp/land-check.log 2>&1; then
+if ! m4m-heavy --repo herdr -- sh -c 'just check; rc=$?; "$HERDR_RELEASE_RUN/trim.sh" >&2; exit $rc' > /tmp/land-check.log 2>&1; then
   echo CHECK-FAILED; command grep -E 'FAIL \[|^error' /tmp/land-check.log | head; exit 1
 fi
 echo check=0
