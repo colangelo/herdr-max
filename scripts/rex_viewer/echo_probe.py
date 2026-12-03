@@ -302,6 +302,49 @@ def drive_herdr(a: argparse.Namespace) -> int:
     return 0
 
 
+def drive_tmux(a: argparse.Namespace) -> int:
+    """The herdr TUI path end to end: a key sent with tmux send-keys reaches the herdr client in
+    that tmux, the server and the core terminal; the marker is read back from the client's
+    screen with tmux capture-pane. Each tmux call is a process spawn (about 5-10 ms), so this is
+    an upper bound for the TUI path, not a number comparable at the 1 ms scale of the Rex paths."""
+    import subprocess
+
+    def tm(*args: str) -> str:
+        return subprocess.run(["tmux", "-L", a.tmux_socket, *args], capture_output=True, text=True).stdout
+
+    def marker() -> int:
+        m = MARK.findall(tm("capture-pane", "-p", "-t", a.target))
+        return int(m[-1]) if m else 0
+
+    tm("send-keys", "-t", a.target, "Escape")
+    time.sleep(0.5)
+    tm("send-keys", "-t", a.target, "x")
+    deadline = time.monotonic() + 10
+    seen = 0
+    while time.monotonic() < deadline:
+        seen = marker()
+        if seen:
+            break
+    else:
+        print(json.dumps({"error": "probe marker never appeared on the TUI screen"}))
+        return 1
+    ms = []
+    for _ in range(a.samples + a.warmup):
+        want = seen + 1
+        t0 = time.monotonic_ns()
+        tm("send-keys", "-t", a.target, "x")
+        while marker() < want:
+            if time.monotonic_ns() - t0 > 5e9:
+                print(json.dumps({"error": f"timeout waiting for marker {want}"}))
+                return 1
+        ms.append((time.monotonic_ns() - t0) / 1e6)
+        seen = want
+        if a.gap:
+            time.sleep(a.gap)
+    print(json.dumps({"mode": "tmux-tui", **summarize(ms[a.warmup:], a.raw)}))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -309,6 +352,13 @@ def main() -> int:
     p.add_argument("--log")
     p = sub.add_parser("winch")
     p.add_argument("--log")
+    p = sub.add_parser("tmux")
+    p.add_argument("--samples", type=int, default=300)
+    p.add_argument("--warmup", type=int, default=20)
+    p.add_argument("--gap", type=float, default=0.02)
+    p.add_argument("--raw", action="store_true")
+    p.add_argument("--tmux-socket", required=True)
+    p.add_argument("--target", default="0")
     for name in ("rex", "herdr"):
         p = sub.add_parser(name)
         p.add_argument("--samples", type=int, default=500)
@@ -328,6 +378,8 @@ def main() -> int:
         return serve(a.log)
     if a.cmd == "winch":
         return winch(a.log)
+    if a.cmd == "tmux":
+        return drive_tmux(a)
     if a.cmd == "rex":
         return drive_rex(a)
     return drive_herdr(a)

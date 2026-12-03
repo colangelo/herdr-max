@@ -31,7 +31,8 @@ case "$cmd" in
   up)
     [[ ! -e "$D/rex/s.sock" ]] || { echo "stack $name already exists at $D" >&2; exit 1; }
     mkdir -p "$D"/{bin,c/herdr,r,s,rex}
-    printf '[experimental]\nruntime = "core"\nallow_nested = true\n' > "$D/c/herdr/config.toml"
+    # ui.toast.delivery "herdr": with it off, notification.show answers shown=false and logs nothing
+    printf '[experimental]\nruntime = "core"\nallow_nested = true\n\n[ui.toast]\ndelivery = "herdr"\n' > "$D/c/herdr/config.toml"
     echo '-- empty throwaway rex config' > "$D/rex.lua"
     cat > "$D/bin/rx" <<EOF
 #!/bin/bash

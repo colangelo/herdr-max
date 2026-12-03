@@ -1,0 +1,175 @@
+{
+ "load_at_start": "20:09  up 3 days,  9:05, 2 users, load averages: 9.04 10.68 11.61",
+ "tui.pids": {
+  "core": "98117,98145",
+  "server": "98029",
+  "extra": "100",
+  "rex": "98027"
+ },
+ "tui.idle": {
+  "wall_s": 300.02,
+  "pids": {
+   "98117": {
+    "cpu_s": 0.22,
+    "cpu_pct_of_one_core": 0.073,
+    "footprint_bytes": 4457000
+   },
+   "98145": {
+    "cpu_s": 0.19,
+    "cpu_pct_of_one_core": 0.063,
+    "footprint_bytes": 8160000
+   },
+   "98029": {
+    "cpu_s": 0.45,
+    "cpu_pct_of_one_core": 0.15,
+    "footprint_bytes": 16220784
+   },
+   "100": {
+    "cpu_s": 0.34,
+    "cpu_pct_of_one_core": 0.113,
+    "footprint_bytes": 7111184
+   }
+  }
+ },
+ "tui.burst": {
+  "wall_s": 65.05,
+  "pids": {
+   "98117": {
+    "cpu_s": 3.93,
+    "cpu_pct_of_one_core": 6.042,
+    "footprint_bytes": 23609920
+   },
+   "98145": {
+    "cpu_s": 1.83,
+    "cpu_pct_of_one_core": 2.813,
+    "footprint_bytes": 16614168
+   },
+   "98029": {
+    "cpu_s": 4.31,
+    "cpu_pct_of_one_core": 6.626,
+    "footprint_bytes": 25887416
+   },
+   "100": {
+    "cpu_s": 4.32,
+    "cpu_pct_of_one_core": 6.641,
+    "footprint_bytes": 9683496
+   }
+  }
+ },
+ "tui.footprint_after_burst": {
+  "98117": 23609920,
+  "98145": 16614168,
+  "98029": 25887416,
+  "100": 9683496
+ },
+ "tui.load_after": "20:01  up 3 days,  8:57, 2 users, load averages: 28.22 16.44 13.32",
+ "rex.pids": {
+  "core": "61776,61843",
+  "server": "61610",
+  "extra": "64601,64603,64610,64617",
+  "rex": "61609"
+ },
+ "rex.idle": {
+  "wall_s": 300.03,
+  "pids": {
+   "61776": {
+    "cpu_s": 0.22,
+    "cpu_pct_of_one_core": 0.073,
+    "footprint_bytes": 4506152
+   },
+   "61843": {
+    "cpu_s": 0.19,
+    "cpu_pct_of_one_core": 0.063,
+    "footprint_bytes": 8291096
+   },
+   "61610": {
+    "cpu_s": 0.41,
+    "cpu_pct_of_one_core": 0.137,
+    "footprint_bytes": 13697624
+   },
+   "64601": {
+    "cpu_s": 0.04,
+    "cpu_pct_of_one_core": 0.013,
+    "footprint_bytes": 2408904
+   },
+   "64603": {
+    "cpu_s": 0.04,
+    "cpu_pct_of_one_core": 0.013,
+    "footprint_bytes": 2458056
+   },
+   "64610": {
+    "cpu_s": 0.04,
+    "cpu_pct_of_one_core": 0.013,
+    "footprint_bytes": 2425288
+   },
+   "64617": {
+    "cpu_s": 0.04,
+    "cpu_pct_of_one_core": 0.013,
+    "footprint_bytes": 2425288
+   },
+   "61609": {
+    "cpu_s": 0.08,
+    "cpu_pct_of_one_core": 0.027,
+    "footprint_bytes": 34128808
+   }
+  }
+ },
+ "rex.burst": {
+  "wall_s": 65.05,
+  "pids": {
+   "61776": {
+    "cpu_s": 4.62,
+    "cpu_pct_of_one_core": 7.102,
+    "footprint_bytes": 24052360
+   },
+   "61843": {
+    "cpu_s": 1.75,
+    "cpu_pct_of_one_core": 2.69,
+    "footprint_bytes": 14811952
+   },
+   "61610": {
+    "cpu_s": 2.29,
+    "cpu_pct_of_one_core": 3.52,
+    "footprint_bytes": 22725328
+   },
+   "64601": {
+    "cpu_s": 0.55,
+    "cpu_pct_of_one_core": 0.846,
+    "footprint_bytes": 2687432
+   },
+   "64603": {
+    "cpu_s": 0.55,
+    "cpu_pct_of_one_core": 0.846,
+    "footprint_bytes": 2703816
+   },
+   "64610": {
+    "cpu_s": 0.56,
+    "cpu_pct_of_one_core": 0.861,
+    "footprint_bytes": 2621896
+   },
+   "64617": {
+    "cpu_s": 0.55,
+    "cpu_pct_of_one_core": 0.846,
+    "footprint_bytes": 2671048
+   },
+   "61609": {
+    "cpu_s": 3.86,
+    "cpu_pct_of_one_core": 5.934,
+    "footprint_bytes": 89605224
+   }
+  }
+ },
+ "rex.footprint_after_burst": {
+  "61776": 24052360,
+  "61843": 14811952,
+  "61610": 22725328,
+  "64601": 2687432,
+  "64603": 2703816,
+  "64610": 2621896,
+  "64617": 2671048,
+  "61609": 89605224
+ },
+ "rex.load_after": "20:15  up 3 days,  9:12, 6 users, load averages: 9.27 13.58 13.19",
+ "rex.adapter_time_l": "      374.24 real         0.78 user         0.34 sys             44777472  maximum resident set size                    0  average shared memory size                    0  average unshared data size                    0  average unshared stack size               115381  page reclaims                   57  page faults                    0  swaps                    0  block input operations         ",
+ "rex.adapter_log": "20:09:11 herdr-rex: pin matches (Rex 1.0.0-preview.2, API 31); no smoke test needed|20:09:11 herdr-rex: running: herdr /Users/ac/.local/state/rex-trial/m-g23/c/herdr/sessions/m-g23/herdr.sock, Rex unix:///Users/ac/.local/state/rex-trial/m-g23/rex/s.sock, host m-g23|20:09:12 herdr-rex: pass: opened 4|"
+}

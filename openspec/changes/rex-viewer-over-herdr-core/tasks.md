@@ -40,14 +40,14 @@ on #327. A threshold is never moved after a run.
 | G17 OSC 7501 (expected gap) | A program in the pane prints an OSC 7501 record; read Rex's program status for the block | phase 1 passes when the result is recorded (expected: Rex shows nothing). Phase 2 gate: herdr's status shows in Rex through `hc attach` (row V21) |
 | G18 ac's own feel check | ac types in one adapter window opened on his real Rex for a working session, on the phase-1 build | ac says it feels no slower than the herdr TUI (judgement; not run by the builder) |
 
-- [ ] 1.1 `scripts/rex_viewer/echo_probe.py` and `scripts/rex_viewer/measure.sh` (G1-G3), with chain process lists and `footprint` sampling
-- [ ] 1.2 Phase-1 adapter cut in `integrations/rex-viewer/herdr_rex.py`: snapshot, subscribe, open, label, close, reconcile by `pane_key`; `--shell=none`; explicit `HC_SESSION`; refuse unprovable sessions
-- [ ] 1.3 Pin file and smoke test (`integrations/rex-viewer/rex-pin.toml`, `just rex-viewer-smoke`); shim-`rex` test (G11)
-- [ ] 1.4 Kill switch `herdr-rex off|on` (G10)
-- [ ] 1.5 Run G1-G17 on the throwaway stack; raw numbers and the method saved under `scripts/rex_viewer/results/phase1-<date>.md`; summary comment on #327
-- [ ] 1.6 Key parity list (G9) in `integrations/rex-viewer/KEYS.md`, and the first `rex/herdr-keys.lua`
+- [x] 1.1 `scripts/rex_viewer/echo_probe.py` and `scripts/rex_viewer/measure.sh` (G1-G3), with chain process lists and `footprint` sampling
+- [x] 1.2 Phase-1 adapter cut in `integrations/rex-viewer/herdr_rex.py`: snapshot, subscribe, open, label, close, reconcile by `pane_key`; `--shell=none`; explicit `HC_SESSION`; refuse unprovable sessions
+- [x] 1.3 Pin file and smoke test (`integrations/rex-viewer/rex-pin.toml`, `just rex-viewer-smoke`); shim-`rex` test (G11)
+- [x] 1.4 Kill switch `herdr-rex off|on` (G10)
+- [x] 1.5 Run G1-G17 on the throwaway stack; raw numbers and the method saved under `scripts/rex_viewer/results/phase1-<date>.md`; summary comment on #327 (posted by the lead from that file)
+- [x] 1.6 Key parity list (G9) in `integrations/rex-viewer/KEYS.md`, and the first `rex/herdr-keys.lua`
 - [ ] 1.7 G18 asked through the gestore desk (one ASK) with the exact command to open the window
-- [ ] 1.8 Go/no-go recorded on #327, with each gate's number against its threshold
+- [ ] 1.8 Go/no-go recorded on #327, with each gate's number against its threshold (phase-1 write-up with every number: scripts/rex_viewer/results/phase1-2026-12-03.md; the comment on #327 is the lead's)
 
 ## 2. Phase 2: all panes, layout sync, durable herdr-side and core-side facts
 

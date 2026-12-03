@@ -35,7 +35,7 @@ for k in sys.argv[1].split("."): d=d[int(k)] if k.isdigit() else d[k]
 print(d)' "$1"; }
 
 adapter() { # adapter SUBCMD -- run the adapter against the current stack
-  "$PY" -I "$ADAPTER" "$1" --rex-server "unix://$D/rex/s.sock" --herdr-socket "$D/c/herdr/sessions/$NAME/herdr.sock" \
+  ${ADAPTER_PREFIX:-} "$PY" -I "$ADAPTER" "$1" --rex-server "unix://$D/rex/s.sock" --herdr-socket "$D/c/herdr/sessions/$NAME/herdr.sock" \
     --herdr-session "$NAME" --block-env "XDG_RUNTIME_DIR=$D/r" --block-env "XDG_CONFIG_HOME=$D/c" \
     --block-env "XDG_STATE_HOME=$D/s" --config-dir "$D/cfg" --host "$NAME" --hc "$HOME/.local/bin/hc" "${@:2}"
 }
@@ -110,6 +110,18 @@ for r in (1, 2):
 EOF
 }
 
+g1tui() { # the herdr TUI end to end through a private tmux (upper bound: tmux calls are process spawns)
+  start_stack m-g1t
+  TMUXSOCK="rexg1t$$"
+  local ws_pane; ws_pane="$(new_workspace g1t)"
+  run_in_pane "$ws_pane" "$PY -I $PROBE serve"
+  sleep 2
+  tmux -L "$TMUXSOCK" -f /dev/null new-session -d -x 200 -y 50 "$D/bin/hx"
+  sleep 3
+  "$PY" -I "$PROBE" tmux --tmux-socket "$TMUXSOCK" --samples "${SAMPLES_TUI:-300}" --raw > "$OUT/g1-tui.json" || echo "driver failed" >&2
+  "$PY" -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("ms",None); print(d)' "$OUT/g1-tui.json"
+}
+
 chain_pids() { # chain_pids rex|tui -> comma separated pids; sets CORE_PIDS etc.
   local st core holder srv rexs
   st="$("$D/bin/hcx" server status --json)"
@@ -118,18 +130,29 @@ chain_pids() { # chain_pids rex|tui -> comma separated pids; sets CORE_PIDS etc.
   CORE_PIDS="$core,$holder"; SERVER_PID="$srv"; REX_PID="$rexs"
 }
 
-attach_pids() { # one pid per `hc attach` foreground, read from the Rex blocks
-  "$D/bin/rx" api call session.list | "$PY" -I -c '
-import json,sys,subprocess
-rx=sys.argv[1]
-for s in json.load(sys.stdin)["sessions"]:
-    if not s["label"].startswith("hm·"): continue
-    v=json.loads(subprocess.run([rx,"api","call","-s",s["session_id"],"session.view"],capture_output=True,text=True).stdout)
-    for w in v["windows"]:
-        for l in w["layers"]:
-            for b in l["blocks"]:
-                p=json.loads(subprocess.run([rx,"api","call","-s",s["session_id"],"com.superlogical.terminal.process",json.dumps({"block_id":b["block_id"]})],capture_output=True,text=True).stdout)
-                print(p["foreground"]["pid"])' "$D/bin/rx" | paste -sd, -
+attach_pids() { # the `hc attach` processes under this stack's Rex server (found by ancestry, not by name alone)
+  ps -axo pid=,ppid=,command= | "$PY" -I -c '
+import sys
+rows = []
+for line in sys.stdin:
+    parts = line.split(None, 2)
+    if len(parts) == 3:
+        rows.append((int(parts[0]), int(parts[1]), parts[2]))
+root = int(sys.argv[1])
+kids = {}
+for pid, ppid, cmd in rows:
+    kids.setdefault(ppid, []).append((pid, cmd))
+seen, stack, found = set(), [root], []
+while stack:
+    cur = stack.pop()
+    for pid, cmd in kids.get(cur, []):
+        if pid in seen:
+            continue
+        seen.add(pid)
+        stack.append(pid)
+        if " attach " in cmd and "--history" in cmd and "login" not in cmd.split()[0]:
+            found.append(pid)
+print(",".join(str(p) for p in sorted(found)))' "$REX_PID"
 }
 
 g23() {
@@ -142,12 +165,12 @@ g23() {
   panes+=("$(split_pane "${panes[1]}" down 0.5)")
   sleep 2
   chain_pids
-  local res="$OUT/g23.json"; echo '{}' > "$res"
+  local res="$OUT/g23.json"; [[ -n "${KEEP_RESULTS:-}" && -s "$res" ]] || echo '{}' > "$res"
   record() { # record KEY JSON
     "$PY" -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d[sys.argv[2]]=json.loads(sys.argv[3]); json.dump(d,open(sys.argv[1],"w"),indent=1)' "$res" "$1" "$2"; }
 
   record "load_at_start" "\"$(uptime | sed 's/"//g')\""
-  for chain in tui rex; do
+  for chain in ${CHAINS:-tui rex}; do
     echo "=== chain $chain" >&2
     local extra=""
     if [[ "$chain" == tui ]]; then
@@ -157,10 +180,12 @@ g23() {
     else
       tmux -L "$TMUXSOCK" kill-server 2>/dev/null || true
       sleep 2
-      adapter once >/dev/null
-      sleep 2
+      # the adapter runs as its daemon for the whole chain, under `time -l` so the CPU of the
+      # `rex` and `hc` processes it spawns is counted with it (ps cputime would miss them)
+      ADAPTER_PREFIX="/usr/bin/time -l -o $D/adapter.time" adapter run >/dev/null 2>"$D/adapter.log" &
+      sleep 8
       extra="$(attach_pids)"
-      # the adapter process itself runs for the pass only; its load is one pass per event, here none
+      ADAPTER_PID="$(cat "$D/cfg/adapter.pid" 2>/dev/null || true)"
     fi
     local pids="$CORE_PIDS,$SERVER_PID,$extra"
     [[ "$chain" == rex ]] && pids="$pids,$REX_PID"
@@ -182,7 +207,11 @@ g23() {
       "$D/bin/hx" pane read "$p" --source recent --lines 3 2>/dev/null | grep -c BURST-DONE >&2 || true
     done
     record "$chain.load_after" "\"$(uptime | sed 's/"//g')\""
-    if [[ "$chain" == rex ]]; then adapter off >/dev/null 2>&1 || true; adapter on >/dev/null; fi
+    if [[ "$chain" == rex ]]; then
+      adapter off >/dev/null 2>&1 || true; sleep 2; adapter on >/dev/null
+      record "rex.adapter_time_l" "\"$(tr '\n' ' ' < "$D/adapter.time" | sed 's/"//g' | cut -c1-400)\""
+      record "rex.adapter_log" "\"$(tail -5 "$D/adapter.log" | tr '\n' '|' | sed 's/"//g')\""
+    fi
   done
   cat "$res"
 }
@@ -190,5 +219,6 @@ g23() {
 case "${1:-}" in
   g1) g1 ;;
   g23) g23 ;;
-  *) echo "usage: measure.sh g1|g23 [OUTDIR]" >&2; exit 2 ;;
+  g1tui) g1tui ;;
+  *) echo "usage: measure.sh g1|g1tui|g23 [OUTDIR]" >&2; exit 2 ;;
 esac
