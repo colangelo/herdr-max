@@ -26,6 +26,8 @@ S=$HOME/.local/state/herdr-land
 R=colangelo/herdr-max
 BELL=/Users/ac/_sync/dev/infra/tools/agent-bell/agent-bell
 HEAVY=(m4m-heavy --repo herdr -- env CARGO_BUILD_JOBS=6 NEXTEST_TEST_THREADS=6 ZIG=/opt/homebrew/opt/zig@0.16/bin/zig)
+# The targeted gate is a fast gate: no m4m-heavy slot, nice 15, at most 4 workers (CONTEXT MACHINES/m4m.md).
+FAST=(nice -n 15 env CARGO_BUILD_JOBS=4 NEXTEST_TEST_THREADS=4 ZIG=/opt/homebrew/opt/zig@0.16/bin/zig)
 T0=$(date +%s)
 # Delivery events for ac's dashboard (delivery.sh; ac/contrarian#13).
 . "$BIN/delivery.sh"
@@ -60,7 +62,7 @@ else
   cargo fmt --check >/dev/null 2>&1 || { git reset -q --keep "$START"; echo "FMT FAILED (master reset to $START)"; exit 1; }
   if [ "$F" != none ]; then
     stamp "targeted tests: $F"
-    "${HEAVY[@]}" cargo nextest run --locked -E "$F" --status-level fail --final-status-level slow --failure-output final --success-output never > "$S/targeted-$VER.log" 2>&1 \
+    "${FAST[@]}" cargo nextest run --locked -E "$F" --status-level fail --final-status-level slow --failure-output final --success-output never > "$S/targeted-$VER.log" 2>&1 \
       || { git reset -q --keep "$START"; echo "TARGETED TESTS FAILED (master reset to $START)"; command grep -E 'FAIL \[|^error' "$S/targeted-$VER.log" | head; exit 1; }
     command grep -E 'Summary' "$S/targeted-$VER.log" | tail -1
   fi
@@ -95,7 +97,7 @@ if [ -n "$READY" ]; then
   comp=$(sed -n 's/.*Finished `release` profile.* in \(.*\)$/\1/p' "$S/release-$VER.log" | tail -1 | awk '{s=0; for(i=1;i<=NF;i++){v=$i; if(v~/m$/){sub(/m$/,"",v); s+=v*60} else if(v~/s$/){sub(/s$/,"",v); s+=v}} printf "%d", s}')
   built=${built:-0}; comp=${comp:-$built}; [ "$comp" -gt "$built" ] && comp=$built
   iso() { gdate -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
-  dv_emit "$VER" lock_wait "$(iso $R0)" "$(iso $((R0 + built - comp)))" "" "m4m-heavy slot"
+  dv_emit "$VER" lock_wait "$(iso $R0)" "$(iso $((R0 + built - comp)))" "" "m4m release lane"
   dv_emit "$VER" build "$(iso $((R0 + built - comp)))" "$(iso $((R0 + built)))" "" "cargo build --release (aarch64)"
   dv_emit "$VER" x-publish "$(iso $((R0 + built)))" "$(iso $R1)" "" "GitHub beta release + tap formula"
 fi

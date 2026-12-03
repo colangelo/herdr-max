@@ -13,4 +13,4 @@ because a land changes this checkout while bash is still reading the script.
 | `delivery.sh` | Delivery events for ac's dashboard (ac/monitoring tools/delivery-events). `delivery.sh live <version> <m4m\|ac-mbm5>` records a Mac going live. |
 | `trim.sh`, `trim-target.sh` | Trim the cargo build caches. |
 
-Heavy steps run through `m4m-heavy --repo herdr --` (macos-setup #137).
+On m4m the targeted gate runs at nice 15 with 4 workers and takes no slot. The publish build takes the release lane (`lockf -k /tmp/m4m-release.lock`). The full suites run through `m4m-heavy --repo herdr --` (macos-setup #137, CONTEXT MACHINES/m4m.md).
