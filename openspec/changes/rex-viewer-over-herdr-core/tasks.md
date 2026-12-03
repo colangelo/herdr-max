@@ -51,10 +51,10 @@ on #327. A threshold is never moved after a run.
 
 ## 2. Phase 2: all panes, layout sync, durable herdr-side and core-side facts
 
-- [ ] 2.1 herdr: `PaneInfo.core_session`, `machine_address`, `machine_core_session` (optional fields, schema tests, JSON-compat test that an old client parses the new record) (V12)
-- [ ] 2.2 herdr: `pane.updated` on `core_address` / `machine` / session change, with a test through `pane.respawn_if_idle` (V13)
-- [ ] 2.3 herdr: core panes follow the core terminal's size while another viewer is active (D3), reusing the phase-5 follow code; unit test plus a live test with a second `hc attach`; `just bench-render-scale` before and after if the parser thread is touched (V7)
-- [ ] 2.4 herdr (if G12 failed): consume herdr-core's last-input-per-terminal fact in the draft guard of `agent.message` and `pane.send_*` (V15)
+- [x] 2.1 herdr: `PaneInfo.core_session`, `machine_address`, `machine_core_session` (optional fields, schema tests, JSON-compat test that an old client parses the new record) (V12)
+- [x] 2.2 herdr: `pane.updated` on `core_address` / `machine` / session change, with a test through `pane.respawn_if_idle` (V13)
+- [x] 2.3 herdr: core panes follow the core terminal's size while another viewer is active (D3), reusing the phase-5 follow code; unit test plus a live test with a second `hc attach`; `just bench-render-scale` before and after if the parser thread is touched (V7)
+- [x] 2.4 herdr (if G12 failed): consume herdr-core's last-input-per-terminal fact in the draft guard of `agent.message` and `pane.send_*` (V15)
 - [ ] 2.5 Adapter: full layout sync (splits, ratios, zoom, moves) from `layout.updated`; drift check every 60 s; decide the map-back of Rex split drags (`layout.set_split_ratio`) or re-assert, and record it in design.md (V8)
 - [ ] 2.6 Adapter: `pane.mark_seen` on Rex block focus; label updates; `core_waiting` placeholder blocks (V5)
 - [ ] 2.7 herdr-core asks landed and taken: OSC 7501 re-emit in `hc attach` (V21); ports per terminal plus the adapter's forward action (V20); `--passive-size` if G6 needed it (V6)

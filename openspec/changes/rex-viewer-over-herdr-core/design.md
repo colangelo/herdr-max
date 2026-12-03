@@ -197,6 +197,21 @@ The adapter treats every outside change as a fresh read:
 | server instance id | none (`pong` has version and hostname) | optional `instance` in `pong`, so a screen can tell a handoff from a blip |
 | external screen views a pane | none | later: neutral `screen.view.set`/`clear` (pane_key, size, focused), so attention and "seen" count Rex views. Until then the adapter calls `pane.mark_seen` on Rex focus |
 
+Built in phase 2 (herdr side, tasks 2.1-2.4):
+
+- **Size follow** (D3): one thread per server reads core's `size` events for the session's terminals
+  (`herdr.session` label filter). A size that is not herdr's own last RESIZE is followed into the grid with
+  nothing sent back; a size equal to herdr's own ends the follow. Herdr takes the size back only when its own
+  rect for the pane changes. The design text also said "until a herdr client types or focuses that pane":
+  that release is not built, because herdr cannot tell a person's keys from an API write at that seam.
+  Core terminals of machines (`vm/t3`) and of secondary core sessions are not followed yet.
+- **Draft guard** (D7, ac, 2026-12-03: stray keys must not stop a send for good): `agent.message`,
+  `agent.prompt`, `pane.send_text` and `pane.send_input` to a core pane are refused with `viewer_draft` while a
+  draft typed through another viewer is fresh (10 s after the last key for 3 characters or fewer, else 120 s;
+  every draft is long when core gives no `viewer_draft_len`), and never for more than 10 min of waiting. A stale
+  draft is cleared with ctrl-u, the message goes ahead, and a log entry names the length and time.
+  `pane.send_keys` is never held back. Absent feature or fields means no guard.
+
 Every field is optional with a default and changes no frozen codec. A missing field disables only
 the adapter feature that needs it, as the stable endpoint contract requires.
 
