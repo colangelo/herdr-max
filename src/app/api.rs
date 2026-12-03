@@ -916,7 +916,9 @@ impl App {
         runtime: crate::terminal::TerminalRuntime,
     ) {
         self.cancel_idle_moves_of(&terminal_id);
+        let new_location = core_location(&runtime);
         let replaced = self.terminal_runtimes.insert(terminal_id.clone(), runtime);
+        self.tell_if_core_location_changed(pane_id, replaced.as_ref(), new_location);
         if let Some(replaced) = replaced {
             // The replaced process is still alive here; killing it makes it
             // report an exit that names this pane. Absorb that one event so the
@@ -943,6 +945,24 @@ impl App {
             }
         }
         self.schedule_session_save();
+    }
+
+    /// `pane.updated` when the pane's program now runs at another core
+    /// terminal than the runtime it replaced (a respawn or a resume that
+    /// started a new program): a screen that follows panes by `core_address`
+    /// (a Rex block running `hc attach`) opens the new one (rex-viewer D7).
+    pub(super) fn tell_if_core_location_changed(
+        &mut self,
+        pane_id: crate::layout::PaneId,
+        replaced: Option<&crate::terminal::TerminalRuntime>,
+        new_location: Option<(String, String)>,
+    ) {
+        if replaced.and_then(core_location) == new_location {
+            return;
+        }
+        if let Some((ws_idx, _)) = self.find_pane(pane_id) {
+            self.emit_pane_updated(ws_idx, pane_id);
+        }
     }
 
     /// The command that would resume this pane's agent, or `None` when it has
@@ -2039,6 +2059,14 @@ impl App {
     pub(crate) fn mark_api_notification_shown(&mut self, now: Instant) {
         self.last_api_notification_at = Some(now);
     }
+}
+
+/// Where a runtime's program runs in herdr-core: its session and address.
+pub(super) fn core_location(
+    runtime: &crate::terminal::TerminalRuntime,
+) -> Option<(String, String)> {
+    let link = runtime.core_terminal()?;
+    Some((link.session, link.address))
 }
 
 fn sanitized_notification_text(value: &str, max_chars: usize) -> Option<String> {

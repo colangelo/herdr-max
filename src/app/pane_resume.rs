@@ -962,6 +962,62 @@ mod tests {
         }
     }
 
+    /// The `pane.updated` events pushed after `after`, as the pane records
+    /// they carry.
+    fn pane_updates_after(app: &App, after: u64) -> Vec<crate::api::schema::PaneInfo> {
+        app.event_hub
+            .events_after(after)
+            .into_iter()
+            .filter_map(|(_, event)| match event.data {
+                crate::api::schema::EventData::PaneUpdated { pane } => Some(pane),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Rex viewer D7 (V13): a respawn of a core pane gives it another terminal
+    // in core, and a subscriber that follows panes by `core_address` (a Rex
+    // block running `hc attach`) must hear of it as `pane.updated`; a respawn
+    // that leaves the address as it was says nothing new.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_respawn_onto_another_core_terminal_tells_subscribers_its_new_address() {
+        let core = crate::pane::FakeCore::start_with(|config| {
+            config.distinct_addresses = true;
+        });
+        std::env::set_var("HC_SOCKET", &core.socket);
+        let (mut app, panes) = app_with_panes(1, true);
+        assert!(app.respawn_pane_runtime(panes[0], RespawnTarget::Shell));
+        let address_of = |app: &App| {
+            let terminal_id = app
+                .find_pane(panes[0])
+                .expect("pane")
+                .1
+                .attached_terminal_id
+                .clone();
+            app.terminal_runtimes
+                .get(&terminal_id)
+                .and_then(|runtime| runtime.core_terminal())
+                .map(|link| link.address)
+        };
+        let first = address_of(&app).expect("a core address");
+        let seen = app.event_hub.events_after(0).len() as u64;
+
+        assert!(app.respawn_pane_runtime(panes[0], RespawnTarget::Shell));
+
+        let second = address_of(&app).expect("a core address");
+        assert_ne!(first, second, "core gave the respawn another terminal");
+        let updates = pane_updates_after(&app, seen);
+        assert_eq!(updates.len(), 1, "one pane.updated: {updates:?}");
+        assert_eq!(updates[0].core_address.as_deref(), Some(second.as_str()));
+        assert_eq!(
+            updates[0].core_session.as_deref(),
+            Some(crate::pane::core_session_name().as_str())
+        );
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
     // Security review M3 (Sol H8): from the worker's launch to the install,
     // a respawn of the pane starts nothing, so the pane runs one program;
     // once the resume lands, a respawn works again.

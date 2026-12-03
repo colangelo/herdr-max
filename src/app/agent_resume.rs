@@ -369,7 +369,9 @@ impl App {
             return false;
         }
 
-        self.terminal_runtimes.insert(terminal_id.clone(), runtime);
+        let new_location = super::api::core_location(&runtime);
+        let replaced = self.terminal_runtimes.insert(terminal_id.clone(), runtime);
+        self.tell_if_core_location_changed(pane_id, replaced.as_ref(), new_location);
         self.watch_resume(
             terminal_id.clone(),
             super::agent_resume_retry::ResumeRetry::new(

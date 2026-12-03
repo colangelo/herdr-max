@@ -1358,6 +1358,54 @@ mod tests {
         );
     }
 
+    // Rex viewer D7 (V13): a subscriber learns of the move onto the primary
+    // from `pane.updated`, which carries the new `core_address` and the
+    // primary's `core_session`: a screen that follows herdr's panes (a Rex
+    // block opens `hc attach <core_address>`) moves with it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn moving_a_pane_onto_the_primary_tells_subscribers_its_new_core_address() {
+        let mut setup = legacy_pane(Kill::Finished);
+        let pane = setup.pane;
+        setup.app.program_start_token = |_| crate::platform::ProcessStart::table(None);
+        let before = setup.app.event_hub.events_after(0).len();
+        assert_eq!(setup.app.move_pane(pane, false), Ok(()));
+
+        let events = setup.app.event_hub.events_after(0);
+        let moved = events
+            .iter()
+            .skip(before)
+            .find_map(|(_, event)| match &event.data {
+                crate::api::schema::EventData::PaneUpdated { pane } => Some(pane.clone()),
+                _ => None,
+            })
+            .expect("a pane.updated for the move");
+        let runtime_link = setup
+            .app
+            .terminal_runtimes
+            .get(
+                &setup
+                    .app
+                    .find_pane(pane)
+                    .expect("pane")
+                    .1
+                    .attached_terminal_id,
+            )
+            .and_then(|runtime| runtime.core_terminal())
+            .expect("a core link");
+        assert_eq!(
+            moved.core_address.as_deref(),
+            Some(runtime_link.address.as_str())
+        );
+        assert_eq!(
+            moved.core_session.as_deref(),
+            Some(crate::pane::core_session_name().as_str()),
+            "the primary's session"
+        );
+        assert_eq!(moved.machine_address, None, "a pane on this Mac");
+        assert_eq!(moved.machine_core_session, None);
+    }
+
     // Fork issue 301: the legacy core reports a killed pane's end twice (the
     // kill's exit, then the link ending). The move absorbs both; the second
     // must not close the pane that now runs on the primary.
