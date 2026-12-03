@@ -22,7 +22,7 @@ test:
 
 # Run repository maintenance contract tests
 maintenance-test:
-    {{python}} -m unittest scripts.test_agent_detection_manifest_check scripts.test_beta_build_id scripts.test_beta_publish scripts.test_changelog scripts.test_claude_mod_hint scripts.test_config_reference_check scripts.test_conventional_commits scripts.test_core_move_idle_panes scripts.test_default_build_has_no_nats scripts.test_hermes_integration_asset scripts.test_package_windows_conpty scripts.test_preview scripts.test_release scripts.test_unix_installer scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
+    {{python}} -m unittest scripts.test_agent_detection_manifest_check scripts.test_beta_build_id scripts.test_beta_publish scripts.test_changelog scripts.test_claude_mod_hint scripts.test_config_reference_check scripts.test_conventional_commits scripts.test_core_move_idle_panes scripts.test_default_build_has_no_nats scripts.test_hermes_integration_asset scripts.test_package_windows_conpty scripts.test_preview scripts.test_release scripts.test_rex_viewer scripts.test_unix_installer scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
     bun test scripts/release-workflows.test.ts
 
 # Local interactive Windows Terminal input qualification (never runs in normal CI).
@@ -451,3 +451,10 @@ switch-stable:
     @echo "handing off onto $(command -v herdr)"
     herdr-max server live-handoff --import-exe "$(command -v herdr)"
     @echo "server is now herdr — reattach with: herdr"
+
+# Rex viewer (herdr-core panes shown as Rex blocks, https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/489):
+# the adapter smoke test on a throwaway Rex server, then the shim-rex test (G11) that proves a Rex
+# update which breaks a method makes the adapter refuse, notify and touch nothing. Everything it
+# starts is scratch (herdr, core, Rex) and is stopped at the end. About 15 s; not part of `just check`.
+rex-viewer-smoke:
+    uv run --script integrations/rex-viewer/tests/smoke.py
