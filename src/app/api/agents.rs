@@ -320,6 +320,10 @@ impl App {
             return respond(encode_success(id, sent(0, false, false)));
         }
 
+        if let Err(held) = self.viewer_draft_gate(resolved.ws_idx, resolved.pane_id) {
+            return respond(encode_error(id, "viewer_draft", held));
+        }
+
         let mut interrupted = false;
         if params.busy == AgentMessageBusy::Interrupt && agent.agent_status == AgentStatus::Working
         {
@@ -537,6 +541,9 @@ impl App {
         let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
             return Err(agent_not_found(id, &params.target));
         };
+        if let Err(held) = self.viewer_draft_gate(ws_idx, pane_id) {
+            return Err(encode_error(id, "viewer_draft", held));
+        }
         #[cfg(windows)]
         let submit_deadline = params
             .wait

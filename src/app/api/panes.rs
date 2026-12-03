@@ -2174,6 +2174,9 @@ impl App {
         let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
+        if let Err(held) = self.viewer_draft_gate(ws_idx, pane_id) {
+            return encode_error(id, "viewer_draft", held);
+        }
         if let Err(err) = runtime.try_send_bytes(Bytes::from(params.text)) {
             return encode_error(id, "pane_send_failed", err.to_string());
         }
@@ -2202,6 +2205,9 @@ impl App {
         };
         if let Err(err) = runtime.validate_input_submission(&bytes) {
             return encode_error(id, "pane_send_failed", err.to_string());
+        }
+        if let Err(held) = self.viewer_draft_gate(ws_idx, pane_id) {
+            return encode_error(id, "viewer_draft", held);
         }
         if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
             return encode_error(id, "pane_send_failed", err.to_string());

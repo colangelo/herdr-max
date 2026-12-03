@@ -270,6 +270,19 @@ impl FakeCore {
             .collect()
     }
 
+    /// Everything the client typed (DATA frames) on the latest stream
+    /// `address` was attached on, on the `connection`th connection.
+    pub(crate) fn typed_on(&self, connection: usize, address: &str) -> Vec<u8> {
+        let Some(channel) = self.channel_of(connection, address) else {
+            return Vec::new();
+        };
+        self.received_on(connection)
+            .into_iter()
+            .filter(|frame| frame.channel == channel && frame.kind == super::frame::kind::DATA)
+            .flat_map(|frame| frame.payload)
+            .collect()
+    }
+
     /// The channel of the latest stream `address` was attached on, on the
     /// `connection`th connection (from 1).
     pub(crate) fn channel_of(&self, connection: usize, address: &str) -> Option<u32> {

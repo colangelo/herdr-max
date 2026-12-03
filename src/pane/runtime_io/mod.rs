@@ -35,7 +35,10 @@ pub(crate) use core_backend::{view_connector, Connector as CoreConnector};
 #[cfg(unix)]
 pub(crate) use core_backend::{MachineProgram, MachineSpawn};
 #[cfg(unix)]
-pub(crate) use core_labels::{CoreAddress, CoreFact, CoreSize, LabelWrite, Observed};
+pub(crate) use core_labels::{
+    CoreAddress, CoreFact, CoreSize, CoreViewerFact, CoreViewerInput, LabelWrite, Observed,
+    ViewerDraft,
+};
 pub(crate) use core_status::{CoreStatusApp, CoreStatusRecord, CoreStatusWord};
 
 /// What to start in a pane. `command` stays a `portable_pty::CommandBuilder`
@@ -685,6 +688,25 @@ impl PaneIo {
         match self {
             PaneIo::Core(core) => core.follow_core_size(rows, cols),
             _ => None,
+        }
+    }
+
+    /// Core reported typing through another viewer (rex-viewer D7).
+    #[cfg(unix)]
+    pub(super) fn note_viewer_input(&self, draft: bool, at_ms: u64, draft_len: Option<u32>) {
+        if let PaneIo::Core(core) = self {
+            core.note_viewer_input(draft, at_ms, draft_len);
+        }
+    }
+
+    /// Whether a typed send may go now, given what core says a person typed
+    /// through another viewer (rex-viewer D7); `Clear` for a pane that is
+    /// not a core pane. Asked once per send.
+    #[cfg(unix)]
+    pub(super) fn viewer_draft(&self) -> ViewerDraft {
+        match self {
+            PaneIo::Core(core) => core.viewer_draft(),
+            _ => ViewerDraft::Clear,
         }
     }
 

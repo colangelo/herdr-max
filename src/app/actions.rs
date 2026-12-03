@@ -1491,7 +1491,7 @@ impl AppState {
             #[cfg(unix)]
             AppEvent::CoreGaveUp => Vec::new(),
             #[cfg(unix)]
-            AppEvent::CoreLabels(_) | AppEvent::CoreSize(_) => Vec::new(),
+            AppEvent::CoreLabels(_) | AppEvent::CoreViewer(_) => Vec::new(),
             #[cfg(unix)]
             AppEvent::CoreStartedOverSsh { session } => {
                 self.post_notification(ToastNotification {

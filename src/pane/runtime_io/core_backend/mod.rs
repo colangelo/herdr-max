@@ -12,11 +12,11 @@ pub(crate) mod machines;
 mod pane_io;
 mod primary;
 mod sessions;
-mod size_follow;
 pub(crate) mod spaces_doc;
 mod ssh_start;
 mod status_mirror;
 pub(crate) mod view_link;
+mod viewer_follow;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;

@@ -15,6 +15,41 @@ pub(crate) struct CoreSize {
     pub(crate) cols: u16,
 }
 
+/// Typing a person did through a viewer of one of herdr's terminals (a Rex
+/// block running `hc attach`), as core reports it on a core with
+/// `max.viewer_input`: herdr never sees those keys itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CoreViewerInput {
+    pub(crate) address: CoreAddress,
+    /// Core's best guess that typed text is still unsent.
+    pub(crate) draft: bool,
+    /// Unix ms of the last typing through a viewer.
+    pub(crate) at_ms: u64,
+    /// How many characters the draft holds, when core says (a core that
+    /// does not leaves it `None`, and every draft counts as long).
+    pub(crate) draft_len: Option<u32>,
+}
+
+/// Whether a send typed from the API may go now, given what core says a
+/// person typed through another viewer (rex-viewer D7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewerDraft {
+    /// No draft (or core reports none): type as usual.
+    Clear,
+    /// A fresh draft: hold the send back.
+    Fresh,
+    /// A draft nobody has touched for its window, or that held a send for
+    /// the longest wait: go ahead, clearing the line first.
+    Stale { chars: Option<u32>, at_ms: u64 },
+}
+
+/// What the viewer subscription tells the server about a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CoreViewerFact {
+    Size(CoreSize),
+    Input(CoreViewerInput),
+}
+
 /// What core says about one of herdr's terminals.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Observed {

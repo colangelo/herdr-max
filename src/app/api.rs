@@ -201,8 +201,8 @@ impl App {
         }
 
         #[cfg(unix)]
-        if let AppEvent::CoreSize(size) = ev {
-            self.handle_core_size(size);
+        if let AppEvent::CoreViewer(fact) = ev {
+            self.handle_core_viewer(fact);
             return Vec::new();
         }
 

@@ -28,11 +28,11 @@ mod core_label_sync;
 pub(crate) mod core_labels;
 #[cfg(unix)]
 mod core_machine_panes;
-#[cfg(unix)]
-mod core_size_follow;
 mod core_spaces_doc;
 mod core_status_mirror;
 mod core_terminals;
+#[cfg(unix)]
+mod core_viewer_follow;
 mod creation;
 mod custom_commands;
 mod default_workspace;

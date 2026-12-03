@@ -9,7 +9,7 @@
 //! Reconnecting after the connection drops goes through `Connector`, which the
 //! caller provides, so tests can point it at a fake core.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,7 +28,9 @@ use super::status_mirror::StatusMirror;
 use crate::core_machine::panes::MachineLink;
 use crate::core_machine::MachineName;
 use crate::layout::PaneId;
-use crate::pane::runtime_io::{CoreProgramRun, CoreRunCheck, CoreStatusRecord, CoreTerminalLink};
+use crate::pane::runtime_io::{
+    CoreProgramRun, CoreRunCheck, CoreStatusRecord, CoreTerminalLink, ViewerDraft,
+};
 use crate::platform::{
     ChildExitReason, ProgramIdentity, ProgramLiveness, StartTokenLookup, SuspendCause,
 };
@@ -418,6 +420,17 @@ enum WriteCmd {
     },
 }
 
+/// A draft typed through another viewer holds typed sends back only while it
+/// is fresh (ac, 2026-12-03: a stray key, or text meant for another window,
+/// must not stop a send for good). A short draft (at most
+/// [`VIEWER_SHORT_DRAFT_CHARS`] characters) is fresh for 10 s after its last
+/// key, any other for 120 s; with no length from core every draft counts as
+/// long. A send held back for [`VIEWER_MAX_WAIT_MS`] goes ahead anyway.
+const VIEWER_SHORT_DRAFT_CHARS: u32 = 3;
+const VIEWER_SHORT_DRAFT_WINDOW_MS: u64 = 10_000;
+const VIEWER_DRAFT_WINDOW_MS: u64 = 120_000;
+const VIEWER_MAX_WAIT_MS: u64 = 600_000;
+
 struct Shared {
     pane_id: PaneId,
     session: String,
@@ -460,6 +473,16 @@ struct Shared {
     /// (rex-viewer D3): the pane's grid keeps it, and nothing is sent back
     /// until herdr's own rect changes. `None` while herdr sizes the terminal.
     followed: Mutex<Option<(u16, u16)>>,
+    /// What core last said a person typed through another viewer (rex-viewer
+    /// D7, `max.viewer_input`): its best guess that text is still unsent, and
+    /// the unix ms of the last typing (0 while none was reported).
+    viewer_draft: AtomicBool,
+    viewer_input_ms: AtomicU64,
+    /// The draft's length when core says, 0 while it does not.
+    viewer_draft_len: AtomicU32,
+    /// When the first send held back by the current draft was asked for
+    /// (unix ms), 0 while none waits.
+    viewer_held_since_ms: AtomicU64,
     /// Set when the pane shuts down: stream ends are then not reattached.
     closing: AtomicBool,
     /// Set when the next server takes the program over (`herdr server
@@ -1186,6 +1209,10 @@ impl StartedCore {
                 sink: events_tx,
                 size: Mutex::new((rows, cols)),
                 followed: Mutex::new(None),
+                viewer_draft: AtomicBool::new(false),
+                viewer_input_ms: AtomicU64::new(0),
+                viewer_draft_len: AtomicU32::new(0),
+                viewer_held_since_ms: AtomicU64::new(0),
                 closing: AtomicBool::new(false),
                 keep_on_drop: AtomicBool::new(false),
                 pid,
@@ -1283,6 +1310,10 @@ impl StartedCore {
                 sink: events_tx,
                 size: Mutex::new((rows, cols)),
                 followed: Mutex::new(None),
+                viewer_draft: AtomicBool::new(false),
+                viewer_input_ms: AtomicU64::new(0),
+                viewer_draft_len: AtomicU32::new(0),
+                viewer_held_since_ms: AtomicU64::new(0),
                 closing: AtomicBool::new(false),
                 // The far herdr owns the program: nothing here ends it.
                 keep_on_drop: AtomicBool::new(true),
@@ -1335,7 +1366,7 @@ impl StartedCore {
         // Another viewer may size this terminal: one thread per server tells
         // the app (rex-viewer D3). A view follows its far size its own way.
         if shared.view.is_none() && shared.host == Host::Local {
-            super::size_follow::ensure_started();
+            super::viewer_follow::ensure_started();
         }
         Ok(CorePaneIo {
             shared,
@@ -1553,6 +1584,58 @@ impl CorePaneIo {
             *followed = Some((rows, cols));
         }
         Some((rows, cols))
+    }
+
+    /// Core reported typing through another viewer of this pane's terminal
+    /// (rex-viewer D7): herdr never sees those keys, so its guard for typed
+    /// sends learns of a draft here.
+    pub(crate) fn note_viewer_input(&self, draft: bool, at_ms: u64, draft_len: Option<u32>) {
+        self.shared.viewer_draft.store(draft, Ordering::Release);
+        self.shared.viewer_input_ms.store(at_ms, Ordering::Release);
+        self.shared
+            .viewer_draft_len
+            .store(draft_len.unwrap_or(0), Ordering::Release);
+        if !draft {
+            self.shared.viewer_held_since_ms.store(0, Ordering::Release);
+        }
+    }
+
+    /// Whether a typed send may go at `now_ms` (unix ms), asked once per
+    /// send: a fresh draft holds it back (the first refusal starts its wait),
+    /// a stale one, or one that held a send for [`VIEWER_MAX_WAIT_MS`],
+    /// lets it go ahead after the line is cleared, and the wait ends with
+    /// that send. `Clear` while core reported no draft, as on a core without
+    /// `max.viewer_input`.
+    pub(crate) fn viewer_draft_at(&self, now_ms: u64) -> ViewerDraft {
+        if !self.shared.viewer_draft.load(Ordering::Acquire) {
+            return ViewerDraft::Clear;
+        }
+        let at_ms = self.shared.viewer_input_ms.load(Ordering::Acquire);
+        let chars =
+            Some(self.shared.viewer_draft_len.load(Ordering::Acquire)).filter(|len| *len > 0);
+        let window = if chars.is_some_and(|len| len <= VIEWER_SHORT_DRAFT_CHARS) {
+            VIEWER_SHORT_DRAFT_WINDOW_MS
+        } else {
+            VIEWER_DRAFT_WINDOW_MS
+        };
+        let held_since = self.shared.viewer_held_since_ms.load(Ordering::Acquire);
+        let waited_too_long =
+            held_since != 0 && now_ms.saturating_sub(held_since) >= VIEWER_MAX_WAIT_MS;
+        if now_ms.saturating_sub(at_ms) >= window || waited_too_long {
+            self.shared.viewer_held_since_ms.store(0, Ordering::Release);
+            return ViewerDraft::Stale { chars, at_ms };
+        }
+        if held_since == 0 {
+            self.shared
+                .viewer_held_since_ms
+                .store(now_ms, Ordering::Release);
+        }
+        ViewerDraft::Fresh
+    }
+
+    /// [`Self::viewer_draft_at`] for now.
+    pub(crate) fn viewer_draft(&self) -> ViewerDraft {
+        self.viewer_draft_at(unix_ms_now())
     }
 
     /// The grid size for herdr's rect (`rows` x `cols`): the size another
@@ -5156,6 +5239,115 @@ mod tests {
         assert_eq!(pane.grid_size_for_rect(24, 80), (24, 80));
         writer_flushed(&pane, &core);
         assert_eq!(resizes_on(&core, 1, channel), vec![(80, 24)]);
+        pane.shutdown();
+    }
+
+    // Rex viewer D7 (V15), ac's rule of 2026-12-03: stray keys must not stop a
+    // send for good. A draft holds typed sends only while fresh: a short one
+    // (3 characters or fewer) for 10 s after its last key, any other for 120 s
+    // (every draft, when core does not say its length). A stale one is
+    // cleared and typed over. A core that reported nothing holds nothing.
+    #[test]
+    fn a_draft_holds_typed_sends_only_while_it_is_fresh() {
+        let core = FakeCore::start();
+        let (pane, _) = sized_pane(&core);
+        let now = 1_700_000_000_000;
+        let around = |window: u64| (now - window + 1, now - window);
+        assert_eq!(
+            pane.viewer_draft_at(now),
+            ViewerDraft::Clear,
+            "nothing reported: today's behaviour"
+        );
+
+        // A long draft: 120 s.
+        let (fresh, stale) = around(VIEWER_DRAFT_WINDOW_MS);
+        pane.note_viewer_input(true, fresh, Some(40));
+        assert_eq!(pane.viewer_draft_at(now), ViewerDraft::Fresh);
+        pane.note_viewer_input(true, stale, Some(40));
+        assert_eq!(
+            pane.viewer_draft_at(now),
+            ViewerDraft::Stale {
+                chars: Some(40),
+                at_ms: stale
+            }
+        );
+
+        // A short draft (a stray key or two): 10 s.
+        let (fresh, stale) = around(VIEWER_SHORT_DRAFT_WINDOW_MS);
+        pane.note_viewer_input(true, fresh, Some(3));
+        assert_eq!(pane.viewer_draft_at(now), ViewerDraft::Fresh);
+        pane.note_viewer_input(true, stale, Some(3));
+        assert_eq!(
+            pane.viewer_draft_at(now),
+            ViewerDraft::Stale {
+                chars: Some(3),
+                at_ms: stale
+            }
+        );
+        pane.note_viewer_input(true, stale, Some(4));
+        assert_eq!(
+            pane.viewer_draft_at(now),
+            ViewerDraft::Fresh,
+            "four characters is not short: still inside 120 s"
+        );
+
+        // No length from core: every draft gets the long window.
+        pane.note_viewer_input(true, stale, None);
+        assert_eq!(pane.viewer_draft_at(now), ViewerDraft::Fresh);
+
+        // No draft left, however recent the key.
+        pane.note_viewer_input(false, now - 1_000, None);
+        assert_eq!(pane.viewer_draft_at(now), ViewerDraft::Clear);
+        pane.shutdown();
+    }
+
+    // A message held back for the longest wait goes ahead as if the draft
+    // were stale, however fresh the draft; a draft that goes away or a send
+    // that goes ahead ends the wait.
+    #[test]
+    fn a_held_send_never_waits_more_than_ten_minutes() {
+        let core = FakeCore::start();
+        let (pane, _) = sized_pane(&core);
+        let now = 1_700_000_000_000;
+        pane.note_viewer_input(true, now, Some(40));
+        assert_eq!(
+            pane.viewer_draft_at(now),
+            ViewerDraft::Fresh,
+            "first refusal"
+        );
+        // The person keeps typing: the draft stays fresh to the minute.
+        let at_ms = now + VIEWER_MAX_WAIT_MS - 1_000;
+        pane.note_viewer_input(true, at_ms, Some(80));
+        assert_eq!(
+            pane.viewer_draft_at(now + VIEWER_MAX_WAIT_MS - 500),
+            ViewerDraft::Fresh,
+            "not yet ten minutes"
+        );
+        assert_eq!(
+            pane.viewer_draft_at(now + VIEWER_MAX_WAIT_MS),
+            ViewerDraft::Stale {
+                chars: Some(80),
+                at_ms
+            },
+            "ten minutes of waiting ends it"
+        );
+        // The send went ahead: the wait starts over for the next one.
+        assert_eq!(
+            pane.viewer_draft_at(now + VIEWER_MAX_WAIT_MS + 1),
+            ViewerDraft::Fresh
+        );
+        // A draft that is gone ends the wait too.
+        pane.note_viewer_input(false, now + VIEWER_MAX_WAIT_MS + 2, None);
+        assert_eq!(
+            pane.viewer_draft_at(now + VIEWER_MAX_WAIT_MS + 3),
+            ViewerDraft::Clear
+        );
+        pane.note_viewer_input(true, now + 2 * VIEWER_MAX_WAIT_MS, Some(40));
+        assert_eq!(
+            pane.viewer_draft_at(now + 2 * VIEWER_MAX_WAIT_MS),
+            ViewerDraft::Fresh,
+            "a new draft starts a new wait"
+        );
         pane.shutdown();
     }
 

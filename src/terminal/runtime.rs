@@ -218,6 +218,21 @@ impl TerminalRuntime {
         self.0.follow_view_size(rows, cols)
     }
 
+    /// Core reported typing through another viewer of this core pane
+    /// (rex-viewer D7).
+    #[cfg(unix)]
+    pub(crate) fn note_viewer_input(&self, draft: bool, at_ms: u64, draft_len: Option<u32>) {
+        self.0.note_viewer_input(draft, at_ms, draft_len);
+    }
+
+    /// Whether a typed send to this pane may go now, given the draft a person
+    /// left in it through another viewer (rex-viewer D7). Asked once per
+    /// send; `Clear` off the core backend.
+    #[cfg(unix)]
+    pub(crate) fn viewer_draft(&self) -> crate::pane::ViewerDraft {
+        self.0.viewer_draft()
+    }
+
     /// Another viewer sized this core pane's terminal: the grid follows
     /// (rex-viewer D3). False for a view, a PTY pane or an over-budget size.
     #[cfg(unix)]

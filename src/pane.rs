@@ -55,7 +55,10 @@ pub(crate) use runtime_io::{set_core_label_sync, write_core_label};
 #[cfg(unix)]
 pub(crate) use runtime_io::{view_connector, view_link, CoreConnector};
 #[cfg(unix)]
-pub(crate) use runtime_io::{CoreAddress, CoreFact, CoreSize, LabelWrite, Observed};
+pub(crate) use runtime_io::{
+    CoreAddress, CoreFact, CoreSize, CoreViewerFact, CoreViewerInput, LabelWrite, Observed,
+    ViewerDraft,
+};
 pub(crate) use runtime_io::{CoreStatusApp, CoreStatusRecord, CoreStatusWord};
 #[cfg(all(test, unix))]
 pub(crate) use runtime_io::{FakeConfig, FakeCore, FAKE_CORE_PID};
@@ -4321,6 +4324,21 @@ impl PaneRuntime {
             .io
             .grid_size_for_rect(rows.max(MIN_PANE_ROWS), cols.max(MIN_PANE_COLS));
         self.resize_grid(rows, cols, cell_width_px, cell_height_px);
+    }
+
+    /// Core reported typing through another viewer of this core pane
+    /// (rex-viewer D7).
+    #[cfg(unix)]
+    pub(crate) fn note_viewer_input(&self, draft: bool, at_ms: u64, draft_len: Option<u32>) {
+        self.io.note_viewer_input(draft, at_ms, draft_len);
+    }
+
+    /// Whether a typed send to this core pane may go now, given the draft a
+    /// person left in it through another viewer (rex-viewer D7). Asked once
+    /// per send.
+    #[cfg(unix)]
+    pub(crate) fn viewer_draft(&self) -> ViewerDraft {
+        self.io.viewer_draft()
     }
 
     /// A core pane learned that another viewer (a Rex block running
