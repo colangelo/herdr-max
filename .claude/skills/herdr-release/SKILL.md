@@ -3,6 +3,9 @@ name: herdr-release
 description: Cut an -ac suffixed release of the herdr fork — promotes staged docs, runs just release-ac, publishes binaries to GitHub Releases and the colangelo/homebrew-tap formula. Also covers the rolling -ac-beta channel and upgrading/migrating a running install between binaries/channels via live handoff (stable<->beta, brew upgrades) without killing panes. Use when the user wants to release, ship, publish, tag, cut a new version, or upgrade/switch/migrate a herdr install between stable and beta.
 ---
 
+
+> **Landing and releasing on m4m:** `scripts/release/release.sh <version> <pr>...` (the fast path: targeted tests, publish, install bells, then the full suite after the deploy with an automatic rollback; `--full` for the old gated path). It is the repo copy (fork issue 487, ac/contrarian#30). Logs go to `~/.local/state/herdr-land/`. See `scripts/release/README.md`.
+
 # Releasing herdr (fork, -ac channel)
 
 Fork versioning keeps the upstream base visible: release `X.Y.Z-ac` where
