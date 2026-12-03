@@ -133,6 +133,14 @@ pub(crate) fn machine_of_address(address: &str) -> Option<crate::core_machine::M
     super::address::CoreAddress::parse(address).ok()?.machine
 }
 
+/// The terminal part of a machine's core address (`t7` of `ac-mbm5/t7`);
+/// `None` for this Mac's own terminals and for an address that does not parse.
+pub(crate) fn machine_terminal_of_address(address: &str) -> Option<String> {
+    let parsed = super::address::CoreAddress::parse(address).ok()?;
+    parsed.machine.as_ref()?;
+    Some(parsed.terminal)
+}
+
 /// An hc version string as `(major, minor, patch)`.
 pub(crate) fn parse_core_version(text: &str) -> Option<(u64, u64, u64)> {
     client::parse_version(text)

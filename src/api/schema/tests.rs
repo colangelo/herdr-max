@@ -241,6 +241,71 @@ fn human_input_stamp_is_an_optional_pane_info_field() {
     }
 }
 
+// Rex viewer D7 (V12): the core session and the machine facts of a pane are
+// optional fields, so an older client ignores them and a record without them
+// still parses.
+#[test]
+fn core_session_and_machine_facts_are_optional_pane_info_fields() {
+    let document = protocol_schema_document();
+    let info = &document["schemas"]["success_response"]["$defs"]["PaneInfo"];
+    let required = info["required"].as_array().cloned().unwrap_or_default();
+    for field in ["core_session", "machine_address", "machine_core_session"] {
+        assert!(
+            info["properties"][field].is_object(),
+            "{field} is in the schema"
+        );
+        assert!(
+            !required.iter().any(|name| name == field),
+            "{field} must stay optional so an older client ignores it"
+        );
+    }
+}
+
+#[test]
+fn a_pane_record_with_core_facts_parses_for_an_older_client_and_back() {
+    let record = serde_json::json!({
+        "pane_id": "w_1-1", "terminal_id": "term_1", "workspace_id": "w_1", "tab_id": "w_1:1",
+        "focused": true, "agent_status": "unknown", "revision": 0,
+        "core_address": "vm/t3", "machine": "vm",
+        "core_session": "default", "machine_address": "t3", "machine_core_session": "herdr-lab",
+    });
+    // The shape an older client reads: it names the fields it knew, and a
+    // field it does not know is ignored (no `deny_unknown_fields`).
+    #[derive(serde::Deserialize)]
+    struct OlderPaneInfo {
+        pane_id: String,
+        core_address: Option<String>,
+        machine: Option<String>,
+    }
+    let older: OlderPaneInfo = serde_json::from_value(record.clone()).expect("an older client");
+    assert_eq!(older.pane_id, "w_1-1");
+    assert_eq!(older.core_address.as_deref(), Some("vm/t3"));
+    assert_eq!(older.machine.as_deref(), Some("vm"));
+
+    let current: PaneInfo = serde_json::from_value(record.clone()).expect("the current record");
+    assert_eq!(current.core_session.as_deref(), Some("default"));
+    assert_eq!(current.machine_address.as_deref(), Some("t3"));
+    assert_eq!(current.machine_core_session.as_deref(), Some("herdr-lab"));
+
+    // An older server's record has none of them.
+    let mut without = record;
+    for field in ["core_session", "machine_address", "machine_core_session"] {
+        without.as_object_mut().expect("object").remove(field);
+    }
+    let old_record: PaneInfo = serde_json::from_value(without).expect("an older server's record");
+    assert_eq!(old_record.core_session, None);
+    assert_eq!(old_record.machine_address, None);
+    assert_eq!(old_record.machine_core_session, None);
+    // And a pane outside core serializes none of them.
+    let serialized = serde_json::to_value(&old_record).expect("serialize");
+    for field in ["core_session", "machine_address", "machine_core_session"] {
+        assert!(
+            serialized.get(field).is_none(),
+            "{field} is skipped when absent"
+        );
+    }
+}
+
 #[test]
 fn generated_protocol_schema_artifact_is_current() {
     let actual = format!(
@@ -1052,6 +1117,9 @@ fn worktree_request_and_response_round_trip() {
                 core_waiting_cause: None,
                 machine: None,
                 core_address: None,
+                core_session: None,
+                machine_address: None,
+                machine_core_session: None,
                 suspend_cause: None,
                 label: None,
                 agent: None,
@@ -1499,6 +1567,9 @@ fn create_response_round_trips_with_root_pane() {
                 core_waiting_cause: None,
                 machine: None,
                 core_address: None,
+                core_session: None,
+                machine_address: None,
+                machine_core_session: None,
                 suspend_cause: None,
                 label: None,
                 agent: None,

@@ -990,6 +990,13 @@
                 "null"
               ]
             },
+            "core_session": {
+              "description": "The herdr-core session `core_address` is in (`default`, `herdr-<name>`,\n...). For a pane on a core machine it is still the primary's session:\nthe address `vm/t3` is the primary core's name for the machine's\nterminal. Absent for a pane outside herdr-core, and on an older server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "core_unreachable_since": {
               "description": "Since when (unix ms) herdr-core has not answered this core pane; its\nprogram keeps running and the pane keeps retrying. Absent while core\nanswers.",
               "format": "uint64",
@@ -1055,6 +1062,20 @@
             },
             "machine": {
               "description": "The core machine the pane's program runs on (`herdr machine add\n--core`, `pane.split {on}`). Absent for a pane on this Mac.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine_address": {
+              "description": "For a pane on a core machine: the terminal's address on that machine's\nown core (`t3` for `vm/t3`). Absent for a pane on this Mac, and on an\nolder server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine_core_session": {
+              "description": "For a pane on a core machine: the core session on that machine the\nterminal lives in, as `herdr machine add --remote-session` recorded\nit (`default` unless chosen). Absent for a pane on this Mac, when the\nmachine's record cannot be read, and on an older server.",
               "type": [
                 "string",
                 "null"
@@ -11469,6 +11490,13 @@
                 "null"
               ]
             },
+            "core_session": {
+              "description": "The herdr-core session `core_address` is in (`default`, `herdr-<name>`,\n...). For a pane on a core machine it is still the primary's session:\nthe address `vm/t3` is the primary core's name for the machine's\nterminal. Absent for a pane outside herdr-core, and on an older server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "core_unreachable_since": {
               "description": "Since when (unix ms) herdr-core has not answered this core pane; its\nprogram keeps running and the pane keeps retrying. Absent while core\nanswers.",
               "format": "uint64",
@@ -11534,6 +11562,20 @@
             },
             "machine": {
               "description": "The core machine the pane's program runs on (`herdr machine add\n--core`, `pane.split {on}`). Absent for a pane on this Mac.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine_address": {
+              "description": "For a pane on a core machine: the terminal's address on that machine's\nown core (`t3` for `vm/t3`). Absent for a pane on this Mac, and on an\nolder server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine_core_session": {
+              "description": "For a pane on a core machine: the core session on that machine the\nterminal lives in, as `herdr machine add --remote-session` recorded\nit (`default` unless chosen). Absent for a pane on this Mac, when the\nmachine's record cannot be read, and on an older server.",
               "type": [
                 "string",
                 "null"

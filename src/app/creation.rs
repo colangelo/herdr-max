@@ -355,6 +355,11 @@ impl App {
                 .core_waiting()
                 .map(|waiting| waiting.why.as_str().to_string()),
             machine: core_link.as_ref().and_then(|link| link.machine()),
+            machine_address: core_link.as_ref().and_then(|link| link.machine_address()),
+            machine_core_session: core_link
+                .as_ref()
+                .and_then(|link| link.machine_core_session()),
+            core_session: core_link.as_ref().map(|link| link.session.clone()),
             core_address: core_link.map(|link| link.address),
             suspend_cause: terminal
                 .suspension()

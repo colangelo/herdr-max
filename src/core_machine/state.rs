@@ -149,6 +149,12 @@ impl MachineDir {
         Target::parse(&fs::read(self.target_path())?)
     }
 
+    /// The core session on the machine that `machine add --remote-session`
+    /// recorded; `None` when the record cannot be read.
+    pub(crate) fn remote_core_session(&self) -> Option<String> {
+        self.read_target().ok().map(|target| target.session)
+    }
+
     pub(crate) fn write_target(&self, target: &Target) -> io::Result<()> {
         write_atomic(&self.target_path(), &to_json(target)?)
     }
@@ -836,6 +842,23 @@ pub(crate) mod tests {
             ssh_auth_sock: Some("/tmp/agent.sock".into()),
             via: None,
         }
+    }
+
+    // Rex viewer D7: a machine pane reports the far core's session, as the
+    // machine's record names it; no record says nothing, never `default`.
+    #[test]
+    fn a_machines_remote_core_session_is_its_recorded_one() {
+        let root = scratch("remote-session");
+        let name = crate::core_machine::MachineName::parse("vm").unwrap();
+        let dir = MachineDir::at(&root, &name);
+        assert_eq!(dir.remote_core_session(), None, "no record");
+        dir.create().expect("machine dir");
+        dir.write_target(&Target {
+            session: "herdr-lab".into(),
+            ..target()
+        })
+        .expect("target");
+        assert_eq!(dir.remote_core_session().as_deref(), Some("herdr-lab"));
     }
 
     // Fork issue 318: writers appending to one link.log at once never

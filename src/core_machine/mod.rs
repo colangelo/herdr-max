@@ -15,5 +15,14 @@ mod state;
 
 pub(crate) use name::MachineName;
 
+/// The core session on `machine` that `herdr machine add --remote-session`
+/// recorded for it (`default` unless chosen), `None` when the machine's
+/// record cannot be read. One small file read; the API asks per pane record,
+/// never per frame or per byte.
+pub(crate) fn remote_core_session(machine: &MachineName) -> Option<String> {
+    let root = state::passwd_machines_root().ok()?;
+    state::MachineDir::at(&root, machine).remote_core_session()
+}
+
 #[cfg(test)]
 mod tests;

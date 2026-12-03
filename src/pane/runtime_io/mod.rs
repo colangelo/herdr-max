@@ -136,6 +136,34 @@ impl CoreTerminalLink {
             None
         }
     }
+
+    /// For a program on a core machine, its terminal's address on that
+    /// machine's own core (`t7` in `ac-mbm5/t7`); `None` on this Mac.
+    pub fn machine_address(&self) -> Option<String> {
+        #[cfg(unix)]
+        {
+            core_machines::machine_terminal_of_address(&self.address)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    /// For a program on a core machine, the core session on that machine its
+    /// terminal lives in, as the machine's record names it; `None` on this
+    /// Mac and when the record cannot be read.
+    pub fn machine_core_session(&self) -> Option<String> {
+        #[cfg(unix)]
+        {
+            let machine = core_machines::machine_of_address(&self.address)?;
+            crate::core_machine::remote_core_session(&machine)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
 }
 
 /// A live herdr-core terminal labelled for this herdr session that no pane
@@ -1189,6 +1217,28 @@ mod tests {
         assert_eq!(machine("loop/n/t7"), None);
         assert_eq!(machine("/t7"), None);
         assert_eq!(machine("loop/"), None);
+    }
+
+    // Rex viewer D7: the terminal's address on its own machine's core, only
+    // for an address that parses as a machine's.
+    #[test]
+    fn a_link_names_its_machine_address_only_for_a_machines_terminal() {
+        let machine_address = |address: &str| {
+            CoreTerminalLink {
+                agent: None,
+                session: "herdr".into(),
+                address: address.into(),
+                program: None,
+                launch: None,
+                far_pid: None,
+                machine_cwd: None,
+            }
+            .machine_address()
+        };
+        assert_eq!(machine_address("vm/t3").as_deref(), Some("t3"));
+        assert_eq!(machine_address("t3"), None);
+        assert_eq!(machine_address("vm/n/t3"), None);
+        assert_eq!(machine_address("vm/"), None);
     }
 
     #[test]

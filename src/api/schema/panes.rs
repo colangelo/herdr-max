@@ -665,6 +665,23 @@ pub struct PaneInfo {
     /// or `ac-mbm5/t7` on a machine). Absent for a pane outside herdr-core.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core_address: Option<String>,
+    /// The herdr-core session `core_address` is in (`default`, `herdr-<name>`,
+    /// ...). For a pane on a core machine it is still the primary's session:
+    /// the address `vm/t3` is the primary core's name for the machine's
+    /// terminal. Absent for a pane outside herdr-core, and on an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_session: Option<String>,
+    /// For a pane on a core machine: the terminal's address on that machine's
+    /// own core (`t3` for `vm/t3`). Absent for a pane on this Mac, and on an
+    /// older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_address: Option<String>,
+    /// For a pane on a core machine: the core session on that machine the
+    /// terminal lives in, as `herdr machine add --remote-session` recorded
+    /// it (`default` unless chosen). Absent for a pane on this Mac, when the
+    /// machine's record cannot be read, and on an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_core_session: Option<String>,
     /// Why the pane is suspended: `holder_lost`, `host_shutdown`,
     /// `core_stopped`, `stopped_by_restart`, `terminal_gone`,
     /// `terminal_replaced` (core runs another program at the pane's terminal)
