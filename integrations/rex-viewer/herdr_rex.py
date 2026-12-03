@@ -241,9 +241,14 @@ class HerdrApi:
     def snapshot(self) -> dict:
         return self.request("session.snapshot")["snapshot"]
 
-    def notify(self, title: str, body: str) -> None:
-        with contextlib.suppress(Exception):
-            self.request("notification.show", {"title": title, "body": body})
+    def notify(self, title: str, body: str) -> dict | None:
+        """notification.show; the answer says whether it was shown (`ui.toast.delivery = "off"`
+        answers shown=false, reason=disabled, and logs nothing)."""
+        try:
+            return self.request("notification.show", {"title": title, "body": body})
+        except Exception as e:  # noqa: BLE001 - herdr may be down; the caller still logs
+            log(f"could not post the notification: {e}")
+            return None
 
     def subscribe(self, stop: threading.Event, on_event) -> None:
         """Hold one subscription until it drops, calling on_event(event_dict). Raises on
@@ -266,6 +271,7 @@ class HerdrApi:
             first = json.loads(f.readline() or "{}")
             if "error" in first:
                 raise RuntimeError(f"events.subscribe: {first['error']}")
+            log("herdr subscription established")
             while not stop.is_set():
                 line = f.readline()
                 if not line:
@@ -547,12 +553,16 @@ def do_check(cfg: Config, api: HerdrApi | None) -> int:
     diffs = pin_differs(load_pin(cfg.pin_file), fp)
     if not diffs:
         log(f"pin matches (Rex {fp['version']}, API {fp['api_revision']}); no smoke test needed")
+        with contextlib.suppress(OSError):
+            (cfg.config_dir / "refused").unlink()
         return 0
     log("pin differs: " + "; ".join(diffs))
     try:
         run_smoke(cfg)
     except SmokeFail as e:
         return refuse(cfg, api, e.method, e.detail, fp["version"])
+    with contextlib.suppress(OSError):
+        (cfg.config_dir / "refused").unlink()
     log(f"smoke test passed on Rex {fp['version']}; commit this pin after review:")
     print(render_pin(fp), end="")
     return 0
@@ -561,8 +571,15 @@ def do_check(cfg: Config, api: HerdrApi | None) -> int:
 def refuse(cfg: Config, api: HerdrApi | None, method: str, detail: str, version: str) -> int:
     msg = f"Rex {version or '?'} broke the Rex screen: {method}: {detail}; herdr TUI unaffected"
     log("REFUSING TO RUN: " + msg)
+    try:
+        cfg.config_dir.mkdir(parents=True, exist_ok=True)
+        (cfg.config_dir / "refused").write_text(time.strftime("%Y-%m-%dT%H:%M:%S ") + msg + "\n")
+    except OSError as e:
+        log(f"could not write the refusal marker: {e}")
     if api is not None:
-        api.notify("Rex screen disabled", msg)
+        shown = api.notify("Rex screen disabled", msg)
+        if shown is not None and not shown.get("shown"):
+            log(f"herdr did not show the notification ({shown.get('reason')}); the marker file and this line are the record")
     return 4
 
 
@@ -643,6 +660,8 @@ class Adapter:
         self.rex = Rex(cfg)
         self.st = State()
         self.next_wake: float | None = None  # earliest pending reopen (per-pane backoff)
+        self.verify_fg = True  # D6: Rex restores blocks as plain shells; checked at start and after a Rex reconnect
+        self.last_sig: str | None = None  # herdr structure seen by the last completed pass
 
     # -- proof of the core session -------------------------------------------------
     def hc_env(self, session: str) -> dict:
@@ -724,6 +743,9 @@ class Adapter:
             "shell": "none",
             "command": [self.cfg.hc, "attach", "--history", str(HISTORY_LINES), el.address],
             "env": env,
+            # hc exiting (core lost, bad address) closes the block at once, however quickly: Rex
+            # reports block_closed and the pass reopens it with backoff; no dead block to poll for
+            "exit": {"on_completion": True, "quick_exit_threshold_ms": 0},
         }
         if size:
             opts["size"] = {"columns": max(size[0], 1), "rows": max(size[1], 1)}
@@ -751,9 +773,27 @@ class Adapter:
         return bool(re.search(r"\battach\b", cmd)) and cmd.split()[-1] == el.address
 
     # -- one pass ---------------------------------------------------------------
-    def reconcile(self) -> dict:
+    @staticmethod
+    def signature(snap: dict) -> str:
+        """What the Rex side depends on: ids, labels, addresses, states and geometry. A pane
+        title or agent status change is not in it, so it never costs a Rex call."""
+        keep = ("pane_key", "pane_id", "workspace_id", "tab_id", "core_address", "core_session", "machine",
+                "suspended", "core_waiting")
+        return json.dumps({
+            "panes": sorted([[p.get(k) for k in keep] for p in snap.get("panes", [])], key=str),
+            "ws": sorted([[w.get("workspace_id"), w.get("label")] for w in snap.get("workspaces", [])], key=str),
+            "tabs": sorted([[t.get("tab_id"), t.get("workspace_id"), t.get("label")] for t in snap.get("tabs", [])], key=str),
+            "layouts": sorted([[l.get("tab_id"), l.get("panes"), l.get("splits")] for l in snap.get("layouts", [])], key=str),
+        }, sort_keys=True, default=str)
+
+    def reconcile(self, force: bool = True) -> dict:
+        """One pass. force=False (a herdr-only event) returns at once when the structure the
+        Rex side depends on is the one the last completed pass saw."""
         self.next_wake = None
         snap = self.api.snapshot()
+        sig = self.signature(snap)
+        if not force and sig == self.last_sig:
+            return {"closed": [], "opened": [], "relabeled": [], "destroyed": []}
         panes = snap.get("panes", [])
         els: dict[str, Eligible] = {}
         for p in panes:
@@ -789,7 +829,7 @@ class Adapter:
                     keep = False  # duplicate
                 if keep and self.session_for_workspace(rex_state, el.pane["workspace_id"], els, ws_by_id) not in (sid, None):
                     keep = False  # the pane moved to another workspace
-                if keep and not self.fg_ok(sid, bid, el):
+                if keep and self.verify_fg and not self.fg_ok(sid, bid, el):
                     keep = False
                     log(f"block {bid[-6:]} of {key} does not run hc attach {el.address}: closing to reopen")
                     self.backoff(key)
@@ -838,6 +878,8 @@ class Adapter:
                     if tab and tab.get("label") is not None and wlabel != tab["label"]:
                         self.rex.call("session.set_window_label", {"session_id": sid, "window_id": wid, "label": tab["label"]}, session=sid)
                         actions["relabeled"].append(f"window {tab['label']}")
+        self.verify_fg = False
+        self.last_sig = sig
         return actions
 
     def backoff(self, key: str) -> None:
@@ -965,6 +1007,24 @@ def rex_event_relevant(msg: dict) -> bool:
     return t.startswith("session_") or t in ("server_disconnected",)
 
 
+def wait_for_rex(rex: Rex, stop: threading.Event, limit: float = 600.0) -> bool:
+    """Block until the Rex server answers again; False when stopped or after `limit` seconds."""
+    t0 = time.monotonic()
+    logged = False
+    while not stop.is_set() and time.monotonic() - t0 < limit:
+        try:
+            rex.version()
+            if logged:
+                log(f"Rex is back after {time.monotonic() - t0:.0f} s")
+            return True
+        except (RexError, FileNotFoundError, subprocess.TimeoutExpired):
+            if not logged:
+                log("Rex server is down; waiting for it")
+                logged = True
+            stop.wait(1.0)
+    return False
+
+
 def run_loop(cfg: Config, once: bool) -> int:
     if cfg.off_file.exists():
         log(f"kill switch is on ({cfg.off_file}): not starting. `herdr-rex on` clears it.")
@@ -982,7 +1042,9 @@ def run_loop(cfg: Config, once: bool) -> int:
     cfg.pid_file.write_text(str(os.getpid()))
     stop = threading.Event()
     dirty = threading.Event()
+    force = threading.Event()  # set by Rex events, the 60 s drift timer, a reconnect
     dirty.set()
+    force.set()
     signal.signal(signal.SIGTERM, lambda *_: (stop.set(), dirty.set()))
     signal.signal(signal.SIGINT, lambda *_: (stop.set(), dirty.set()))
 
@@ -1016,6 +1078,7 @@ def run_loop(cfg: Config, once: bool) -> int:
                     except ValueError:
                         continue
                     if rex_event_relevant(msg):
+                        force.set()
                         dirty.set()
                 rc2 = proc.wait()
             except Exception as e:  # noqa: BLE001
@@ -1027,6 +1090,7 @@ def run_loop(cfg: Config, once: bool) -> int:
                 return
             log("rex event stream ended: Rex server restarted or unreachable; reconnecting")
             rex_down.set()
+            force.set()
             dirty.set()
             if stop.wait(backoff):
                 return
@@ -1037,7 +1101,8 @@ def run_loop(cfg: Config, once: bool) -> int:
     log(f"running: herdr {cfg.herdr_socket}, Rex {cfg.rex_server or 'local'}, host {cfg.host}")
     while not stop.is_set():
         wait = cfg.interval if ad.next_wake is None else max(0.2, min(cfg.interval, ad.next_wake - time.time()))
-        dirty.wait(timeout=wait)  # a timeout is the 60 s drift check (D6), or a pending reopen
+        if not dirty.wait(timeout=wait):  # a timeout is the 60 s drift check (D6), or a pending reopen
+            force.set()
         if stop.is_set():
             break
         if cfg.off_file.exists():
@@ -1045,26 +1110,36 @@ def run_loop(cfg: Config, once: bool) -> int:
             break
         time.sleep(0.15)  # debounce a burst of events into one pass
         dirty.clear()
+        strong = force.is_set()
+        force.clear()
         if rex_down.is_set():
+            # the Rex server went away (restart, update): wait for it, then run the start-up gate
+            # again (D4) before touching anything; a server that is merely down is not a refusal
+            if not wait_for_rex(ad.rex, stop):
+                break
             rex_down.clear()
             rc = do_check(cfg, api)
             if rc:
                 return rc
+            ad.verify_fg = True
         try:
-            acts = ad.reconcile()
+            acts = ad.reconcile(force=strong)
             if any(acts.values()):
                 log("pass: " + ", ".join(f"{k} {len(v)}" for k, v in acts.items() if v))
         except (ConnectionError, FileNotFoundError, OSError) as e:
             log(f"herdr not reachable ({e}); retrying")
             time.sleep(1)
+            force.set()
             dirty.set()
         except RexError as e:
             log(f"rex call failed: {e}; retrying")
             time.sleep(1)
+            force.set()
             dirty.set()
         except Exception as e:  # noqa: BLE001 - keep serving; the next pass re-reads everything
             log(f"pass failed: {type(e).__name__}: {e}")
             time.sleep(1)
+            force.set()
             dirty.set()
     with contextlib.suppress(FileNotFoundError):
         cfg.pid_file.unlink()
