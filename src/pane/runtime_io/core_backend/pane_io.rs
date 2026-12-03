@@ -456,6 +456,10 @@ struct Shared {
     sink: StreamSink,
     /// The size last asked for, for a reattach.
     size: Mutex<(u16, u16)>,
+    /// The size another viewer gave the terminal while it is the active one
+    /// (rex-viewer D3): the pane's grid keeps it, and nothing is sent back
+    /// until herdr's own rect changes. `None` while herdr sizes the terminal.
+    followed: Mutex<Option<(u16, u16)>>,
     /// Set when the pane shuts down: stream ends are then not reattached.
     closing: AtomicBool,
     /// Set when the next server takes the program over (`herdr server
@@ -1181,6 +1185,7 @@ impl StartedCore {
                 }),
                 sink: events_tx,
                 size: Mutex::new((rows, cols)),
+                followed: Mutex::new(None),
                 closing: AtomicBool::new(false),
                 keep_on_drop: AtomicBool::new(false),
                 pid,
@@ -1277,6 +1282,7 @@ impl StartedCore {
                 }),
                 sink: events_tx,
                 size: Mutex::new((rows, cols)),
+                followed: Mutex::new(None),
                 closing: AtomicBool::new(false),
                 // The far herdr owns the program: nothing here ends it.
                 keep_on_drop: AtomicBool::new(true),
@@ -1325,6 +1331,11 @@ impl StartedCore {
         if let Err(err) = started {
             abandon_setup(&shared);
             return Err(std::io::Error::other(err.to_string()));
+        }
+        // Another viewer may size this terminal: one thread per server tells
+        // the app (rex-viewer D3). A view follows its far size its own way.
+        if shared.view.is_none() && shared.host == Host::Local {
+            super::size_follow::ensure_started();
         }
         Ok(CorePaneIo {
             shared,
@@ -1490,6 +1501,7 @@ impl CorePaneIo {
             return;
         }
         *lock(&self.shared.size) = (rows, cols);
+        *lock(&self.shared.followed) = None;
         let _ = self.queue(WriteCmd::Resize {
             rows,
             cols,
@@ -1519,6 +1531,42 @@ impl CorePaneIo {
             replies: Vec::new(),
         });
         true
+    }
+
+    /// Core says another viewer sized this pane's terminal (rex-viewer D3):
+    /// the grid size the pane takes, `None` for a view (its own rule) or a
+    /// size over the grid budget. A size herdr sent itself means herdr sizes
+    /// the terminal again, and a size from another viewer is followed with
+    /// nothing sent back: no side answers a size event with a resize.
+    pub(crate) fn follow_core_size(&self, rows: u16, cols: u16) -> Option<(u16, u16)> {
+        if self.shared.view.is_some() {
+            return None;
+        }
+        if !crate::view::far_size_fits(rows, cols) {
+            warn!(pane = self.shared.pane_id.raw(), terminal = %self.shared.address, rows, cols, "a core size over the grid budget; the pane keeps its last size");
+            return None;
+        }
+        let mut followed = lock(&self.shared.followed);
+        if *lock(&self.shared.size) == (rows, cols) {
+            *followed = None;
+        } else {
+            *followed = Some((rows, cols));
+        }
+        Some((rows, cols))
+    }
+
+    /// The grid size for herdr's rect (`rows` x `cols`): the size another
+    /// viewer gave the terminal while herdr's rect is the one it last asked
+    /// for, else the rect itself, and herdr sizes the terminal again from
+    /// there (rex-viewer D3).
+    pub(crate) fn grid_size_for_rect(&self, rows: u16, cols: u16) -> (u16, u16) {
+        if self.shared.view.is_some() {
+            return (rows, cols);
+        }
+        match *lock(&self.shared.followed) {
+            Some(followed) if *lock(&self.shared.size) == (rows, cols) => followed,
+            _ => (rows, cols),
+        }
     }
 
     /// Stops this pane's streams and threads without ending the program (a
@@ -5023,6 +5071,102 @@ mod tests {
             Some(&(130, 50)),
             "the later resize is the size core keeps"
         );
+        pane.shutdown();
+    }
+
+    /// A started pane that herdr sized to 24x80 (rows x cols), and its
+    /// channel on the fake core's first connection.
+    fn sized_pane(core: &FakeCore) -> (CorePaneIo, u32) {
+        let (pane, _) = reading_pane("w1-p6", shared_connection(core));
+        pane.resize(24, 80, 8, 16, Vec::new());
+        let channel = core.channel_of(1, "t1").expect("the pane's channel");
+        (pane, channel)
+    }
+
+    /// Core has read everything the pane's writer sent so far: the answer to
+    /// a later call comes after it.
+    fn writer_flushed(pane: &CorePaneIo, core: &FakeCore) {
+        assert!(sent(pane, b"."), "the pane holds its stream");
+        shared_connection(core)()
+            .expect("the connection")
+            .call("server.status", json!({}), CALL_TIMEOUT)
+            .expect("core answers");
+    }
+
+    // Rex viewer D3: another viewer (a Rex block running `hc attach`) is the
+    // active sizer. The pane's grid takes core's size, and the pane sends no
+    // RESIZE back, however often herdr's layout asks for its own rect again.
+    #[test]
+    fn a_core_pane_follows_another_viewers_size_and_sends_nothing_back() {
+        let core = FakeCore::start();
+        let (pane, channel) = sized_pane(&core);
+        wait_for("herdr's own size reached core", || {
+            resizes_on(&core, 1, channel).last() == Some(&(80, 24))
+        });
+
+        assert_eq!(pane.follow_core_size(30, 100), Some((30, 100)));
+        // The layout computes herdr's rect again, as it does on every frame.
+        assert_eq!(pane.grid_size_for_rect(24, 80), (30, 100));
+        assert_eq!(pane.grid_size_for_rect(24, 80), (30, 100));
+        writer_flushed(&pane, &core);
+        assert_eq!(
+            resizes_on(&core, 1, channel),
+            vec![(80, 24)],
+            "only herdr's own size was ever sent"
+        );
+        pane.shutdown();
+    }
+
+    // Rex viewer D3: herdr takes the size back only when its own rect changes
+    // (a person resizes the herdr window or splits a pane).
+    #[test]
+    fn a_followed_core_pane_takes_the_size_again_when_herdrs_rect_changes() {
+        let core = FakeCore::start();
+        let (pane, channel) = sized_pane(&core);
+        pane.follow_core_size(30, 100);
+
+        assert_eq!(pane.grid_size_for_rect(20, 70), (20, 70));
+        pane.resize(20, 70, 8, 16, Vec::new());
+        writer_flushed(&pane, &core);
+        assert_eq!(
+            resizes_on(&core, 1, channel).last(),
+            Some(&(70, 20)),
+            "herdr's new rect is sent"
+        );
+        assert_eq!(
+            pane.grid_size_for_rect(20, 70),
+            (20, 70),
+            "and no follow is left"
+        );
+        pane.shutdown();
+    }
+
+    // Rex viewer D3, no echo loop: a size event that is herdr's own size
+    // (core confirming a RESIZE) ends the follow and sends nothing.
+    #[test]
+    fn core_confirming_herdrs_own_size_ends_the_follow_without_a_resize() {
+        let core = FakeCore::start();
+        let (pane, channel) = sized_pane(&core);
+        wait_for("herdr's own size reached core", || {
+            resizes_on(&core, 1, channel).last() == Some(&(80, 24))
+        });
+        pane.follow_core_size(30, 100);
+
+        assert_eq!(pane.follow_core_size(24, 80), Some((24, 80)));
+        assert_eq!(pane.grid_size_for_rect(24, 80), (24, 80));
+        writer_flushed(&pane, &core);
+        assert_eq!(resizes_on(&core, 1, channel), vec![(80, 24)]);
+        pane.shutdown();
+    }
+
+    // A size over the grid budget is ignored.
+    #[test]
+    fn a_core_pane_ignores_a_size_over_the_budget() {
+        let core = FakeCore::start();
+        let (pane, _) = sized_pane(&core);
+        assert_eq!(pane.follow_core_size(65_535, 65_535), None);
+        assert_eq!(pane.follow_core_size(0, 80), None);
+        assert_eq!(pane.grid_size_for_rect(24, 80), (24, 80));
         pane.shutdown();
     }
 

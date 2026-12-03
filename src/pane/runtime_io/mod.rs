@@ -35,7 +35,7 @@ pub(crate) use core_backend::{view_connector, Connector as CoreConnector};
 #[cfg(unix)]
 pub(crate) use core_backend::{MachineProgram, MachineSpawn};
 #[cfg(unix)]
-pub(crate) use core_labels::{CoreAddress, CoreFact, LabelWrite, Observed};
+pub(crate) use core_labels::{CoreAddress, CoreFact, CoreSize, LabelWrite, Observed};
 pub(crate) use core_status::{CoreStatusApp, CoreStatusRecord, CoreStatusWord};
 
 /// What to start in a pane. `command` stays a `portable_pty::CommandBuilder`
@@ -647,6 +647,26 @@ impl PaneIo {
         match self {
             PaneIo::Core(core) => core.follow_far_size(rows, cols),
             _ => false,
+        }
+    }
+
+    /// Another viewer sized a core pane's terminal (rex-viewer D3): the grid
+    /// size to take. `None` for a view, a PTY pane or an over-budget size.
+    #[cfg(unix)]
+    pub(super) fn follow_core_size(&self, rows: u16, cols: u16) -> Option<(u16, u16)> {
+        match self {
+            PaneIo::Core(core) => core.follow_core_size(rows, cols),
+            _ => None,
+        }
+    }
+
+    /// The grid size for herdr's rect, which a followed core size outranks
+    /// while the rect is unchanged (rex-viewer D3).
+    #[cfg(unix)]
+    pub(super) fn grid_size_for_rect(&self, rows: u16, cols: u16) -> (u16, u16) {
+        match self {
+            PaneIo::Core(core) => core.grid_size_for_rect(rows, cols),
+            _ => (rows, cols),
         }
     }
 

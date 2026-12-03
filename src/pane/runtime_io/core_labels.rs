@@ -6,6 +6,15 @@
 /// A terminal's address in this server's primary core session (`t7`).
 pub(crate) type CoreAddress = String;
 
+/// The size core gave one of herdr's terminals (a `size` event, or the
+/// listing at subscribe): another viewer sized it when it is not herdr's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CoreSize {
+    pub(crate) address: CoreAddress,
+    pub(crate) rows: u16,
+    pub(crate) cols: u16,
+}
+
 /// What core says about one of herdr's terminals.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Observed {

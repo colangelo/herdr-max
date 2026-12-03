@@ -55,7 +55,7 @@ pub(crate) use runtime_io::{set_core_label_sync, write_core_label};
 #[cfg(unix)]
 pub(crate) use runtime_io::{view_connector, view_link, CoreConnector};
 #[cfg(unix)]
-pub(crate) use runtime_io::{CoreAddress, CoreFact, LabelWrite, Observed};
+pub(crate) use runtime_io::{CoreAddress, CoreFact, CoreSize, LabelWrite, Observed};
 pub(crate) use runtime_io::{CoreStatusApp, CoreStatusRecord, CoreStatusWord};
 #[cfg(all(test, unix))]
 pub(crate) use runtime_io::{FakeConfig, FakeCore, FAKE_CORE_PID};
@@ -4314,10 +4314,43 @@ impl PaneRuntime {
     pub fn resize(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {
         #[cfg(unix)]
         let (rows, cols) = self.io.view_size().unwrap_or((rows, cols));
+        // A core pane another viewer sized keeps that size while herdr's rect
+        // is unchanged (rex-viewer D3).
+        #[cfg(unix)]
+        let (rows, cols) = self
+            .io
+            .grid_size_for_rect(rows.max(MIN_PANE_ROWS), cols.max(MIN_PANE_COLS));
         self.resize_grid(rows, cols, cell_width_px, cell_height_px);
     }
 
+    /// A core pane learned that another viewer (a Rex block running
+    /// `hc attach`, say) sized its terminal: the grid follows, so detection
+    /// and `pane read` see the screen the program draws, and nothing is sent
+    /// back (rex-viewer D3). Herdr sizes the terminal again when its own rect
+    /// changes. False for a view, a PTY pane or a size over the grid budget.
+    #[cfg(unix)]
+    pub(crate) fn follow_core_size(&self, rows: u16, cols: u16) -> bool {
+        let Some((rows, cols)) = self.io.follow_core_size(rows, cols) else {
+            return false;
+        };
+        let (_, _, cell_width_px, cell_height_px) = self.current_size.get();
+        self.resize_grid_to(rows, cols, cell_width_px, cell_height_px, false);
+        true
+    }
+
     fn resize_grid(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {
+        self.resize_grid_to(rows, cols, cell_width_px, cell_height_px, true);
+    }
+
+    /// `tell_io` false keeps the size off the runtime: core already has it.
+    fn resize_grid_to(
+        &self,
+        rows: u16,
+        cols: u16,
+        cell_width_px: u32,
+        cell_height_px: u32,
+        tell_io: bool,
+    ) {
         let rows = rows.max(MIN_PANE_ROWS);
         let cols = cols.max(MIN_PANE_COLS);
         let size = (rows, cols, cell_width_px, cell_height_px);
@@ -4337,13 +4370,15 @@ impl PaneRuntime {
         drop(_content_write_guard);
         self.compression.wake();
         mark_detection_content_changed(&self.detection_content_seq);
-        self.io.resize(
-            rows,
-            cols,
-            cell_width_px,
-            cell_height_px,
-            terminal_responses,
-        );
+        if tell_io {
+            self.io.resize(
+                rows,
+                cols,
+                cell_width_px,
+                cell_height_px,
+                terminal_responses,
+            );
+        }
     }
 
     #[cfg(unix)]

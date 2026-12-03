@@ -257,6 +257,10 @@ pub enum AppEvent {
     /// D11).
     #[cfg(unix)]
     CoreLabels(crate::pane::CoreFact),
+    /// The size core gave one of this session's terminals: another viewer
+    /// may have sized it, and the pane's grid follows (rex-viewer D3).
+    #[cfg(unix)]
+    CoreSize(crate::pane::CoreSize),
     /// The core of `session` herdr connected to was started over SSH
     /// (core-phase3 D7). Sent once per core process.
     #[cfg(unix)]

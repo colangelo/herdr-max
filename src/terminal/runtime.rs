@@ -218,6 +218,13 @@ impl TerminalRuntime {
         self.0.follow_view_size(rows, cols)
     }
 
+    /// Another viewer sized this core pane's terminal: the grid follows
+    /// (rex-viewer D3). False for a view, a PTY pane or an over-budget size.
+    #[cfg(unix)]
+    pub(crate) fn follow_core_size(&self, rows: u16, cols: u16) -> bool {
+        self.0.follow_core_size(rows, cols)
+    }
+
     /// The core machine this runtime's program runs on (core-phase5 D5).
     #[cfg(unix)]
     pub(crate) fn core_machine(&self) -> Option<&crate::core_machine::MachineName> {

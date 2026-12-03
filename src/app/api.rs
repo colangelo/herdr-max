@@ -201,6 +201,12 @@ impl App {
         }
 
         #[cfg(unix)]
+        if let AppEvent::CoreSize(size) = ev {
+            self.handle_core_size(size);
+            return Vec::new();
+        }
+
+        #[cfg(unix)]
         if let AppEvent::CoreLabels(fact) = ev {
             self.handle_core_labels(fact);
             return Vec::new();
