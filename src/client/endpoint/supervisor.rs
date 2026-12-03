@@ -259,18 +259,16 @@ impl EndpointSupervisors {
         options: EndpointConnectOptions,
         event_tx: &tokio::sync::mpsc::Sender<EndpointSupervisorEvent>,
     ) {
-        if self.power_state == Some(crate::platform::HostPowerEvent::Suspend) {
-            return;
-        }
         self.retired
             .retain(|_, completed| !completed.load(Ordering::Acquire));
-        let (dormant, local_is_remote) = (self.remotes_dormant, self.local_is_remote);
+        let held = self.remotes_held();
+        let local_is_remote = self.local_is_remote;
         for (endpoint_id, state) in &mut self.endpoints {
             if state.cancelled.load(Ordering::Acquire) && state.completed.load(Ordering::Acquire) {
                 state.in_flight = false;
             }
             if !Self::attempt_due(
-                dormant,
+                held,
                 local_is_remote,
                 endpoint_id,
                 state,
@@ -338,15 +336,25 @@ impl EndpointSupervisors {
         }
     }
 
+    /// Whether attempts that reach another machine wait now: the client's remotes
+    /// are dormant, or the host reported sleep. A plain local socket never waits
+    /// for either: macOS idle sleep can keep the Mac in DarkWake, with the local
+    /// server running (and handing off) and no resume until a full wake, so
+    /// holding Local there left a federated client on a dead link for most of an
+    /// hour (fork issue 486).
+    fn remotes_held(&self) -> bool {
+        self.remotes_dormant || self.power_state == Some(crate::platform::HostPowerEvent::Suspend)
+    }
+
     fn attempt_due(
-        dormant: bool,
+        held: bool,
         local_is_remote: bool,
         endpoint_id: &ClientEndpointId,
         state: &ReconnectState,
         retired: bool,
         now: Instant,
     ) -> bool {
-        !((dormant && Self::reaches_remote(local_is_remote, endpoint_id))
+        !((held && Self::reaches_remote(local_is_remote, endpoint_id))
             || state.in_flight
             || !state.completed.load(Ordering::Acquire)
             || retired
@@ -551,7 +559,7 @@ impl EndpointSupervisors {
     }
 
     /// Whether `spawn_due` at `now` would start a connection attempt for
-    /// `endpoint_id` (it is due and not held by dormancy).
+    /// `endpoint_id` (it is due and not held by dormancy or host sleep).
     pub(crate) fn reconnects_at_for_test(
         &self,
         endpoint_id: &ClientEndpointId,
@@ -559,7 +567,7 @@ impl EndpointSupervisors {
     ) -> bool {
         self.endpoints.get(endpoint_id).is_some_and(|state| {
             Self::attempt_due(
-                self.remotes_dormant,
+                self.remotes_held(),
                 self.local_is_remote,
                 endpoint_id,
                 state,
@@ -837,6 +845,9 @@ mod tests {
             let listener = crate::ipc::bind_private_local_listener(&path).unwrap();
             let now = Instant::now();
             let mut supervisors = EndpointSupervisors::new(&[], now);
+            // Behind `herdr --remote`, Local reaches another machine, so host
+            // sleep holds its replacement like any remote's.
+            supervisors.set_local_is_remote(true);
             supervisors.add_local(path.clone(), None, now);
             let (events, mut received) = tokio::sync::mpsc::channel(4);
             supervisors.spawn_due(now, connect_options(), &events);
@@ -1408,6 +1419,37 @@ mod tests {
         let state = &supervisors.endpoints[&id];
         assert_eq!(state.next_attempt, Some(later), "input retries at once");
         assert_eq!(state.attempts, 0, "from the bottom of the backoff");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sleeping_host_holds_remote_reconnects_but_not_the_local_socket() {
+        // Fork issue 486: macOS idle sleep reports Suspend, then keeps the Mac in
+        // DarkWake with processes running and sends no resume until a full wake.
+        // A local live handoff in that window must still be followed at once.
+        use crate::platform::HostPowerEvent::*;
+        for local_is_remote in [false, true] {
+            let now = Instant::now();
+            let profile = profile();
+            let remote = ClientEndpointId::Ssh(profile.id.clone());
+            let mut supervisors = EndpointSupervisors::new(&[profile], now);
+            supervisors.set_local_is_remote(local_is_remote);
+            supervisors.add_local(PathBuf::from("local"), Some(1), now);
+            supervisors.connected_for_test(&remote, 2, now);
+            supervisors.host_power_event(Suspend, now);
+            assert!(supervisors.disconnected(&ClientEndpointId::Local, 1, now));
+            assert!(supervisors.disconnected(&remote, 2, now));
+            let later = now + Duration::from_secs(3600);
+            assert_eq!(
+                supervisors.reconnects_at_for_test(&ClientEndpointId::Local, later),
+                !local_is_remote,
+                "a plain local socket reconnects while the host sleeps; behind herdr --remote it waits"
+            );
+            assert!(
+                !supervisors.reconnects_at_for_test(&remote, later),
+                "a remote waits for the host to wake"
+            );
+        }
     }
 
     #[test]
