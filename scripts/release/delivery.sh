@@ -13,7 +13,8 @@ dv_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 dv_emit() {
   local args=(emit --project "$DV_PROJECT" --change "$1" --step "$2" --start "$3" --end "$4" --source "${7:-release.sh}")
   [ -n "${5:-}" ] && args+=(--ok "$5")
-  [ -n "${6:-}" ] && args+=(--detail "$6")
+  # The format allows one line of at most 120 chars; a long nextest filter is cut, never refused.
+  [ -n "${6:-}" ] && args+=(--detail "$(printf '%s' "$6" | tr '\n' ' ' | cut -c1-120)")
   python3 "$DV_TOOL" "${args[@]}" >> "$DV_DIR/emit.log" 2>&1 || echo "delivery event $2 not sent (see $DV_DIR/emit.log)"
 }
 # dv_ready <base> <head>: the time the change was ready, in UTC: the committer time of the last commit in
