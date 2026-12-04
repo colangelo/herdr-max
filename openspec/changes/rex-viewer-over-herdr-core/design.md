@@ -288,6 +288,59 @@ phase 2. Each has a test row in the verifier table.
 | machine name to Rex host map | `~/.config/herdr-rex/hosts.toml` | per Mac |
 | measurement scripts | `scripts/rex_viewer/` | herdr |
 
+### D12. Phase-2 adapter decisions (built 2026-12-04, issue 327)
+
+Measured on a scratch stack: `scripts/rex_viewer/results/phase2-adapter-2026-12-04.md`.
+
+- **Core session.** The pane record's `core_session` is used as it is; no `hc get` proof runs for such a pane. The
+  label proof of phase 1 stays as the fallback for a server without the field (`--no-core-session-field` makes the
+  adapter act like one, which is how the "unprovable gives no block" check still runs).
+- **Layout sync: herdr is the authority, with two exceptions.** Every pass (a herdr `layout.updated`, any Rex view
+  change, and the 60 s timer) compares herdr's split tree for each tab with the tiled layout of the Rex window that
+  shows it, as trees whose leaves are pane keys. A difference is repaired in the cheapest way that works:
+  a ratio with `session.resize_pane`; a pane order with `session.swap_blocks`; a shape (a split that moved, a pane
+  that joined another place) by closing the window's blocks so the next pass opens the window again from herdr's tree
+  (only `hc attach` ends, no program; at most 4 rebuilds of one window in 5 minutes, then it is left and logged);
+  window order with `session.move_window`; zoom with `session.zoom_block`. A pane moved to another tab or workspace
+  has its block closed and opened where the pane is now.
+- **Map-back decision.** A split drag and a zoom change made in Rex are **mapped back** to herdr
+  (`layout.set_split_ratio` with the path, `pane.zoom`); everything else is re-asserted. Reason: Rex reports no
+  event kind for a drag, only `session_view_changed`, so the adapter learns of it only by comparing; a drag is a
+  person's intent (re-asserting would snap it back and fight the hand), and it is the one structural change Rex keeps
+  once its native split and close are unbound (D8). Who moved is told by memory: the adapter keeps, per Rex window,
+  the herdr tree and zoom the window last matched. If herdr still has that and Rex differs, Rex moved (map back);
+  if herdr has changed since, herdr wins (re-assert). The first sight of a window is herdr's. After a map-back the
+  remembered ratio is the one just sent, so a drag in progress (many events) is followed, not fought. Mapping back is
+  skipped while the tab has panes without a block (herdr's tree paths would not equal Rex's), where it re-asserts.
+  herdr clamps ratios to 0.1-0.9; a drag outside that is re-asserted to the clamp on the next pass.
+- **Focus marks seen.** The adapter reads the session view on every Rex `session_view_changed` of a session it owns.
+  When a person moves focus (the active window's focused block changes, and the old block still exists) onto an
+  adapter block whose pane is `done` (finished unseen), it calls `pane.mark_seen` for that pane's workspace.
+  `pane.mark_seen` takes a workspace, not a pane, so unread siblings in that workspace are marked too (V5 measured it).
+  A per-pane mark needs a `pane_id` parameter on `pane.mark_seen`, a herdr-side follow-up. The adapter's own focus
+  moves (it never sets focus except to zoom a block herdr zoomed) and focus that moved because a block closed do not mark.
+- **Block labels carry the block's kind.** `hm:<pane_key>`, then optional suffixes after U+00B7: `wait:<cause>` for a
+  `core_waiting` pane (a placeholder block that prints why the pane waits and runs nothing else; closed and replaced by
+  the attach when core answers, or when the cause changes) and `passive`. The pane key is everything before the first
+  U+00B7. `herdr-keys.lua` and the gate scripts parse it that way.
+- **`hc attach --passive-size` is opt-in** (`--passive-hidden`, default off). With it, blocks opened in a Rex window
+  that is not on screen start passive (they never set the core size), and when the window first comes on screen they are
+  closed and opened again without the flag (a window that lost all its blocks that way opens again as the one on
+  screen). It stays off because G6 (does Rex.app report a tiny size for a hidden window) is PENDING-GUI: without that
+  number the flag costs a flash of the tab on its first visit for a risk not shown to exist. Blocks already start at
+  herdr's pane size.
+- **Ports.** `herdr-rex forward --pane <id>` lists the pane's program's listening ports from `hc get` (core feature
+  `max.ports`, asked once per call because core scans processes for it, never polled); `--open [--port N]` opens
+  `rex forward open <host>:<port>` in the pane's Rex session (`--url-only` prints the URL without opening a browser;
+  `--detach` leaves it running and prints JSON with the URL and the pid). With several ports and no `--port` it lists and
+  forwards none. `herdr-keys.lua` binds it to `hm/f`.
+- **OSC 7501.** Nothing to filter in the adapter. Core passes a program's records through to `hc attach`, and Rex shows
+  exactly the records the program sent, as it sent them: one root record, plus a child record when the program itself
+  sent one with `id=`. A re-attach replays the same records once, not twice. The byte path runs through `hc attach`,
+  not through the adapter, so a root-only view would be an `hc attach` option (herdr-core), not an adapter job. With
+  `experimental.core_status_mirror`, herdr's own status of a pane (working, blocked, idle, or done for a pane nobody
+  has seen finish) appears in Rex as the pane's root record within about 40 ms.
+
 ## Efficiency: what each layer costs and how it is measured
 
 Per byte of program output:
