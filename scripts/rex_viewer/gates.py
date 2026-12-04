@@ -3,7 +3,8 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Rex viewer phase 1: gates G4-G8, G10, G12, G13 (paste half), G14-G17 on a throwaway stack.
+"""Rex viewer gates on a throwaway stack. Phase 1: G4-G8, G10, G12, G13 (paste half), G14-G17, V1/V2/V4.
+Phase 2 (adapter): V5 (focus marks seen), V8 (layout sync, drift), V20 (ports and forward), V21 (status in Rex).
 
     gates.py g4 g5 g6 ...      run the named gates (or `all`), print one JSON object per gate
                                and append it to results/raw/gates.jsonl
@@ -142,7 +143,9 @@ class Stack:
                 for l in w.get("layers") or []:
                     for b in l.get("blocks") or []:
                         if b.get("label", "").startswith("hm:"):
-                            out[b["label"][3:]] = {"session": s["session_id"], "block": b["block_id"], "window": w["window_id"]}
+                            # hm:<pane_key>[·wait:<cause>][·passive]: the suffixes are not part of the key
+                            out[b["label"][3:].split("\u00b7")[0]] = {"session": s["session_id"], "block": b["block_id"],
+                                                                      "window": w["window_id"], "label": b["label"]}
         return out
 
     def block_call(self, b: dict, method: str, args: dict | None = None) -> dict:
@@ -716,10 +719,11 @@ def gv(st: Stack) -> dict:
     log_txt = log_path.read_text(errors="replace") if log_path.exists() else ""
     client_lines = [l for l in log_txt.splitlines() if "client" in l.lower() and ("connect" in l.lower() or "attach" in l.lower())]
     st.adapter_stop()
-    # unprovable session: no herdr session name and no --hc-session -> no block, and no hc call
+    # unprovable session: no herdr session name, no --hc-session and (older server, simulated by
+    # --no-core-session-field) no core_session on the pane -> no block, and no hc call
     unprov = subprocess.run([PY, "-I", str(ADAPTER), "once", "--rex-server", f"unix://{st.dir}/rex/s.sock",
                              "--herdr-socket", f"{st.dir}/c/herdr/sessions/{st.name}/herdr.sock", "--config-dir", str(st.dir / "cfg2"),
-                             "--host", "unprov", "--hc", HC], capture_output=True, text=True, timeout=60)
+                             "--host", "unprov", "--hc", HC, "--no-core-session-field"], capture_output=True, text=True, timeout=60)
     unprov_blocks = [s_["label"] for s_ in st.rj("ls", "--json")["sessions"] if s_["label"].startswith("hm\u00b7unprov")]
     out["V1"] = {"threshold": "only the API socket; no client-protocol connection", "run_seconds": v1_secs, "lsof_samples": lsof_samples[0],
                  "unix_peers_held_by_adapter_resolved_to_paths": resolved, "herdr_server_log_client_lines": client_lines[:5],
@@ -736,7 +740,504 @@ def gv(st: Stack) -> dict:
     return out
 
 
-GATES = {"gv": gv, "g4": g4, "g5": g5, "g6": g6, "g7": g7, "g8": g8, "g10": g10, "g12": g12, "g13": g13_paste, "g14": g14_15_16_17}
+# --------------------------------------------------------------------------- phase 2: adapter gates
+
+
+def key_of(label: str) -> str | None:
+    return label[3:].split("·")[0] if label.startswith("hm:") else None
+
+
+def rex_windows(st: Stack) -> list[dict]:
+    """Every window of every adapter-owned Rex session: {session, session_label, window, order, label,
+    keys: {block_id: pane_key}, rects: {pane_key: [x, y, w, h]}, zoomed: pane_key|None, focused: pane_key|None}"""
+    out = []
+    for s in st.rj("ls", "--json").get("sessions", []):
+        if not s["label"].startswith("hm·"):
+            continue
+        v = json.loads(st.rx("api", "call", "-s", s["session_id"], "session.view").stdout)
+        for order, w in enumerate(v.get("windows") or []):
+            keys, rects = {}, {}
+            tiled = next((l for l in w.get("layers") or [] if l.get("kind") == "tiled"), None)
+            for l in w.get("layers") or []:
+                for b in l.get("blocks") or []:
+                    if key_of(b.get("label", "")):
+                        keys[b["block_id"]] = key_of(b["label"])
+
+            def walk(n):
+                if n.get("split"):
+                    walk(n["split"]["before"])
+                    walk(n["split"]["after"])
+                elif n.get("block_id") in keys:
+                    rects[keys[n["block_id"]]] = n["rect"]
+
+            if tiled and tiled.get("layout"):
+                walk(tiled["layout"])
+            out.append({"session": s["session_id"], "session_label": v.get("label"), "window": w["window_id"], "order": order,
+                        "label": w.get("label"), "keys": keys, "rects": rects,
+                        "zoomed": keys.get(w.get("tiled_zoomed_block_id")), "focused": keys.get(w.get("focused_block_id")),
+                        "active": v.get("active_window_id") == w["window_id"]})
+    return out
+
+
+def rex_vs_herdr(st: Stack, tol: float = 0.04) -> list[str]:
+    """Independent of the adapter's own tree code: compare herdr's pane rects, zoom, tab order and labels with
+    what Rex shows. Rects are compared as fractions of the window, so cell rounding stays under `tol`."""
+    snap = st.snapshot()
+    panes = [p for p in snap["panes"] if p.get("core_address") and p.get("pane_key") and not p.get("suspended")]
+    layouts = {l["tab_id"]: l for l in snap["layouts"]}
+    tabs = {t["tab_id"]: t for t in snap["tabs"]}
+    wss = {w["workspace_id"]: w for w in snap["workspaces"]}
+    wins = rex_windows(st)
+    diffs: list[str] = []
+    seen_windows = set()
+    for tab_id, tab in tabs.items():
+        keys = {p["pane_key"]: p for p in panes if p["tab_id"] == tab_id}
+        if not keys:
+            continue
+        match = [w for w in wins if set(w["keys"].values()) & set(keys)]
+        if len(match) != 1:
+            diffs.append(f"{tab_id}: panes are in {len(match)} Rex windows")
+            continue
+        w = match[0]
+        seen_windows.add(w["window"])
+        if set(w["keys"].values()) != set(keys):
+            diffs.append(f"{tab_id}: blocks {sorted(set(w['keys'].values()) ^ set(keys))} differ")
+            continue
+        lay = layouts[tab_id]
+        area = lay["area"]
+        for lp in lay["panes"]:
+            p = next((q for q in keys.values() if q["pane_id"] == lp["pane_id"]), None)
+            if not p:
+                continue
+            r = lp["rect"]
+            want = [r["x"] / area["width"], r["y"] / area["height"], r["width"] / area["width"], r["height"] / area["height"]]
+            have = w["rects"].get(p["pane_key"])
+            if not have or any(abs(a - b) > tol for a, b in zip(want, have)):
+                diffs.append(f"{tab_id} {p['pane_id']}: rect herdr {[round(x, 3) for x in want]} Rex {have and [round(x, 3) for x in have]}")
+        want_zoom = next((p["pane_key"] for p in keys.values() if lay.get("zoomed") and p["pane_id"] == lay.get("focused_pane_id")), None)
+        if want_zoom != w["zoomed"]:
+            diffs.append(f"{tab_id}: zoom herdr {want_zoom} Rex {w['zoomed']}")
+        if w["label"] != tab["label"]:
+            diffs.append(f"{tab_id}: window label {w['label']!r} vs tab label {tab['label']!r}")
+    for w in wins:
+        if w["window"] not in seen_windows:
+            diffs.append(f"Rex window {w['window'][-6:]} shows no herdr tab")
+    # window order inside each session follows the herdr tab numbers
+    by_session: dict[str, list[dict]] = {}
+    for w in wins:
+        by_session.setdefault(w["session"], []).append(w)
+    for sid, ws_ in by_session.items():
+        def tab_number(w):
+            k = next(iter(w["keys"].values()), None)
+            p = next((q for q in panes if q["pane_key"] == k), None)
+            return tabs[p["tab_id"]]["number"] if p else 10**6
+        got = [tab_number(w) for w in sorted(ws_, key=lambda w: w["order"])]
+        if got != sorted(got):
+            diffs.append(f"session {sid[-6:]}: window order {got} is not the tab order")
+        pane_ws = {p["pane_key"]: p["workspace_id"] for p in panes}
+        labels = {wss[pane_ws[k]]["label"] for w in ws_ for k in list(w["keys"].values())[:1] if k in pane_ws}
+        if len(labels) == 1 and ws_[0]["session_label"] != f"hm·{st.name}·{next(iter(labels))}":
+            diffs.append(f"session label {ws_[0]['session_label']!r} for workspace {labels}")
+    return diffs
+
+
+def v5(st: Stack) -> dict:
+    """V5: focusing a Rex block marks the pane seen. A pane that finishes while its workspace is not the one
+    on screen is `done` (unseen); focus on its block in Rex must turn it `idle` within 2 s."""
+    st.workspace("home", panes=1)  # the workspace on screen: panes elsewhere finish unseen
+    pa = st.workspace("v5", panes=3)  # three panes, one Rex session
+    po = st.workspace("other", panes=1)  # another workspace: a done pane there must stay done
+    time.sleep(1.5)
+    keys = st.pane_keys()
+    st.adapter_start()
+    blocks = st.wait_blocks(5)
+    by_pane = {pid: blocks[keys[pid]["pane_key"]] for pid in pa + po}
+
+    def status(pane):
+        return st.herdr_api("pane.get", {"pane_id": pane})["result"]["pane"]["agent_status"]
+
+    def finish(pane):
+        st.hx("pane", "report-agent", pane, "--source", "v5", "--agent", "claude", "--state", "working")
+        time.sleep(0.6)
+        st.hx("pane", "report-agent", pane, "--source", "v5", "--agent", "claude", "--state", "idle")
+        return wait_for(lambda: status(pane) == "done", 5, 0.1)[0]
+
+    done_target, done_sibling, done_other = finish(pa[1]), finish(pa[2]), finish(po[0])
+
+    def focus(pane):
+        b = by_pane[pane]
+        st.rx("api", "call", "-s", b["session"], "session.focus_block", json.dumps({"session_id": b["session"], "block_id": b["block"]}))
+
+    # the adapter records where focus is; park it on pa[0], whose pane is not done
+    focus(pa[0])
+    time.sleep(2.0)
+    quiet_ok = status(pa[1]) == "done" and status(pa[2]) == "done"  # no marking without a focus move to those blocks
+    focus(pa[1])
+    cleared, dt = wait_for(lambda: status(pa[1]) != "done", 5, 0.05)
+    after = {p: status(p) for p in pa + po}
+    log_tail = st.adapter_log.read_text(errors="replace").splitlines()[-6:] if st.adapter_log.exists() else []
+    st.adapter_stop()
+    return {"gate": "V5", "threshold": "focusing a block clears the pane's unseen mark in pane.get (within 2 s)",
+            "panes_done_before": {"target": bool(done_target), "sibling_same_workspace": bool(done_sibling), "other_workspace": bool(done_other)},
+            "stayed_done_without_focus_for_2s": quiet_ok,
+            "seconds_from_focus_call_to_idle": round(dt, 3) if cleared else None,
+            "status_after": after,
+            "other_workspace_untouched": after[po[0]] == "done",
+            "sibling_in_same_workspace_also_cleared": after[pa[2]] != "done",
+            "adapter_log_tail": log_tail,
+            "note": "pane.mark_seen takes a workspace, not a pane, so unread siblings of the focused pane's workspace are marked too",
+            "verdict": verdict(bool(done_target and cleared and dt <= 2.0 and quiet_ok and after[po[0]] == "done"))}
+
+
+def v8(st: Stack) -> dict:
+    """V8: 50 scripted layout changes in herdr (splits, closes, resizes, swaps, zooms, moves between tabs,
+    new tabs, tab moves, balances, renames); then the adapter's drift check reports 0 differences, and so does
+    an independent comparison of herdr's pane rects with Rex's. Then Rex-side ratio drags and zoom changes map back."""
+    import random
+    seed = int(os.environ.get("V8_SEED", "327"))
+    rng = random.Random(seed)
+    st.workspace("v8", panes=3)
+    st.workspace("v8b", panes=2)
+    time.sleep(1.5)
+    st.adapter_start()
+    st.wait_blocks(5)
+    time.sleep(1.5)
+    applied: list[dict] = []
+    rejected: list[dict] = []
+
+    def snap():
+        return st.snapshot()
+
+    def hjx(*a):
+        r = st.hx(*a)
+        return r.returncode == 0
+
+    def count_in(s, p):
+        return sum(1 for q in s["panes"] if q["tab_id"] == p["tab_id"])
+
+    def op_split(s):
+        panes = [p for p in s["panes"] if count_in(s, p) < 6 and len(s["panes"]) < 16]
+        p = rng.choice(panes)
+        d = rng.choice(["right", "down"])
+        return f"split {p['pane_id']} {d}", hjx("pane", "split", p["pane_id"], "--direction", d)
+
+    def op_close(s):
+        panes = [p for p in s["panes"] if count_in(s, p) >= 2]
+        if not panes:
+            raise LookupError
+        p = rng.choice(panes)
+        return f"close {p['pane_id']}", hjx("pane", "close", p["pane_id"])
+
+    def op_resize(s):
+        panes = [p for p in s["panes"] if count_in(s, p) >= 2]
+        if not panes:
+            raise LookupError
+        p = rng.choice(panes)
+        d = rng.choice(["left", "right", "up", "down"])
+        return f"resize {p['pane_id']} {d}", hjx("pane", "resize", "--pane", p["pane_id"], "--direction", d)
+
+    def op_swap(s):
+        panes = [p for p in s["panes"] if count_in(s, p) >= 2]
+        if not panes:
+            raise LookupError
+        p = rng.choice(panes)
+        d = rng.choice(["left", "right", "up", "down"])
+        return f"swap {p['pane_id']} {d}", hjx("pane", "swap", "--pane", p["pane_id"], "--direction", d)
+
+    def op_zoom(s):
+        panes = [p for p in s["panes"] if count_in(s, p) >= 2]
+        if not panes:
+            raise LookupError
+        p = rng.choice(panes)
+        return f"zoom {p['pane_id']}", hjx("pane", "zoom", p["pane_id"])
+
+    def op_move_tab(s):
+        cands = []
+        for p in s["panes"]:
+            same_ws_tabs = [t for t in s["tabs"] if t["workspace_id"] == p["workspace_id"] and t["tab_id"] != p["tab_id"]]
+            if same_ws_tabs and count_in(s, p) >= 2:
+                cands.append((p, same_ws_tabs))
+        if not cands:
+            raise LookupError
+        p, tabs = rng.choice(cands)
+        t = rng.choice(tabs)
+        if sum(1 for q in s["panes"] if q["tab_id"] == t["tab_id"]) >= 6:
+            raise LookupError
+        return f"move {p['pane_id']} to {t['tab_id']}", hjx("pane", "move", p["pane_id"], "--tab", t["tab_id"])
+
+    def op_new_tab_move(s):
+        panes = [p for p in s["panes"] if count_in(s, p) >= 2
+                 and sum(1 for t in s["tabs"] if t["workspace_id"] == p["workspace_id"]) < 5]
+        if not panes:
+            raise LookupError
+        p = rng.choice(panes)
+        return f"move {p['pane_id']} to a new tab", hjx("pane", "move", p["pane_id"], "--new-tab")
+
+    def op_tab_create(s):
+        wsx = [w for w in s["workspaces"] if sum(1 for t in s["tabs"] if t["workspace_id"] == w["workspace_id"]) < 5]
+        if not wsx:
+            raise LookupError
+        w = rng.choice(wsx)
+        return f"tab create in {w['workspace_id']}", hjx("tab", "create", "--workspace", w["workspace_id"])
+
+    def op_tab_close(s):
+        tabs = [t for t in s["tabs"] if sum(1 for u in s["tabs"] if u["workspace_id"] == t["workspace_id"]) >= 3]
+        if not tabs:
+            raise LookupError
+        t = rng.choice(tabs)
+        return f"tab close {t['tab_id']}", hjx("tab", "close", t["tab_id"])
+
+    def op_tab_move(s):
+        tabs = [t for t in s["tabs"] if sum(1 for u in s["tabs"] if u["workspace_id"] == t["workspace_id"]) >= 2]
+        if not tabs:
+            raise LookupError
+        t = rng.choice(tabs)
+        n = sum(1 for u in s["tabs"] if u["workspace_id"] == t["workspace_id"])
+        idx = rng.randrange(n)
+        r = st.herdr_api("tab.move", {"tab_id": t["tab_id"], "insert_index": idx})
+        return f"tab move {t['tab_id']} to {idx}", "error" not in r
+
+    def op_balance(s):
+        p = rng.choice(s["panes"])
+        return f"balance {p['pane_id']}", hjx("pane", "balance", "--pane", p["pane_id"])
+
+    def op_rename(s):
+        t = rng.choice(s["tabs"])
+        name = f"t{rng.randrange(1000)}"
+        return f"rename tab {t['tab_id']} {name}", hjx("tab", "rename", t["tab_id"], name)
+
+    ops = [(op_split, 5), (op_close, 3), (op_resize, 6), (op_swap, 4), (op_zoom, 3), (op_move_tab, 3),
+           (op_new_tab_move, 2), (op_tab_create, 1), (op_tab_close, 1), (op_tab_move, 2), (op_balance, 1), (op_rename, 1)]
+    pool = [f for f, w in ops for _ in range(w)]
+    t_start = now()
+    guard = 0
+    while len(applied) < 50 and guard < 400:
+        guard += 1
+        f = rng.choice(pool)
+        try:
+            desc, ok = f(snap())
+        except LookupError:
+            continue
+        # a change herdr refused (a move out of a zoomed tab, say) does not count towards the 50
+        (applied if ok else rejected).append({"op": desc, "ok": ok})
+        time.sleep(rng.uniform(0.2, 0.7))
+    t_last = now()
+    diffs: list[str] = ["not run"]
+    settle = None
+    t0 = now()
+    while now() - t0 < 40:
+        diffs = rex_vs_herdr(st)
+        if not diffs:
+            settle = now() - t_last
+            break
+        time.sleep(0.5)
+    adapter_drift = subprocess.run(st.adapter_args("drift"), capture_output=True, text=True, timeout=60)
+    drift_json = json.loads(adapter_drift.stdout.strip().splitlines()[-1]) if adapter_drift.stdout.strip() else {"error": adapter_drift.stderr[-200:]}
+    # the 60 s drift check: wait one full period and look again
+    time.sleep(65)
+    diffs_after_60s = rex_vs_herdr(st)
+    drift_after = json.loads(subprocess.run(st.adapter_args("drift"), capture_output=True, text=True, timeout=60).stdout.strip().splitlines()[-1])
+    # Rex-side changes map back (ratio drags, zoom): count how many were taken over by herdr
+    drag = []
+    for n in range(5):
+        wins = [w for w in rex_windows(st) if len(w["keys"]) >= 2]
+        if not wins:
+            break
+        w = rng.choice(wins)
+        v = json.loads(st.rx("api", "call", "-s", w["session"], "session.view").stdout)
+        win = next(x for x in v["windows"] if x["window_id"] == w["window"])
+        tiled = next(l for l in win["layers"] if l["kind"] == "tiled")
+        splits = []
+
+        def collect(nd):
+            if nd.get("split"):
+                splits.append(nd["split"])
+                collect(nd["split"]["before"])
+                collect(nd["split"]["after"])
+
+        collect(tiled["layout"])
+
+        def first_block(nd):
+            return nd["block_id"] if nd.get("block_id") else first_block(nd["split"]["before"])
+
+        sp = rng.choice(splits)
+        ratio = round(rng.uniform(0.25, 0.75), 2)
+        st.rx("api", "call", "-s", w["session"], "session.resize_pane", json.dumps({
+            "session_id": w["session"], "direction": sp["direction"], "before_block_id": first_block(sp["before"]),
+            "after_block_id": first_block(sp["after"]), "ratio": ratio}))
+        ok_, dt_ = wait_for(lambda: not rex_vs_herdr(st), 6, 0.3)
+        drag.append({"ratio": ratio, "consistent_after_s": round(dt_, 2) if ok_ else None})
+    zoom_back = []
+    for n in range(2):
+        wins = [w for w in rex_windows(st) if len(w["keys"]) >= 2]
+        if not wins:
+            break
+        w = rng.choice(wins)
+        blk = next(b for b, k in w["keys"].items() if k != w["zoomed"])
+        st.rx("api", "call", "-s", w["session"], "session.zoom_block", json.dumps({"session_id": w["session"], "block_id": blk, "zoom": True}))
+        ok_, dt_ = wait_for(lambda: not rex_vs_herdr(st), 6, 0.3)
+        zoom_back.append({"consistent_after_s": round(dt_, 2) if ok_ else None})
+        st.rx("api", "call", "-s", w["session"], "session.zoom_block", json.dumps({"session_id": w["session"], "window_id": w["window"], "zoom": False}))
+        wait_for(lambda: not rex_vs_herdr(st), 6, 0.3)
+    final_diffs = rex_vs_herdr(st)
+    log_txt = st.adapter_log.read_text(errors="replace") if st.adapter_log.exists() else ""
+    st.adapter_stop()
+    return {"gate": "V8", "threshold": "after 50 scripted layout changes, the drift check reports 0 differences",
+            "seed": seed, "changes_applied": len(applied), "changes_refused_by_herdr_not_counted": [a["op"] for a in rejected],
+            "change_mix": {k: sum(1 for a in applied if a["op"].startswith(k)) for k in
+                           ("split", "close", "resize", "swap", "zoom", "move", "tab create", "tab close", "tab move", "balance", "rename")},
+            "seconds_over_which_changes_ran": round(t_last - t_start, 1),
+            "seconds_from_last_change_to_zero_differences": round(settle, 2) if settle is not None else None,
+            "independent_differences_after_settle": diffs,
+            "adapter_drift_after_settle": drift_json,
+            "adapter_drift_after_60s": drift_after, "independent_differences_after_60s": diffs_after_60s,
+            "rex_ratio_drags_taken_over_by_herdr": drag, "rex_zoom_taken_over_by_herdr": zoom_back,
+            "final_independent_differences": final_diffs,
+            "adapter_passes_logged": log_txt.count("pass:"), "adapter_rebuild_passes": log_txt.count("rebuilt"),
+            "adapter_closing_lines_first_20": [l for l in log_txt.splitlines() if "closing block" in l][:20],
+            "adapter_log_tail": log_txt.splitlines()[-12:],
+            "verdict": verdict(len(applied) == 50 and settle is not None and not diffs and drift_json.get("differences") == 0
+                               and not diffs_after_60s and drift_after.get("differences") == 0)}
+
+
+def v20(st: Stack) -> dict:
+    """V20: the adapter's forward action lists 5173 for a pane running a dev server, and the forward works."""
+    st.workspace("home", panes=1)
+    pa = st.workspace("v20", panes=2)
+    www = st.dir / "www"
+    www.mkdir(exist_ok=True)
+    (www / "v20-marker.txt").write_text("V20-OK\n")
+    st.run_in(pa[0], f"cd {www} && python3 -m http.server 5173 --bind 127.0.0.1")
+    time.sleep(2.5)
+    keys = st.pane_keys()
+    st.adapter_once()
+    blocks = st.wait_blocks(3)
+    b0 = blocks[keys[pa[0]]["pane_key"]]
+    # the gap Rex has on its own: the block's ports (Rex sees only hc attach)
+    rex_ports = st.block_call(b0, "ports")
+    t0 = now()
+    r = subprocess.run(st.adapter_args("forward", "--pane", pa[0]), capture_output=True, text=True, timeout=60)
+    t_list = now() - t0
+    listed = json.loads(r.stdout.strip().splitlines()[-1])
+    r2 = subprocess.run(st.adapter_args("forward", "--pane", pa[1], "--open"), capture_output=True, text=True, timeout=60)
+    control = json.loads(r2.stdout.strip().splitlines()[-1])
+    r3 = subprocess.run(st.adapter_args("forward", "--pane", pa[0], "--open", "--url-only", "--detach"), capture_output=True, text=True, timeout=60)
+    fwd = json.loads(r3.stdout.strip().splitlines()[-1])
+    url = (fwd.get("forward") or {}).get("url")
+    body, code = "", "000"
+    if url:
+        o = subprocess.run(["curl", "-s", "-m", "5", "-w", "\n%{http_code}", url.rstrip("/") + "/v20-marker.txt"], capture_output=True, text=True)
+        body, _, code = o.stdout.rpartition("\n")
+    listing = st.rx("forward", "ls", "-s", blocks[keys[pa[0]]["pane_key"]]["session"]).stdout
+    pid = (fwd.get("forward") or {}).get("pid")
+    if pid:
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    time.sleep(1)
+    after = subprocess.run(["curl", "-s", "-m", "2", "-o", "/dev/null", "-w", "%{http_code}", url or "http://127.0.0.1:1/"], capture_output=True, text=True).stdout
+    ports = listed.get("ports") or []
+    for d in (listed, control, fwd):
+        d.pop("pane_key", None)  # a ULID: no secret, but the secret scanner reads it as one next to "key"
+    return {"gate": "V20", "threshold": "the forward action lists 5173 for a pane running a dev server on it, and the forward works",
+            "rex_block_ports_method": rex_ports, "listed": listed, "list_seconds": round(t_list, 2),
+            "control_pane_without_listener": control, "forward_open": fwd, "http_status_through_forward": code,
+            "body_through_forward": body.strip(), "rex_forward_ls_while_open": listing.strip()[:300],
+            "http_status_after_closing_forward": after,
+            "verdict": verdict(any(p["port"] == 5173 for p in ports) and code == "200" and body.strip() == "V20-OK"
+                               and not rex_ports.get("ports") and control.get("ports") == [] and after != "200")}
+
+
+def v21(st: Stack) -> dict:
+    """V21: herdr's status in Rex. (A) a core program's OSC 7501 root record reaches Rex's program status for the
+    block within 2 s per state, root only plus the child the program itself sent, and a re-attach does not double it.
+    (B) with experimental.core_status_mirror, states reported to herdr (working, blocked, idle) show in Rex."""
+    st.workspace("home", panes=1)
+    pa = st.workspace("v21", panes=2)
+    time.sleep(1.0)
+    keys = st.pane_keys()
+    emit = st.dir / "emit.py"
+    emit.write_text(
+        "import base64, sys, time\n"
+        "def rec(**kw):\n"
+        "    sys.stdout.write('\\x1b]7501;' + ':'.join(f'{k}={v}' for k, v in kw.items()) + '\\x1b\\\\'); sys.stdout.flush()\n"
+        "b = lambda s: base64.b64encode(s.encode()).decode()\n"
+        "print('EMIT-READY', flush=True)\n"
+        "for line in sys.stdin:\n"
+        "    w = line.split()\n"
+        "    if not w: continue\n"
+        "    if w[0] == 'child': rec(state='working', id='kid1', title=b('Kid1'), msg=b('child'))\n"
+        "    elif w[0] == 'root': rec(state=w[1], app='probe', msg=b('root ' + w[1]), **({'kind': 'permission'} if w[1] == 'blocked' else {}))\n"
+        "    print('SENT ' + line.strip(), flush=True)\n")
+    st.run_in(pa[0], f"python3 {emit}")
+    time.sleep(2.0)
+    st.adapter_once()
+    blocks = st.wait_blocks(3)
+    b = blocks[keys[pa[0]]["pane_key"]]
+
+    def send(cmd):
+        st.hx("pane", "send-text", pa[0], cmd)
+        st.hx("pane", "send-keys", pa[0], "enter")
+
+    def records(blk):
+        return st.block_call(blk, "program_status").get("records", [])
+
+    lat: dict = {}
+    for state in ("working", "blocked", "idle", "done", "working"):
+        send(f"root {state}")
+        got, dt = wait_for(lambda: any(r.get("state") == state for r in records(b) if "id" not in r), 5, 0.05)
+        lat.setdefault(state, []).append(round(dt, 3) if got else None)
+        time.sleep(0.3)
+    roots_live = [r for r in records(b) if "id" not in r]
+    send("child")
+    time.sleep(1.0)
+    recs_children = records(b)
+    # re-attach: close the block; the adapter opens it again; the first paint replays the records
+    st.rx("api", "call", "-s", b["session"], "block.close", json.dumps({"session_id": b["session"], "block_id": b["block"]}))
+    st.adapter_once()
+    blocks2 = st.wait_blocks(3)
+    b2 = blocks2[keys[pa[0]]["pane_key"]]
+    time.sleep(1.0)
+    recs_replayed = records(b2)
+    roots_replayed = [r for r in recs_replayed if "id" not in r]
+    flat = [x for v in lat.values() for x in v]
+    max_lat = max(x for x in flat if x is not None) if any(x is not None for x in flat) else None
+    out = {"gate": "V21", "threshold": "Rex program status for the block follows working, blocked, idle and done within 2 s, as one root record (no double notify)",
+           "A_program_osc7501": {"seconds_to_rex_per_state": lat, "worst_seconds": max_lat,
+                                  "root_records_live": len(roots_live),
+                                  "records_with_child": recs_children,
+                                  "records_after_reattach_first_paint": recs_replayed,
+                                  "root_records_after_reattach": len(roots_replayed),
+                                  "child_records_after_reattach": len(recs_replayed) - len(roots_replayed)}}
+    ok_a = (max_lat is not None and max_lat <= 2.0 and all(x is not None for x in flat)
+            and len(roots_live) == 1 and len(roots_replayed) == 1)
+    # B: herdr drives the status (needs experimental.core_status_mirror in the scratch config)
+    mirror = "core_status_mirror" in (st.dir / "c/herdr/config.toml").read_text()
+    lat_b: dict = {}
+    if mirror:
+        q = pa[1]
+        kb = blocks2[keys[q]["pane_key"]]
+        # herdr's `idle` for a pane nobody has seen finish is `done`; marking it seen makes it `idle`
+        for report, expect in (("working", "working"), ("blocked", "blocked"), ("idle", "done")):
+            st.hx("pane", "report-agent", q, "--source", "v21", "--agent", "claude", "--state", report)
+            got, dt = wait_for(lambda: any(r.get("state") == expect for r in records(kb)), 5, 0.05)
+            lat_b[f"{report} -> {expect}"] = round(dt, 3) if got else None
+            time.sleep(0.3)
+        st.herdr_api("pane.mark_seen", {})
+        got, dt = wait_for(lambda: any(r.get("state") == "idle" for r in records(kb)), 5, 0.05)
+        lat_b["mark_seen -> idle"] = round(dt, 3) if got else None
+        out["B_herdr_status_through_core_mirror"] = {"seconds_to_rex": lat_b, "records_now": records(kb),
+                                                      "root_records_now": len([r for r in records(kb) if "id" not in r])}
+    else:
+        out["B_herdr_status_through_core_mirror"] = "not run: the scratch herdr has no experimental.core_status_mirror"
+    ok_b = mirror and bool(lat_b) and all(v is not None and v <= 2.0 for v in lat_b.values()) and \
+        out["B_herdr_status_through_core_mirror"]["root_records_now"] == 1
+    out["verdict"] = "A " + verdict(ok_a) + "; B " + (verdict(ok_b) if mirror else "NOT RUN")
+    return out
+
+
+GATES = {"v5": v5, "v8": v8, "v20": v20, "v21": v21, "gv": gv, "g4": g4, "g5": g5, "g6": g6, "g7": g7, "g8": g8, "g10": g10, "g12": g12, "g13": g13_paste, "g14": g14_15_16_17}
 
 
 def main() -> int:
@@ -744,11 +1245,17 @@ def main() -> int:
     if names == ["all"]:
         names = list(GATES)
     for name in names:
+        # gates that need an option in the scratch herdr's config
+        if name == "v21":
+            os.environ["REX_TRIAL_EXPERIMENTAL"] = "core_status_mirror = true"
+        else:
+            os.environ.pop("REX_TRIAL_EXPERIMENTAL", None)
         st = Stack(f"gates-{name}")
         try:
             res = GATES[name](st)
         except Exception as e:  # noqa: BLE001 - record and go on to the next gate
-            res = {"gate": name, "error": f"{type(e).__name__}: {e}", "verdict": "ERROR"}
+            import traceback
+            res = {"gate": name, "error": f"{type(e).__name__}: {e}", "traceback": traceback.format_exc()[-900:], "verdict": "ERROR"}
         finally:
             st.close()
         print(json.dumps(res, indent=1, default=str))

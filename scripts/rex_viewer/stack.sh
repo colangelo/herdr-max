@@ -32,7 +32,8 @@ case "$cmd" in
     [[ ! -e "$D/rex/s.sock" ]] || { echo "stack $name already exists at $D" >&2; exit 1; }
     mkdir -p "$D"/{bin,c/herdr,r,s,rex}
     # ui.toast.delivery "herdr": with it off, notification.show answers shown=false and logs nothing
-    printf '[experimental]\nruntime = "core"\nallow_nested = true\n\n[ui.toast]\ndelivery = "herdr"\n' > "$D/c/herdr/config.toml"
+    # REX_TRIAL_EXPERIMENTAL: extra lines for [experimental], e.g. 'core_status_mirror = true' (one line per \n)
+    printf '[experimental]\nruntime = "core"\nallow_nested = true\n%b\n\n[ui.toast]\ndelivery = "herdr"\n' "${REX_TRIAL_EXPERIMENTAL:-}" > "$D/c/herdr/config.toml"
     echo '-- empty throwaway rex config' > "$D/rex.lua"
     cat > "$D/bin/rx" <<EOF
 #!/bin/bash
