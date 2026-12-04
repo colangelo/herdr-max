@@ -1128,7 +1128,7 @@ impl StartedCore {
             // A reattach inside one pane's life does not, so lines are not
             // shown twice (D5); a new server's pane starts empty, so it does.
             json!({"terminal": address, "cols": cols, "rows": rows,
-                   "history": FIRST_ATTACH_HISTORY_LINES}),
+                   "history": FIRST_ATTACH_HISTORY_LINES, "untracked_input": true}),
             events_tx.clone(),
             CALL_TIMEOUT,
         ) {
@@ -1258,7 +1258,7 @@ impl StartedCore {
         let (events_tx, events_rx) = stream_channel();
         let attach = |observe: bool| {
             let mut params = json!({"terminal": address, "cols": cols, "rows": rows,
-                "history": FIRST_ATTACH_HISTORY_LINES, "resumed": true});
+                "history": FIRST_ATTACH_HISTORY_LINES, "resumed": true, "untracked_input": true});
             if observe {
                 params["observe"] = Value::Bool(true);
             }
@@ -2597,8 +2597,9 @@ fn attach_again(
     writer: &mpsc::Sender<WriteCmd>,
 ) -> ReattachOutcome {
     let (rows, cols) = *lock(&shared.size);
-    let mut params =
-        json!({"terminal": shared.address, "cols": cols, "rows": rows, "resumed": true});
+    // herdr tracks its own typing: core reports only other viewers' (fork issue 498).
+    let mut params = json!({"terminal": shared.address, "cols": cols, "rows": rows,
+        "resumed": true, "untracked_input": true});
     if shared.view.as_ref().is_some_and(|view| view.read_only) {
         params["observe"] = Value::Bool(true);
     }
