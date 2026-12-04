@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""herdr-rex: show herdr-core panes as Rex blocks (phase-1 cut).
+"""herdr-rex: show herdr-core panes as Rex blocks (phase 1 plus the phase-2 adapter tasks).
 
 openspec/changes/rex-viewer-over-herdr-core, decisions D1-D6. A separate process, standard
 library only. It reads herdr only through the public JSON socket API (`session.snapshot`
@@ -16,15 +16,18 @@ the private TUI client socket and links no herdr code.
     herdr_rex.py status   print what exists and what the adapter would do (JSON)
     herdr_rex.py check    pin check and, when the pin differs, the smoke test (D4)
     herdr_rex.py smoke    the smoke test on a throwaway Rex server, always
+    herdr_rex.py drift    compare herdr's layout with Rex's windows, change nothing (exit 1 on a difference)
     herdr_rex.py pin      print a fresh rex-pin.toml for the Rex server in use
+    herdr_rex.py forward  list the listening ports of a pane's program (hc get) and open a Rex forward (D10)
     herdr_rex.py off      kill switch: stop, close every Rex session the adapter owns (D5)
     herdr_rex.py on       undo `off`
 
 Safety rules this file keeps:
   * the herdr socket, Rex server, `hc` binary and core session are named by flags, never taken
     from HERDR_SOCKET_PATH, HERDR_SESSION, REX_SERVER or HC_SESSION in the environment;
-  * a core pane gets a block only when its core session is provable: the terminal at its
-    address, read with an explicit HC_SESSION, carries `herdr.session=<that session>` and
+  * a core pane gets a block only when its core session is known: the pane record's `core_session`
+    (herdr 0.16.19 and later), or, against an older server, provable: the terminal at its address,
+    read with an explicit HC_SESSION, carries `herdr.session=<that session>` and
     `herdr.pane_id=<the pane>`. `default` is never assumed;
   * only Rex sessions labelled `hm·<host>·...` and blocks labelled `hm:<pane_key>` are touched.
 """
@@ -54,6 +57,8 @@ OWN_BLOCK_PREFIX = "hm:"
 TERMINAL = "com.superlogical.terminal"
 SHELL_FLAVOR = f"{TERMINAL}.shell"
 HISTORY_LINES = 10000
+RATIO_TOL = 0.015  # split ratios closer than this are the same (float32 on one side, rounding on the other)
+LABEL_SEP = "\u00b7"
 
 # The Rex methods the adapter calls, and what it sends each one. The smoke test checks that
 # the connected server still accepts exactly these fields (D4); the pin records their digests.
@@ -81,6 +86,13 @@ CONTRACT: dict[str, dict] = {
     },
     "session.destroy": {"sends": ["session_id"], "needs": ["session_id"]},
     "block.close": {"sends": ["session_id", "block_id"], "needs": []},
+    "session.resize_pane": {
+        "sends": ["session_id", "direction", "before_block_id", "after_block_id", "ratio"],
+        "needs": ["session_id", "direction", "before_block_id", "after_block_id", "ratio"],
+    },
+    "session.swap_blocks": {"sends": ["session_id", "block_id", "other_block_id"], "needs": ["session_id", "block_id", "other_block_id"]},
+    "session.zoom_block": {"sends": ["session_id", "block_id", "window_id", "zoom"], "needs": ["session_id"]},
+    "session.move_window": {"sends": ["session_id", "window_id", "before_window_id"], "needs": ["session_id", "window_id"]},
     f"{TERMINAL}.process": {"sends": [], "needs": []},
     f"{TERMINAL}.format": {"sends": ["trim"], "needs": []},
 }
@@ -121,12 +133,14 @@ class Config:
     pin_file: Path
     herdr_explicit: bool = False
     interval: float = 60.0
+    use_pane_core_session: bool = True  # False acts as against a server without `core_session` (test of the fallback)
+    passive_hidden: bool = False  # hc attach --passive-size for blocks opened in a Rex window that is not on screen
 
     @property
     def derived_core_session(self) -> str | None:
         """The documented rule (session-state.mdx, "Which core session a pane runs in"):
         the default herdr session runs in core session `default`, `--session work` in
-        `herdr-work`. Used only when the pane record has no `core_session`."""
+        `herdr-work`. Used only when the pane record has no `core_session` (older server)."""
         if self.hc_session:
             return self.hc_session
         if self.herdr_session is None:
@@ -152,6 +166,12 @@ def add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--herdr-socket", help="path of herdr's JSON API socket")
     p.add_argument("--herdr-session", help="herdr session name (default session: 'default')")
     p.add_argument("--hc-session", help="core session to attach in (overrides the rule and the pane's core_session)")
+    p.add_argument("--no-core-session-field", action="store_true",
+                   help="ignore the pane record's core_session and prove the session by labels, as against an older server (test)")
+    p.add_argument("--passive-hidden", action="store_true",
+                   help="start the blocks of a Rex window that is not on screen with hc attach --passive-size (off by default: "
+                        "whether Rex.app reports a tiny size for hidden windows is not measured; the blocks are reopened "
+                        "when their window first comes on screen)")
     p.add_argument("--hc", default=None, help="the hc binary (default: hc on PATH, else ~/.local/bin/hc)")
     p.add_argument("--rex", default=os.environ.get("HERDR_REX_BIN"), help="the rex CLI binary")
     p.add_argument("--rex-server", help="rex -S value (unix://path, a host label or an address)")
@@ -204,6 +224,8 @@ def config_from(args: argparse.Namespace) -> Config:
         config_dir=config_dir,
         pin_file=Path(args.pin),
         herdr_explicit=bool(args.herdr_socket or args.herdr_session),
+        use_pane_core_session=not args.no_core_session_field,
+        passive_hidden=args.passive_hidden,
     )
 
 
@@ -491,6 +513,37 @@ def run_smoke(cfg: Config, verbose: bool = True) -> dict:
             rex.call("session.set_block_label", {"session_id": sid, "block_id": b_id, "label": "hm:smoke-b2"}, session=sid)
         except RexError as e:
             raise SmokeFail("session.set_block_label", e.detail) from None
+        # the phase-2 calls: ratio, swap and zoom must change the view the way the layout sync reads it
+        def window_of(view: dict) -> dict:
+            return next(w for w in view.get("windows") or [] if w["window_id"] == win["window_id"])
+
+        try:
+            rex.call("session.resize_pane", {"session_id": sid, "direction": "horizontal", "before_block_id": a_id,
+                                             "after_block_id": b_id, "ratio": 0.3}, session=sid)
+        except RexError as e:
+            raise SmokeFail("session.resize_pane", e.detail) from None
+        tree = rex_window_tree(window_of(rex.view(sid)), {a_id: "a", b_id: "b"})
+        if not tree or "split" not in tree or abs(tree["ratio"] - 0.3) > RATIO_TOL:
+            raise SmokeFail("session.resize_pane", f"ratio after the call is {tree}")
+        try:
+            rex.call("session.swap_blocks", {"session_id": sid, "block_id": a_id, "other_block_id": b_id}, session=sid)
+        except RexError as e:
+            raise SmokeFail("session.swap_blocks", e.detail) from None
+        tree = rex_window_tree(window_of(rex.view(sid)), {a_id: "a", b_id: "b"})
+        if not tree or tree_panes(tree) != ["b", "a"]:
+            raise SmokeFail("session.swap_blocks", f"order after the swap is {tree and tree_panes(tree)}")
+        try:
+            rex.call("session.zoom_block", {"session_id": sid, "block_id": b_id, "zoom": True}, session=sid)
+        except RexError as e:
+            raise SmokeFail("session.zoom_block", e.detail) from None
+        if window_of(rex.view(sid)).get("tiled_zoomed_block_id") != b_id:
+            raise SmokeFail("session.zoom_block", "tiled_zoomed_block_id is not the zoomed block")
+        try:
+            rex.call("session.zoom_block", {"session_id": sid, "window_id": win["window_id"], "zoom": False}, session=sid)
+        except RexError as e:
+            raise SmokeFail("session.zoom_block", e.detail) from None
+        if window_of(rex.view(sid)).get("tiled_zoomed_block_id"):
+            raise SmokeFail("session.zoom_block", "still zoomed after zoom=false")
         deadline = time.time() + 10
         shown = ""
         while time.time() < deadline:
@@ -591,6 +644,7 @@ class Eligible:
     pane: dict
     address: str
     session: str
+    waiting: str | None = None  # core_waiting cause: the block is a placeholder, not an attach
 
 
 @dataclass
@@ -599,6 +653,38 @@ class State:
     refused: dict = field(default_factory=dict)  # pane_key -> (reason key, until)
     skipped_logged: set = field(default_factory=set)
     reopen_after: dict = field(default_factory=dict)  # pane_key -> (not before, delay)
+    synced_tree: dict = field(default_factory=dict)  # window_id -> the herdr tree the window last matched
+    synced_zoom: dict = field(default_factory=dict)  # window_id -> pane_key zoomed (or None) at the last match
+    window_tab: dict = field(default_factory=dict)  # window_id -> tab_id it was last matched with
+    focus: dict = field(default_factory=dict)  # session_id -> (window_id, focused block_id)
+    rebuilds: dict = field(default_factory=dict)  # window_id -> [times of rebuilds]
+
+
+def own_key(label: str) -> tuple[str, dict] | None:
+    """`hm:<pane_key>[·wait:<cause>][·passive][·relay]` -> (pane_key, flags); None for a block the
+    adapter does not own. The suffixes are part of the block's identity, so a pane that starts or stops
+    waiting, or a window that comes on screen, is a different block (closed and reopened)."""
+    if not label.startswith(OWN_BLOCK_PREFIX):
+        return None
+    key, *marks = label[len(OWN_BLOCK_PREFIX):].split(LABEL_SEP)
+    flags: dict = {}
+    for m in marks:
+        if m.startswith("wait:"):
+            flags["wait"] = m[5:]
+        elif m == "passive":
+            flags["passive"] = True
+        elif m == "relay":
+            flags["relay"] = True
+    return key, flags
+
+
+def make_label(key: str, waiting: str | None = None, passive: bool = False) -> str:
+    out = OWN_BLOCK_PREFIX + key
+    if waiting:
+        out += f"{LABEL_SEP}wait:{waiting}"
+    if passive:
+        out += f"{LABEL_SEP}passive"
+    return out
 
 
 def layout_tree(layout: dict) -> dict:
@@ -653,6 +739,90 @@ def tree_panes(tree: dict) -> list[str]:
     return [tree["pane"]] if "pane" in tree else tree_panes(tree["first"]) + tree_panes(tree["second"])
 
 
+def rekey(tree: dict, names: dict) -> dict:
+    """Leaves renamed through `names` (pane_id -> pane_key)."""
+    if "pane" in tree:
+        return {"pane": names[tree["pane"]]}
+    return {**tree, "first": rekey(tree["first"], names), "second": rekey(tree["second"], names)}
+
+
+def skeleton(tree: dict) -> object:
+    """The shape of a tree: split directions and nesting, with no leaves and no ratios."""
+    if "pane" in tree:
+        return "*"
+    return (tree["split"], skeleton(tree["first"]), skeleton(tree["second"]))
+
+
+def node_at(tree: dict | None, path: tuple) -> dict | None:
+    for step in path:
+        if not tree or "pane" in tree:
+            return None
+        tree = tree["second" if step else "first"]
+    return tree
+
+
+def tree_diff(want: dict, have: dict, path: tuple = ()) -> list[tuple[str, tuple]]:
+    """Differences between the tree herdr wants and the tree Rex has, as (kind, path). `path` is
+    False for the first child and True for the second, as `layout.set_split_ratio` takes it.
+    kinds: `shape` (a leaf where a split is, or another direction), `leaf` (another pane at the
+    same place), `ratio` (the same split, another ratio)."""
+    w_leaf, h_leaf = "pane" in want, "pane" in have
+    if w_leaf or h_leaf:
+        if w_leaf and h_leaf:
+            return [] if want["pane"] == have["pane"] else [("leaf", path)]
+        return [("shape", path)]
+    if want["split"] != have["split"]:
+        return [("shape", path)]
+    out = []
+    if abs(want["ratio"] - have["ratio"]) > RATIO_TOL:
+        out.append(("ratio", path))
+    out += tree_diff(want["first"], have["first"], path + (False,))
+    out += tree_diff(want["second"], have["second"], path + (True,))
+    return out
+
+
+def rex_window_tree(window: dict, block_keys: dict) -> dict | None:
+    """The tiled layout of one `session.view` window as a tree whose leaves are pane keys.
+    A block the adapter does not own shows as `!<block_id>`, which never equals a pane key."""
+    tiled = next((l for l in window.get("layers") or [] if l.get("kind") == "tiled"), None)
+    if not tiled or not tiled.get("layout"):
+        return None
+
+    def conv(node: dict) -> dict:
+        sp = node.get("split")
+        if sp:
+            return {"split": sp["direction"], "ratio": sp["ratio"], "first": conv(sp["before"]), "second": conv(sp["after"])}
+        bid = node.get("block_id")
+        return {"pane": block_keys.get(bid) or f"!{bid}"}
+
+    return conv(tiled["layout"])
+
+
+def match_windows(windows: dict, panes_of: dict, prev: dict) -> tuple[dict, dict]:
+    """Which Rex window shows which herdr tab. `windows`: window_id -> [pane_key, ...] of its owned
+    blocks; `panes_of`: pane_key -> tab_id. Tab ids can renumber when tabs move, so the tab a
+    window shows is the one most of its blocks belong to; ties keep the earlier match (`prev`).
+    Returns (tab_id -> window_id, window_id -> tab_id), one to one."""
+    cand = []
+    for wid, keys in windows.items():
+        counts: dict[str, int] = {}
+        for k in keys:
+            tab = panes_of.get(k)
+            if tab:
+                counts[tab] = counts.get(tab, 0) + 1
+        for tab, n in counts.items():
+            cand.append((-n, 0 if prev.get(wid) == tab else 1, wid, tab))
+    cand.sort()
+    tab_win: dict[str, str] = {}
+    win_tab: dict[str, str] = {}
+    for _n, _p, wid, tab in cand:
+        if wid in win_tab or tab in tab_win:
+            continue
+        tab_win[tab] = wid
+        win_tab[wid] = tab
+    return tab_win, win_tab
+
+
 class Adapter:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -662,6 +832,24 @@ class Adapter:
         self.next_wake: float | None = None  # earliest pending reopen (per-pane backoff)
         self.verify_fg = True  # D6: Rex restores blocks as plain shells; checked at start and after a Rex reconnect
         self.last_sig: str | None = None  # herdr structure seen by the last completed pass
+        self.owned_ids: set[str] = set()  # Rex session ids that hold adapter blocks, as of the last read
+        self._passive_keys: set[str] = set()  # blocks being opened in a window that is not on screen
+        self._focus_tabs: set[str] = set()  # tabs whose passive blocks were closed because their window came on screen
+        self._passive_ok: bool | None = None
+
+    # -- features of the hc in use -----------------------------------------------
+    def passive_supported(self) -> bool:
+        """`hc attach --passive-size` exists (herdr-core feature max.passive_size)."""
+        if not self.cfg.passive_hidden:
+            return False
+        if self._passive_ok is None:
+            try:
+                r = subprocess.run([self.cfg.hc, "attach", "--help"], capture_output=True, text=True, timeout=10,
+                                   stdin=subprocess.DEVNULL)
+                self._passive_ok = "--passive-size" in (r.stdout + r.stderr)
+            except (OSError, subprocess.TimeoutExpired):
+                self._passive_ok = False
+        return self._passive_ok
 
     # -- proof of the core session -------------------------------------------------
     def hc_env(self, session: str) -> dict:
@@ -676,16 +864,21 @@ class Adapter:
             return None, "no pane_key"
         if pane.get("suspended"):
             return None, "suspended"
-        if pane.get("core_waiting"):
-            return None, f"core_waiting ({pane.get('core_waiting_cause')}): placeholder blocks are phase 2"
         addr = pane.get("core_address")
         if not addr:
             return None, "not a core pane (PTY)"
         if pane.get("machine") or "/" in addr:
             return None, f"pane on core machine {pane.get('machine') or addr}: blocks on the program's machine are phase 4"
-        session = pane.get("core_session") or self.cfg.derived_core_session
+        field_session = pane.get("core_session") if self.cfg.use_pane_core_session else None
+        session = self.cfg.hc_session or field_session or self.cfg.derived_core_session
         if not session:
             return None, "core session not provable: no core_session on the pane, no --hc-session, no herdr session name"
+        if pane.get("core_waiting"):
+            # core does not answer: nothing to prove or attach; the block says why the pane waits
+            return Eligible(pane, addr, session, waiting=str(pane.get("core_waiting_cause") or "unknown")), None
+        if field_session and session == field_session:
+            # herdr's own record of where the pane's program runs: no `hc get` needed
+            return Eligible(pane, addr, session), None
         cached = self.st.proven.get(key)
         if cached and cached[0] == addr and cached[1] == session and cached[2] == pane["pane_id"]:
             return Eligible(pane, addr, session), None
@@ -724,24 +917,47 @@ class Adapter:
         return out
 
     def read_rex(self) -> dict:
-        """sessions -> {id, label, windows: {id: label}, blocks: {block_id: (label, window_id)}}"""
+        """sessions -> {label, active, order, windows: {id: label}, blocks: {block_id: (label, window_id)},
+        view: {window_id: window dict}, block_keys: {block_id: pane_key}}"""
         res = {}
         for s in self.owned_sessions():
             v = self.rex.view(s["session_id"])
-            windows, blocks = {}, {}
+            windows, blocks, wviews, block_keys = {}, {}, {}, {}
+            order = []
             for w in v.get("windows") or []:
                 windows[w["window_id"]] = w.get("label", "")
+                wviews[w["window_id"]] = w
+                order.append(w["window_id"])
                 for layer in w.get("layers") or []:
                     for b in layer.get("blocks") or []:
                         blocks[b["block_id"]] = (b.get("label", ""), w["window_id"])
-            res[s["session_id"]] = {"label": v.get("label", s["label"]), "windows": windows, "blocks": blocks}
+                        parsed = own_key(b.get("label", ""))
+                        if parsed:
+                            block_keys[b["block_id"]] = parsed[0]
+            # where focus is the first time the adapter sees the session: a later move is a person's
+            active_win = next((w for w in v.get("windows") or [] if w["window_id"] == v.get("active_window_id")), None)
+            self.st.focus.setdefault(s["session_id"], (v.get("active_window_id"), active_win.get("focused_block_id") if active_win else None))
+            res[s["session_id"]] = {"label": v.get("label", s["label"]), "active": v.get("active_window_id"),
+                                    "order": order, "windows": windows, "blocks": blocks, "view": wviews,
+                                    "block_keys": block_keys}
+        self.owned_ids = set(res)
         return res
 
     def block_node(self, el: Eligible, size: tuple[int, int] | None) -> dict:
         env = {**self.cfg.block_env, "HC_SESSION": el.session}
+        passive = el.pane["pane_key"] in self._passive_keys and not el.waiting
+        if el.waiting:
+            text = (f"herdr pane {el.pane.get('pane_id')} is waiting for its core ({el.waiting}).",
+                    "Its program keeps running in herdr-core; this block attaches when core answers.")
+            command = ["/bin/sh", "-c", 'printf "%s\\n%s\\n" "$1" "$2"; exec sleep 31536000', "herdr-rex-waiting", *text]
+        else:
+            command = [self.cfg.hc, "attach", "--history", str(HISTORY_LINES)]
+            if passive:
+                command.append("--passive-size")
+            command.append(el.address)
         opts = {
             "shell": "none",
-            "command": [self.cfg.hc, "attach", "--history", str(HISTORY_LINES), el.address],
+            "command": command,
             "env": env,
             # hc exiting (core lost, bad address) closes the block at once, however quickly: Rex
             # reports block_closed and the pass reopens it with backoff; no dead block to poll for
@@ -749,7 +965,8 @@ class Adapter:
         }
         if size:
             opts["size"] = {"columns": max(size[0], 1), "rows": max(size[1], 1)}
-        return {"block": {"flavor": SHELL_FLAVOR, "label": OWN_BLOCK_PREFIX + el.pane["pane_key"], "options": opts}}
+        label = make_label(el.pane["pane_key"], el.waiting, passive)
+        return {"block": {"flavor": SHELL_FLAVOR, "label": label, "options": opts}}
 
     def to_rex_layout(self, tree: dict, els: dict, rects: dict) -> dict:
         if "pane" in tree:
@@ -778,12 +995,15 @@ class Adapter:
         """What the Rex side depends on: ids, labels, addresses, states and geometry. A pane
         title or agent status change is not in it, so it never costs a Rex call."""
         keep = ("pane_key", "pane_id", "workspace_id", "tab_id", "core_address", "core_session", "machine",
-                "suspended", "core_waiting")
+                "suspended", "core_waiting", "core_waiting_cause")
         return json.dumps({
             "panes": sorted([[p.get(k) for k in keep] for p in snap.get("panes", [])], key=str),
             "ws": sorted([[w.get("workspace_id"), w.get("label")] for w in snap.get("workspaces", [])], key=str),
-            "tabs": sorted([[t.get("tab_id"), t.get("workspace_id"), t.get("label")] for t in snap.get("tabs", [])], key=str),
-            "layouts": sorted([[l.get("tab_id"), l.get("panes"), l.get("splits")] for l in snap.get("layouts", [])], key=str),
+            "tabs": sorted([[t.get("tab_id"), t.get("workspace_id"), t.get("label"), t.get("number")]
+                            for t in snap.get("tabs", [])], key=str),
+            "layouts": sorted([[l.get("tab_id"), l.get("panes"), l.get("splits"), l.get("zoomed"),
+                                l.get("focused_pane_id") if l.get("zoomed") else None]
+                               for l in snap.get("layouts", [])], key=str),
         }, sort_keys=True, default=str)
 
     def reconcile(self, force: bool = True) -> dict:
@@ -792,8 +1012,9 @@ class Adapter:
         self.next_wake = None
         snap = self.api.snapshot()
         sig = self.signature(snap)
+        actions = {"closed": [], "opened": [], "relabeled": [], "destroyed": [], "synced": [], "rebuilt": []}
         if not force and sig == self.last_sig:
-            return {"closed": [], "opened": [], "relabeled": [], "destroyed": []}
+            return actions
         panes = snap.get("panes", [])
         els: dict[str, Eligible] = {}
         for p in panes:
@@ -810,30 +1031,43 @@ class Adapter:
         layouts = {l["tab_id"]: l for l in snap.get("layouts", [])}
 
         rex_state = self.read_rex()
-        actions = {"closed": [], "opened": [], "relabeled": [], "destroyed": []}
         owned_blocks: dict[str, tuple[str, str]] = {}  # pane_key -> (session_id, block_id)
         for sid, s in rex_state.items():
             for bid, (label, wid) in s["blocks"].items():
-                if label.startswith(OWN_BLOCK_PREFIX):
-                    owned_blocks.setdefault(label[len(OWN_BLOCK_PREFIX):], (sid, bid))
+                parsed = own_key(label)
+                if parsed:
+                    owned_blocks.setdefault(parsed[0], (sid, bid))
 
-        # closes: pane gone/not eligible, wrong workspace, wrong foreground
+        # closes: pane gone/not eligible, wrong workspace or tab, another kind of block, wrong foreground
+        tab_of = {k: el.pane["tab_id"] for k, el in els.items()}
+        windows_keys = {wid: [own_key(l)[0] for (l, w2) in s["blocks"].values() if w2 == wid and own_key(l)]
+                        for s in rex_state.values() for wid in s["windows"]}
+        _tab_win, win_tab = match_windows(windows_keys, tab_of, self.st.window_tab)
         for sid, s in rex_state.items():
             for bid, (label, wid) in list(s["blocks"].items()):
-                if not label.startswith(OWN_BLOCK_PREFIX):
+                parsed = own_key(label)
+                if not parsed:
                     continue
-                key = label[len(OWN_BLOCK_PREFIX):]
+                key, flags = parsed
                 el = els.get(key)
                 keep = el is not None
+                why = "pane is gone or has no block here"
                 if keep and owned_blocks.get(key) != (sid, bid):
-                    keep = False  # duplicate
+                    keep, why = False, "duplicate block"
                 if keep and self.session_for_workspace(rex_state, el.pane["workspace_id"], els, ws_by_id) not in (sid, None):
-                    keep = False  # the pane moved to another workspace
-                if keep and self.verify_fg and not self.fg_ok(sid, bid, el):
-                    keep = False
-                    log(f"block {bid[-6:]} of {key} does not run hc attach {el.address}: closing to reopen")
+                    keep, why = False, "the pane moved to another workspace"
+                if keep and win_tab.get(wid) not in (None, el.pane["tab_id"]):
+                    keep, why = False, f"the pane is in tab {el.pane['tab_id']}, its window shows {win_tab.get(wid)}"
+                if keep and flags.get("wait") != el.waiting:
+                    keep, why = False, "started or stopped waiting for core: another kind of block"
+                if keep and flags.get("passive") and s["active"] == wid:
+                    keep, why = False, "its window came on screen: the block takes the size now"
+                    self._focus_tabs.add(el.pane["tab_id"])
+                if keep and not el.waiting and self.verify_fg and not self.fg_ok(sid, bid, el):
+                    keep, why = False, f"does not run hc attach {el.address}"
                     self.backoff(key)
                 if not keep:
+                    log(f"closing block {bid[-6:]} of {key}: {why}")
                     with contextlib.suppress(RexError):
                         self.rex.call("block.close", {"session_id": sid, "block_id": bid}, session=sid)
                     del s["blocks"][bid]
@@ -853,12 +1087,20 @@ class Adapter:
             by_ws_tab.setdefault((el.pane["workspace_id"], el.pane["tab_id"]), []).append(key)
         self.open_missing(by_ws_tab, els, pane_by_key, ws_by_id, tab_by_id, layouts, rex_state, owned_blocks, actions)
 
+        # layout, zoom: the Rex windows follow herdr (ratio drags and zoom changes made in Rex map back)
+        changed = bool(actions["opened"] or actions["closed"])
+        rex_state = self.read_rex() if changed else rex_state
+        self.sync_layouts(els, pane_by_key, tab_by_id, layouts, rex_state, actions)
+        if actions["synced"] or actions["rebuilt"]:
+            rex_state = self.read_rex()
+
         # labels
-        rex_state = self.read_rex() if actions["opened"] or actions["closed"] else rex_state
         for sid, s in list(rex_state.items()):
-            ws_ids = {els[l[len(OWN_BLOCK_PREFIX):]].pane["workspace_id"] for (l, _w) in s["blocks"].values()
-                      if l.startswith(OWN_BLOCK_PREFIX) and l[len(OWN_BLOCK_PREFIX):] in els}
+            ws_ids = {els[own_key(l)[0]].pane["workspace_id"] for (l, _w) in s["blocks"].values()
+                      if own_key(l) and own_key(l)[0] in els}
             if not s["blocks"]:
+                if sid in {r for r, _w in actions["rebuilt"]}:
+                    continue  # emptied by a rebuild: the next pass opens the window again in this session
                 with contextlib.suppress(RexError):
                     self.rex.call("session.destroy", {"session_id": sid}, session=sid)
                 actions["destroyed"].append(sid)
@@ -871,16 +1113,243 @@ class Adapter:
                         self.rex.call("session.set_label", {"session_id": sid, "label": want}, session=sid)
                         actions["relabeled"].append(want)
             for wid, wlabel in s["windows"].items():
-                tabs = {els[l[len(OWN_BLOCK_PREFIX):]].pane["tab_id"] for (l, w2) in s["blocks"].values()
-                        if w2 == wid and l.startswith(OWN_BLOCK_PREFIX) and l[len(OWN_BLOCK_PREFIX):] in els}
+                tabs = {els[own_key(l)[0]].pane["tab_id"] for (l, w2) in s["blocks"].values()
+                        if w2 == wid and own_key(l) and own_key(l)[0] in els}
                 if len(tabs) == 1:
                     tab = tab_by_id.get(next(iter(tabs)))
                     if tab and tab.get("label") is not None and wlabel != tab["label"]:
                         self.rex.call("session.set_window_label", {"session_id": sid, "window_id": wid, "label": tab["label"]}, session=sid)
                         actions["relabeled"].append(f"window {tab['label']}")
+            self.sync_window_order(sid, s, els, tab_by_id, actions)
         self.verify_fg = False
-        self.last_sig = sig
+        self._focus_tabs = set()
+        # a pass that changed the Rex side is not "completed": the next one confirms it
+        self.last_sig = None if (actions["synced"] or actions["rebuilt"] or actions["opened"] or actions["closed"]) else sig
         return actions
+
+    # -- layout, zoom and window order -----------------------------------------------
+    def want_tree(self, lay: dict, els: dict, tab_id: str) -> dict | None:
+        ids = {el.pane["pane_id"]: k for k, el in els.items() if el.pane["tab_id"] == tab_id}
+        if not ids or not lay.get("panes"):
+            return None
+        tree = prune(layout_tree(lay), set(ids))
+        return rekey(tree, ids) if tree else None
+
+    def window_matches(self, els: dict, rex_state: dict) -> dict:
+        """tab_id -> (session_id, window_id) for every Rex window that shows a herdr tab."""
+        tab_of = {k: el.pane["tab_id"] for k, el in els.items()}
+        keys_of = {}
+        owner = {}
+        for sid, s in rex_state.items():
+            for wid in s["windows"]:
+                keys_of[wid] = [own_key(l)[0] for (l, w2) in s["blocks"].values() if w2 == wid and own_key(l)]
+                owner[wid] = sid
+        tab_win, win_tab = match_windows(keys_of, tab_of, self.st.window_tab)
+        self.st.window_tab.update(win_tab)
+        return {tab: (owner[wid], wid) for tab, wid in tab_win.items()}
+
+    def drift(self, els: dict, tab_by_id: dict, layouts: dict, rex_state: dict) -> list[dict]:
+        """Differences between herdr's layout and Rex's windows, with no repair: structure and ratios per
+        tab, zoom, and the order of windows. [] means herdr and Rex show the same."""
+        out: list[dict] = []
+        matches = self.window_matches(els, rex_state)
+        for tab_id in sorted({el.pane["tab_id"] for el in els.values()}):
+            lay = layouts.get(tab_id)
+            want = self.want_tree(lay, els, tab_id) if lay else None
+            if want is None:
+                continue
+            m = matches.get(tab_id)
+            if not m:
+                out.append({"tab": tab_id, "kind": "no_window"})
+                continue
+            sid, wid = m
+            s = rex_state[sid]
+            have = rex_window_tree(s["view"][wid], s["block_keys"])
+            if have is None:
+                out.append({"tab": tab_id, "kind": "no_layout"})
+                continue
+            for kind, path in tree_diff(want, have):
+                out.append({"tab": tab_id, "window": wid, "kind": kind, "path": [int(p) for p in path]})
+            want_zoom = self.want_zoom(lay, els, tab_id)
+            have_zoom = s["block_keys"].get(s["view"][wid].get("tiled_zoomed_block_id"))
+            if want_zoom != have_zoom:
+                out.append({"tab": tab_id, "window": wid, "kind": "zoom", "want": want_zoom, "have": have_zoom})
+        for sid, s in rex_state.items():
+            want_order = self.window_order(sid, s, els, tab_by_id)
+            have_order = [w for w in s["order"] if w in want_order]
+            if want_order != have_order:
+                out.append({"session": sid, "kind": "window_order"})
+        return out
+
+    @staticmethod
+    def want_zoom(lay: dict, els: dict, tab_id: str) -> str | None:
+        if not lay.get("zoomed"):
+            return None
+        for k, el in els.items():
+            if el.pane["tab_id"] == tab_id and el.pane["pane_id"] == lay.get("focused_pane_id"):
+                return k
+        return None
+
+    def sync_layouts(self, els, pane_by_key, tab_by_id, layouts, rex_state, actions) -> None:
+        matches = self.window_matches(els, rex_state)
+        for tab_id, (sid, wid) in matches.items():
+            lay = layouts.get(tab_id)
+            want = self.want_tree(lay, els, tab_id) if lay else None
+            if want is None:
+                continue
+            s = rex_state[sid]
+            have = rex_window_tree(s["view"][wid], s["block_keys"])
+            if have is None:
+                continue
+            block_of = {k: b for b, k in s["block_keys"].items()}
+            diffs = tree_diff(want, have)
+            if diffs:
+                kinds = {k for k, _ in diffs}
+                if kinds == {"ratio"}:
+                    self.fix_ratios(sid, wid, tab_id, lay, els, want, have, diffs, block_of, actions)
+                elif skeleton(want) == skeleton(have) and sorted(tree_panes(want)) == sorted(tree_panes(have)):
+                    self.fix_order(sid, wid, want, have, block_of, actions)
+                else:
+                    self.rebuild_window(sid, wid, s, actions)
+                continue  # the next pass confirms before zoom is looked at
+            self.st.synced_tree[wid] = want
+            self.sync_zoom(sid, wid, tab_id, lay, els, s, block_of, actions)
+
+    def fix_ratios(self, sid, wid, tab_id, lay, els, want, have, diffs, block_of, actions) -> None:
+        last_tree = self.st.synced_tree.get(wid)
+        same_shape = last_tree is not None and skeleton(last_tree) == skeleton(want)
+        full = len(tree_panes(want)) == len(lay.get("panes") or [])  # herdr paths equal Rex paths only without foreign panes
+        new_synced = json.loads(json.dumps(want))
+        for _kind, path in diffs:
+            w_node, h_node = node_at(want, path), node_at(have, path)
+            last = node_at(last_tree, path) if same_shape else None
+            rex_made_it = last is not None and abs(w_node["ratio"] - last["ratio"]) <= RATIO_TOL
+            if rex_made_it and full:
+                # herdr did not move since they matched, so a person dragged the split in Rex: map it back
+                self.api.request("layout.set_split_ratio", {"tab_id": tab_id, "path": list(path), "ratio": h_node["ratio"]})
+                node_at(new_synced, path)["ratio"] = h_node["ratio"]
+                actions["synced"].append(f"ratio {tab_id} {''.join('1' if p else '0' for p in path) or 'root'} <- Rex {h_node['ratio']:.3f}")
+            else:
+                before = tree_panes(w_node["first"])[0]
+                after = tree_panes(w_node["second"])[0]
+                self.rex.call("session.resize_pane", {"session_id": sid, "direction": w_node["split"],
+                                                      "before_block_id": block_of[before], "after_block_id": block_of[after],
+                                                      "ratio": w_node["ratio"]}, session=sid)
+                actions["synced"].append(f"ratio {tab_id} {''.join('1' if p else '0' for p in path) or 'root'} -> Rex {w_node['ratio']:.3f}")
+        self.st.synced_tree[wid] = new_synced
+
+    def fix_order(self, sid, wid, want, have, block_of, actions) -> None:
+        cur = tree_panes(have)
+        goal = tree_panes(want)
+        for i, k in enumerate(goal):
+            if cur[i] == k:
+                continue
+            j = cur.index(k)
+            self.rex.call("session.swap_blocks", {"session_id": sid, "block_id": block_of[cur[i]], "other_block_id": block_of[k]}, session=sid)
+            cur[i], cur[j] = cur[j], cur[i]
+            actions["synced"].append(f"swap {goal[i]}")
+
+    def rebuild_window(self, sid, wid, s, actions) -> None:
+        """The shape differs (a split moved, a pane joined elsewhere): close the window's blocks so the next
+        pass opens the window again from herdr's tree. Only `hc attach` ends; programs live in core. Rebuilds of
+        one window are limited to 4 in 5 minutes, so a difference Rex cannot take does not loop."""
+        now = time.time()
+        recent = [t for t in self.st.rebuilds.get(wid, []) if now - t < 300]
+        if len(recent) >= 4:
+            log(f"window {wid[-6:]} still differs from herdr after 4 rebuilds; leaving it")
+            return
+        self.st.rebuilds[wid] = recent + [now]
+        for bid, (label, w2) in list(s["blocks"].items()):
+            if w2 == wid and own_key(label):
+                with contextlib.suppress(RexError):
+                    self.rex.call("block.close", {"session_id": sid, "block_id": bid}, session=sid)
+        self.st.synced_tree.pop(wid, None)
+        self.st.synced_zoom.pop(wid, None)
+        actions["rebuilt"].append((sid, wid))
+
+    def sync_zoom(self, sid, wid, tab_id, lay, els, s, block_of, actions) -> None:
+        want = self.want_zoom(lay, els, tab_id)
+        have = s["block_keys"].get(s["view"][wid].get("tiled_zoomed_block_id"))
+        if want == have:
+            self.st.synced_zoom[wid] = want
+            return
+        if wid in self.st.synced_zoom and self.st.synced_zoom[wid] == want:
+            # herdr did not change since they matched: the zoom was changed in Rex, map it back
+            pane_ids = [el.pane["pane_id"] for el in els.values() if el.pane["tab_id"] == tab_id]
+            target = els[have].pane["pane_id"] if have else (lay.get("focused_pane_id") or pane_ids[0])
+            self.api.request("pane.zoom", {"pane_id": target, "mode": "on" if have else "off"})
+            self.st.synced_zoom[wid] = have
+            actions["synced"].append(f"zoom {tab_id} <- Rex {have or 'off'}")
+            return
+        # herdr changed (or this is the first look): herdr wins
+        if want:
+            self.rex.call("session.zoom_block", {"session_id": sid, "block_id": block_of[want], "zoom": True}, session=sid)
+        else:
+            self.rex.call("session.zoom_block", {"session_id": sid, "window_id": wid, "zoom": False}, session=sid)
+        self.st.synced_zoom[wid] = want
+        actions["synced"].append(f"zoom {tab_id} -> Rex {want or 'off'}")
+
+    def window_order(self, sid, s, els, tab_by_id) -> list[str]:
+        """The windows of one Rex session in the order of the herdr tabs they show."""
+        tab_of = {}
+        for wid in s["windows"]:
+            keys = [own_key(l)[0] for (l, w2) in s["blocks"].values() if w2 == wid and own_key(l) and own_key(l)[0] in els]
+            tabs = {els[k].pane["tab_id"] for k in keys}
+            if len(tabs) >= 1:
+                tab_of[wid] = max(tabs, key=lambda t: sum(1 for k in keys if els[k].pane["tab_id"] == t))
+        def number(wid):
+            t = tab_by_id.get(tab_of[wid]) or {}
+            return (t.get("number") if isinstance(t.get("number"), int) else 10**6, tab_of[wid])
+        return sorted(tab_of, key=number)
+
+    def sync_window_order(self, sid, s, els, tab_by_id, actions) -> None:
+        want = self.window_order(sid, s, els, tab_by_id)
+        cur = [w for w in s["order"] if w in want]
+        for i, wid in enumerate(want):
+            if cur[i] == wid:
+                continue
+            self.rex.call("session.move_window", {"session_id": sid, "window_id": wid, "before_window_id": cur[i]}, session=sid)
+            cur.remove(wid)
+            cur.insert(i, wid)
+            actions["synced"].append("window order")
+
+    # -- focus: Rex block focus marks the pane seen ------------------------------------
+    def check_focus(self, session_id: str) -> str | None:
+        """A person moved focus to another adapter block in a session (a click, a key, a window switch):
+        mark that pane seen in herdr (V5). The first look at a session only records where focus is.
+        Returns the pane_id marked, if any."""
+        if session_id not in self.owned_ids:
+            return None
+        try:
+            view = self.rex.view(session_id)
+        except RexError:
+            return None
+        active = view.get("active_window_id")
+        win = next((w for w in view.get("windows") or [] if w["window_id"] == active), None)
+        cur = (active, win.get("focused_block_id") if win else None)
+        prev = self.st.focus.get(session_id)
+        self.st.focus[session_id] = cur
+        if prev is None or cur == prev or not cur[1]:
+            return None
+        labels = {b["block_id"]: b.get("label", "") for w in view.get("windows") or [] for l in w.get("layers") or []
+                  for b in l.get("blocks") or []}
+        if prev[1] not in labels:
+            return None  # the old block closed and focus moved on by itself, not by a person
+        parsed = own_key(labels.get(cur[1], ""))
+        if not parsed:
+            return None
+        return self.mark_seen_key(parsed[0])
+
+    def mark_seen_key(self, key: str) -> str | None:
+        """`pane.mark_seen` for the workspace of the pane with this key, when the pane finished unseen.
+        pane.mark_seen takes a workspace, not a pane: the other unread panes of that workspace are marked too."""
+        panes = self.api.request("pane.list").get("panes", [])
+        pane = next((p for p in panes if p.get("pane_key") == key), None)
+        if not pane or pane.get("agent_status") != "done":
+            return None
+        res = self.api.request("pane.mark_seen", {"workspace_id": pane["workspace_id"]})
+        log(f"focus in Rex marked pane {pane['pane_id']} seen (workspace {pane['workspace_id']}: {res.get('changed')} unread cleared)")
+        return pane["pane_id"]
 
     def backoff(self, key: str) -> None:
         _, delay = self.st.reopen_after.get(key, (0, 2))
@@ -894,7 +1363,8 @@ class Adapter:
         counts: dict[str, int] = {}
         for sid, s in rex_state.items():
             for (label, _w) in s["blocks"].values():
-                key = label[len(OWN_BLOCK_PREFIX):] if label.startswith(OWN_BLOCK_PREFIX) else None
+                parsed = own_key(label)
+                key = parsed[0] if parsed else None
                 if key in els and els[key].pane["workspace_id"] == workspace_id:
                     counts[sid] = counts.get(sid, 0) + 1
         if counts:
@@ -905,6 +1375,7 @@ class Adapter:
         by_ws: dict[str, list[str]] = {}
         for (ws_id, tab_id) in by_ws_tab:
             by_ws.setdefault(ws_id, []).append(tab_id)
+        can_passive = self.passive_supported()
         for ws_id, tab_ids in by_ws.items():
             ws = ws_by_id.get(ws_id) or {"workspace_id": ws_id, "label": ws_id}
             sid = self.session_for_workspace(rex_state, ws_id, els, ws_by_id)
@@ -918,17 +1389,24 @@ class Adapter:
                     log(f"no layout for tab {tab_id}; skipping {len(keys)} pane(s)")
                     continue
                 rects = {p["pane_id"]: p["rect"] for p in lay["panes"]}
-                id_to_key = {pane_by_key[k]["pane_id"]: k for k in keys}
                 all_tab_els = {pane_by_key[k]["pane_id"]: els[k] for k in els
                                if pane_by_key[k]["tab_id"] == tab_id}
                 tree_all = layout_tree(lay)
                 tree = prune(tree_all, set(all_tab_els)) if tree_all else None
                 if not tree:
                     continue
-                window_id = self.window_for_tab(rex_state, tab_id, els, pane_by_key)
+                window_id = (self.window_matches(els, rex_state).get(tab_id) or (None, None))[1]
                 tab_label = (tab_by_id.get(tab_id) or {}).get("label")
                 try:
                     if window_id is None:
+                        # a new window opens beside the one on screen: its blocks start passive
+                        s_now = rex_state.get(sid) if sid else None
+                        # hidden: the session has a window on screen that still holds a block. A window that
+                        # just lost its passive blocks because it came on screen opens again as the one on screen.
+                        shown = bool(s_now and any(w2 == s_now.get("active") for (_l, w2) in s_now["blocks"].values()))
+                        focus_new = tab_id in self._focus_tabs
+                        hidden = shown and not focus_new
+                        self._passive_keys = {k for k in keys if can_passive and hidden}
                         layout = self.to_rex_layout(tree, {p: all_tab_els[p] for p in tree_panes(tree)}, rects)
                         window_label = str(tab_label) if tab_label is not None else tab_id
                         if sid is None:
@@ -936,40 +1414,34 @@ class Adapter:
                                 "label": self.session_label(ws),
                                 "initial_windows": [{"window_label": window_label, "layout": layout}]})
                             sid = res["session_id"]
-                            new_ids = res["initial_windows"][0]["block_ids"]
                         else:
                             res = self.rex.call("session.new_window", {
-                                "session_id": sid, "layout": layout, "window_label": window_label, "focus": False}, session=sid)
-                            new_ids = res.get("block_ids") or []
+                                "session_id": sid, "layout": layout, "window_label": window_label, "focus": focus_new}, session=sid)
                         actions["opened"].extend(keys)
-                        rex_state = self.read_rex()
+                        rex_state.update(self.read_rex())
                         owned_blocks.update({k: (sid, None) for k in keys})
                     else:
                         # window exists: split each missing pane beside a sibling that has a block
                         for k in keys:
-                            self.split_in(sid, tree, pane_by_key[k]["pane_id"], all_tab_els, rects, rex_state)
+                            sid_w = next((i for i, s in rex_state.items() if window_id in s["windows"]), sid)
+                            on_screen = rex_state[sid_w].get("active") == window_id
+                            self._passive_keys = {k} if can_passive and not on_screen else set()
+                            self.split_in(sid_w, tree, pane_by_key[k]["pane_id"], all_tab_els, rects, rex_state)
                             actions["opened"].append(k)
-                            rex_state = self.read_rex()
+                            rex_state.update(self.read_rex())
                 except RexError as e:
                     log(f"opening blocks for tab {tab_id} failed: {e}")
                     for k in keys:
                         self.backoff(k)
+                finally:
+                    self._passive_keys = set()
         return
-
-    def window_for_tab(self, rex_state, tab_id, els, pane_by_key) -> str | None:
-        counts: dict[str, int] = {}
-        for sid, s in rex_state.items():
-            for (label, wid) in s["blocks"].values():
-                key = label[len(OWN_BLOCK_PREFIX):] if label.startswith(OWN_BLOCK_PREFIX) else None
-                if key in els and els[key].pane["tab_id"] == tab_id:
-                    counts[wid] = counts.get(wid, 0) + 1
-        return max(counts, key=counts.get) if counts else None
 
     def split_in(self, sid, tree, pane_id, all_tab_els, rects, rex_state):
         """New pane in a tab that already has a window: split beside the nearest sibling
         that has a block, with the ratio and side herdr's split has."""
-        have = {l[len(OWN_BLOCK_PREFIX):]: b for s in rex_state.values()
-                for b, (l, _w) in s["blocks"].items() if l.startswith(OWN_BLOCK_PREFIX)}
+        have = {own_key(l)[0]: b for s in rex_state.values()
+                for b, (l, _w) in s["blocks"].items() if own_key(l)}
 
         def path(node, target):
             if "pane" in node:
@@ -995,6 +1467,15 @@ class Adapter:
 
 
 # --------------------------------------------------------------------------- loops
+
+
+def rex_event_session(msg: dict) -> str | None:
+    """The session a Rex `session_event` is about (a view change: focus, zoom, ratio, structure)."""
+    if msg.get("type") != "session_event":
+        return None
+    if (msg.get("payload", {}).get("event") or {}).get("type") != "session_view_changed":
+        return None
+    return msg["payload"].get("session_id")
 
 
 def rex_event_relevant(msg: dict) -> bool:
@@ -1035,8 +1516,16 @@ def run_loop(cfg: Config, once: bool) -> int:
         return rc
     ad = Adapter(cfg)
     if once:
-        acts = ad.reconcile()
-        print(json.dumps(acts))
+        # passes repeat until one changes nothing: a rebuilt window opens in the next pass, a swap
+        # leaves a ratio to set, and every pass is a fresh read of both sides
+        total: dict[str, list] = {}
+        for _ in range(6):
+            acts = ad.reconcile()
+            for k, v in acts.items():
+                total.setdefault(k, []).extend(v)
+            if not any(acts.get(k) for k in ("opened", "closed", "synced", "rebuilt")):
+                break
+        print(json.dumps(total))
         return 0
     cfg.config_dir.mkdir(parents=True, exist_ok=True)
     cfg.pid_file.write_text(str(os.getpid()))
@@ -1045,6 +1534,9 @@ def run_loop(cfg: Config, once: bool) -> int:
     force = threading.Event()  # set by Rex events, the 60 s drift timer, a reconnect
     dirty.set()
     force.set()
+    followups = 0
+    focus_sessions: set[str] = set()  # Rex sessions whose view changed since the last pass (focus may have moved)
+    focus_lock = threading.Lock()
     signal.signal(signal.SIGTERM, lambda *_: (stop.set(), dirty.set()))
     signal.signal(signal.SIGINT, lambda *_: (stop.set(), dirty.set()))
 
@@ -1078,6 +1570,10 @@ def run_loop(cfg: Config, once: bool) -> int:
                     except ValueError:
                         continue
                     if rex_event_relevant(msg):
+                        sess = rex_event_session(msg)
+                        if sess:
+                            with focus_lock:
+                                focus_sessions.add(sess)
                         force.set()
                         dirty.set()
                 rc2 = proc.wait()
@@ -1122,10 +1618,27 @@ def run_loop(cfg: Config, once: bool) -> int:
             if rc:
                 return rc
             ad.verify_fg = True
+        with focus_lock:
+            seen_sessions = list(focus_sessions)
+            focus_sessions.clear()
+        for sess in seen_sessions:
+            try:
+                ad.check_focus(sess)
+            except Exception as e:  # noqa: BLE001 - marking seen is best effort; the pass below still runs
+                log(f"focus check failed: {type(e).__name__}: {e}")
         try:
             acts = ad.reconcile(force=strong)
             if any(acts.values()):
                 log("pass: " + ", ".join(f"{k} {len(v)}" for k, v in acts.items() if v))
+                if any(acts.get(k) for k in ("synced", "rebuilt", "opened", "closed")):
+                    followups += 1
+                    if followups <= 6:
+                        force.set()  # confirm what was changed with a fresh read of both sides
+                        dirty.set()
+                    else:
+                        log("six passes in a row changed something; waiting for the next event or the 60 s check")
+            if not any(acts.get(k) for k in ("synced", "rebuilt", "opened", "closed")):
+                followups = 0
         except (ConnectionError, FileNotFoundError, OSError) as e:
             log(f"herdr not reachable ({e}); retrying")
             time.sleep(1)
@@ -1200,6 +1713,90 @@ def do_on(cfg: Config) -> int:
     return 0
 
 
+def do_drift(cfg: Config) -> int:
+    """The drift check on demand (D6): read herdr's layout and Rex's windows afresh, print every
+    difference, change nothing. Exit 0 when there is none, 1 when there is."""
+    ad = Adapter(cfg)
+    snap = ad.api.snapshot()
+    els = {}
+    for p in snap.get("panes", []):
+        el, _why = ad.eligible(p)
+        if el:
+            els[p["pane_key"]] = el
+    tab_by_id = {t["tab_id"]: t for t in snap.get("tabs", [])}
+    layouts = {l["tab_id"]: l for l in snap.get("layouts", [])}
+    diffs = ad.drift(els, tab_by_id, layouts, ad.read_rex())
+    # a pane that should have a block and has none is a difference too
+    rex_state = ad.read_rex()
+    have_keys = {k for s in rex_state.values() for k in s["block_keys"].values()}
+    for k, el in els.items():
+        if k not in have_keys:
+            diffs.append({"pane": el.pane["pane_id"], "kind": "no_block"})
+    extra = sorted(have_keys - set(els))
+    for k in extra:
+        diffs.append({"pane_key": k, "kind": "block_without_pane"})
+    print(json.dumps({"differences": len(diffs), "details": diffs}))
+    return 1 if diffs else 0
+
+
+def do_forward(cfg: Config, args: argparse.Namespace) -> int:
+    """D10, ports: list the ports the program of a pane listens on (`hc get`, herdr-core feature
+    max.ports, asked once per call because it scans processes) and, with --open, open a Rex forward to one.
+    Rex's own per-block port discovery sees only `hc attach`, so this is the adapter's replacement for it."""
+    ad = Adapter(cfg)
+    snap = ad.api.snapshot()
+    pane = next((p for p in snap.get("panes", []) if args.pane in (p.get("pane_id"), p.get("pane_key"))), None)
+    if not pane:
+        print(json.dumps({"error": f"no pane {args.pane}"}))
+        return 2
+    el, why = ad.eligible(pane)
+    if not el or el.waiting:
+        print(json.dumps({"error": f"pane {pane['pane_id']} is not attached through core: {why or 'waiting for core'}"}))
+        return 2
+    r = subprocess.run([cfg.hc, "get", el.address], capture_output=True, text=True, timeout=15,
+                       env=ad.hc_env(el.session), stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        print(json.dumps({"error": f"hc get {el.address}: {(r.stderr or r.stdout).strip()[:200]}"}))
+        return 2
+    doc = json.loads(r.stdout)
+    ports = doc.get("ports") or []  # herdr-core max.ports; the field is absent when nothing listens and on an older core
+    out = {"pane_id": pane["pane_id"], "pane_key": pane["pane_key"], "address": el.address, "ports": ports}
+    if not args.open:
+        print(json.dumps(out))
+        return 0
+    if args.port is None and len(ports) == 1:
+        port = ports[0]["port"]
+    else:
+        port = args.port
+    if port is None:
+        out["error"] = "no port chosen: " + ("none listens (or this herdr-core predates max.ports)" if not ports else "several; pass --port N")
+        print(json.dumps(out))
+        return 3
+    entry = next((p for p in ports if p["port"] == port), None)
+    host = (entry or {}).get("address", "localhost")
+    host = "localhost" if host in ("", "*", "0.0.0.0", "::", "127.0.0.1", "::1") else host
+    rex_state = ad.read_rex()
+    sid = next((i for i, st in rex_state.items() if pane["pane_key"] in st["block_keys"].values()), None)
+    argv = ad.rex.argv("forward", "open", *(["--url-only"] if args.url_only else []), *(["-s", sid] if sid else []), f"{host}:{port}")
+    if not args.detach:
+        return subprocess.call(argv)
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
+                            start_new_session=True)
+    line = ""
+    deadline = time.time() + 10
+    while time.time() < deadline and not line:
+        if proc.poll() is not None:
+            break
+        line = proc.stdout.readline().strip()
+    if not line:
+        out["error"] = "rex forward open printed no address: " + (proc.stderr.read()[-200:] if proc.poll() is not None else "timeout")
+        print(json.dumps(out))
+        return 1
+    out.update({"forward": {"target": f"{host}:{port}", "url": line, "pid": proc.pid, "rex_session": sid}})
+    print(json.dumps(out))
+    return 0
+
+
 def do_status(cfg: Config) -> int:
     ad = Adapter(cfg)
     snap = ad.api.snapshot()
@@ -1218,8 +1815,15 @@ def do_status(cfg: Config) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="herdr_rex.py", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "once", "status", "check", "smoke", "pin", "off", "on"):
+    for name in ("run", "once", "status", "check", "smoke", "pin", "off", "on", "drift"):
         add_common(sub.add_parser(name))
+    fw = sub.add_parser("forward")
+    add_common(fw)
+    fw.add_argument("--pane", required=True, help="pane id (w1:p2) or pane key")
+    fw.add_argument("--port", type=int, help="the port to forward (default: the only one)")
+    fw.add_argument("--open", action="store_true", help="open a Rex forward to the port (rex forward open)")
+    fw.add_argument("--url-only", action="store_true", help="with --open: print the forward's URL, do not open a browser")
+    fw.add_argument("--detach", action="store_true", help="with --open: leave the forward running, print JSON with its URL and pid")
     args = ap.parse_args(argv)
     cfg = config_from(args)
     if args.cmd == "run":
@@ -1228,6 +1832,10 @@ def main(argv: list[str] | None = None) -> int:
         return run_loop(cfg, once=True)
     if args.cmd == "status":
         return do_status(cfg)
+    if args.cmd == "drift":
+        return do_drift(cfg)
+    if args.cmd == "forward":
+        return do_forward(cfg, args)
     if args.cmd == "check":
         return do_check(cfg, HerdrApi(cfg.herdr_socket or ""))
     if args.cmd == "smoke":

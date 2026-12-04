@@ -14,7 +14,8 @@
 --     block); in any other Rex block the chord is not handled and reaches the program;
 --   * a herdr action runs the herdr CLI against the pane named by the block label, and, where the
 --     result must show in Rex at once (focus, zoom, tabs), also runs Rex's own action. herdr stays
---     the authority; until layout sync (tasks 2.5) Rex does not follow a herdr-side split or resize;
+--     the authority; the adapter (herdr_rex.py, tasks 2.5) makes Rex follow a herdr-side split, resize,
+--     swap, zoom or move, and maps a split drag or zoom made in Rex back to herdr;
 --   * ctrl+\ (hc's detach chord) is swallowed in adapter blocks, so `hc attach` is never detached.
 
 local cfg = rawget(_G, "HERDR_KEYS") or {}
@@ -22,6 +23,16 @@ local PREFIX = cfg.prefix or "ctrl+b"
 local HERDR = cfg.herdr or "herdr-max"
 local HERDR_ARGS = cfg.herdr_args or {}
 local OWN = "hm:"
+-- an adapter block label is hm:<pane_key>, then optional suffixes after U+00B7 (wait:<cause>, passive)
+local SEP = "\194\183"
+local ADAPTER = cfg.adapter or { "herdr-rex" }       -- the command that runs herdr_rex.py
+local ADAPTER_ARGS = cfg.adapter_args or {}           -- its flags: --herdr-session, --rex-server, ...
+
+local function key_of(label)
+  local rest = label:sub(#OWN + 1)
+  local cut = rest:find(SEP, 1, true)
+  return cut and rest:sub(1, cut - 1) or rest
+end
 
 local function log(msg)
   if rex.log then rex.log("herdr-keys: " .. tostring(msg)) end
@@ -69,7 +80,7 @@ end
 local function pane_of(ctx)
   local label = block_label(ctx)
   if not label or label:sub(1, #OWN) ~= OWN then return nil end
-  local key = label:sub(#OWN + 1)
+  local key = key_of(label)
   local snap = snapshot()
   if not snap then return nil end
   for _, p in ipairs(snap.panes or {}) do
@@ -189,6 +200,20 @@ pane_action("hm_ws_close", "close workspace", function(_, _, rec)
 end)
 pane_action("hm_mark_seen", "mark all read", function() herdr({ "pane", "mark-seen" }) end)
 
+-- adapter extra (D10): Rex's own port discovery sees only `hc attach`, so the adapter asks herdr-core
+-- (`hc get`) for the listening ports of the pane's program and opens a Rex forward to the only one.
+-- Several ports: it lists them and opens none (run `herdr-rex forward --pane <id> --open --port N`).
+pane_action("hm_forward", "forward the pane's listening port", function(pane)
+  local argv = {}
+  for _, a in ipairs(ADAPTER) do argv[#argv + 1] = a end
+  argv[#argv + 1] = "forward"
+  for _, a in ipairs(ADAPTER_ARGS) do argv[#argv + 1] = a end
+  for _, a in ipairs({ "--pane", pane, "--open", "--detach" }) do argv[#argv + 1] = a end
+  local r, err = rex.exec(argv, { timeout = 20 })
+  if not r then log("cannot run herdr-rex forward: " .. tostring(err)) return nil end
+  log("forward: " .. (r.stdout or "") .. (r.stderr or ""))
+end)
+
 -- ---------------------------------------------------------------- bindings
 
 -- the prefix: only adapter blocks enter the herdr mode; elsewhere the key reaches the program
@@ -225,6 +250,7 @@ rex.bind("hm/shift+x", "hm_tab_close")
 rex.bind("hm/shift+n", "hm_ws_new")
 rex.bind("hm/shift+d", "hm_ws_close")
 rex.bind("hm/shift+m", "hm_mark_seen")
+rex.bind("hm/f", "hm_forward")
 for i = 1, 9 do rex.bind("hm/" .. i, "hm_tab_goto", { n = i }) end
 rex.bind("hm/r", "hm_enter_nav")
 

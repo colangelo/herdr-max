@@ -137,3 +137,9 @@ The detach chord of `hc` (ctrl+\) is bound to nothing in adapter windows, so it 
 | move tab right | `unset` | S | same, right | designed |
 | switch tab 1-9 | `prefix+1..9` | S | Rex `session.focus_window` by index | lua |
 | close tab | `prefix+shift+x` | S | `herdr tab close` | lua |
+
+## Adapter extras (not herdr chords)
+
+| action | chord in `hm` mode | what it runs |
+|---|---|---|
+| forward the pane's listening port | `f` | `herdr-rex forward --pane <id> --open --detach`: `hc get` ports (herdr-core `max.ports`), then `rex forward open` to the only port; with several it lists them and opens none |
