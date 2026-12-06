@@ -120,6 +120,10 @@ class Stack:
         r = subprocess.run(self.adapter_args("once"), capture_output=True, text=True, timeout=120)
         return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {"error": r.stderr[-300:]}
 
+    def adapter_once_args(self, *extra: str) -> dict:
+        r = subprocess.run(self.adapter_args("once", *extra), capture_output=True, text=True, timeout=120)
+        return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {"error": r.stderr[-300:]}
+
     def adapter_start(self) -> None:
         self.adapter_proc = subprocess.Popen(self.adapter_args("run"), stdout=subprocess.DEVNULL,
                                              stderr=open(self.adapter_log, "a"), stdin=subprocess.DEVNULL)
@@ -316,6 +320,73 @@ def g6(st: Stack) -> dict:
             "terminals": addrs, "start_sizes": {a: f"{c}x{r}" for a, (c, r) in start.items()}, "changes": changes,
             "block_open_size_rule": "the adapter starts each block at herdr's pane rect size (size option), so attach does not shrink the terminal",
             "verdict": verdict(not changes) + " headless only: this Rex server has no GUI client, so no client reports a tiny size for an off-screen window; the real #488 risk is PENDING-GUI"}
+
+
+def g6_passive(st: Stack) -> dict:
+    """Task 2.9/3: with --passive-hidden on (the default), a block in a window that is not on screen
+    never sets its core terminal's size. Headless method of G6: sizes of every terminal read every 3 s for 60 s,
+    plus a control that moves the Rex block's size: a visible block drags its terminal, a passive one does not."""
+    a = st.workspace("p6", panes=2)
+    tab2 = st.hj("tab", "create", "--workspace", st.snapshot()["workspaces"][0]["workspace_id"], "--cwd", "/var/tmp", "--label", "hidden")
+    time.sleep(1.5)
+    keys = st.pane_keys()
+    st.adapter_once()
+    blocks = st.wait_blocks(3)
+    passive = {k: b for k, b in blocks.items() if b["label"].endswith("\u00b7passive")}
+    visible = {k: b for k, b in blocks.items() if k not in passive}
+    addr = {k: p["core_address"] for p in keys.values() if (k := p.get("pane_key"))}
+
+    def size(k):
+        d = json.loads(st.hcx("get", addr[k]).stdout)
+        return (d["cols"], d["rows"])
+
+    if not passive or not visible:
+        return {"gate": "G6-passive", "error": "expected both a passive and a visible block", "labels": [b["label"] for b in blocks.values()],
+                "tab2": str(tab2)[:120], "verdict": "FAIL"}
+    start = {k: size(k) for k in blocks}
+    pk, vk = next(iter(passive)), next(iter(visible))
+    st.block_call(passive[pk], "resize", {"columns": 31, "rows": 9})
+    st.block_call(visible[vk], "resize", {"columns": 47, "rows": 11})
+    time.sleep(2)
+    after = {k: size(k) for k in blocks}
+    t0 = now()
+    changes = []
+    while now() - t0 < 60:
+        time.sleep(3)
+        cur = {k: size(k) for k in blocks}
+        if cur != after:
+            changes.append({"t": round(now() - t0, 1), "now": cur})
+            break
+    ok = after[pk] == start[pk] and after[vk] == (47, 11) and not changes
+    return {"gate": "G6-passive", "threshold": "a block in a window not on screen causes 0 size changes on its core terminal (60 s, and when the Rex block is resized)",
+            "passive_blocks": {k: b["label"] for k, b in passive.items()}, "visible_blocks": {k: b["label"] for k, b in visible.items()},
+            "start": {k: f"{c}x{r}" for k, (c, r) in start.items()}, "after_resize": {k: f"{c}x{r}" for k, (c, r) in after.items()},
+            "changes_in_60s": changes, "verdict": verdict(ok) + " (headless: no GUI client reports a size for an off-screen window)"}
+
+
+def g_scope(st: Stack) -> dict:
+    """Task 2.8/2: --workspace NAME mirrors only the named workspaces; a scoped-out one's blocks are closed."""
+    st.workspace("scope-a", panes=2)
+    st.workspace("scope-b", panes=2)
+    time.sleep(1.5)
+
+    def labels():
+        return sorted(s["label"] for s in st.rj("ls", "--json").get("sessions", []) if s["label"].startswith("hm\u00b7"))
+
+    def nblocks():
+        return len(st.blocks())
+
+    st.adapter_once_args("--workspace", "scope-a")
+    only_a = (labels(), nblocks())
+    st.adapter_once_args()
+    both = (labels(), nblocks())
+    st.adapter_once_args("--workspace", "scope-a")
+    back_to_a = (labels(), nblocks())
+    ok = (only_a[1] == 2 and len(only_a[0]) == 1 and "scope-a" in only_a[0][0]
+          and both[1] == 4 and len(both[0]) == 2
+          and back_to_a[1] == 2 and len(back_to_a[0]) == 1 and "scope-a" in back_to_a[0][0])
+    return {"gate": "scope", "threshold": "scoped run: blocks only for the named workspace; unscoped run opens the rest; scoped again closes them and destroys the session",
+            "scoped_a": only_a, "unscoped": both, "scoped_a_again": back_to_a, "verdict": verdict(ok)}
 
 
 def pane_state(st: Stack) -> dict:
@@ -1237,7 +1308,7 @@ def v21(st: Stack) -> dict:
     return out
 
 
-GATES = {"v5": v5, "v8": v8, "v20": v20, "v21": v21, "gv": gv, "g4": g4, "g5": g5, "g6": g6, "g7": g7, "g8": g8, "g10": g10, "g12": g12, "g13": g13_paste, "g14": g14_15_16_17}
+GATES = {"v5": v5, "v8": v8, "v20": v20, "v21": v21, "gv": gv, "g4": g4, "g5": g5, "g6": g6, "g6p": g6_passive, "scope": g_scope, "g7": g7, "g8": g8, "g10": g10, "g12": g12, "g13": g13_paste, "g14": g14_15_16_17}
 
 
 def main() -> int:
