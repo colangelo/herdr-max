@@ -205,8 +205,81 @@ class BlockLabelTests(unittest.TestCase):
         ad._passive_keys = set()
         self.assertNotIn("--passive-size", ad.block_node(el, None)["block"]["options"]["command"])
 
-    def test_passive_is_off_unless_asked_for(self):
+    def test_passive_hidden_is_the_default_and_can_be_turned_off(self):
+        self.assertTrue(make_cfg().passive_hidden)
+        ns = herdr_rex.build_parser().parse_args(["run"])
+        self.assertTrue(ns.passive_hidden)
+        self.assertFalse(herdr_rex.build_parser().parse_args(["run", "--no-passive-hidden"]).passive_hidden)
+        self.assertTrue(herdr_rex.build_parser().parse_args(["run", "--passive-hidden"]).passive_hidden)
+        self.assertFalse(herdr_rex.Adapter(make_cfg(passive_hidden=False)).passive_supported())
+
+    def test_an_hc_without_the_flag_means_no_passive_blocks(self):
+        # the default is on, but /nonexistent/hc cannot be run: no passive attach is claimed
         self.assertFalse(herdr_rex.Adapter(make_cfg()).passive_supported())
+
+
+class WorkspaceScopeTests(unittest.TestCase):
+    WS = {"workspace_id": "w1", "label": "alpha"}
+
+    def test_no_scope_mirrors_everything(self):
+        self.assertTrue(herdr_rex.workspace_in_scope((), self.WS))
+        self.assertTrue(herdr_rex.workspace_in_scope((), None))
+
+    def test_label_or_id_selects_a_workspace(self):
+        self.assertTrue(herdr_rex.workspace_in_scope(("alpha",), self.WS))
+        self.assertTrue(herdr_rex.workspace_in_scope(("beta", "w1"), self.WS))
+        self.assertFalse(herdr_rex.workspace_in_scope(("beta",), self.WS))
+        self.assertFalse(herdr_rex.workspace_in_scope(("alpha",), None))
+
+    def test_flag_is_repeatable(self):
+        ns = herdr_rex.build_parser().parse_args(["run", "--workspace", "a", "--workspace", "b"])
+        self.assertEqual(herdr_rex.config_from(ns).workspaces, ("a", "b"))
+
+    def _reconcile(self, scope):
+        """One pass over two workspaces; the adapter already owns a block for each pane."""
+        ad = herdr_rex.Adapter(make_cfg(workspaces=scope))
+        snap = {"panes": [pane("K1", "w1:p1", "w1:t1", "w1"), pane("K2", "w2:p1", "w2:t1", "w2")],
+                "workspaces": [{"workspace_id": "w1", "label": "alpha"}, {"workspace_id": "w2", "label": "beta"}],
+                "tabs": [{"tab_id": "w1:t1", "label": "t"}, {"tab_id": "w2:t1", "label": "t"}], "layouts": []}
+        ad.api = mock.Mock(snapshot=mock.Mock(return_value=snap))
+        ad.eligible = lambda p: (herdr_rex.Eligible(p, "t1", "herdr-work"), None)
+        ad.fg_ok = lambda *a: True
+        opened = []
+        ad.open_missing = lambda by_ws_tab, *a, **k: opened.extend(k_ for ks in by_ws_tab.values() for k_ in ks)
+        state = {"s1": {"label": "hm·h·alpha", "active": "win1", "windows": {"win1": "t"},
+                        "blocks": {"b1": ("hm:K1", "win1")}},
+                 "s2": {"label": "hm·h·beta", "active": "win2", "windows": {"win2": "t"},
+                        "blocks": {"b2": ("hm:K2", "win2")}}}
+        ad.read_rex = lambda: state
+        ad.sync_layouts = lambda *a: None
+        ad.sync_window_order = lambda *a: None
+        ad.rex = mock.Mock()
+        actions = ad.reconcile()
+        return actions, opened, ad.rex.call.call_args_list
+
+    def test_a_scoped_out_workspace_has_its_blocks_closed_and_its_session_destroyed(self):
+        actions, opened, calls = self._reconcile(("alpha",))
+        self.assertEqual(actions["closed"], ["K2"])
+        self.assertEqual(opened, [])
+        self.assertIn(("block.close", {"session_id": "s2", "block_id": "b2"}), [(c.args[0], c.args[1]) for c in calls])
+        self.assertEqual(actions["destroyed"], ["s2"])
+
+    def test_without_scope_nothing_is_closed(self):
+        actions, _opened, _calls = self._reconcile(())
+        self.assertEqual(actions["closed"], [])
+
+    def test_a_scoped_out_pane_is_never_opened(self):
+        ad = herdr_rex.Adapter(make_cfg(workspaces=("alpha",)))
+        snap = {"panes": [pane("K2", "w2:p1", "w2:t1", "w2")], "workspaces": [{"workspace_id": "w2", "label": "beta"}],
+                "tabs": [], "layouts": []}
+        ad.api = mock.Mock(snapshot=mock.Mock(return_value=snap))
+        ad.eligible = mock.Mock(side_effect=AssertionError("eligible must not be asked for a scoped-out pane"))
+        ad.read_rex = lambda: {}
+        ad.sync_layouts = lambda *a: None
+        ad.open_missing = mock.Mock()
+        ad.rex = mock.Mock()
+        ad.reconcile()
+        self.assertEqual(ad.open_missing.call_args.args[0], {})
 
 
 def leaf(k):

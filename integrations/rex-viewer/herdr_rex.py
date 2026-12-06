@@ -134,7 +134,8 @@ class Config:
     herdr_explicit: bool = False
     interval: float = 60.0
     use_pane_core_session: bool = True  # False acts as against a server without `core_session` (test of the fallback)
-    passive_hidden: bool = False  # hc attach --passive-size for blocks opened in a Rex window that is not on screen
+    passive_hidden: bool = True  # hc attach --passive-size for blocks opened in a Rex window that is not on screen
+    workspaces: tuple[str, ...] = ()  # mirror only these herdr workspaces (label or id); empty = all
 
     @property
     def derived_core_session(self) -> str | None:
@@ -168,10 +169,13 @@ def add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--hc-session", help="core session to attach in (overrides the rule and the pane's core_session)")
     p.add_argument("--no-core-session-field", action="store_true",
                    help="ignore the pane record's core_session and prove the session by labels, as against an older server (test)")
-    p.add_argument("--passive-hidden", action="store_true",
-                   help="start the blocks of a Rex window that is not on screen with hc attach --passive-size (off by default: "
-                        "whether Rex.app reports a tiny size for hidden windows is not measured; the blocks are reopened "
-                        "when their window first comes on screen)")
+    p.add_argument("--passive-hidden", action=argparse.BooleanOptionalAction, default=True,
+                   help="start the blocks of a Rex window that is not on screen with hc attach --passive-size, so they never "
+                        "resize their core terminal (default on; --no-passive-hidden turns it off). A block is reopened "
+                        "with the real size when its window first comes on screen")
+    p.add_argument("--workspace", action="append", default=[], metavar="NAME",
+                   help="mirror only the herdr workspace with this label or id (repeatable); blocks of every other "
+                        "workspace are never opened, and ones the adapter made for it are closed. Default: all workspaces")
     p.add_argument("--hc", default=None, help="the hc binary (default: hc on PATH, else ~/.local/bin/hc)")
     p.add_argument("--rex", default=os.environ.get("HERDR_REX_BIN"), help="the rex CLI binary")
     p.add_argument("--rex-server", help="rex -S value (unix://path, a host label or an address)")
@@ -180,6 +184,14 @@ def add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--host", default=None, help="host name in session labels (default: short hostname)")
     p.add_argument("--config-dir", default=None, help="kill-switch folder (default ~/.config/herdr-rex)")
     p.add_argument("--pin", default=str(HERE / "rex-pin.toml"), help="pin file")
+
+
+def workspace_in_scope(scope: tuple[str, ...], ws: dict | None) -> bool:
+    """`--workspace NAME` (repeatable): a workspace is mirrored when no scope is set, or when its
+    label or id is one of the names. A pane whose workspace record is missing is out of scope."""
+    if not scope:
+        return True
+    return ws is not None and (ws.get("label") in scope or ws.get("workspace_id") in scope)
 
 
 def default_rex_bin() -> str:
@@ -226,6 +238,7 @@ def config_from(args: argparse.Namespace) -> Config:
         herdr_explicit=bool(args.herdr_socket or args.herdr_session),
         use_pane_core_session=not args.no_core_session_field,
         passive_hidden=args.passive_hidden,
+        workspaces=tuple(args.workspace),
     )
 
 
@@ -1019,7 +1032,10 @@ class Adapter:
             return actions
         panes = snap.get("panes", [])
         els: dict[str, Eligible] = {}
+        scoped_in = {w["workspace_id"] for w in snap.get("workspaces", []) if workspace_in_scope(self.cfg.workspaces, w)}
         for p in panes:
+            if self.cfg.workspaces and p.get("workspace_id") not in scoped_in:
+                continue  # --workspace: no block, and the closes below remove one the adapter made earlier
             el, why = self.eligible(p)
             if el:
                 els[p["pane_key"]] = el
@@ -1814,7 +1830,7 @@ def do_status(cfg: Config) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="herdr_rex.py", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("run", "once", "status", "check", "smoke", "pin", "off", "on", "drift"):
@@ -1826,7 +1842,11 @@ def main(argv: list[str] | None = None) -> int:
     fw.add_argument("--open", action="store_true", help="open a Rex forward to the port (rex forward open)")
     fw.add_argument("--url-only", action="store_true", help="with --open: print the forward's URL, do not open a browser")
     fw.add_argument("--detach", action="store_true", help="with --open: leave the forward running, print JSON with its URL and pid")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     cfg = config_from(args)
     if args.cmd == "run":
         return run_loop(cfg, once=False)
