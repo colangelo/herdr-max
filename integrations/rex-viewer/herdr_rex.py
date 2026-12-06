@@ -54,6 +54,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 OWN_SESSION_PREFIX = "hm·"  # hm·<host>·<workspace label>
 OWN_BLOCK_PREFIX = "hm:"
+FOREIGN_MARK = "foreign\u00b7"  # read_rex puts it before a block label that belongs to another adapter
 TERMINAL = "com.superlogical.terminal"
 SHELL_FLAVOR = f"{TERMINAL}.shell"
 HISTORY_LINES = 10000
@@ -149,6 +150,12 @@ class Config:
         if self.herdr_session in ("default", "herdr"):
             return "default"
         return f"herdr-{self.herdr_session}"
+
+    @property
+    def instance(self) -> str:
+        """Which herdr instance this adapter serves: the herdr session name. Every block it opens
+        carries it (`·i:<instance>`), and it only reads, closes or destroys what carries its own."""
+        return self.herdr_session or "default"
 
     @property
     def off_file(self) -> Path:
@@ -690,15 +697,19 @@ def own_key(label: str) -> tuple[str, dict] | None:
             flags["passive"] = True
         elif m == "relay":
             flags["relay"] = True
+        elif m.startswith("i:"):
+            flags["inst"] = m[2:]
     return key, flags
 
 
-def make_label(key: str, waiting: str | None = None, passive: bool = False) -> str:
+def make_label(key: str, waiting: str | None = None, passive: bool = False, inst: str | None = None) -> str:
     out = OWN_BLOCK_PREFIX + key
     if waiting:
         out += f"{LABEL_SEP}wait:{waiting}"
     if passive:
         out += f"{LABEL_SEP}passive"
+    if inst:
+        out += f"{LABEL_SEP}i:{inst}"
     return out
 
 
@@ -847,6 +858,8 @@ class Adapter:
         self.next_wake: float | None = None  # earliest pending reopen (per-pane backoff)
         self.verify_fg = True  # D6: Rex restores blocks as plain shells; checked at start and after a Rex reconnect
         self.last_sig: str | None = None  # herdr structure seen by the last completed pass
+        self.known_sids: set[str] = set()  # Rex sessions this instance has seen holding its blocks
+        self._all_keys: set[str] | None = None  # every pane_key herdr lists, set for the length of a pass
         self.owned_ids: set[str] = set()  # Rex session ids that hold adapter blocks, as of the last read
         self._passive_keys: set[str] = set()  # blocks being opened in a window that is not on screen
         self._focus_tabs: set[str] = set()  # tabs whose passive blocks were closed because their window came on screen
@@ -931,24 +944,47 @@ class Adapter:
                 out.append(s)
         return out
 
+    def is_mine(self, label: str, keys: set[str]) -> bool:
+        """A block is this instance's when it carries this instance's tag; an untagged one (made by an
+        adapter before the tag existed) only when its pane is one of this herdr's panes."""
+        parsed = own_key(label)
+        if not parsed:
+            return False
+        key, flags = parsed
+        inst = flags.get("inst")
+        return inst == self.cfg.instance if inst else key in keys
+
     def read_rex(self) -> dict:
         """sessions -> {label, active, order, windows: {id: label}, blocks: {block_id: (label, window_id)},
         view: {window_id: window dict}, block_keys: {block_id: pane_key}}"""
         res = {}
+        keys = self._all_keys
+        if keys is None:
+            keys = {p["pane_key"] for p in self.api.snapshot().get("panes", []) if p.get("pane_key")}
         for s in self.owned_sessions():
             v = self.rex.view(s["session_id"])
             windows, blocks, wviews, block_keys = {}, {}, {}, {}
             order = []
+            mine = False
             for w in v.get("windows") or []:
                 windows[w["window_id"]] = w.get("label", "")
                 wviews[w["window_id"]] = w
                 order.append(w["window_id"])
                 for layer in w.get("layers") or []:
                     for b in layer.get("blocks") or []:
-                        blocks[b["block_id"]] = (b.get("label", ""), w["window_id"])
-                        parsed = own_key(b.get("label", ""))
-                        if parsed:
-                            block_keys[b["block_id"]] = parsed[0]
+                        label = b.get("label", "")
+                        if own_key(label) and not self.is_mine(label, keys):
+                            # another adapter's block (or a lookalike): it stays in the list, so its session is
+                            # not "empty", but the adapter never parses, closes or moves it
+                            label = FOREIGN_MARK + label
+                        elif own_key(label):
+                            mine = True
+                            block_keys[b["block_id"]] = own_key(label)[0]
+                        blocks[b["block_id"]] = (label, w["window_id"])
+            # a session is this instance's when it holds one of its blocks, or held one earlier
+            if not mine and s["session_id"] not in self.known_sids:
+                continue
+            self.known_sids.add(s["session_id"])
             # where focus is the first time the adapter sees the session: a later move is a person's
             active_win = next((w for w in v.get("windows") or [] if w["window_id"] == v.get("active_window_id")), None)
             self.st.focus.setdefault(s["session_id"], (v.get("active_window_id"), active_win.get("focused_block_id") if active_win else None))
@@ -980,7 +1016,7 @@ class Adapter:
         }
         if size:
             opts["size"] = {"columns": max(size[0], 1), "rows": max(size[1], 1)}
-        label = make_label(el.pane["pane_key"], el.waiting, passive)
+        label = make_label(el.pane["pane_key"], el.waiting, passive, self.cfg.instance)
         return {"block": {"flavor": SHELL_FLAVOR, "label": label, "options": opts}}
 
     def to_rex_layout(self, tree: dict, els: dict, rects: dict) -> dict:
@@ -1048,6 +1084,13 @@ class Adapter:
         tab_by_id = {t["tab_id"]: t for t in snap.get("tabs", [])}
         layouts = {l["tab_id"]: l for l in snap.get("layouts", [])}
 
+        self._all_keys = {p["pane_key"] for p in panes if p.get("pane_key")}
+        try:
+            return self._reconcile(snap, sig, actions, panes, els, pane_by_key, ws_by_id, tab_by_id, layouts)
+        finally:
+            self._all_keys = None
+
+    def _reconcile(self, snap, sig, actions, panes, els, pane_by_key, ws_by_id, tab_by_id, layouts):
         rex_state = self.read_rex()
         owned_blocks: dict[str, tuple[str, str]] = {}  # pane_key -> (session_id, block_id)
         for sid, s in rex_state.items():
@@ -1709,10 +1752,14 @@ def do_off(cfg: Config) -> int:
     rex = Rex(cfg)
     closed = []
     try:
-        for s in rex.sessions():
-            if s["label"].startswith(cfg.session_label_prefix):
-                rex.call("session.destroy", {"session_id": s["session_id"]}, session=s["session_id"])
-                closed.append(s["label"])
+        ad = Adapter(cfg)
+        try:
+            ad._all_keys = {p["pane_key"] for p in ad.api.snapshot().get("panes", []) if p.get("pane_key")}
+        except Exception:  # noqa: BLE001 - herdr may be down: then only tagged blocks prove ownership
+            ad._all_keys = set()
+        for sid, s in ad.read_rex().items():  # only the sessions this herdr instance owns
+            rex.call("session.destroy", {"session_id": sid}, session=sid)
+            closed.append(s["label"])
     except RexError as e:
         log(f"could not close every session: {e}")
         print(json.dumps({"off": True, "closed": closed, "error": str(e)}))

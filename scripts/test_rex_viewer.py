@@ -179,7 +179,7 @@ class CoreSessionFieldTests(unittest.TestCase):
         el, _ = ad.eligible(pane(core_session="herdr-work", core_waiting=True, core_waiting_cause="machine_dormant"))
         self.assertEqual(el.waiting, "machine_dormant")
         node = ad.block_node(el, (80, 24))["block"]
-        self.assertEqual(node["label"], "hm:K1·wait:machine_dormant")
+        self.assertEqual(node["label"], "hm:K1·wait:machine_dormant·i:work")
         self.assertNotIn("attach", node["options"]["command"])
         self.assertIn("machine_dormant", " ".join(node["options"]["command"]))
 
@@ -200,7 +200,7 @@ class BlockLabelTests(unittest.TestCase):
         el = herdr_rex.Eligible(pane(), "t1", "herdr-work")
         ad._passive_keys = {"K1"}
         node = ad.block_node(el, None)["block"]
-        self.assertEqual(node["label"], "hm:K1·passive")
+        self.assertEqual(node["label"], "hm:K1·passive·i:work")
         self.assertEqual(node["options"]["command"][-2:], ["--passive-size", "t1"])
         ad._passive_keys = set()
         self.assertNotIn("--passive-size", ad.block_node(el, None)["block"]["options"]["command"])
@@ -577,3 +577,62 @@ class SignatureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnershipTests(unittest.TestCase):
+    """Two adapters on one Rex server must not touch each other's sessions or blocks."""
+
+    def adapter(self, session, keys, rex_sessions):
+        ad = herdr_rex.Adapter(make_cfg(herdr_session=session))
+        ad._all_keys = set(keys)
+        ad.rex = mock.Mock()
+        ad.rex.sessions.return_value = [{"session_id": sid, "label": "hm·h·x"} for sid in rex_sessions]
+        ad.rex.view.side_effect = lambda sid: {
+            "label": "hm·h·x", "active_window_id": "w", "windows": [{"window_id": "w", "label": "t", "layers": [
+                {"blocks": [{"block_id": b, "label": l} for b, l in rex_sessions[sid]]}]}]}
+        return ad
+
+    SESSIONS = {
+        "sA": [("a1", "hm:KA·i:alpha"), ("sh", "plain shell")],
+        "sB": [("b1", "hm:KB·i:beta")],
+        "sL": [("l1", "hm:KA2"), ("l2", "hm:KX")],  # legacy, untagged
+    }
+
+    def test_an_adapter_reads_only_its_own_instance(self):
+        st = self.adapter("alpha", {"KA", "KA2"}, self.SESSIONS).read_rex()
+        self.assertEqual(set(st), {"sA", "sL"})
+        self.assertEqual(st["sA"]["block_keys"], {"a1": "KA"})
+
+    def test_a_foreign_hm_block_in_a_session_is_not_parsed_but_keeps_the_session_non_empty(self):
+        st = self.adapter("alpha", {"KA2"}, self.SESSIONS).read_rex()
+        self.assertEqual(st["sL"]["block_keys"], {"l1": "KA2"})
+        self.assertIsNone(herdr_rex.own_key(st["sL"]["blocks"]["l2"][0]))
+        self.assertTrue(st["sL"]["blocks"])
+
+    def test_plain_blocks_are_never_parsed(self):
+        st = self.adapter("alpha", {"KA"}, self.SESSIONS).read_rex()
+        self.assertIsNone(herdr_rex.own_key(st["sA"]["blocks"]["sh"][0]))
+        self.assertIn("sh", st["sA"]["blocks"])
+
+    def test_the_other_adapter_sees_the_other_session_only(self):
+        st = self.adapter("beta", {"KB"}, self.SESSIONS).read_rex()
+        self.assertEqual(set(st), {"sB"})
+
+    def test_a_session_this_adapter_saw_stays_owned_when_its_blocks_are_gone(self):
+        ad = self.adapter("alpha", {"KA"}, {"sA": [("a1", "hm:KA·i:alpha")]})
+        ad.read_rex()
+        ad.rex.view.side_effect = lambda sid: {"label": "x", "active_window_id": "w", "windows": [{"window_id": "w", "layers": [{"blocks": []}]}]}
+        self.assertEqual(set(ad.read_rex()), {"sA"})
+        other = self.adapter("beta", {"KB"}, {"sA": []})
+        other.rex.view.side_effect = ad.rex.view.side_effect
+        self.assertEqual(other.read_rex(), {})
+
+    def test_new_labels_carry_the_instance(self):
+        self.assertEqual(herdr_rex.own_key(herdr_rex.make_label("K", inst="alpha", passive=True)),
+                         ("K", {"passive": True, "inst": "alpha"}))
+        self.assertEqual(make_cfg(herdr_session=None).instance, "default")
+
+    def test_scoping_out_a_workspace_destroys_only_this_instances_session(self):
+        ws = WorkspaceScopeTests()
+        actions, _opened, calls = ws._reconcile(("alpha",))
+        self.assertEqual({c.args[1]["session_id"] for c in calls if c.args[0] == "session.destroy"}, {"s2"})
