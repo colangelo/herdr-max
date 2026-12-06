@@ -389,6 +389,74 @@ def g_scope(st: Stack) -> dict:
             "scoped_a": only_a, "unscoped": both, "scoped_a_again": back_to_a, "verdict": verdict(ok)}
 
 
+def g_two(st: Stack) -> dict:
+    """Two scratch herdr stacks, two adapters, ONE scratch Rex server (the first stack's), the same --host:
+    for 60 s neither closes or destroys the other's blocks, and a plain block opened inside a managed
+    session survives. Then a scoped-out run of A leaves B alone."""
+    st2 = Stack("two-b")
+    procs = []
+    try:
+        st.workspace("two-a", panes=2)
+        st2.workspace("two-b", panes=2)
+        time.sleep(1.5)
+        rex_sock = f"unix://{st.dir}/rex/s.sock"
+
+        def args(s_: Stack, cmd: str, *extra: str) -> list[str]:
+            d = s_.dir
+            return [PY, "-I", str(ADAPTER), cmd, "--rex-server", rex_sock,
+                    "--herdr-socket", f"{d}/c/herdr/sessions/{s_.name}/herdr.sock", "--herdr-session", s_.name,
+                    "--block-env", f"XDG_RUNTIME_DIR={d}/r", "--block-env", f"XDG_CONFIG_HOME={d}/c",
+                    "--block-env", f"XDG_STATE_HOME={d}/s", "--config-dir", str(d / "cfg"), "--host", "shared", "--hc", HC, *extra]
+
+        logs = {}
+        for s_ in (st, st2):
+            logs[s_.name] = s_.dir / "adapter.log"
+            procs.append(subprocess.Popen(args(s_, "run"), stdout=subprocess.DEVNULL, stderr=open(logs[s_.name], "a"), stdin=subprocess.DEVNULL))
+        time.sleep(6)
+
+        def mine(label_part):
+            out = {}
+            for s in st.rj("ls", "--json").get("sessions", []):
+                if s["label"].startswith("hm\u00b7shared\u00b7") and label_part in s["label"]:
+                    v = json.loads(st.rx("api", "call", "-s", s["session_id"], "session.view").stdout)
+                    out[s["session_id"]] = sorted(b.get("label", "") for w in v.get("windows") or [] for l in w.get("layers") or [] for b in l.get("blocks") or [])
+            return out
+
+        a0, b0 = mine("two-a"), mine("two-b")
+        sid_a = next(iter(a0), None)
+        if not sid_a or not b0:
+            return {"gate": "two-adapters", "error": "a stack opened no session", "a": a0, "b": b0, "verdict": "FAIL"}
+        st.rx("api", "call", "-s", sid_a, "session.new_window", json.dumps({"session_id": sid_a, "window_label": "mine", "focus": False,
+              "layout": {"block": {"flavor": "com.superlogical.terminal.shell", "label": "my plain shell",
+                                   "options": {"shell": "none", "command": ["/bin/sh", "-c", "sleep 300"]}}}}))
+        time.sleep(2)
+        t0 = now()
+        while now() - t0 < 60:
+            time.sleep(5)
+        a1, b1 = mine("two-a"), mine("two-b")
+        log_text = {n: p.read_text() for n, p in logs.items()}
+        closes = {n: [l for l in t.splitlines() if "closing block" in l] for n, t in log_text.items()}
+        sid_b = next(iter(b0))
+        plain_ok = any("my plain shell" in lab for labs in a1.values() for lab in labs)
+        # scoped-out run of A (only a workspace that does not exist): A's blocks go, B's stay
+        subprocess.run(args(st, "once", "--workspace", "nothing-here"), capture_output=True, text=True, timeout=120)
+        b2 = mine("two-b")
+        ok = (not any(closes.values()) and plain_ok and set(a1) == set(a0) and b1 == b0 and b2 == b0)
+        return {"gate": "two-adapters", "threshold": "60 s, 0 closes of the other's blocks, plain block inside a managed session survives, scoped-out run leaves the other's alone",
+                "a_before": a0, "a_after": a1, "b_before": b0, "b_after": b1, "b_after_a_scoped_out": b2,
+                "closes_logged": {n: len(v) for n, v in closes.items()}, "plain_block_survived": plain_ok,
+                "session_b_same": sid_b in b2, "verdict": verdict(ok)}
+    finally:
+        for p in procs:
+            p.terminate()
+        for p in procs:
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        st2.close()
+
+
 def pane_state(st: Stack) -> dict:
     return {p["pane_id"]: (p.get("core_address"), p.get("core_waiting"), p.get("suspended")) for p in st.snapshot()["panes"]}
 
@@ -1308,7 +1376,7 @@ def v21(st: Stack) -> dict:
     return out
 
 
-GATES = {"v5": v5, "v8": v8, "v20": v20, "v21": v21, "gv": gv, "g4": g4, "g5": g5, "g6": g6, "g6p": g6_passive, "scope": g_scope, "g7": g7, "g8": g8, "g10": g10, "g12": g12, "g13": g13_paste, "g14": g14_15_16_17}
+GATES = {"v5": v5, "v8": v8, "v20": v20, "v21": v21, "gv": gv, "g4": g4, "g5": g5, "g6": g6, "g6p": g6_passive, "scope": g_scope, "two": g_two, "g7": g7, "g8": g8, "g10": g10, "g12": g12, "g13": g13_paste, "g14": g14_15_16_17}
 
 
 def main() -> int:

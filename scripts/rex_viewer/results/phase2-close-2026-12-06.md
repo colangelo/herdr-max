@@ -46,3 +46,16 @@ passes on the template and on a substituted copy. Not installed or loaded.
 
 - 2.9 (canary on ac's real stack) and 2.10 (`just check`, beta, live verification): not in this task. 2.9 is mac-m4's.
 - `rex/herdr-keys.lua` install through chezmoi: mac-m4's.
+
+## 5. Two adapters on one Rex server (canary bug)
+
+Cause confirmed: both adapters used the same `hm·<host>·` session prefix (default host) and treated every `hm:<key>`
+block in it as theirs, so each closed the other's blocks as "pane is gone" and destroyed the emptied sessions.
+Fix: blocks carry `·i:<herdr session name>`; an adapter keeps only sessions holding one of its blocks (or held one
+earlier); other instances' blocks stay in the list but are never parsed, closed or moved; untagged legacy blocks count
+as ours only if their pane is one of this herdr's panes; `off` destroys only owned sessions. Plain blocks in a managed
+session are never touched. Unit tests: 68 OK (7 new ownership tests). Gate `gates.py two` (two scratch herdr stacks, two
+adapters, one scratch Rex, same `--host`, 60 s): 0 closes in either log, both sessions unchanged, a plain shell inside a
+managed session survived, a scoped-out run of A left B's blocks alone. PASS.
+A running adapter built before this fix (the live demo one) must be restarted to get the tag; until then it still
+treats untagged hm: blocks of its own prefix as its own.
