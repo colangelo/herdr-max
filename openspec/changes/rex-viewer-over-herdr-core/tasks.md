@@ -58,7 +58,7 @@ on #327. A threshold is never moved after a run.
 - [x] 2.5 Adapter: full layout sync (splits, ratios, zoom, moves) from `layout.updated`; drift check every 60 s; decide the map-back of Rex split drags (`layout.set_split_ratio`) or re-assert, and record it in design.md (V8). Decision in design.md D12; V8 PASS in scripts/rex_viewer/results/phase2-adapter-2026-12-04.md
 - [x] 2.6 Adapter: `pane.mark_seen` on Rex block focus; label updates; `core_waiting` placeholder blocks (V5). V5 PASS (0.33 s); `pane.mark_seen` takes a workspace, not a pane (design.md D12); the placeholder was run by hand on a scratch stack, with unit tests, and has no gate row
 - [x] 2.7 herdr-core asks landed and taken: OSC 7501 re-emit in `hc attach` (V21); ports per terminal plus the adapter's forward action (V20); `--passive-size` if G6 needed it (V6). V20 and V21 PASS. `--passive-size` is built as an opt-in (`--passive-hidden`, off): G6 is still PENDING-GUI, so whether it is needed is not known (design.md D12)
-- [ ] 2.8 launchd agent template and install notes; `rex/herdr-keys.lua` installed by mac-m4 through chezmoi
+- [x] 2.8 launchd agent template and install notes (`integrations/rex-viewer/launchd/`; not installed, mac-m4 installs it); `rex/herdr-keys.lua` installed by mac-m4 through chezmoi (still theirs). Also done: re-pin to Rex 1.0.2-preview.1, `--workspace`, passive-hidden on by default (scripts/rex_viewer/results/phase2-close-2026-12-06.md)
 - [ ] 2.9 Phase-2 check on m4m with ac's real stack, one Mac first (pane moves canary rule): every core pane has its block, G1-G10 rerun at full pane count, with the same thresholds as phase 1
 - [ ] 2.10 `just check` green for the herdr-side commits; beta through `just beta-local`; verified live (`herdr-dogfood`)
 
