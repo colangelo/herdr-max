@@ -1,17 +1,17 @@
 # The Rex server this adapter was tested against (D4). `herdr_rex.py pin` prints a fresh
 # one; commit it only after `just rex-viewer-smoke` passes on that Rex version.
 [rex]
-version = "1.0.0-preview.2"
-api_revision = 31
+version = "1.0.2-preview.1"
+api_revision = 37
 
 # sha256 of the name + input/args schema + output schema of `rex api describe <method> --json`
 [digests]
-"block.close" = "06524f2fd22dbbc1ee9d190c787e2bedb3f32443e3b3d2f268167d8c8f9a2a2a"
-"com.superlogical.terminal.format" = "2507a5525f0d605aaa5e1d2e743b387232401938f9005f8115db134ca34a5cba"
+"block.close" = "ef85788ccec081be177b12a2d354284c85e6e37503515e9dc7877059233c80a5"
+"com.superlogical.terminal.format" = "d5958b9ece82d953a084f0818b58b84eb6527d0efa50d05eabd7df3cd1a3c205"
 "com.superlogical.terminal.process" = "47e9d3035b05ef03f3b2fb178a44d01071b350dd0d24a97db258c49667075d34"
 "server.version" = "49880893e26790374b16f9c5fbccf780352613f6dfdd19b995ded783823fe3d9"
 "session.create" = "8d7c1b1c57597b7ae91963afe369852ee3901f429c74556ad814775fa2339d27"
-"session.destroy" = "91464bb4c1f2a8028cd2771b3dd395cbbe39707c56c0df87685268836e8f729f"
+"session.destroy" = "706b7882105d21c0539706a105e8756666ff399a708b7c52bd34215eb7d39186"
 "session.list" = "a038cca7c2f3f33ebb37307713b31e03a84ea0103c2394d30859126bbd1f227b"
 "session.move_window" = "4bc115eec3a4beca685d49cb13604408241d976b8584edff2ec1de27166b26aa"
 "session.new_split" = "bdef0037ee9972d1adf4b18acbcd90f8060130c39c722ee0fde742005b292db0"

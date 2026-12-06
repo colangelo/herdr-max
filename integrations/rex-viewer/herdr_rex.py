@@ -456,7 +456,9 @@ def run_smoke(cfg: Config, verbose: bool = True) -> dict:
     doer = None
     try:
         (tmp / "rex.lua").write_text("-- empty throwaway config\n")
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("REX_", "HERDR_", "HC_"))}
+        # REX_SHIM_* is the shim_rex.py test harness's own wiring, not a Rex setting (G11)
+        env = {k: v for k, v in os.environ.items()
+               if k.startswith("REX_SHIM_") or not k.startswith(("REX_", "HERDR_", "HC_"))}
         server = subprocess.Popen(
             [cfg.rex_bin, "server", "run", "--listen", f"unix://{sock}", "--state-dir", str(tmp / "state"),
              "--config", str(tmp / "rex.lua"), "--no-fs"],

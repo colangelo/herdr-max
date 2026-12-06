@@ -16,6 +16,9 @@ import sys
 real = os.environ["REX_SHIM_REAL"]
 broken = os.environ.get("REX_SHIM_BREAK", "")
 args = sys.argv[1:]
+if not ("api" in args and "describe" in args):
+    # everything but a schema read (streaming `rex do`, `server run`) is the real rex, untouched
+    os.execv(real, [real, *args])
 r = subprocess.run([real, *args], capture_output=True, text=True)
 out = r.stdout
 if broken and "api" in args and "describe" in args and broken in args:
