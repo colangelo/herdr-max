@@ -49,6 +49,17 @@ pub(crate) struct HandoffRuntimeState {
     /// pane end by PTY EOF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_job: Option<crate::platform::PaneJobLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_status: Option<HandoffProgramStatus>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct HandoffProgramStatus {
+    pub state: crate::detect::AgentState,
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_agent_label: Option<String>,
 }
 
 #[cfg(unix)]
@@ -123,6 +134,7 @@ mod tests {
             hook_agent_state: None,
             unseen: false,
             pane_job: None,
+            program_status: None,
         }
     }
 

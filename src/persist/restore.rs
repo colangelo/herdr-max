@@ -919,6 +919,10 @@ fn restore_tab(
             .is_some_and(|imported| imported.state.unseen);
         #[cfg(not(unix))]
         let handoff_unseen = false;
+        #[cfg(unix)]
+        let handoff_program_status = imported_runtime
+            .as_ref()
+            .and_then(|imported| imported.state.program_status.clone());
         // A pane whose program an earlier server left in herdr-core attaches
         // to it again, decided before any restore plan or launch line, so
         // nothing is typed into the running program (core-backend D10, R6).
@@ -1134,6 +1138,11 @@ fn restore_tab(
                 if let Some(agent_state) = handoff_agent_state {
                     terminal.restore_handoff_agent_state(agent_state);
                 }
+                #[cfg(unix)]
+                if let Some(program_status) = handoff_program_status {
+                    terminal.restore_handoff_program_status(program_status);
+                }
+                runtime.sync_detection_authority(&terminal);
                 let mut pane = PaneState::new(terminal_id.clone());
                 // Done (finished, not yet looked at) survives a live handoff.
                 pane.seen = !handoff_unseen;
