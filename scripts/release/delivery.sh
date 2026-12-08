@@ -28,6 +28,8 @@ dv_ready() {
 }
 if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = live ]; then
   VER=$2 HOST=$3 T=${4:-$(dv_now)}
+  # A live time is UTC and in the past; a later one is usually local time typed as Z (0.16.21, 2026-12-08).
+  [[ "$T" > "$(dv_now)" ]] && { echo "refused: $T is later than now ($(dv_now)); give the time in UTC"; exit 1; }
   F=$DV_DIR/$VER.env
   [ -f "$F" ] || { echo "no $F: was $VER shipped by release.sh?"; exit 1; }
   echo "LIVE_${HOST//-/_}=$T" >> "$F"
