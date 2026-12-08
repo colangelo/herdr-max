@@ -825,6 +825,15 @@ impl PaneIo {
             .map(PaneIo::Core)
     }
 
+    /// Whether the pane shows a herdr-core terminal (its own or a viewed one).
+    pub(super) fn is_core_backed(&self) -> bool {
+        match self {
+            #[cfg(unix)]
+            PaneIo::Core(_) => true,
+            _ => false,
+        }
+    }
+
     /// The core terminal this pane shows, if it runs in herdr-core.
     pub(super) fn core_terminal(&self) -> Option<CoreTerminalLink> {
         match self {

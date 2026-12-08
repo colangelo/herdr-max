@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use crate::detect::{Agent, AgentState};
+use crate::detect::{Agent, AgentState, ProgramStatus};
 use crate::layout::PaneId;
 use crate::workspace::{GitStatusCacheEntry, WorkspaceGitStatus};
 
@@ -165,6 +165,12 @@ pub enum AppEvent {
         /// `crate::detect::AgentDetection::blocked_reason`.
         blocked_reason: Option<crate::detect::BlockedReason>,
         process_exited: bool,
+        observed_at: Instant,
+    },
+    /// The pane program reported a root status or relinquished status authority.
+    ProgramStatusChanged {
+        pane_id: PaneId,
+        status: Option<ProgramStatus>,
         observed_at: Instant,
     },
     /// Hook-authoritative agent state was reported for a pane.
