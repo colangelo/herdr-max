@@ -1,7 +1,7 @@
 # The Rex server this adapter was tested against (D4). `herdr_rex.py pin` prints a fresh
 # one; commit it only after `just rex-viewer-smoke` passes on that Rex version.
 [rex]
-version = "1.0.2-preview.1"
+version = "1.0.2-preview.2"
 api_revision = 37
 
 # sha256 of the name + input/args schema + output schema of `rex api describe <method> --json`
