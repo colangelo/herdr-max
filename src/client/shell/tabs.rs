@@ -284,7 +284,7 @@ fn segment_colours(snapshot: &ClientShellSnapshot, index: usize) -> (Option<Colo
 }
 
 /// The segments from `first` on, with separators and, for a Powerline arrow
-/// beside a coloured pill, an arrow at the end that faces the bar.
+/// beside a coloured pill, an arrow at each end of the block.
 fn status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<StatusPart> {
     let separator = &snapshot.tab_bar_right_separator;
     let direction = arrow_direction(separator);
@@ -314,7 +314,9 @@ fn status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<StatusPart>
                 text.clone()
             },
         });
-        if index + 1 == count && direction == Some(ArrowDirection::Right) && pill(index) {
+        // The last pill also ends in an arrow: facing the bar for a right arrow, and for a
+        // left arrow a notch in the same direction as the others (ac, fork issue 503).
+        if index + 1 == count && direction.is_some() && pill(index) {
             parts.push(StatusPart::Separator {
                 prev: Some(index),
                 next: None,

@@ -91,6 +91,12 @@ fn coloured_segments_draw_as_pills_with_arrows_between_them() {
         .expect("separator arrow");
     assert_eq!(between.fg, Color::Rgb(0xdd, 0xee, 0xff));
     assert_eq!(between.bg, Color::Rgb(0x11, 0x22, 0x33));
+    // The block also ends in a left arrow, a notch of the bar cut into the last pill
+    // (fork issue 503).
+    let end = second + "2d·3h·4m".chars().count() + 1;
+    assert_eq!(row[end].symbol(), LEFT_ARROW, "closing arrow");
+    assert_eq!(row[end].bg, Color::Rgb(0xdd, 0xee, 0xff));
+    assert_ne!(row[end].fg, Color::Rgb(0xdd, 0xee, 0xff));
 }
 
 #[test]
