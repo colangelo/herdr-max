@@ -389,8 +389,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # tab_bar_position = "top"
 
 # Ordered status entries at the right edge of the desktop tab bar.
-# Supported types: zoom, hostname, datetime, text, command, load, uptime, and cpu.
-# Hostname, datetime, command, load, uptime, and cpu entries resolve on the Herdr server.
+# Supported types: zoom, hostname, datetime, text, command, load, uptime, cpu, and memory.
+# Hostname, datetime, command, load, uptime, cpu, and memory entries resolve on the Herdr server.
 # Any entry takes optional icon, fg, and bg keys; a bg makes it a coloured pill.
 # tab_bar_right = []
 # tab_bar_right_separator = " "

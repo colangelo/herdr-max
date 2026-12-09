@@ -1,5 +1,5 @@
-//! Host load, uptime and CPU use for the tab bar's `load`, `uptime` and `cpu`
-//! entries (fork issue 502).
+//! Host load, uptime, CPU use and memory for the tab bar's `load`, `uptime`,
+//! `cpu` and `memory` entries (fork issues 502, 507).
 //!
 //! Pure data and arithmetic only: the OS reads live in `src/platform/<os>`.
 //! A [`CpuSample`] holds cumulative per-core tick counters; a percentage is the
@@ -84,6 +84,46 @@ pub(crate) fn cpu_usage(previous: &CpuSample, current: &CpuSample) -> Option<Cpu
         ))
     });
     Some(CpuUsage { total, split })
+}
+
+/// Memory in bytes: what is in use and what is installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MemoryUsage {
+    pub(crate) used: u64,
+    pub(crate) total: u64,
+}
+
+/// `41.2G │ 64G`: used with one decimal, total in whole GB (GB = 1024^3), the
+/// bar like the load and the cpu (fork issue 507).
+pub(crate) fn format_memory(memory: MemoryUsage) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    format!(
+        "{:.1}G │ {:.0}G",
+        memory.used as f64 / GIB,
+        memory.total as f64 / GIB
+    )
+}
+
+/// `/proc/meminfo` -> total and in-use bytes (`MemTotal - MemAvailable`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn parse_meminfo(text: &str) -> Option<MemoryUsage> {
+    let field = |name: &str| -> Option<u64> {
+        let rest = text
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?;
+        let mut parts = rest.split_whitespace();
+        let value: u64 = parts.next()?.parse().ok()?;
+        match parts.next() {
+            Some("kB") | None => value.checked_mul(1024),
+            _ => None,
+        }
+    };
+    let total = field("MemTotal")?;
+    let available = field("MemAvailable")?;
+    (total > 0).then(|| MemoryUsage {
+        used: total.saturating_sub(available),
+        total,
+    })
 }
 
 fn whole_percent(value: f64) -> u32 {
@@ -272,6 +312,38 @@ mod tests {
     }
 
     #[test]
+    fn memory_shows_used_with_a_decimal_and_total_in_whole_gb() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let memory = MemoryUsage {
+            used: 41 * GIB + GIB / 5,
+            total: 64 * GIB,
+        };
+        assert_eq!(format_memory(memory), "41.2G │ 64G");
+        let small = MemoryUsage {
+            used: GIB / 2,
+            total: 8 * GIB,
+        };
+        assert_eq!(format_memory(small), "0.5G │ 8G");
+    }
+
+    #[test]
+    fn meminfo_used_is_total_minus_available() {
+        let text =
+            "MemTotal:       16384000 kB\nMemFree:         1000 kB\nMemAvailable:    4096000 kB\n";
+        assert_eq!(
+            parse_meminfo(text),
+            Some(MemoryUsage {
+                used: 12_288_000 * 1024,
+                total: 16_384_000 * 1024,
+            })
+        );
+        assert_eq!(parse_meminfo("MemTotal: 1 kB\n"), None, "no MemAvailable");
+        assert_eq!(parse_meminfo("MemTotal: x kB\nMemAvailable: 1 kB\n"), None);
+        assert_eq!(parse_meminfo("MemTotal: 0 kB\nMemAvailable: 0 kB\n"), None);
+        assert_eq!(parse_meminfo(""), None);
+    }
+
+    #[test]
     fn proc_files_parse() {
         let stat = "cpu  100 0 50 800 50 0 0 0 0 0\n\
                     cpu0 40 0 10 400 50 0 0 0 0 0\n\
@@ -309,6 +381,8 @@ mod tests {
         let load = crate::platform::load_average().expect("load average");
         assert!(load.iter().all(|value| value.is_finite() && *value >= 0.0));
         assert!(crate::platform::uptime_seconds().expect("uptime") > 0);
+        let memory = crate::platform::memory_usage().expect("memory");
+        assert!(memory.total > 0 && memory.used > 0 && memory.used <= memory.total);
     }
 
     /// The split names real, disjoint ranges that cover every core.

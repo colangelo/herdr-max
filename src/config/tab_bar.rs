@@ -96,6 +96,13 @@ pub enum TabBarRightEntryConfig {
         #[serde(flatten)]
         style: TabBarEntryStyle,
     },
+    /// Memory in use and installed, like `41.2G │ 64G`.
+    Memory {
+        #[serde(default = "default_stats_interval_seconds")]
+        interval_seconds: u64,
+        #[serde(flatten)]
+        style: TabBarEntryStyle,
+    },
     /// CPU use, total or split into performance and efficiency cores.
     Cpu {
         #[serde(default)]
@@ -239,11 +246,11 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                     "datetime" => &["format"],
                     "text" => &["text"],
                     "command" => &["command", "interval_seconds", "timeout_seconds"],
-                    "load" | "uptime" => &["interval_seconds"],
+                    "load" | "uptime" | "memory" => &["interval_seconds"],
                     "cpu" => &["mode", "interval_seconds"],
                     other => {
                         return invalid(format!(
-                            "has an unknown type `{other}` (expected zoom, hostname, datetime, text, command, load, uptime or cpu)"
+                            "has an unknown type `{other}` (expected zoom, hostname, datetime, text, command, load, uptime, cpu or memory)"
                         ))
                     }
                 };
@@ -264,6 +271,10 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                         style,
                     }),
                     "uptime" => Ok(TabBarRightEntryConfig::Uptime {
+                        interval_seconds: stats_interval(),
+                        style,
+                    }),
+                    "memory" => Ok(TabBarRightEntryConfig::Memory {
                         interval_seconds: stats_interval(),
                         style,
                     }),
@@ -317,6 +328,7 @@ impl TabBarRightEntryConfig {
             | Self::Command { style, .. }
             | Self::Load { style, .. }
             | Self::Uptime { style, .. }
+            | Self::Memory { style, .. }
             | Self::Cpu { style, .. } => Some(style),
             Self::Invalid { .. } => None,
         }
@@ -406,6 +418,9 @@ pub(crate) fn tab_bar_right_diagnostics(entries: &[TabBarRightEntryConfig]) -> V
                 interval_seconds, ..
             }
             | TabBarRightEntryConfig::Uptime {
+                interval_seconds, ..
+            }
+            | TabBarRightEntryConfig::Memory {
                 interval_seconds, ..
             }
             | TabBarRightEntryConfig::Cpu {
@@ -522,6 +537,8 @@ entries = [
   { type = "cpu" },
   { type = "cpu", mode = "split", icon = "C", bg = "blue" },
   { type = "hostname", bg = "#000000" },
+  { type = "memory" },
+  { type = "memory", icon = "M", fg = "#fff", bg = "#335577", italic = true, interval_seconds = 5 },
 "##,
         );
         assert_eq!(
@@ -562,6 +579,18 @@ entries = [
             &entries[4],
             TabBarRightEntryConfig::Hostname { style } if style.bg.as_deref() == Some("#000000")
         ));
+        assert_eq!(
+            entries[5],
+            TabBarRightEntryConfig::Memory {
+                interval_seconds: DEFAULT_TAB_BAR_STATS_INTERVAL_SECONDS,
+                style: TabBarEntryStyle::default(),
+            }
+        );
+        assert!(matches!(
+            &entries[6],
+            TabBarRightEntryConfig::Memory { interval_seconds: 5, style }
+                if style.icon.as_deref() == Some("M") && style.italic == Some(true)
+        ));
         assert!(tab_bar_right_diagnostics(&entries).is_empty());
     }
 
@@ -575,14 +604,16 @@ entries = [
   { type = "cpu", interval_seconds = 0 },
   { type = "load", fg = "not-a-colour" },
   { type = "text", text = "kept", bg = "#102030" },
+  { type = "memory", mode = "split" },
+  { type = "memory", interval_seconds = 0 },
 "##,
         );
-        assert_eq!(entries.len(), 6);
+        assert_eq!(entries.len(), 8);
         assert!(entries[..3]
             .iter()
             .all(|entry| matches!(entry, TabBarRightEntryConfig::Invalid { .. })));
         let diagnostics = tab_bar_right_diagnostics(&entries);
-        assert_eq!(diagnostics.len(), 5, "{diagnostics:#?}");
+        assert_eq!(diagnostics.len(), 7, "{diagnostics:#?}");
         assert!(diagnostics[0].contains("[0]") && diagnostics[0].contains("unknown `mode`"));
         assert!(
             diagnostics[1].contains("[1]")
@@ -591,6 +622,11 @@ entries = [
         assert!(diagnostics[2].contains("[2]") && diagnostics[2].contains("`icon`"));
         assert!(diagnostics[3].contains("[3]") && diagnostics[3].contains("at least 1"));
         assert!(diagnostics[4].contains("[4]") && diagnostics[4].contains("not a colour"));
+        assert!(
+            diagnostics[5].contains("[6]")
+                && diagnostics[5].contains("`mode`, which does not belong")
+        );
+        assert!(diagnostics[6].contains("[7]") && diagnostics[6].contains("at least 1"));
     }
 
     #[test]

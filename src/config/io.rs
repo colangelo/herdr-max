@@ -1902,7 +1902,7 @@ tab_bar_right = [
                     "ui.tab_bar_right[2] has a wrong value type for `format` (expected a string); hiding entry",
                     "ui.tab_bar_right[3] has a wrong value type for `interval_seconds` (expected a whole number); hiding entry",
                     "ui.tab_bar_right[4] is missing `text`; hiding entry",
-                    "ui.tab_bar_right[5] has an unknown type `wobble` (expected zoom, hostname, datetime, text, command, load, uptime or cpu); hiding entry",
+                    "ui.tab_bar_right[5] has an unknown type `wobble` (expected zoom, hostname, datetime, text, command, load, uptime, cpu or memory); hiding entry",
                     "ui.tab_bar_right[6] has a wrong value type for `type` (expected a string); hiding entry",
                     "ui.tab_bar_right[7] is missing `type`; hiding entry",
                 ]

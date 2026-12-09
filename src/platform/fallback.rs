@@ -166,8 +166,9 @@ pub(crate) fn local_datetime() -> Option<time::PrimitiveDateTime> {
     None
 }
 
-/// Host load, uptime and CPU ticks are not read on this platform; the tab
-/// bar's `load`, `uptime` and `cpu` entries stay hidden (fork issue 502).
+/// Host load, uptime, CPU ticks and memory are not read on this platform; the
+/// tab bar's `load`, `uptime`, `cpu` and `memory` entries stay hidden (fork
+/// issues 502 and 507).
 pub(crate) fn cpu_sample() -> Option<crate::host_stats::CpuSample> {
     None
 }
@@ -177,6 +178,10 @@ pub(crate) fn load_average() -> Option<[f64; 3]> {
 }
 
 pub(crate) fn uptime_seconds() -> Option<u64> {
+    None
+}
+
+pub(crate) fn memory_usage() -> Option<crate::host_stats::MemoryUsage> {
     None
 }
 

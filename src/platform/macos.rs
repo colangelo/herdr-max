@@ -30,7 +30,7 @@ pub(crate) use bootstrap::{
 };
 
 mod host_stats;
-pub(crate) use host_stats::{cpu_sample, load_average, uptime_seconds};
+pub(crate) use host_stats::{cpu_sample, load_average, memory_usage, uptime_seconds};
 mod shutdown;
 pub(crate) use shutdown::monitor_host_shutdown;
 mod power;

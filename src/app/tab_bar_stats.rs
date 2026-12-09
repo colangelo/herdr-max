@@ -1,6 +1,6 @@
-//! Load, uptime and CPU entries of `ui.tab_bar_right` (fork issue 502).
+//! Load, uptime, CPU and memory entries of `ui.tab_bar_right` (fork issue 502).
 //!
-//! One sampler for all three entry types, driven by the app's status
+//! One sampler for all four entry types, driven by the app's status
 //! deadline: it reads the OS once per period and updates the segments. Render
 //! only draws the stored text. Values are the server's, so a `--remote` client
 //! shows the far machine's.
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use super::state::TabBarStatusSegment;
 use crate::{
     config::{TabBarCpuMode, TabBarRightEntryConfig, MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS},
-    host_stats::{self, CpuSample, CpuUsage},
+    host_stats::{self, CpuSample, CpuUsage, MemoryUsage},
 };
 
 /// A CPU figure needs two samples; the first follows soon after startup or
@@ -21,6 +21,7 @@ const FIRST_CPU_DELAY: Duration = Duration::from_millis(500);
 enum StatsKind {
     Load,
     Uptime,
+    Memory,
     Cpu(TabBarCpuMode),
 }
 
@@ -49,6 +50,9 @@ impl TabBarStatsRuntime {
             TabBarRightEntryConfig::Uptime {
                 interval_seconds, ..
             } => (StatsKind::Uptime, *interval_seconds),
+            TabBarRightEntryConfig::Memory {
+                interval_seconds, ..
+            } => (StatsKind::Memory, *interval_seconds),
             TabBarRightEntryConfig::Cpu {
                 mode,
                 interval_seconds,
@@ -132,7 +136,10 @@ impl TabBarStatsRuntime {
         let uptime = wants(|kind| *kind == StatsKind::Uptime)
             .then(crate::platform::uptime_seconds)
             .flatten();
-        self.apply(segments, cpu, load, uptime)
+        let memory = wants(|kind| *kind == StatsKind::Memory)
+            .then(crate::platform::memory_usage)
+            .flatten();
+        self.apply(segments, cpu, load, uptime, memory)
     }
 
     /// Stores the readings in the segments. A reading that failed hides its
@@ -143,6 +150,7 @@ impl TabBarStatsRuntime {
         cpu: Option<CpuSample>,
         load: Option<[f64; 3]>,
         uptime: Option<u64>,
+        memory: Option<MemoryUsage>,
     ) -> bool {
         match cpu {
             Some(current) => {
@@ -163,6 +171,7 @@ impl TabBarStatsRuntime {
             let value = match entry.kind {
                 StatsKind::Load => load.map(host_stats::format_load),
                 StatsKind::Uptime => uptime.map(host_stats::format_uptime),
+                StatsKind::Memory => memory.map(host_stats::format_memory),
                 StatsKind::Cpu(TabBarCpuMode::Total) => {
                     self.usage.as_ref().map(host_stats::format_cpu_total)
                 }
@@ -196,6 +205,10 @@ mod tests {
                 style,
             },
             "uptime" => TabBarRightEntryConfig::Uptime {
+                interval_seconds: 2,
+                style,
+            },
+            "memory" => TabBarRightEntryConfig::Memory {
                 interval_seconds: 2,
                 style,
             },
@@ -256,6 +269,7 @@ mod tests {
             Some(sample(0, 0)),
             Some([1.0, 2.0, 3.0]),
             Some(90_061),
+            None,
         );
         assert!(changed);
         assert_eq!(text(&segments[0]), None, "no delta from one sample");
@@ -267,27 +281,43 @@ mod tests {
             Some(sample(10, 100)),
             Some([1.0, 2.0, 3.0]),
             Some(90_063),
+            None,
         ));
         assert_eq!(text(&segments[0]), Some("15%"));
         assert_eq!(text(&segments[1]), Some("P 20% │ E 10%"));
     }
 
     #[test]
+    fn memory_fills_its_entry_and_hides_when_unreadable() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let (mut runtime, mut segments) = runtime(&[entry("memory", TabBarCpuMode::Total)]);
+        let reading = MemoryUsage {
+            used: 20 * GIB + GIB / 2,
+            total: 32 * GIB,
+        };
+        assert!(runtime.apply(&mut segments, None, None, None, Some(reading)));
+        assert_eq!(text(&segments[0]), Some("20.5G │ 32G"));
+        assert!(!runtime.apply(&mut segments, None, None, None, Some(reading)));
+        assert!(runtime.apply(&mut segments, None, None, None, None));
+        assert_eq!(text(&segments[0]), None);
+    }
+
+    #[test]
     fn an_unchanged_reading_is_not_a_change_and_a_missing_one_hides() {
         let (mut runtime, mut segments) = runtime(&[entry("load", TabBarCpuMode::Total)]);
-        assert!(runtime.apply(&mut segments, None, Some([0.5, 0.5, 0.5]), None));
-        assert!(!runtime.apply(&mut segments, None, Some([0.5, 0.5, 0.5]), None));
-        assert!(runtime.apply(&mut segments, None, None, None));
+        assert!(runtime.apply(&mut segments, None, Some([0.5, 0.5, 0.5]), None, None));
+        assert!(!runtime.apply(&mut segments, None, Some([0.5, 0.5, 0.5]), None, None));
+        assert!(runtime.apply(&mut segments, None, None, None, None));
         assert_eq!(text(&segments[0]), None);
     }
 
     #[test]
     fn a_zero_delta_keeps_the_last_cpu_figure() {
         let (mut runtime, mut segments) = runtime(&[entry("cpu", TabBarCpuMode::Total)]);
-        runtime.apply(&mut segments, Some(sample(0, 0)), None, None);
-        runtime.apply(&mut segments, Some(sample(10, 100)), None, None);
+        runtime.apply(&mut segments, Some(sample(0, 0)), None, None, None);
+        runtime.apply(&mut segments, Some(sample(10, 100)), None, None, None);
         assert_eq!(text(&segments[0]), Some("15%"));
-        assert!(!runtime.apply(&mut segments, Some(sample(10, 100)), None, None));
+        assert!(!runtime.apply(&mut segments, Some(sample(10, 100)), None, None, None));
         assert_eq!(text(&segments[0]), Some("15%"));
     }
 

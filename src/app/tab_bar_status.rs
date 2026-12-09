@@ -131,6 +131,7 @@ impl App {
                 }
                 TabBarRightEntryConfig::Load { .. }
                 | TabBarRightEntryConfig::Uptime { .. }
+                | TabBarRightEntryConfig::Memory { .. }
                 | TabBarRightEntryConfig::Cpu { .. } => {
                     if !TabBarStatsRuntime::serves(entry) {
                         continue;
