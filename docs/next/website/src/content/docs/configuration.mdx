@@ -432,7 +432,7 @@ Three more entry types show the host's numbers. They resolve on the Herdr server
 
 - `load` shows the 1, 5 and 15 minute load averages, such as `1.52 │ 1.80 │ 1.95`.
 - `uptime` shows time since boot, such as `1d·16h·2m` (`16h·2m` under a day, `2m` under an hour).
-- `cpu` shows CPU use in percent from the change in per-core tick counters between two samples. `mode = "total"` (the default) shows one figure, such as `34%`. `mode = "split"` shows performance and efficiency cores apart, such as `P 34% E 12%`, on Apple silicon; where the OS does not tell the core kinds apart (Linux, Intel Macs) it shows the total.
+- `cpu` shows CPU use in percent from the change in per-core tick counters between two samples. `mode = "total"` (the default) shows one figure, such as `34%`. `mode = "split"` shows performance and efficiency cores apart, such as `P 34% │ E 12%`, on Apple silicon; where the OS does not tell the core kinds apart (Linux, Intel Macs) it shows the total.
 
 One sampler reads the OS every `interval_seconds` (default 2, 1–31,536,000; the shortest value among these entries wins) and never runs while drawing. A CPU figure needs two samples, so it appears about half a second after startup or reload. An entry whose value the platform cannot read is hidden: Windows shows none of the three. macOS and Linux read them natively without starting a process.
 

@@ -269,7 +269,7 @@ mod tests {
             Some(90_063),
         ));
         assert_eq!(text(&segments[0]), Some("15%"));
-        assert_eq!(text(&segments[1]), Some("P 20% E 10%"));
+        assert_eq!(text(&segments[1]), Some("P 20% │ E 10%"));
     }
 
     #[test]

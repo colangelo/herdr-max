@@ -94,11 +94,11 @@ pub(crate) fn format_cpu_total(usage: &CpuUsage) -> String {
     format!("{}%", whole_percent(usage.total))
 }
 
-/// `P 34% E 12%`; a machine without a split shows the total.
+/// `P 34% │ E 12%` (bar like the load, fork issue 506); a machine without a split shows the total.
 pub(crate) fn format_cpu_split(usage: &CpuUsage) -> String {
     match usage.split {
         Some((performance, efficiency)) => format!(
-            "P {}% E {}%",
+            "P {}% │ E {}%",
             whole_percent(performance),
             whole_percent(efficiency)
         ),
@@ -204,7 +204,7 @@ mod tests {
         assert!((performance - 70.0).abs() < 1e-9);
         assert!((efficiency - 15.0).abs() < 1e-9);
         assert_eq!(format_cpu_total(&usage), "43%");
-        assert_eq!(format_cpu_split(&usage), "P 70% E 15%");
+        assert_eq!(format_cpu_split(&usage), "P 70% │ E 15%");
     }
 
     #[test]
