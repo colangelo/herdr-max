@@ -30,6 +30,7 @@ mod detect;
 mod events;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
+mod host_stats;
 mod input;
 mod integration;
 mod ipc;

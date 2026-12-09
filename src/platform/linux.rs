@@ -27,6 +27,8 @@ mod clipboard_tests;
 #[cfg(test)]
 mod config_file_tests;
 
+mod host_stats;
+pub(crate) use host_stats::{cpu_sample, load_average, uptime_seconds};
 mod shutdown;
 pub(crate) use shutdown::monitor_host_shutdown;
 mod power;

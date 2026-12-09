@@ -29,6 +29,8 @@ pub(crate) use bootstrap::{
     leave_ssh_login_for_user_context, macos_services, prepare_server_process,
 };
 
+mod host_stats;
+pub(crate) use host_stats::{cpu_sample, load_average, uptime_seconds};
 mod shutdown;
 pub(crate) use shutdown::monitor_host_shutdown;
 mod power;

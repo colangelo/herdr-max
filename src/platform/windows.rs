@@ -1340,6 +1340,20 @@ pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::pr
     detached_custom_command_process_with_comspec(command, std::env::var_os("ComSpec"))
 }
 
+/// Host load, uptime and CPU ticks are not read on this platform; the tab
+/// bar's `load`, `uptime` and `cpu` entries stay hidden (fork issue 502).
+pub(crate) fn cpu_sample() -> Option<crate::host_stats::CpuSample> {
+    None
+}
+
+pub(crate) fn load_average() -> Option<[f64; 3]> {
+    None
+}
+
+pub(crate) fn uptime_seconds() -> Option<u64> {
+    None
+}
+
 pub(crate) fn status_commands_supported() -> bool {
     true
 }
