@@ -210,27 +210,34 @@ pub(super) fn snapshot_with_completions(
                 .get(tab_index)
         })
         .is_some_and(|tab| tab.zoomed);
-    let tab_bar_right = app
-        .state
-        .tab_bar_right
-        .iter()
-        .filter_map(|segment| match segment {
-            crate::app::state::TabBarStatusSegment::Zoom if zoomed => {
-                Some(protocol::ClientShellTabStatusSegment {
-                    text: "ZOOM".to_owned(),
-                    accent: true,
-                })
-            }
+    let mut tab_bar_right = Vec::new();
+    let mut tab_bar_styles = Vec::new();
+    for (index, segment) in app.state.tab_bar_right.iter().enumerate() {
+        let (value, accent) = match segment {
+            crate::app::state::TabBarStatusSegment::Zoom if zoomed => ("ZOOM", true),
             crate::app::state::TabBarStatusSegment::Text(Some(text)) if !text.is_empty() => {
-                Some(protocol::ClientShellTabStatusSegment {
-                    text: text.clone(),
-                    accent: false,
-                })
+                (text.as_str(), false)
             }
             crate::app::state::TabBarStatusSegment::Zoom
-            | crate::app::state::TabBarStatusSegment::Text(_) => None,
-        })
-        .collect();
+            | crate::app::state::TabBarStatusSegment::Text(_) => continue,
+        };
+        let style = app.state.tab_bar_right_styles.get(index);
+        // The icon is part of the text, so a client that knows nothing of
+        // styles still shows it.
+        let text = match style.and_then(|style| style.icon.as_deref()) {
+            Some(icon) => format!("{icon} {value}"),
+            None => value.to_owned(),
+        };
+        tab_bar_right.push(protocol::ClientShellTabStatusSegment { text, accent });
+        tab_bar_styles.push(protocol::ClientTabBarStyle {
+            fg: style.and_then(|style| style.fg.clone()),
+            bg: style.and_then(|style| style.bg.clone()),
+        });
+    }
+    let tab_bar_styles = tab_bar_styles
+        .iter()
+        .any(|style| style.fg.is_some() || style.bg.is_some())
+        .then_some(tab_bar_styles);
 
     let product_announcement = app.state.product_announcement.as_ref().map(|announcement| {
         protocol::ClientShellProductAnnouncement {
@@ -278,7 +285,9 @@ pub(super) fn snapshot_with_completions(
         agents,
         commands: app.client_shell_command_manifest(),
     };
-    shell.resource_facts = Some(resource_facts(app, &shell));
+    let mut facts = resource_facts(app, &shell);
+    facts.tab_bar_styles = tab_bar_styles;
+    shell.resource_facts = Some(facts);
     (shell, completions)
 }
 
@@ -435,6 +444,7 @@ fn resource_facts(
         macos_services_lost: app.macos_services_lost().then_some(true),
         pane_process: (!pane_process.is_empty()).then_some(pane_process),
         pane_terminals: Some(pane_terminals),
+        tab_bar_styles: None,
     }
 }
 
@@ -1109,6 +1119,65 @@ mod tests {
             )),
             Some(("0.8.3", "### Changed\n- Client shell", true))
         );
+    }
+
+    #[test]
+    fn styled_status_entries_reach_the_snapshot_with_icon_in_text_and_colours_as_a_fact() {
+        use crate::app::state::{TabBarSegmentStyle, TabBarStatusSegment};
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.tab_bar_right = vec![
+            TabBarStatusSegment::Text(Some("prod".into())),
+            TabBarStatusSegment::Text(Some("plain".into())),
+            TabBarStatusSegment::Text(None),
+        ];
+        app.state.tab_bar_right_styles = vec![
+            TabBarSegmentStyle {
+                icon: Some("*".into()),
+                fg: None,
+                bg: Some("#336699".into()),
+            },
+            TabBarSegmentStyle::default(),
+            TabBarSegmentStyle {
+                icon: None,
+                fg: None,
+                bg: Some("#ff0000".into()),
+            },
+        ];
+
+        let snapshot = snapshot(&app, "boot", 1, None, None);
+        let texts: Vec<_> = snapshot
+            .tab_bar_right
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(texts, ["* prod", "plain"], "icon is part of the text");
+        let styles = snapshot
+            .resource_facts
+            .as_ref()
+            .and_then(|facts| facts.tab_bar_styles.clone())
+            .expect("styles fact");
+        assert_eq!(
+            styles.len(),
+            2,
+            "one per shown segment, hidden ones skipped"
+        );
+        assert_eq!(styles[0].bg.as_deref(), Some("#336699"));
+        assert_eq!(styles[1], protocol::ClientTabBarStyle::default());
+
+        // No colour anywhere: no fact.
+        app.state.tab_bar_right_styles = vec![TabBarSegmentStyle::default(); 3];
+        let plain = super::snapshot(&app, "boot", 2, None, None);
+        assert!(plain
+            .resource_facts
+            .as_ref()
+            .is_some_and(|facts| facts.tab_bar_styles.is_none()));
     }
 
     #[test]

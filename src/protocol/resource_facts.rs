@@ -48,6 +48,22 @@ pub struct ClientShellResourceFacts {
     /// does not know the fact ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_terminals: Option<BTreeMap<String, String>>,
+    /// The look of each `tab_bar_right` segment, in the same order and count
+    /// as the snapshot's `tab_bar_right` (fork issue 502). Absent when no entry
+    /// has a colour; a client without it, or one that finds the count off,
+    /// draws the plain bar. The icon is already part of the segment text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_bar_styles: Option<Vec<ClientTabBarStyle>>,
+}
+
+/// Colours of one tab bar status segment, as config strings (`#rrggbb`,
+/// `rgb(r,g,b)`, names). A client that cannot read one ignores it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientTabBarStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +172,7 @@ impl ClientShellResourceFacts {
                 .and_then(|v| serde_json::from_value(v).ok()),
             pane_process: map(get("pane_process")),
             pane_terminals: map(get("pane_terminals")),
+            tab_bar_styles: get("tab_bar_styles").and_then(|v| serde_json::from_value(v).ok()),
         })
     }
 }
@@ -185,6 +202,40 @@ mod tests {
         );
         assert!(facts.notifications.is_none());
         assert!(ClientShellResourceFacts::decode(&serde_json::json!(false)).is_none());
+    }
+
+    #[test]
+    fn tab_bar_styles_decode_alone_and_a_damaged_one_costs_nothing_else() {
+        let facts = ClientShellResourceFacts::decode(&serde_json::json!({
+            "pane_names": {"p": "name"},
+            "tab_bar_styles": [{"bg": "#112233"}, {}, {"fg": "red", "future": 1}],
+        }))
+        .unwrap();
+        assert_eq!(
+            facts.tab_bar_styles.unwrap(),
+            vec![
+                ClientTabBarStyle {
+                    fg: None,
+                    bg: Some("#112233".into())
+                },
+                ClientTabBarStyle::default(),
+                ClientTabBarStyle {
+                    fg: Some("red".into()),
+                    bg: None
+                },
+            ]
+        );
+        let damaged = ClientShellResourceFacts::decode(&serde_json::json!({
+            "pane_names": {"p": "name"},
+            "tab_bar_styles": "wrong type",
+        }))
+        .unwrap();
+        assert!(damaged.tab_bar_styles.is_none());
+        assert_eq!(damaged.pane_names.unwrap()["p"], "name");
+
+        // Unstyled bars add no key to the JSON at all.
+        let json = serde_json::to_value(ClientShellResourceFacts::default()).unwrap();
+        assert!(json.get("tab_bar_styles").is_none());
     }
 
     #[test]
