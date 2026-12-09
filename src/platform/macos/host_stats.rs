@@ -32,12 +32,12 @@ fn core_split(core_count: usize) -> Option<CoreSplit> {
         let efficiency = sysctl_u32("hw.perflevel1.logicalcpu")? as usize;
         Some((performance, efficiency))
     }))?;
-    (performance > 0 && efficiency > 0 && performance + efficiency == core_count).then(|| {
+    (performance > 0 && efficiency > 0 && performance + efficiency == core_count).then_some(
         CoreSplit {
             efficiency: 0..efficiency,
             performance: efficiency..core_count,
-        }
-    })
+        },
+    )
 }
 
 pub(crate) fn cpu_sample() -> Option<CpuSample> {

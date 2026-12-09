@@ -251,8 +251,11 @@ enum ArrowDirection {
 fn arrow_direction(separator: &str) -> Option<ArrowDirection> {
     separator.chars().find_map(|character| {
         let code = character as u32;
-        (0xE0B0..=0xE0BF).contains(&code).then(|| {
-            // E0B2/E0B3, E0B6/E0B7, E0BA/E0BB, E0BE/E0BF point left.
+        if !(0xE0B0..=0xE0BF).contains(&code) {
+            return None;
+        }
+        // E0B2/E0B3, E0B6/E0B7, E0BA/E0BB, E0BE/E0BF point left.
+        Some(
             if matches!(
                 code,
                 0xE0B2 | 0xE0B3 | 0xE0B6 | 0xE0B7 | 0xE0BA | 0xE0BB | 0xE0BE | 0xE0BF
@@ -260,8 +263,8 @@ fn arrow_direction(separator: &str) -> Option<ArrowDirection> {
                 ArrowDirection::Left
             } else {
                 ArrowDirection::Right
-            }
-        })
+            },
+        )
     })
 }
 

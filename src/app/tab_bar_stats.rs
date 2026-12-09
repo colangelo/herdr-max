@@ -113,7 +113,7 @@ impl TabBarStatsRuntime {
 
     /// Samples if due; returns whether a segment changed.
     pub(super) fn tick(&mut self, now: Instant, segments: &mut [TabBarStatusSegment]) -> bool {
-        if !self.next_sample_at.is_some_and(|deadline| now >= deadline) {
+        if self.next_sample_at.is_none_or(|deadline| now < deadline) {
             return false;
         }
         let changed = self.sample(segments);
