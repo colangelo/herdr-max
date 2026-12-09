@@ -424,7 +424,40 @@ The status area is empty by default. Add `zoom` to show a fixed `ZOOM` pill whil
 
 Command entries run immediately and then at `interval_seconds` without blocking rendering or overlapping a previous run. The interval can be 1–31,536,000 seconds and the timeout can be 1–3,600 seconds. Herdr uses the last line of successful output, removes ESC-prefixed terminal control sequences instead of interpreting styles, clears the entry after failure, empty output, or `timeout_seconds`, and provides the same active workspace, tab, pane, socket, binary, and working-directory context as custom command keybindings. Commands are supported on Linux, macOS, and Windows, using `/bin/sh -lc` on Linux and macOS and `cmd.exe /d /c` on Windows.
 
-Separators appear only between visible entries. Set `tab_bar_right_separator = ""` for direct concatenation. On a narrow tab row, the complete status area yields to the tabs and their controls.
+Separators appear only between visible entries. Set `tab_bar_right_separator = ""` for direct concatenation. On a narrow tab row, the status area yields to the tabs and their controls: the leftmost entries drop first, and all of them go when not even the last one fits.
+
+#### Load, uptime and CPU
+
+Three more entry types show the host's numbers. They resolve on the Herdr server, so `herdr --remote` shows the remote machine's values:
+
+- `load` shows the 1, 5 and 15 minute load averages, such as `1.52 1.80 1.95`.
+- `uptime` shows time since boot, such as `1d·16h·2m` (`16h·2m` under a day, `2m` under an hour).
+- `cpu` shows CPU use in percent from the change in per-core tick counters between two samples. `mode = "total"` (the default) shows one figure, such as `34%`. `mode = "split"` shows performance and efficiency cores apart, such as `P 34% E 12%`, on Apple silicon; where the OS does not tell the core kinds apart (Linux, Intel Macs) it shows the total.
+
+One sampler reads the OS every `interval_seconds` (default 2, 1–31,536,000; the shortest value among these entries wins) and never runs while drawing. A CPU figure needs two samples, so it appears about half a second after startup or reload. An entry whose value the platform cannot read is hidden: Windows shows none of the three. macOS and Linux read them natively without starting a process.
+
+#### Icons and pills
+
+Every entry type takes three optional style keys:
+
+- `icon` is text shown before the value (a Nerd Font glyph, for example).
+- `fg` and `bg` are colours in the theme colour syntax: `#rrggbb`, `#rgb`, `rgb(r,g,b)`, or a name such as `blue`. An entry with a `bg` is drawn as a pill padded by one cell on each side; with only a `fg`, the text is recoloured on the bar. Without `fg`, a pill picks black or white text for contrast. A colour that is not valid hides that entry and `herdr config check` reports it by position.
+
+If `tab_bar_right_separator` holds a Powerline arrow (a glyph from U+E0B0 to U+E0BF), the arrows take the neighbouring pills' colours, so the pills join into a tmux-style line. A left-pointing arrow (such as U+E0B2) also opens the block, a right-pointing one (such as U+E0B0) closes it:
+
+```toml
+[ui]
+tab_bar_right_separator = "\ue0b2"
+tab_bar_right = [
+  { type = "load",     icon = "\uf2db", fg = "#1e1e2e", bg = "#f38ba8" },
+  { type = "cpu",      icon = "\uf4bc", fg = "#1e1e2e", bg = "#fab387", mode = "split" },
+  { type = "uptime",   icon = "\uf017", fg = "#1e1e2e", bg = "#f9e2af" },
+  { type = "datetime", icon = "\uf073", fg = "#1e1e2e", bg = "#a6e3a1", format = "%a %d %b %H:%M" },
+  { type = "hostname", icon = "\uf109", fg = "#1e1e2e", bg = "#89b4fa" },
+]
+```
+
+Older clients and clients that cannot read the colours show the same entries without them, with the icon in the text. The colours travel as an optional field of the endpoint snapshot, so the stable client endpoint contract is unchanged.
 
 ### Dimming unfocused panes
 
