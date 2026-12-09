@@ -46,6 +46,7 @@ mod runtime;
 mod session;
 pub mod state;
 mod sync_panes;
+mod tab_bar_stats;
 mod tab_bar_status;
 mod terminal_targets;
 mod terminal_titles;
@@ -270,6 +271,7 @@ pub struct App {
     tab_bar_status_generation: u64,
     tab_bar_datetimes: Vec<tab_bar_status::TabBarDatetimeRuntime>,
     tab_bar_commands: Vec<tab_bar_status::TabBarCommandRuntime>,
+    tab_bar_stats: tab_bar_stats::TabBarStatsRuntime,
     next_tab_bar_datetime_refresh: Option<Instant>,
     /// Parsed `ui.window_title` plus the hostname resolved when it was applied.
     window_title_template: Option<(crate::config::WindowTitleTemplate, String)>,
@@ -854,6 +856,7 @@ impl App {
             pane_gaps: config.ui.pane_gaps,
             show_agent_labels_on_pane_borders: config.ui.show_agent_labels_on_pane_borders,
             tab_bar_right: Vec::new(),
+            tab_bar_right_styles: Vec::new(),
             tab_bar_right_separator: String::new(),
             reveal_hidden_cursor_for_cjk_ime: config.experimental.reveal_hidden_cursor_for_cjk_ime,
             cjk_ime_agent_filter_configured: !config.experimental.cjk_ime_agents.is_empty(),
@@ -1022,6 +1025,7 @@ impl App {
             tab_bar_status_generation: 0,
             tab_bar_datetimes: Vec::new(),
             tab_bar_commands: Vec::new(),
+            tab_bar_stats: tab_bar_stats::TabBarStatsRuntime::default(),
             next_tab_bar_datetime_refresh: None,
             window_title_template: None,
             persist_pane_history: config.experimental.pane_history,
@@ -1773,6 +1777,7 @@ mod tests {
                 command: "status".into(),
                 interval_seconds: 5,
                 timeout_seconds: 2,
+                style: Default::default(),
             }],
             " ",
         );

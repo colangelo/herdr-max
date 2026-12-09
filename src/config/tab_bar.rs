@@ -5,6 +5,8 @@ pub(crate) const DEFAULT_TAB_BAR_COMMAND_TIMEOUT_SECONDS: u64 = 2;
 pub(crate) const MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS: u64 = 31_536_000;
 pub(crate) const MAX_TAB_BAR_COMMAND_TIMEOUT_SECONDS: u64 = 3_600;
 pub(crate) const MAX_TAB_BAR_RIGHT_ENTRIES: usize = 16;
+/// The host stats sampler's default period (fork issue 502).
+pub(crate) const DEFAULT_TAB_BAR_STATS_INTERVAL_SECONDS: u64 = 2;
 
 fn default_datetime_format() -> String {
     "%H:%M".to_string()
@@ -14,21 +16,59 @@ fn default_command_interval_seconds() -> u64 {
     DEFAULT_TAB_BAR_COMMAND_INTERVAL_SECONDS
 }
 
+fn default_stats_interval_seconds() -> u64 {
+    DEFAULT_TAB_BAR_STATS_INTERVAL_SECONDS
+}
+
 fn default_command_timeout_seconds() -> u64 {
     DEFAULT_TAB_BAR_COMMAND_TIMEOUT_SECONDS
+}
+
+/// Optional look of any `tab_bar_right` entry (fork issue 502): an `icon`
+/// shown before the value and a `fg` and `bg` colour that turn the entry into
+/// a pill. Colours are read like theme colours (`#rrggbb`, `rgb(r,g,b)`, names).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TabBarEntryStyle {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabBarCpuMode {
+    /// One figure for every core.
+    #[default]
+    Total,
+    /// Performance and efficiency cores apart (the total where the OS does
+    /// not tell them apart).
+    Split,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TabBarRightEntryConfig {
-    Zoom,
-    Hostname,
+    Zoom {
+        #[serde(flatten)]
+        style: TabBarEntryStyle,
+    },
+    Hostname {
+        #[serde(flatten)]
+        style: TabBarEntryStyle,
+    },
     Datetime {
         #[serde(default = "default_datetime_format")]
         format: String,
+        #[serde(flatten)]
+        style: TabBarEntryStyle,
     },
     Text {
         text: String,
+        #[serde(flatten)]
+        style: TabBarEntryStyle,
     },
     Command {
         command: String,
@@ -36,15 +76,38 @@ pub enum TabBarRightEntryConfig {
         interval_seconds: u64,
         #[serde(default = "default_command_timeout_seconds")]
         timeout_seconds: u64,
+        #[serde(flatten)]
+        style: TabBarEntryStyle,
+    },
+    /// Load average over 1, 5 and 15 minutes.
+    Load {
+        #[serde(default = "default_stats_interval_seconds")]
+        interval_seconds: u64,
+        #[serde(flatten)]
+        style: TabBarEntryStyle,
+    },
+    /// Time since boot, like `1d·16h·2m`.
+    Uptime {
+        #[serde(default = "default_stats_interval_seconds")]
+        interval_seconds: u64,
+        #[serde(flatten)]
+        style: TabBarEntryStyle,
+    },
+    /// CPU use, total or split into performance and efficiency cores.
+    Cpu {
+        #[serde(default)]
+        mode: TabBarCpuMode,
+        #[serde(default = "default_stats_interval_seconds")]
+        interval_seconds: u64,
+        #[serde(flatten)]
+        style: TabBarEntryStyle,
     },
     /// An entry that could not be read (a wrong value type, a missing or
     /// unknown `type`, a key of another entry type). It shows nothing and
     /// `tab_bar_right_diagnostics` names it by position, so one bad entry
     /// does not cost the file (fork issue 163).
     #[serde(skip_serializing)]
-    Invalid {
-        reason: String,
-    },
+    Invalid { reason: String },
 }
 
 /// Written by hand rather than as an internally tagged enum with
@@ -77,6 +140,8 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                 let mut command: Option<String> = None;
                 let mut interval_seconds: Option<u64> = None;
                 let mut timeout_seconds: Option<u64> = None;
+                let mut mode: Option<String> = None;
+                let mut style = TabBarEntryStyle::default();
                 // What is wrong with this entry, if anything. A wrong-typed
                 // value is read through `toml::Value` so the entry survives
                 // as `Invalid` instead of failing the whole file.
@@ -120,6 +185,12 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                                 &mut problems,
                             )?
                         }
+                        "mode" => mode = lenient(&mut map, "mode", "a string", &mut problems)?,
+                        "icon" => {
+                            style.icon = lenient(&mut map, "icon", "a string", &mut problems)?
+                        }
+                        "fg" => style.fg = lenient(&mut map, "fg", "a string", &mut problems)?,
+                        "bg" => style.bg = lenient(&mut map, "bg", "a string", &mut problems)?,
                         "timeout_seconds" => {
                             timeout_seconds = lenient(
                                 &mut map,
@@ -147,6 +218,7 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                         ("command", command.is_some()),
                         ("interval_seconds", interval_seconds.is_some()),
                         ("timeout_seconds", timeout_seconds.is_some()),
+                        ("mode", mode.is_some()),
                     ];
                     given
                         .iter()
@@ -160,23 +232,52 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                     "datetime" => &["format"],
                     "text" => &["text"],
                     "command" => &["command", "interval_seconds", "timeout_seconds"],
+                    "load" | "uptime" => &["interval_seconds"],
+                    "cpu" => &["mode", "interval_seconds"],
                     other => {
                         return invalid(format!(
-                            "has an unknown type `{other}` (expected zoom, hostname, datetime, text or command)"
+                            "has an unknown type `{other}` (expected zoom, hostname, datetime, text, command, load, uptime or cpu)"
                         ))
                     }
                 };
                 if let Some(reason) = stray(allowed) {
                     return invalid(reason);
                 }
+                let stats_interval =
+                    || interval_seconds.unwrap_or_else(default_stats_interval_seconds);
                 match kind.as_str() {
-                    "zoom" => Ok(TabBarRightEntryConfig::Zoom),
-                    "hostname" => Ok(TabBarRightEntryConfig::Hostname),
+                    "zoom" => Ok(TabBarRightEntryConfig::Zoom { style }),
+                    "hostname" => Ok(TabBarRightEntryConfig::Hostname { style }),
                     "datetime" => Ok(TabBarRightEntryConfig::Datetime {
                         format: format.unwrap_or_else(default_datetime_format),
+                        style,
                     }),
+                    "load" => Ok(TabBarRightEntryConfig::Load {
+                        interval_seconds: stats_interval(),
+                        style,
+                    }),
+                    "uptime" => Ok(TabBarRightEntryConfig::Uptime {
+                        interval_seconds: stats_interval(),
+                        style,
+                    }),
+                    "cpu" => {
+                        let mode = match mode.as_deref() {
+                            None | Some("total") => TabBarCpuMode::Total,
+                            Some("split") => TabBarCpuMode::Split,
+                            Some(other) => {
+                                return invalid(format!(
+                                    "has an unknown `mode` `{other}` (expected total or split)"
+                                ))
+                            }
+                        };
+                        Ok(TabBarRightEntryConfig::Cpu {
+                            mode,
+                            interval_seconds: stats_interval(),
+                            style,
+                        })
+                    }
                     "text" => match text {
-                        Some(text) => Ok(TabBarRightEntryConfig::Text { text }),
+                        Some(text) => Ok(TabBarRightEntryConfig::Text { text, style }),
                         None => invalid("is missing `text`".to_string()),
                     },
                     _ => match command {
@@ -186,6 +287,7 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                                 .unwrap_or_else(default_command_interval_seconds),
                             timeout_seconds: timeout_seconds
                                 .unwrap_or_else(default_command_timeout_seconds),
+                            style,
                         }),
                         None => invalid("is missing `command`".to_string()),
                     },
@@ -194,6 +296,23 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
         }
 
         deserializer.deserialize_map(EntryVisitor)
+    }
+}
+
+impl TabBarRightEntryConfig {
+    /// The entry's look; `None` for an entry that could not be read.
+    pub(crate) fn style(&self) -> Option<&TabBarEntryStyle> {
+        match self {
+            Self::Zoom { style }
+            | Self::Hostname { style }
+            | Self::Datetime { style, .. }
+            | Self::Text { style, .. }
+            | Self::Command { style, .. }
+            | Self::Load { style, .. }
+            | Self::Uptime { style, .. }
+            | Self::Cpu { style, .. } => Some(style),
+            Self::Invalid { .. } => None,
+        }
     }
 }
 
@@ -220,8 +339,19 @@ pub(crate) fn tab_bar_right_diagnostics(entries: &[TabBarRightEntryConfig]) -> V
     }
 
     for (index, entry) in entries.iter().enumerate().take(MAX_TAB_BAR_RIGHT_ENTRIES) {
+        if let Some(style) = entry.style() {
+            for (key, value) in [("fg", &style.fg), ("bg", &style.bg)] {
+                if let Some(value) = value {
+                    if crate::config::try_parse_color(value).is_none() {
+                        diagnostics.push(format!(
+                            "ui.tab_bar_right[{index}] {key} `{value}` is not a colour; hiding entry"
+                        ));
+                    }
+                }
+            }
+        }
         match entry {
-            TabBarRightEntryConfig::Datetime { format } => {
+            TabBarRightEntryConfig::Datetime { format, .. } => {
                 if format.is_empty() {
                     diagnostics.push(format!(
                         "ui.tab_bar_right[{index}] datetime format is empty; hiding entry"
@@ -234,6 +364,7 @@ pub(crate) fn tab_bar_right_diagnostics(entries: &[TabBarRightEntryConfig]) -> V
                 command,
                 interval_seconds,
                 timeout_seconds,
+                ..
             } => {
                 if command.trim().is_empty() {
                     diagnostics.push(format!(
@@ -264,8 +395,28 @@ pub(crate) fn tab_bar_right_diagnostics(entries: &[TabBarRightEntryConfig]) -> V
             TabBarRightEntryConfig::Invalid { reason } => {
                 diagnostics.push(format!("ui.tab_bar_right[{index}] {reason}; hiding entry"));
             }
-            TabBarRightEntryConfig::Zoom
-            | TabBarRightEntryConfig::Hostname
+            TabBarRightEntryConfig::Load {
+                interval_seconds, ..
+            }
+            | TabBarRightEntryConfig::Uptime {
+                interval_seconds, ..
+            }
+            | TabBarRightEntryConfig::Cpu {
+                interval_seconds, ..
+            } => {
+                if *interval_seconds == 0 {
+                    diagnostics.push(format!(
+                        "ui.tab_bar_right[{index}] interval_seconds must be at least 1; hiding entry"
+                    ));
+                }
+                if *interval_seconds > MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS {
+                    diagnostics.push(format!(
+                        "ui.tab_bar_right[{index}] interval_seconds may be at most {MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS}; hiding entry"
+                    ));
+                }
+            }
+            TabBarRightEntryConfig::Zoom { .. }
+            | TabBarRightEntryConfig::Hostname { .. }
             | TabBarRightEntryConfig::Text { .. } => {}
         }
     }
@@ -313,19 +464,23 @@ entries = [
         let entries = vec![
             TabBarRightEntryConfig::Datetime {
                 format: "%Q".into(),
+                style: Default::default(),
             },
             TabBarRightEntryConfig::Datetime {
                 format: "%z".into(),
+                style: Default::default(),
             },
             TabBarRightEntryConfig::Command {
                 command: String::new(),
                 interval_seconds: 0,
                 timeout_seconds: 0,
+                style: Default::default(),
             },
             TabBarRightEntryConfig::Command {
                 command: "status.sh".into(),
                 interval_seconds: MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS + 1,
                 timeout_seconds: MAX_TAB_BAR_COMMAND_TIMEOUT_SECONDS + 1,
+                style: Default::default(),
             },
         ];
 
@@ -338,5 +493,105 @@ entries = [
         assert!(diagnostics.contains("timeout_seconds must be at least 1"));
         assert!(diagnostics.contains("timeout_seconds may be at most"));
         assert!(parse_tab_bar_datetime_format("").is_err());
+    }
+
+    #[derive(Deserialize)]
+    struct Wrapper {
+        entries: Vec<TabBarRightEntryConfig>,
+    }
+
+    fn parse(entries: &str) -> Vec<TabBarRightEntryConfig> {
+        toml::from_str::<Wrapper>(&format!("entries = [{entries}]"))
+            .expect("parse tab bar entries")
+            .entries
+    }
+
+    #[test]
+    fn stats_entries_parse_with_defaults_and_styles() {
+        let entries = parse(
+            r##"
+  { type = "load" },
+  { type = "uptime", icon = "U", fg = "#fff", bg = "#335577", interval_seconds = 10 },
+  { type = "cpu" },
+  { type = "cpu", mode = "split", icon = "C", bg = "blue" },
+  { type = "hostname", bg = "#000000" },
+"##,
+        );
+        assert_eq!(
+            entries[0],
+            TabBarRightEntryConfig::Load {
+                interval_seconds: DEFAULT_TAB_BAR_STATS_INTERVAL_SECONDS,
+                style: TabBarEntryStyle::default(),
+            }
+        );
+        assert_eq!(
+            entries[1],
+            TabBarRightEntryConfig::Uptime {
+                interval_seconds: 10,
+                style: TabBarEntryStyle {
+                    icon: Some("U".into()),
+                    fg: Some("#fff".into()),
+                    bg: Some("#335577".into()),
+                },
+            }
+        );
+        assert!(matches!(
+            entries[2],
+            TabBarRightEntryConfig::Cpu {
+                mode: TabBarCpuMode::Total,
+                interval_seconds: DEFAULT_TAB_BAR_STATS_INTERVAL_SECONDS,
+                ..
+            }
+        ));
+        assert!(matches!(
+            entries[3],
+            TabBarRightEntryConfig::Cpu {
+                mode: TabBarCpuMode::Split,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &entries[4],
+            TabBarRightEntryConfig::Hostname { style } if style.bg.as_deref() == Some("#000000")
+        ));
+        assert!(tab_bar_right_diagnostics(&entries).is_empty());
+    }
+
+    #[test]
+    fn a_bad_stats_entry_hides_only_itself() {
+        let entries = parse(
+            r##"
+  { type = "cpu", mode = "sideways" },
+  { type = "load", mode = "split" },
+  { type = "uptime", icon = 3 },
+  { type = "cpu", interval_seconds = 0 },
+  { type = "load", fg = "not-a-colour" },
+  { type = "text", text = "kept", bg = "#102030" },
+"##,
+        );
+        assert_eq!(entries.len(), 6);
+        assert!(entries[..3]
+            .iter()
+            .all(|entry| matches!(entry, TabBarRightEntryConfig::Invalid { .. })));
+        let diagnostics = tab_bar_right_diagnostics(&entries);
+        assert_eq!(diagnostics.len(), 5, "{diagnostics:#?}");
+        assert!(diagnostics[0].contains("[0]") && diagnostics[0].contains("unknown `mode`"));
+        assert!(
+            diagnostics[1].contains("[1]")
+                && diagnostics[1].contains("`mode`, which does not belong")
+        );
+        assert!(diagnostics[2].contains("[2]") && diagnostics[2].contains("`icon`"));
+        assert!(diagnostics[3].contains("[3]") && diagnostics[3].contains("at least 1"));
+        assert!(diagnostics[4].contains("[4]") && diagnostics[4].contains("not a colour"));
+    }
+
+    #[test]
+    fn style_keys_that_do_not_exist_for_an_entry_type_stay_an_error_only_when_misplaced() {
+        // `format` belongs to datetime only, even beside style keys.
+        let entries = parse(r#"{ type = "load", format = "%H", icon = "x" }"#);
+        assert!(matches!(
+            &entries[0],
+            TabBarRightEntryConfig::Invalid { reason } if reason.contains("`format`")
+        ));
     }
 }

@@ -9,7 +9,11 @@ use std::{
 
 use tokio::io::AsyncReadExt;
 
-use super::{state::TabBarStatusSegment, App};
+use super::tab_bar_stats::TabBarStatsRuntime;
+use super::{
+    state::{TabBarSegmentStyle, TabBarStatusSegment},
+    App,
+};
 use crate::config::TabBarRightEntryConfig;
 
 const DATETIME_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -50,7 +54,9 @@ impl App {
         self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
         self.tab_bar_datetimes.clear();
         self.tab_bar_commands.clear();
+        self.tab_bar_stats = TabBarStatsRuntime::default();
         self.state.tab_bar_right.clear();
+        self.state.tab_bar_right_styles.clear();
         self.state.tab_bar_right_separator = sanitize_separator(separator);
 
         let now = std::time::Instant::now();
@@ -58,25 +64,31 @@ impl App {
             .iter()
             .take(crate::config::MAX_TAB_BAR_RIGHT_ENTRIES)
         {
+            // A bad colour hides the entry, like the other bad values; the
+            // diagnostics name it.
+            let style = match entry.style() {
+                Some(style) if entry_colours_valid(style) => segment_style(style),
+                // Reported by `tab_bar_right_diagnostics`; shows nothing.
+                _ => continue,
+            };
+            let segment_index = self.state.tab_bar_right.len();
             match entry {
-                TabBarRightEntryConfig::Zoom => {
+                TabBarRightEntryConfig::Zoom { .. } => {
                     self.state.tab_bar_right.push(TabBarStatusSegment::Zoom);
                 }
-                // Reported by `tab_bar_right_diagnostics`; shows nothing.
-                TabBarRightEntryConfig::Invalid { .. } => {}
-                TabBarRightEntryConfig::Hostname => {
+                TabBarRightEntryConfig::Invalid { .. } => continue,
+                TabBarRightEntryConfig::Hostname { .. } => {
                     self.state
                         .tab_bar_right
                         .push(TabBarStatusSegment::Text(sanitize_status_text(
                             crate::platform::hostname().as_deref().unwrap_or_default(),
                         )));
                 }
-                TabBarRightEntryConfig::Datetime { format } => {
+                TabBarRightEntryConfig::Datetime { format, .. } => {
                     let Ok(format) = crate::config::parse_tab_bar_datetime_format(format) else {
                         continue;
                     };
                     let value = format_local_datetime(&format);
-                    let segment_index = self.state.tab_bar_right.len();
                     self.state
                         .tab_bar_right
                         .push(TabBarStatusSegment::Text(value));
@@ -85,7 +97,7 @@ impl App {
                         format,
                     });
                 }
-                TabBarRightEntryConfig::Text { text } => {
+                TabBarRightEntryConfig::Text { text, .. } => {
                     self.state
                         .tab_bar_right
                         .push(TabBarStatusSegment::Text(sanitize_literal_text(text)));
@@ -94,6 +106,7 @@ impl App {
                     command,
                     interval_seconds,
                     timeout_seconds,
+                    ..
                 } => {
                     if !crate::platform::status_commands_supported()
                         || command.trim().is_empty()
@@ -104,7 +117,6 @@ impl App {
                     {
                         continue;
                     }
-                    let segment_index = self.state.tab_bar_right.len();
                     self.state
                         .tab_bar_right
                         .push(TabBarStatusSegment::Text(None));
@@ -117,7 +129,24 @@ impl App {
                         task: None,
                     });
                 }
+                TabBarRightEntryConfig::Load { .. }
+                | TabBarRightEntryConfig::Uptime { .. }
+                | TabBarRightEntryConfig::Cpu { .. } => {
+                    if !TabBarStatsRuntime::serves(entry) {
+                        continue;
+                    }
+                    self.state
+                        .tab_bar_right
+                        .push(TabBarStatusSegment::Text(None));
+                    self.tab_bar_stats.register(entry, segment_index);
+                }
             }
+            self.state.tab_bar_right_styles.push(style);
+        }
+
+        // A view shows the far machine's values, so it never reads its own.
+        if !self.is_view() {
+            self.tab_bar_stats.start(now, &mut self.state.tab_bar_right);
         }
 
         self.next_tab_bar_datetime_refresh =
@@ -141,6 +170,10 @@ impl App {
                 }
             }
             self.next_tab_bar_datetime_refresh = Some(now + DATETIME_REFRESH_INTERVAL);
+        }
+
+        if !self.is_view() {
+            changed |= self.tab_bar_stats.tick(now, &mut self.state.tab_bar_right);
         }
 
         // A view's folders are the far Mac's: a status command would run
@@ -184,6 +217,7 @@ impl App {
             .filter(|runtime| !view && runtime.task.is_none())
             .map(|runtime| runtime.next_run_at)
             .chain(self.next_tab_bar_datetime_refresh)
+            .chain(self.tab_bar_stats.next_deadline().filter(|_| !view))
             .min()
     }
 
@@ -220,6 +254,21 @@ impl App {
         let changed = *current != output;
         *current = output;
         changed
+    }
+}
+
+fn entry_colours_valid(style: &crate::config::TabBarEntryStyle) -> bool {
+    [&style.fg, &style.bg]
+        .into_iter()
+        .flatten()
+        .all(|value| crate::config::try_parse_color(value).is_some())
+}
+
+fn segment_style(style: &crate::config::TabBarEntryStyle) -> TabBarSegmentStyle {
+    TabBarSegmentStyle {
+        icon: style.icon.as_deref().and_then(sanitize_literal_text),
+        fg: style.fg.clone(),
+        bg: style.bg.clone(),
     }
 }
 
@@ -654,6 +703,7 @@ mod tests {
                 command: MULTILINE_COMMAND.into(),
                 interval_seconds: 5,
                 timeout_seconds: 2,
+                style: Default::default(),
             }],
             " ",
         );
@@ -661,6 +711,7 @@ mod tests {
         app.configure_tab_bar_status(
             &[TabBarRightEntryConfig::Text {
                 text: "fresh".into(),
+                style: Default::default(),
             }],
             " ",
         );
@@ -689,6 +740,7 @@ mod tests {
                 command,
                 interval_seconds: 5,
                 timeout_seconds: 20,
+                style: Default::default(),
             }],
             " ",
         );
@@ -707,6 +759,7 @@ mod tests {
         app.configure_tab_bar_status(
             &[TabBarRightEntryConfig::Text {
                 text: "reloaded".into(),
+                style: Default::default(),
             }],
             " ",
         );
@@ -735,6 +788,7 @@ mod tests {
                 command: MULTILINE_COMMAND.into(),
                 interval_seconds: 5,
                 timeout_seconds: 2,
+                style: Default::default(),
             }],
             " ",
         );
@@ -753,6 +807,7 @@ mod tests {
         app.configure_tab_bar_status(
             &[TabBarRightEntryConfig::Datetime {
                 format: "%Y-%m-%d %H:%M:%S".into(),
+                style: Default::default(),
             }],
             " ",
         );
@@ -862,6 +917,7 @@ mod tests {
                 command: format!("printf ran > {}", marker.display()),
                 interval_seconds: 1,
                 timeout_seconds: 2,
+                style: Default::default(),
             }],
             " ",
         );
@@ -888,6 +944,7 @@ mod tests {
                 command: format!("printf ran > {}", sentinel.display()),
                 interval_seconds: 1,
                 timeout_seconds: 2,
+                style: Default::default(),
             }],
             " ",
         );

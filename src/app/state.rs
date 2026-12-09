@@ -1142,6 +1142,15 @@ pub enum TabBarStatusSegment {
     Text(Option<String>),
 }
 
+/// The look of one `tab_bar_right` segment, parallel to the segment itself
+/// (fork issue 502). The icon joins the text when the snapshot is built.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TabBarSegmentStyle {
+    pub icon: Option<String>,
+    pub fg: Option<String>,
+    pub bg: Option<String>,
+}
+
 pub struct AppState {
     pub(crate) pane_appearance: PaneAppearance,
     pub terminals:
@@ -1203,6 +1212,8 @@ pub struct AppState {
     pub pane_gaps: bool,
     pub show_agent_labels_on_pane_borders: bool,
     pub tab_bar_right: Vec<TabBarStatusSegment>,
+    /// One entry per `tab_bar_right` segment, same order.
+    pub tab_bar_right_styles: Vec<TabBarSegmentStyle>,
     pub tab_bar_right_separator: String,
     /// Expose the focused pane's cursor anchor to the outer terminal even when
     /// the pane requested `?25l`. See `[experimental] reveal_hidden_cursor_for_cjk_ime`.
@@ -1473,6 +1484,7 @@ impl AppState {
             pane_gaps: false,
             show_agent_labels_on_pane_borders: false,
             tab_bar_right: Vec::new(),
+            tab_bar_right_styles: Vec::new(),
             tab_bar_right_separator: " ".into(),
             reveal_hidden_cursor_for_cjk_ime: false,
             cjk_ime_agent_filter_configured: false,

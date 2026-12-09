@@ -48,7 +48,7 @@ pub use self::{
     },
     sound::SoundConfig,
     status_order::StatusOrder,
-    tab_bar::TabBarRightEntryConfig,
+    tab_bar::{TabBarCpuMode, TabBarEntryStyle, TabBarRightEntryConfig},
     theme::{parse_color, CustomThemeColors, ModeThemeColors, ThemeConfig, THEME_NAMES},
     window_title::{WindowTitlePart, WindowTitleTemplate, WindowTitleToken},
 };
@@ -72,7 +72,7 @@ pub(crate) use self::{
         MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS, MAX_TAB_BAR_COMMAND_TIMEOUT_SECONDS,
         MAX_TAB_BAR_RIGHT_ENTRIES,
     },
-    theme::canonical_theme_name,
+    theme::{canonical_theme_name, try_parse_color},
     window_title::{sanitize_window_title_text, window_title_diagnostics},
 };
 

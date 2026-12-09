@@ -2959,7 +2959,7 @@ tab_bar_right_separator = " · "
         assert_eq!(config.ui.tab_bar_right.len(), 5);
         assert!(matches!(
             config.ui.tab_bar_right[1],
-            TabBarRightEntryConfig::Hostname
+            TabBarRightEntryConfig::Hostname { .. }
         ));
         assert_eq!(config.ui.tab_bar_right_separator, " · ");
     }
