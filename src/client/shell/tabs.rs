@@ -1,4 +1,5 @@
 use super::*;
+use ratatui::style::Color;
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
 const MIN_TAB_STRIP_WIDTH: u16 =
@@ -224,34 +225,162 @@ pub(crate) fn render_tab_bar(
     render_tab_bar_status(buffer, area, snapshot, palette);
 }
 
-pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
-    let content = snapshot.tab_bar_right.iter().fold(0u16, |width, segment| {
-        width.saturating_add(display_width(&segment.text))
-    });
-    let separators = snapshot.tab_bar_right.len().saturating_sub(1);
-    content.saturating_add(
-        display_width(&snapshot.tab_bar_right_separator)
-            .saturating_mul(separators.min(u16::MAX as usize) as u16),
-    )
+/// A piece of the status block, left to right. Geometry only: the colours
+/// are chosen when drawing, so the width never depends on the palette.
+#[derive(Debug, PartialEq, Eq)]
+enum StatusPart {
+    Segment {
+        index: usize,
+        text: String,
+    },
+    /// The separator between two segments, or an arrow at an end of the block
+    /// (`prev` or `next` is `None`).
+    Separator {
+        prev: Option<usize>,
+        next: Option<usize>,
+    },
 }
 
-fn tab_bar_status_area(snapshot: &ClientShellSnapshot, area: Rect) -> Option<Rect> {
-    let width = tab_bar_status_width(snapshot);
-    if width == 0 {
-        return None;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArrowDirection {
+    Left,
+    Right,
+}
+
+/// The separator is a Powerline arrow when it holds a glyph of U+E0B0..=U+E0BF.
+fn arrow_direction(separator: &str) -> Option<ArrowDirection> {
+    separator.chars().find_map(|character| {
+        let code = character as u32;
+        (0xE0B0..=0xE0BF).contains(&code).then(|| {
+            // E0B2/E0B3, E0B6/E0B7, E0BA/E0BB, E0BE/E0BF point left.
+            if matches!(
+                code,
+                0xE0B2 | 0xE0B3 | 0xE0B6 | 0xE0B7 | 0xE0BA | 0xE0BB | 0xE0BE | 0xE0BF
+            ) {
+                ArrowDirection::Left
+            } else {
+                ArrowDirection::Right
+            }
+        })
+    })
+}
+
+/// Segment colours the endpoint sent (fork issue 502); none when absent or
+/// when the count does not match the segments.
+fn segment_colours(snapshot: &ClientShellSnapshot, index: usize) -> (Option<Color>, Option<Color>) {
+    let styles = snapshot
+        .resource_facts
+        .as_ref()
+        .and_then(|facts| facts.tab_bar_styles.as_ref())
+        .filter(|styles| styles.len() == snapshot.tab_bar_right.len());
+    let Some(style) = styles.and_then(|styles| styles.get(index)) else {
+        return (None, None);
+    };
+    let parse = |value: &Option<String>| value.as_deref().and_then(crate::config::try_parse_color);
+    (parse(&style.fg), parse(&style.bg))
+}
+
+/// The segments from `first` on, with separators and, for a Powerline arrow
+/// beside a coloured pill, an arrow at the end that faces the bar.
+fn status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<StatusPart> {
+    let separator = &snapshot.tab_bar_right_separator;
+    let direction = arrow_direction(separator);
+    let count = snapshot.tab_bar_right.len();
+    let mut parts = Vec::new();
+    let pill = |index: usize| segment_colours(snapshot, index).1.is_some();
+    for index in first..count {
+        if index == first {
+            if direction == Some(ArrowDirection::Left) && pill(index) {
+                parts.push(StatusPart::Separator {
+                    prev: None,
+                    next: Some(index),
+                });
+            }
+        } else if !separator.is_empty() {
+            parts.push(StatusPart::Separator {
+                prev: Some(index - 1),
+                next: Some(index),
+            });
+        }
+        let text = &snapshot.tab_bar_right[index].text;
+        parts.push(StatusPart::Segment {
+            index,
+            text: if pill(index) {
+                format!(" {text} ")
+            } else {
+                text.clone()
+            },
+        });
+        if index + 1 == count && direction == Some(ArrowDirection::Right) && pill(index) {
+            parts.push(StatusPart::Separator {
+                prev: Some(index),
+                next: None,
+            });
+        }
     }
-    let reserved = width.saturating_add(1);
-    (area.width.saturating_sub(reserved) >= MIN_TAB_STRIP_WIDTH)
-        .then(|| Rect::new(area.right().saturating_sub(width), area.y, width, 1))
+    parts
+}
+
+fn status_parts_width(snapshot: &ClientShellSnapshot, parts: &[StatusPart]) -> u16 {
+    let separator_width = display_width(&snapshot.tab_bar_right_separator);
+    parts.iter().fold(0u16, |width, part| {
+        width.saturating_add(match part {
+            StatusPart::Segment { text, .. } => display_width(text),
+            StatusPart::Separator { .. } => separator_width,
+        })
+    })
+}
+
+pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
+    status_parts_width(snapshot, &status_parts(snapshot, 0))
+}
+
+/// Where the status block goes and what it holds. When the whole block would
+/// squeeze the tabs below their minimum, the leftmost segments are dropped
+/// first, and all of it goes when not even the last one fits.
+fn tab_bar_status_layout(
+    snapshot: &ClientShellSnapshot,
+    area: Rect,
+) -> Option<(Rect, Vec<StatusPart>)> {
+    for first in 0..snapshot.tab_bar_right.len() {
+        let parts = status_parts(snapshot, first);
+        let width = status_parts_width(snapshot, &parts);
+        if width == 0 {
+            continue;
+        }
+        let reserved = width.saturating_add(1);
+        if area.width.saturating_sub(reserved) >= MIN_TAB_STRIP_WIDTH {
+            return Some((
+                Rect::new(area.right().saturating_sub(width), area.y, width, 1),
+                parts,
+            ));
+        }
+    }
+    None
 }
 
 fn tab_bar_content_area(snapshot: &ClientShellSnapshot, area: Rect) -> Rect {
-    let reserved = tab_bar_status_area(snapshot, area)
-        .map(|status| status.width.saturating_add(1))
+    let reserved = tab_bar_status_layout(snapshot, area)
+        .map(|(status, _)| status.width.saturating_add(1))
         .unwrap_or(0);
     Rect {
         width: area.width.saturating_sub(reserved),
         ..area
+    }
+}
+
+/// Text colour that reads on `background`.
+fn contrasting_foreground(background: Color, palette: &Palette) -> Color {
+    match background {
+        Color::Rgb(r, g, b) => {
+            let luma = (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000;
+            if luma > 140 {
+                Color::Black
+            } else {
+                Color::White
+            }
+        }
+        _ => palette.accent_foreground(),
     }
 }
 
@@ -261,34 +390,64 @@ fn render_tab_bar_status(
     snapshot: &ClientShellSnapshot,
     palette: &Palette,
 ) {
-    let Some(status) = tab_bar_status_area(snapshot, area) else {
+    let Some((status, parts)) = tab_bar_status_layout(snapshot, area) else {
         return;
     };
-    let separator_width = display_width(&snapshot.tab_bar_right_separator);
-    let mut x = status.x;
-    for (index, segment) in snapshot.tab_bar_right.iter().enumerate() {
-        if index > 0 && separator_width > 0 {
-            put_text(
-                buffer,
-                x,
-                area.y,
-                separator_width,
-                &snapshot.tab_bar_right_separator,
-                Style::default().fg(palette.overlay0).bg(palette.panel_bg),
-            );
-            x = x.saturating_add(separator_width);
-        }
-        let width = display_width(&segment.text);
-        let style = if segment.accent {
-            Style::default()
-                .fg(palette.accent_foreground())
-                .bg(palette.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(palette.overlay1).bg(palette.panel_bg)
+    let separator = &snapshot.tab_bar_right_separator;
+    let separator_width = display_width(separator);
+    let direction = arrow_direction(separator);
+    // What an edge of the block is painted on: the segment's own fill, or the bar.
+    let fill = |index: Option<usize>| -> Color {
+        let Some(index) = index else {
+            return palette.panel_bg;
         };
-        put_text(buffer, x, area.y, width, &segment.text, style);
-        x = x.saturating_add(width);
+        match segment_colours(snapshot, index).1 {
+            Some(color) => color,
+            None if snapshot.tab_bar_right[index].accent => palette.accent,
+            None => palette.panel_bg,
+        }
+    };
+    let mut x = status.x;
+    for part in &parts {
+        match part {
+            StatusPart::Separator { prev, next } => {
+                let (left, right) = (fill(*prev), fill(*next));
+                let style = match direction {
+                    Some(ArrowDirection::Left) if left != right => {
+                        Style::default().fg(right).bg(left)
+                    }
+                    Some(ArrowDirection::Right) if left != right => {
+                        Style::default().fg(left).bg(right)
+                    }
+                    _ => Style::default().fg(palette.overlay0).bg(palette.panel_bg),
+                };
+                put_text(buffer, x, area.y, separator_width, separator, style);
+                x = x.saturating_add(separator_width);
+            }
+            StatusPart::Segment { index, text } => {
+                let segment = &snapshot.tab_bar_right[*index];
+                let (fg, bg) = segment_colours(snapshot, *index);
+                let mut style = if let Some(bg) = bg {
+                    Style::default()
+                        .fg(fg.unwrap_or_else(|| contrasting_foreground(bg, palette)))
+                        .bg(bg)
+                } else if segment.accent {
+                    Style::default()
+                        .fg(fg.unwrap_or_else(|| palette.accent_foreground()))
+                        .bg(palette.accent)
+                } else {
+                    Style::default()
+                        .fg(fg.unwrap_or(palette.overlay1))
+                        .bg(palette.panel_bg)
+                };
+                if segment.accent {
+                    style = style.add_modifier(Modifier::BOLD);
+                }
+                let width = display_width(text);
+                put_text(buffer, x, area.y, width, text, style);
+                x = x.saturating_add(width);
+            }
+        }
     }
 }
 

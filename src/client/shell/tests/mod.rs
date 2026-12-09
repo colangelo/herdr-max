@@ -304,6 +304,7 @@ mod popup_focus_projection;
 #[cfg(unix)]
 mod quiet_reconnect;
 mod startup_overlays;
+mod tab_bar_stats;
 mod todo_board;
 mod todo_overlays;
 mod tui_look;
