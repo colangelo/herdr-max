@@ -430,7 +430,7 @@ Separators appear only between visible entries. Set `tab_bar_right_separator = "
 
 Three more entry types show the host's numbers. They resolve on the Herdr server, so `herdr --remote` shows the remote machine's values:
 
-- `load` shows the 1, 5 and 15 minute load averages, such as `1.52 1.80 1.95`.
+- `load` shows the 1, 5 and 15 minute load averages, such as `1.52 │ 1.80 │ 1.95`.
 - `uptime` shows time since boot, such as `1d·16h·2m` (`16h·2m` under a day, `2m` under an hour).
 - `cpu` shows CPU use in percent from the change in per-core tick counters between two samples. `mode = "total"` (the default) shows one figure, such as `34%`. `mode = "split"` shows performance and efficiency cores apart, such as `P 34% E 12%`, on Apple silicon; where the OS does not tell the core kinds apart (Linux, Intel Macs) it shows the total.
 

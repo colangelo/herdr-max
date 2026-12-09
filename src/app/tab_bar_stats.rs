@@ -259,7 +259,7 @@ mod tests {
         );
         assert!(changed);
         assert_eq!(text(&segments[0]), None, "no delta from one sample");
-        assert_eq!(text(&segments[2]), Some("1.00 2.00 3.00"));
+        assert_eq!(text(&segments[2]), Some("1.00 │ 2.00 │ 3.00"));
         assert_eq!(text(&segments[3]), Some("1d·1h·1m"));
 
         assert!(runtime.apply(

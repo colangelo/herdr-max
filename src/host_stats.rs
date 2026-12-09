@@ -107,7 +107,8 @@ pub(crate) fn format_cpu_split(usage: &CpuUsage) -> String {
 }
 
 pub(crate) fn format_load(load: [f64; 3]) -> String {
-    format!("{:.2} {:.2} {:.2}", load[0], load[1], load[2])
+    // Thin bars between the three figures, like ac's tmux line (fork issue 505).
+    format!("{:.2} │ {:.2} │ {:.2}", load[0], load[1], load[2])
 }
 
 /// `1d·16h·2m`, dropping leading zero units (`16h·2m`, `2m`).
@@ -267,7 +268,7 @@ mod tests {
 
     #[test]
     fn load_shows_two_decimals() {
-        assert_eq!(format_load([1.5, 0.256, 12.0]), "1.50 0.26 12.00");
+        assert_eq!(format_load([1.5, 0.256, 12.0]), "1.50 │ 0.26 │ 12.00");
     }
 
     #[test]
