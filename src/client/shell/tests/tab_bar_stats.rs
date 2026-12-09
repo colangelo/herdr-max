@@ -16,6 +16,7 @@ fn pill(fg: Option<&str>, bg: Option<&str>) -> ClientTabBarStyle {
     ClientTabBarStyle {
         fg: fg.map(str::to_owned),
         bg: bg.map(str::to_owned),
+        italic: false,
     }
 }
 
@@ -166,4 +167,24 @@ fn a_narrow_bar_drops_the_leftmost_segments_then_all_of_them() {
     );
     // Tabs win entirely when nothing fits.
     assert_eq!(*counts.last().unwrap(), 0);
+}
+
+#[test]
+fn an_italic_style_draws_the_value_in_italics() {
+    let mut italic = pill(None, Some("#112233"));
+    italic.italic = true;
+    let row = top_row(
+        with_status(
+            vec![segment("1d·2h·3m"), segment("19:54")],
+            LEFT_ARROW,
+            Some(vec![italic, pill(None, Some("#445566"))]),
+        ),
+        120,
+    );
+    let up = position(&row, "1d·2h·3m");
+    assert!(row[up].modifier.contains(ratatui::style::Modifier::ITALIC));
+    let clock = position(&row, "19:54");
+    assert!(!row[clock]
+        .modifier
+        .contains(ratatui::style::Modifier::ITALIC));
 }

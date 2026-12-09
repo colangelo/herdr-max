@@ -35,6 +35,9 @@ pub struct TabBarEntryStyle {
     pub fg: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bg: Option<String>,
+    /// Draw the value in italics (fork issue 504).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -191,6 +194,10 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                         }
                         "fg" => style.fg = lenient(&mut map, "fg", "a string", &mut problems)?,
                         "bg" => style.bg = lenient(&mut map, "bg", "a string", &mut problems)?,
+                        "italic" => {
+                            style.italic =
+                                lenient(&mut map, "italic", "true or false", &mut problems)?
+                        }
                         "timeout_seconds" => {
                             timeout_seconds = lenient(
                                 &mut map,
@@ -511,7 +518,7 @@ entries = [
         let entries = parse(
             r##"
   { type = "load" },
-  { type = "uptime", icon = "U", fg = "#fff", bg = "#335577", interval_seconds = 10 },
+  { type = "uptime", icon = "U", fg = "#fff", bg = "#335577", italic = true, interval_seconds = 10 },
   { type = "cpu" },
   { type = "cpu", mode = "split", icon = "C", bg = "blue" },
   { type = "hostname", bg = "#000000" },
@@ -532,6 +539,7 @@ entries = [
                     icon: Some("U".into()),
                     fg: Some("#fff".into()),
                     bg: Some("#335577".into()),
+                    italic: Some(true),
                 },
             }
         );

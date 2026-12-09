@@ -64,6 +64,9 @@ pub struct ClientTabBarStyle {
     pub fg: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bg: Option<String>,
+    /// Italic value (fork issue 504); absent means upright.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,12 +219,14 @@ mod tests {
             vec![
                 ClientTabBarStyle {
                     fg: None,
-                    bg: Some("#112233".into())
+                    bg: Some("#112233".into()),
+                    italic: false,
                 },
                 ClientTabBarStyle::default(),
                 ClientTabBarStyle {
                     fg: Some("red".into()),
-                    bg: None
+                    bg: None,
+                    italic: false,
                 },
             ]
         );

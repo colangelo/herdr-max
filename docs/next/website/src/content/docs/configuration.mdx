@@ -438,12 +438,13 @@ One sampler reads the OS every `interval_seconds` (default 2, 1–31,536,000; th
 
 #### Icons and pills
 
-Every entry type takes three optional style keys:
+Every entry type takes four optional style keys:
 
-- `icon` is text shown before the value (a Nerd Font glyph, for example).
+- `icon` is text shown before the value, followed by two spaces so a Nerd Font glyph, which draws wider than its one cell, keeps a gap.
 - `fg` and `bg` are colours in the theme colour syntax: `#rrggbb`, `#rgb`, `rgb(r,g,b)`, or a name such as `blue`. An entry with a `bg` is drawn as a pill padded by one cell on each side; with only a `fg`, the text is recoloured on the bar. Without `fg`, a pill picks black or white text for contrast. A colour that is not valid hides that entry and `herdr config check` reports it by position.
+- `italic = true` draws the value in italics.
 
-If `tab_bar_right_separator` holds a Powerline arrow (a glyph from U+E0B0 to U+E0BF), the arrows take the neighbouring pills' colours, so the pills join into a tmux-style line. A left-pointing arrow (such as U+E0B2) also opens the block, a right-pointing one (such as U+E0B0) closes it:
+If `tab_bar_right_separator` holds a Powerline arrow (a glyph from U+E0B0 to U+E0BF), the arrows take the neighbouring pills' colours, so the pills join into a tmux-style line. The block also opens and closes with an arrow in the same direction, so a left-pointing arrow (such as U+E0B2) leaves a notch at the right end:
 
 ```toml
 [ui]

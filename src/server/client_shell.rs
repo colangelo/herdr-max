@@ -225,18 +225,21 @@ pub(super) fn snapshot_with_completions(
         // The icon is part of the text, so a client that knows nothing of
         // styles still shows it.
         let text = match style.and_then(|style| style.icon.as_deref()) {
-            Some(icon) => format!("{icon} {value}"),
+            // Two spaces: Nerd Font icons draw wider than the one cell they count as and
+            // swallow a single space (ac, fork issue 504).
+            Some(icon) => format!("{icon}  {value}"),
             None => value.to_owned(),
         };
         tab_bar_right.push(protocol::ClientShellTabStatusSegment { text, accent });
         tab_bar_styles.push(protocol::ClientTabBarStyle {
             fg: style.and_then(|style| style.fg.clone()),
             bg: style.and_then(|style| style.bg.clone()),
+            italic: style.is_some_and(|style| style.italic),
         });
     }
     let tab_bar_styles = tab_bar_styles
         .iter()
-        .any(|style| style.fg.is_some() || style.bg.is_some())
+        .any(|style| style.fg.is_some() || style.bg.is_some() || style.italic)
         .then_some(tab_bar_styles);
 
     let product_announcement = app.state.product_announcement.as_ref().map(|announcement| {
@@ -1142,12 +1145,14 @@ mod tests {
                 icon: Some("*".into()),
                 fg: None,
                 bg: Some("#336699".into()),
+                italic: true,
             },
             TabBarSegmentStyle::default(),
             TabBarSegmentStyle {
                 icon: None,
                 fg: None,
                 bg: Some("#ff0000".into()),
+                italic: false,
             },
         ];
 
@@ -1157,7 +1162,11 @@ mod tests {
             .iter()
             .map(|s| s.text.as_str())
             .collect();
-        assert_eq!(texts, ["* prod", "plain"], "icon is part of the text");
+        assert_eq!(
+            texts,
+            ["*  prod", "plain"],
+            "icon is part of the text, two spaces after it"
+        );
         let styles = snapshot
             .resource_facts
             .as_ref()
@@ -1169,6 +1178,7 @@ mod tests {
             "one per shown segment, hidden ones skipped"
         );
         assert_eq!(styles[0].bg.as_deref(), Some("#336699"));
+        assert!(styles[0].italic, "italic travels with the style");
         assert_eq!(styles[1], protocol::ClientTabBarStyle::default());
 
         // No colour anywhere: no fact.

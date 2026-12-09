@@ -283,6 +283,17 @@ fn segment_colours(snapshot: &ClientShellSnapshot, index: usize) -> (Option<Colo
     (parse(&style.fg), parse(&style.bg))
 }
 
+/// The endpoint asked for an italic value (fork issue 504).
+fn segment_italic(snapshot: &ClientShellSnapshot, index: usize) -> bool {
+    snapshot
+        .resource_facts
+        .as_ref()
+        .and_then(|facts| facts.tab_bar_styles.as_ref())
+        .filter(|styles| styles.len() == snapshot.tab_bar_right.len())
+        .and_then(|styles| styles.get(index))
+        .is_some_and(|style| style.italic)
+}
+
 /// The segments from `first` on, with separators and, for a Powerline arrow
 /// beside a coloured pill, an arrow at each end of the block.
 fn status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<StatusPart> {
@@ -447,6 +458,9 @@ fn render_tab_bar_status(
                 };
                 if segment.accent {
                     style = style.add_modifier(Modifier::BOLD);
+                }
+                if segment_italic(snapshot, *index) {
+                    style = style.add_modifier(Modifier::ITALIC);
                 }
                 let width = display_width(text);
                 put_text(buffer, x, area.y, width, text, style);

@@ -1149,6 +1149,7 @@ pub struct TabBarSegmentStyle {
     pub icon: Option<String>,
     pub fg: Option<String>,
     pub bg: Option<String>,
+    pub italic: bool,
 }
 
 pub struct AppState {

@@ -269,6 +269,7 @@ fn segment_style(style: &crate::config::TabBarEntryStyle) -> TabBarSegmentStyle 
         icon: style.icon.as_deref().and_then(sanitize_literal_text),
         fg: style.fg.clone(),
         bg: style.bg.clone(),
+        italic: style.italic.unwrap_or(false),
     }
 }
 
