@@ -244,6 +244,12 @@ pub enum TabBarRightEntryConfig {
         #[serde(flatten)]
         style: TabBarEntryStyle,
     },
+    /// The visible notification as its own chip or pill (fork issue 509). The
+    /// client fills it; it takes no space when there is none.
+    Notification {
+        #[serde(flatten)]
+        style: TabBarEntryStyle,
+    },
     /// An entry that could not be read (a wrong value type, a missing or
     /// unknown `type`, a key of another entry type). It shows nothing and
     /// `tab_bar_right_diagnostics` names it by position, so one bad entry
@@ -388,9 +394,10 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                     "command" => &["command", "interval_seconds", "timeout_seconds"],
                     "load" | "uptime" | "memory" => &["interval_seconds"],
                     "cpu" => &["mode", "interval_seconds"],
+                    "notification" => &[],
                     other => {
                         return invalid(format!(
-                            "has an unknown type `{other}` (expected zoom, hostname, datetime, text, command, load, uptime, cpu or memory)"
+                            "has an unknown type `{other}` (expected zoom, hostname, datetime, text, command, load, uptime, cpu, memory or notification)"
                         ))
                     }
                 };
@@ -401,6 +408,7 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                     || interval_seconds.unwrap_or_else(default_stats_interval_seconds);
                 match kind.as_str() {
                     "zoom" => Ok(TabBarRightEntryConfig::Zoom { style }),
+                    "notification" => Ok(TabBarRightEntryConfig::Notification { style }),
                     "hostname" => {
                         let mut host_notes = Vec::new();
                         let hosts = parse_hosts(hosts.unwrap_or_default(), &mut host_notes);
@@ -477,7 +485,8 @@ impl TabBarRightEntryConfig {
             | Self::Load { style, .. }
             | Self::Uptime { style, .. }
             | Self::Memory { style, .. }
-            | Self::Cpu { style, .. } => Some(style),
+            | Self::Cpu { style, .. }
+            | Self::Notification { style } => Some(style),
             Self::Invalid { .. } => None,
         }
     }
@@ -594,7 +603,9 @@ pub(crate) fn tab_bar_right_diagnostics(entries: &[TabBarRightEntryConfig]) -> V
                     diagnostics.push(format!("ui.tab_bar_right[{index}] {note}"));
                 }
             }
-            TabBarRightEntryConfig::Zoom { .. } | TabBarRightEntryConfig::Text { .. } => {}
+            TabBarRightEntryConfig::Zoom { .. }
+            | TabBarRightEntryConfig::Notification { .. }
+            | TabBarRightEntryConfig::Text { .. } => {}
         }
     }
 

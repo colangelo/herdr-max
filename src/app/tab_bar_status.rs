@@ -107,6 +107,11 @@ impl App {
                 TabBarRightEntryConfig::Zoom { .. } => {
                     self.state.tab_bar_right.push(TabBarStatusSegment::Zoom);
                 }
+                TabBarRightEntryConfig::Notification { .. } => {
+                    self.state
+                        .tab_bar_right
+                        .push(TabBarStatusSegment::Notification);
+                }
                 TabBarRightEntryConfig::Invalid { .. } => continue,
                 TabBarRightEntryConfig::Hostname { .. } => {
                     let shown = host_style

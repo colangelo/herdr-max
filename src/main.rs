@@ -659,6 +659,10 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # scrollback) show: "corner" (the position above) or "pane" (centered in the
 # pane acted on, the corner when it is too small).
 # pane_feedback = "corner"
+# Show the visible notification as the tab bar's `notification` chip (a
+# `{ type = "notification" }` entry of ui.tab_bar_right) instead of the floating
+# card. The card is drawn as usual when the bar has no such entry or drops it.
+# in_tab_bar = false
 
 [ui.toast.clipboard]
 # enabled = true

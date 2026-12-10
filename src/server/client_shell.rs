@@ -213,8 +213,27 @@ pub(super) fn snapshot_with_completions(
     let mut tab_bar_right = Vec::new();
     let mut tab_bar_styles = Vec::new();
     let chip = app.state.tab_bar_chip.as_ref();
+    let mut tab_bar_notification = None;
     for (index, segment) in app.state.tab_bar_right.iter().enumerate() {
         let (value, accent) = match segment {
+            // No segment: old clients see nothing. A client that knows the fact draws
+            // its visible notification at this position (fork issue 509).
+            crate::app::state::TabBarStatusSegment::Notification => {
+                if tab_bar_notification.is_none() {
+                    let style = app.state.tab_bar_right_styles.get(index);
+                    tab_bar_notification = Some(protocol::ClientTabBarNotification {
+                        position: tab_bar_right.len(),
+                        style: protocol::ClientTabBarStyle {
+                            fg: style.and_then(|style| style.fg.clone()),
+                            bg: style.and_then(|style| style.bg.clone()),
+                            italic: style.is_some_and(|style| style.italic),
+                            icon: style.and_then(|style| style.icon.clone()),
+                            value_fg: style.and_then(|style| style.value_fg.clone()),
+                        },
+                    });
+                }
+                continue;
+            }
             crate::app::state::TabBarStatusSegment::Zoom if zoomed => ("ZOOM", true),
             crate::app::state::TabBarStatusSegment::Text(Some(text)) if !text.is_empty() => {
                 (text.as_str(), false)
@@ -311,6 +330,7 @@ pub(super) fn snapshot_with_completions(
     let mut facts = resource_facts(app, &shell);
     facts.tab_bar_styles = tab_bar_styles;
     facts.tab_bar_look = tab_bar_look;
+    facts.tab_bar_notification = tab_bar_notification;
     shell.resource_facts = Some(facts);
     (shell, completions)
 }
@@ -470,6 +490,7 @@ fn resource_facts(
         pane_terminals: Some(pane_terminals),
         tab_bar_styles: None,
         tab_bar_look: None,
+        tab_bar_notification: None,
     }
 }
 
@@ -1212,6 +1233,56 @@ mod tests {
             .resource_facts
             .as_ref()
             .is_some_and(|facts| facts.tab_bar_styles.is_none()));
+    }
+
+    #[test]
+    fn notification_entry_sends_its_slot_as_a_fact_and_no_segment() {
+        use crate::app::state::{TabBarSegmentStyle, TabBarStatusSegment};
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.tab_bar_right = vec![
+            TabBarStatusSegment::Text(Some("a".into())),
+            TabBarStatusSegment::Notification,
+            TabBarStatusSegment::Text(None),
+            TabBarStatusSegment::Text(Some("b".into())),
+        ];
+        app.state.tab_bar_right_styles = vec![
+            TabBarSegmentStyle::default(),
+            TabBarSegmentStyle {
+                bg: Some("#336699".into()),
+                ..Default::default()
+            },
+            TabBarSegmentStyle::default(),
+            TabBarSegmentStyle::default(),
+        ];
+        let snapshot = snapshot(&app, "boot", 1, None, None);
+        let texts: Vec<_> = snapshot
+            .tab_bar_right
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(texts, ["a", "b"], "the entry is not a segment");
+        let slot = snapshot
+            .resource_facts
+            .as_ref()
+            .and_then(|facts| facts.tab_bar_notification.clone())
+            .expect("slot fact");
+        assert_eq!(slot.position, 1, "after the one segment shown before it");
+        assert_eq!(slot.style.bg.as_deref(), Some("#336699"));
+
+        app.state.tab_bar_right = vec![TabBarStatusSegment::Text(Some("a".into()))];
+        app.state.tab_bar_right_styles = vec![TabBarSegmentStyle::default()];
+        let none = super::snapshot(&app, "boot", 2, None, None);
+        assert!(none
+            .resource_facts
+            .as_ref()
+            .is_some_and(|facts| facts.tab_bar_notification.is_none()));
     }
 
     #[test]
