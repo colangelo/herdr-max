@@ -578,6 +578,10 @@ pub struct HerdrToastConfig {
     /// Where notes about a pane action show: "corner" (the position above)
     /// or "pane" (centered in the pane acted on). Default: corner.
     pub pane_feedback: ToastPaneFeedback,
+    /// Show the visible notification as a `notification` chip in the tab bar
+    /// instead of the floating card, while a `tab_bar_right` entry of that
+    /// type is shown there (fork issue 509). Default: false.
+    pub in_tab_bar: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -2274,6 +2278,7 @@ impl Default for HerdrToastConfig {
             finished_seconds: 5,
             update_seconds: 3,
             pane_feedback: ToastPaneFeedback::Corner,
+            in_tab_bar: false,
         }
     }
 }
@@ -3303,6 +3308,20 @@ mouse_scroll_lines = 0
     }
 
     // Fork issue 129.
+    #[test]
+    fn in_tab_bar_toast_option_parses_and_defaults_off() {
+        let config: Config = toml::from_str(
+            "[ui.toast.herdr]\nin_tab_bar = true\n\n[ui]\ntab_bar_right = [{ type = \"notification\", icon = \"N\" }]\n",
+        )
+        .unwrap();
+        assert!(config.ui.toast.herdr.in_tab_bar);
+        assert!(matches!(
+            config.ui.tab_bar_right.as_slice(),
+            [TabBarRightEntryConfig::Notification { .. }]
+        ));
+        assert!(!Config::default().ui.toast.herdr.in_tab_bar);
+    }
+
     #[test]
     fn pane_feedback_config_parses_and_defaults_off() {
         let config: Config = toml::from_str(

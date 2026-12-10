@@ -59,6 +59,23 @@ pub struct ClientShellResourceFacts {
     /// colours it was always sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_bar_look: Option<ClientTabBarLook>,
+    /// Where a `notification` entry of `tab_bar_right` goes (fork issue 509).
+    /// Absent without such an entry; a client that does not know it shows no
+    /// notification chip and the segments are the same as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_bar_notification: Option<ClientTabBarNotification>,
+}
+
+/// The slot of the `notification` entry: the client draws its visible
+/// notification there, among the snapshot's `tab_bar_right` segments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientTabBarNotification {
+    /// How many of the snapshot's `tab_bar_right` segments come before it.
+    pub position: usize,
+    /// The entry's own look; its colours and icon, when set, replace the
+    /// ones taken from the notification's kind.
+    #[serde(default)]
+    pub style: ClientTabBarStyle,
 }
 
 /// How the `chip` look is drawn: the neutral area the values sit on.
@@ -200,6 +217,8 @@ impl ClientShellResourceFacts {
             pane_terminals: map(get("pane_terminals")),
             tab_bar_styles: get("tab_bar_styles").and_then(|v| serde_json::from_value(v).ok()),
             tab_bar_look: get("tab_bar_look").and_then(|v| serde_json::from_value(v).ok()),
+            tab_bar_notification: get("tab_bar_notification")
+                .and_then(|v| serde_json::from_value(v).ok()),
         })
     }
 }
