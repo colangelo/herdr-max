@@ -3158,10 +3158,7 @@ impl HeadlessServer {
         }
         // asks.py runs as a child with a fixed environment, off this loop
         // (fork issue 241, task 3.8).
-        if matches!(
-            &msg.request.method,
-            api::schema::Method::AskAnswerTask(_)
-        ) {
+        if matches!(&msg.request.method, api::schema::Method::AskAnswerTask(_)) {
             self.app
                 .handle_deferred_ask_answer(msg.request, msg.respond_to);
             return changed;

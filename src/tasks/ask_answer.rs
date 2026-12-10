@@ -261,7 +261,10 @@ fn outcome_of(code: Option<i32>, stdout: &str, stderr: &str) -> AnswerOutcome {
         state,
         error: (!matches!(state, "saved" | "taken_back")).then(|| {
             if said.is_empty() {
-                format!("asks.py ended with {}", code.map_or("a signal".to_owned(), |c| c.to_string()))
+                format!(
+                    "asks.py ended with {}",
+                    code.map_or("a signal".to_owned(), |c| c.to_string())
+                )
             } else {
                 said
             }
@@ -322,7 +325,8 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("herdr-ask-answer-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("herdr-ask-answer-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -369,7 +373,10 @@ mod tests {
         allowed.sort_unstable();
         assert_eq!(names, allowed);
         assert!(!env.contains("leaked-value"), "{env}");
-        assert!(!env.contains("NATS_") && !env.contains("GESTORE_ASKS_"), "{env}");
+        assert!(
+            !env.contains("NATS_") && !env.contains("GESTORE_ASKS_"),
+            "{env}"
+        );
         assert!(env.contains(&format!("HOME={}", home.display())));
 
         let args = std::fs::read_to_string(home.join("child.args")).unwrap();
@@ -403,7 +410,11 @@ mod tests {
         taking.answer = AskTaskAnswer::Done;
         let outcome = run(&script, &home, &taking, Duration::from_secs(10));
         assert_eq!(outcome.state, "refused");
-        assert!(outcome.error.as_deref().unwrap().contains("nothing to take back"));
+        assert!(outcome
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("nothing to take back"));
         let args = std::fs::read_to_string(home.join("child.args")).unwrap();
         assert!(args.lines().any(|arg| arg == "--take-back"), "{args}");
         let _ = std::fs::remove_dir_all(&home);
@@ -419,7 +430,10 @@ mod tests {
         assert_eq!(outcome_of(None, "", "").state, "failed");
         // Exit 0 without the JSON is not a saved answer.
         assert_eq!(outcome_of(Some(0), "ok", "").state, "failed");
-        assert_eq!(outcome_of(Some(0), &json("taken_back"), "").state, "taken_back");
+        assert_eq!(
+            outcome_of(Some(0), &json("taken_back"), "").state,
+            "taken_back"
+        );
         assert_eq!(outcome_of(Some(0), &json("saved"), "").error, None);
         // Exit 5 with a "saved" line is still a conflict.
         assert_eq!(outcome_of(Some(5), &json("saved"), "").state, "conflict");
@@ -441,7 +455,12 @@ mod tests {
     #[test]
     fn a_missing_script_is_a_failure_not_a_panic() {
         let home = scratch("missing");
-        let outcome = run(&home.join("nope.py"), &home, &call(), Duration::from_secs(1));
+        let outcome = run(
+            &home.join("nope.py"),
+            &home,
+            &call(),
+            Duration::from_secs(1),
+        );
         assert_eq!(outcome.state, "failed");
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -450,7 +469,16 @@ mod tests {
     fn keys_and_fingerprints_cannot_smuggle_an_option() {
         assert!(valid_key("gestore-lab.t1210-01"));
         assert!(valid_key("gestore-lab.wl.12"));
-        for bad in ["", "--take-back", "-x.y", "nodot", "a b.c", "a.b\n", ".x", "a;b.c"] {
+        for bad in [
+            "",
+            "--take-back",
+            "-x.y",
+            "nodot",
+            "a b.c",
+            "a.b\n",
+            ".x",
+            "a;b.c",
+        ] {
             assert!(!valid_key(bad), "{bad:?}");
         }
         assert!(valid_fingerprint("0123456789abcdef"));
@@ -464,7 +492,10 @@ mod tests {
         let home = Path::new("/home/ac");
         assert_eq!(script_path("", home), home.join(DEFAULT_ASKS_PY));
         assert_eq!(script_path("~/bin/asks.py", home), home.join("bin/asks.py"));
-        assert_eq!(script_path("/opt/asks.py", home), PathBuf::from("/opt/asks.py"));
+        assert_eq!(
+            script_path("/opt/asks.py", home),
+            PathBuf::from("/opt/asks.py")
+        );
     }
 
     #[test]

@@ -1229,7 +1229,10 @@ fn d_and_n_send_the_row_and_the_fingerprint_it_showed_and_say_how_it_went() {
         .iter()
         .map(|(_, method)| crate::api::api_method_name(method))
         .collect();
-    assert!(names.contains(&"ask.list"), "the lists are asked again: {names:?}");
+    assert!(
+        names.contains(&"ask.list"),
+        "the lists are asked again: {names:?}"
+    );
 
     let sent = key_out(&mut state, 'n');
     assert_eq!(answer_params(&sent).answer, AskTaskAnswer::NotDoing);
@@ -1270,7 +1273,10 @@ fn a_changed_row_is_said_in_the_toast_and_nothing_else_moves() {
     let toast = &state.visible_notification.as_ref().expect("toast").event;
     assert_eq!(toast.title, "answer not saved");
     let body = toast.body.as_deref().unwrap_or_default();
-    assert!(body.contains("the row changed or has another answer"), "{body}");
+    assert!(
+        body.contains("the row changed or has another answer"),
+        "{body}"
+    );
     assert!(state.overlay.is_some(), "the panel stays open");
 }
 
@@ -1279,7 +1285,8 @@ fn rows_that_are_not_ac_task_rows_get_no_answer_keys() {
     let mut a = answers();
     a.asks
         .push(ask("gestore-lab.d2", "a decision", "open", "decision", ""));
-    a.asks.push(ask("gestore-lab.c3", "gone", "closed", "task", ""));
+    a.asks
+        .push(ask("gestore-lab.c3", "gone", "closed", "task", ""));
     a.asks.push(AskInfo {
         fingerprint: None,
         ..ask("gestore-lab.o4", "from an older server", "open", "task", "")
@@ -1305,7 +1312,10 @@ fn rows_that_are_not_ac_task_rows_get_no_answer_keys() {
             answered(&mut state, &id, "saved");
         } else {
             assert!(sent.is_empty(), "{ask_key}: {sent:?}");
-            assert!(!text.contains("d done") && !text.contains("n not doing"), "{ask_key}\n{text}");
+            assert!(
+                !text.contains("d done") && !text.contains("n not doing"),
+                "{ask_key}\n{text}"
+            );
             tried += 1;
         }
     }
@@ -1329,7 +1339,10 @@ fn a_server_without_ask_answer_task_hides_the_keys() {
     open_with(&mut state, &answers());
     key(&mut state, crossterm::event::KeyCode::Char('4'));
     let text = boxed(&mut state).join("\n");
-    assert!(!text.contains("d done") && !text.contains("not doing"), "{text}");
+    assert!(
+        !text.contains("d done") && !text.contains("not doing"),
+        "{text}"
+    );
     assert!(key_out(&mut state, 'd').is_empty());
     assert!(state.overlay.is_some());
 }

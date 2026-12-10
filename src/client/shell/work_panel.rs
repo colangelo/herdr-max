@@ -38,8 +38,9 @@ use super::render::put_text;
 use super::todo_panel::render_panel_shell;
 use super::*;
 use crate::api::schema::{
-    AskAnswerTaskParams, AskInfo, AskListParams, AskTaskAnswer, IssueInfo, IssueListParams, IssueProjectInfo, IssueRepoInfo, Method,
-    MirrorInfo, ResponseResult, TaskInfo, TaskListParams, TaskShownInfo, TaskStoreInfo,
+    AskAnswerTaskParams, AskInfo, AskListParams, AskTaskAnswer, IssueInfo, IssueListParams,
+    IssueProjectInfo, IssueRepoInfo, Method, MirrorInfo, ResponseResult, TaskInfo, TaskListParams,
+    TaskShownInfo, TaskStoreInfo,
 };
 use crate::ui::text::{display_width as width_of, truncate_end};
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -1524,14 +1525,7 @@ pub(super) fn render_work_panel(
         );
     }
     if let Some(footer) = layout.footer_row {
-        render_key_bar(
-            b,
-            footer,
-            p,
-            panel.view,
-            panel.week,
-            panel.answer_labels(),
-        );
+        render_key_bar(b, footer, p, panel.view, panel.week, panel.answer_labels());
     }
     Some(layout)
 }
@@ -1831,7 +1825,8 @@ impl ClientShellState {
         let Some(fingerprint) = ask.fingerprint.clone() else {
             return;
         };
-        let take_back = ask.status == "answered" && ask.answer.as_deref() == Some(answer_token(answer));
+        let take_back =
+            ask.status == "answered" && ask.answer.as_deref() == Some(answer_token(answer));
         let key = ask.key.clone();
         let title = ask.title.clone().unwrap_or_else(|| key.clone());
         panel.answering = Some(key.clone());

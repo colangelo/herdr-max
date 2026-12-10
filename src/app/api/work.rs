@@ -389,7 +389,10 @@ impl App {
             let _ = respond_to.send(encode_error(id.clone(), code, message));
         };
         if !ask_answer::valid_key(&params.key) {
-            refuse("invalid_ask_key", format!("{:?} is not an ask key", params.key));
+            refuse(
+                "invalid_ask_key",
+                format!("{:?} is not an ask key", params.key),
+            );
             return false;
         }
         if !ask_answer::valid_fingerprint(&params.fingerprint) {
@@ -410,14 +413,20 @@ impl App {
             Some(entry) if !entry.record.is_task() => {
                 refuse(
                     "not_a_task_row",
-                    format!("{} is not a task row; only those take this answer", params.key),
+                    format!(
+                        "{} is not a task row; only those take this answer",
+                        params.key
+                    ),
                 );
                 return false;
             }
             Some(_) => {}
         }
         let Some(home) = crate::config::home_env().map(std::path::PathBuf::from) else {
-            refuse("ask_answer_unavailable", "this server has no home folder".to_owned());
+            refuse(
+                "ask_answer_unavailable",
+                "this server has no home folder".to_owned(),
+            );
             return false;
         };
         let Some(place) = ask_answer::take_place() else {
@@ -1019,7 +1028,10 @@ mod tests {
 
     #[test]
     fn the_client_a_request_came_from_is_named_for_asks_py() {
-        assert_eq!(super::client_label("endpoint:boot-9:3:req-1"), "herdr-client-3");
+        assert_eq!(
+            super::client_label("endpoint:boot-9:3:req-1"),
+            "herdr-client-3"
+        );
         assert_eq!(super::client_label("endpoint:boot:x:req"), "herdr-api");
         assert_eq!(super::client_label("cli-7"), "herdr-api");
     }
@@ -1040,7 +1052,10 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut app = asks_app();
         app.task_config.asks_py = script.display().to_string();
-        let answer = deferred(&mut app, answer_request("gestore-lab.a1", "0123456789abcdef"));
+        let answer = deferred(
+            &mut app,
+            answer_request("gestore-lab.a1", "0123456789abcdef"),
+        );
         assert_eq!(answer["result"]["type"], "ask_task_answered");
         assert_eq!(answer["result"]["state"], "saved");
         assert_eq!(answer["result"]["answer"], "done");
