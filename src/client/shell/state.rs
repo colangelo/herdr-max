@@ -133,6 +133,8 @@ pub(super) struct ShellHitMap {
     /// The floating notification indicator, when chrome draws one; the
     /// bottom-right notification center opens above it.
     pub(super) notification_indicator: Rect,
+    /// The `notification` chip in the tab bar, when it is drawn (fork issue 509).
+    pub(super) notification_chip: Rect,
     pub(super) todo_board: Rect,
     /// The tab bar's work count, which opens the work panel.
     pub(super) work_count: Rect,

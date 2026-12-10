@@ -77,6 +77,7 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
+            tab_bar_notification: None,
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -252,6 +253,10 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
+                tab_bar_notification: self
+                    .visible_notification
+                    .as_ref()
+                    .filter(|_| self.visible_endpoint_notice.is_none()),
             },
         );
         self.hits.panes = surface
@@ -628,9 +633,8 @@ impl ClientShellState {
                 banner_bottom = diagnostic_area.y.saturating_add(rendered);
             }
             let lifecycle_offset = active_lifecycle.as_ref().map_or(0, |(label, status)| {
-                banner_bottom = banner_bottom.max(
-                    u16::from(has_config_diagnostic) + layout.mobile_header.height + 1,
-                );
+                banner_bottom = banner_bottom
+                    .max(u16::from(has_config_diagnostic) + layout.mobile_header.height + 1);
                 occlusion.cover(endpoint_notices::render_lifecycle_banner(
                     &mut composed,
                     Rect::new(0, 0, cols, rows),
@@ -666,7 +670,14 @@ impl ClientShellState {
                     )
                 };
             } else if let Some(notification) = self.visible_notification.as_ref() {
-                self.hits.notification_toast = if layout.mobile_header.is_empty() {
+                // The bar shows it as a chip: the card stays away and the chip takes the click.
+                let chip = self.hits.notification_chip;
+                self.hits.notification_toast = if self.config.herdr_toast.in_tab_bar
+                    && layout.mobile_header.is_empty()
+                    && !chip.is_empty()
+                {
+                    chip
+                } else if layout.mobile_header.is_empty() {
                     notifications::render_visible_notification_for_source(
                         &mut composed,
                         Rect::new(0, 0, cols, rows),

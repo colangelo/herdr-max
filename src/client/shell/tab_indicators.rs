@@ -271,6 +271,7 @@ mod tests {
             &mut scroll,
             &mut reveal,
             None,
+            None,
             &mut hits,
         );
         let row: String = (0..70).map(|x| buffer[(x, 0)].symbol()).collect();

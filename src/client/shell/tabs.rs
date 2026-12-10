@@ -13,9 +13,12 @@ pub(crate) fn render_tab_bar(
     tab_scroll: &mut usize,
     reveal_focused_tab: &mut bool,
     tab_drag_insert_index: Option<usize>,
+    notification: Option<&ClientVisibleNotification>,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
+    let chip = notification.map(|notification| NotificationChip::new(notification, palette));
+    let block = StatusBlock::new(snapshot, chip.as_ref());
     buffer.set_style(area, Style::default().bg(palette.panel_bg));
     let area = super::tab_indicators::paint_bar(buffer, area, snapshot, config, hits);
     let tabs = snapshot
@@ -30,7 +33,7 @@ pub(crate) fn render_tab_bar(
             display_width(&label).saturating_add(4).max(MIN_TAB_WIDTH)
         })
         .collect::<Vec<_>>();
-    let content = tab_bar_content_area(snapshot, area);
+    let content = tab_bar_content_area(&block, area);
     let mouse_chrome = config.mouse_capture;
     let new_tab_width = if mouse_chrome { NEW_TAB_WIDTH } else { 0 };
     let desired_total = desired_widths
@@ -222,7 +225,7 @@ pub(crate) fn render_tab_bar(
             );
         }
     }
-    render_tab_bar_status(buffer, area, snapshot, palette);
+    hits.notification_chip = render_tab_bar_status(buffer, area, &block, palette);
 }
 
 /// A piece of the status block, left to right. Geometry only: the colours
@@ -291,51 +294,143 @@ fn arrow_direction(separator: &str) -> Option<ArrowDirection> {
     })
 }
 
+/// The visible notification as the tab bar's `notification` entry draws it
+/// (fork issue 509): the one-line text and the colour of its dot.
+pub(super) struct NotificationChip {
+    pub(super) value: String,
+    pub(super) colour: Color,
+}
+
+/// The longest value the notification chip shows, in cells.
+const NOTIFICATION_CHIP_MAX_WIDTH: usize = 40;
+
+impl NotificationChip {
+    pub(super) fn new(notification: &ClientVisibleNotification, palette: &Palette) -> Self {
+        let event = &notification.event;
+        let mut value = event.title.lines().next().unwrap_or_default().to_owned();
+        if let Some(body) = event
+            .body
+            .as_deref()
+            .and_then(|body| body.lines().find(|line| !line.trim().is_empty()))
+        {
+            value.push_str(" · ");
+            value.push_str(body.trim());
+        }
+        Self {
+            value: crate::ui::text::truncate_end(&value, NOTIFICATION_CHIP_MAX_WIDTH),
+            colour: match event.kind {
+                SemanticNotificationKind::NeedsAttention => palette.red,
+                SemanticNotificationKind::Finished => palette.blue,
+                _ => palette.accent,
+            },
+        }
+    }
+}
+
+/// The status block's data: the snapshot's segments with the visible
+/// notification merged in at its slot. Old servers and plain bars have no
+/// slot, so nothing is merged.
+struct StatusBlock {
+    segments: Vec<crate::protocol::ClientShellTabStatusSegment>,
+    /// One style per segment; `None` when the endpoint sent none that fit.
+    styles: Option<Vec<crate::protocol::ClientTabBarStyle>>,
+    separator: String,
+    /// The `chip` look and its value area colours (fork issue 508); the
+    /// colours are `None` when the client cannot read them.
+    chip: Option<(Option<Color>, Option<Color>)>,
+    /// The notification segment and the colour of its dot.
+    notification: Option<(usize, Color)>,
+}
+
+impl StatusBlock {
+    fn new(snapshot: &ClientShellSnapshot, notification: Option<&NotificationChip>) -> Self {
+        let facts = snapshot.resource_facts.as_ref();
+        let parse =
+            |value: &Option<String>| value.as_deref().and_then(crate::config::try_parse_color);
+        let chip = facts
+            .and_then(|facts| facts.tab_bar_look.as_ref())
+            .filter(|look| look.look == "chip")
+            .map(|look| (parse(&look.value_bg), parse(&look.value_fg)));
+        let mut segments = snapshot.tab_bar_right.clone();
+        let mut styles = facts
+            .and_then(|facts| facts.tab_bar_styles.clone())
+            .filter(|styles| styles.len() == segments.len());
+        let mut merged = None;
+        if let (Some(chip_value), Some(slot)) = (
+            notification,
+            facts.and_then(|facts| facts.tab_bar_notification.as_ref()),
+        ) {
+            let position = slot.position.min(segments.len());
+            let mut style = slot.style.clone();
+            // The chip look holds the icon on the colour: a dot unless the entry has its own.
+            let icon = style
+                .icon
+                .clone()
+                .or_else(|| chip.is_some().then(|| "●".to_owned()));
+            let text = match icon.as_deref() {
+                Some(icon) => format!("{icon}  {}", chip_value.value),
+                None => chip_value.value.clone(),
+            };
+            style.icon = icon.filter(|_| chip.is_some());
+            style.value_fg = style.value_fg.filter(|_| chip.is_some());
+            let mut all = styles.unwrap_or_else(|| vec![Default::default(); segments.len()]);
+            all.insert(position, style);
+            styles = Some(all);
+            segments.insert(
+                position,
+                crate::protocol::ClientShellTabStatusSegment {
+                    text,
+                    accent: false,
+                },
+            );
+            merged = Some((position, chip_value.colour));
+        }
+        Self {
+            segments,
+            styles,
+            separator: snapshot.tab_bar_right_separator.clone(),
+            chip,
+            notification: merged,
+        }
+    }
+}
+
 /// Segment colours the endpoint sent (fork issue 502); none when absent or
-/// when the count does not match the segments.
-fn segment_colours(snapshot: &ClientShellSnapshot, index: usize) -> (Option<Color>, Option<Color>) {
-    let styles = snapshot
-        .resource_facts
-        .as_ref()
-        .and_then(|facts| facts.tab_bar_styles.as_ref())
-        .filter(|styles| styles.len() == snapshot.tab_bar_right.len());
-    let Some(style) = styles.and_then(|styles| styles.get(index)) else {
+/// when the count does not match the segments. The notification's fill is
+/// its dot colour unless the entry names one.
+fn segment_colours(block: &StatusBlock, index: usize) -> (Option<Color>, Option<Color>) {
+    let Some(style) = block.styles.as_ref().and_then(|styles| styles.get(index)) else {
         return (None, None);
     };
     let parse = |value: &Option<String>| value.as_deref().and_then(crate::config::try_parse_color);
-    (parse(&style.fg), parse(&style.bg))
+    let (fg, mut bg) = (parse(&style.fg), parse(&style.bg));
+    if let Some((slot, colour)) = block.notification {
+        if slot == index {
+            bg = bg.or(Some(colour));
+        }
+    }
+    (fg, bg)
 }
 
 /// The `chip` look and its value area colours, when the endpoint asked for it
 /// (fork issue 508). The colours are `None` when the client cannot read them.
-fn chip_look(snapshot: &ClientShellSnapshot) -> Option<(Option<Color>, Option<Color>)> {
-    let look = snapshot
-        .resource_facts
-        .as_ref()
-        .and_then(|facts| facts.tab_bar_look.as_ref())
-        .filter(|look| look.look == "chip")?;
-    let parse = |value: &Option<String>| value.as_deref().and_then(crate::config::try_parse_color);
-    Some((parse(&look.value_bg), parse(&look.value_fg)))
+fn chip_look(block: &StatusBlock) -> Option<(Option<Color>, Option<Color>)> {
+    block.chip
 }
 
 /// The style the endpoint sent for segment `index`, if the list fits.
 fn segment_style_of(
-    snapshot: &ClientShellSnapshot,
+    block: &StatusBlock,
     index: usize,
 ) -> Option<&crate::protocol::ClientTabBarStyle> {
-    snapshot
-        .resource_facts
-        .as_ref()
-        .and_then(|facts| facts.tab_bar_styles.as_ref())
-        .filter(|styles| styles.len() == snapshot.tab_bar_right.len())
-        .and_then(|styles| styles.get(index))
+    block.styles.as_ref().and_then(|styles| styles.get(index))
 }
 
 /// The chip's icon and the value, split from the folded segment text. An
 /// entry without a separate icon is all value.
-fn chip_split(snapshot: &ClientShellSnapshot, index: usize) -> (Option<&str>, &str) {
-    let text = snapshot.tab_bar_right[index].text.as_str();
-    let icon = segment_style_of(snapshot, index).and_then(|style| style.icon.as_deref());
+fn chip_split(block: &StatusBlock, index: usize) -> (Option<&str>, &str) {
+    let text = block.segments[index].text.as_str();
+    let icon = segment_style_of(block, index).and_then(|style| style.icon.as_deref());
     match icon.and_then(|icon| {
         text.strip_prefix(icon)
             .map(|rest| (icon, rest.trim_start_matches(' ')))
@@ -346,27 +441,21 @@ fn chip_split(snapshot: &ClientShellSnapshot, index: usize) -> (Option<&str>, &s
 }
 
 /// The endpoint asked for an italic value (fork issue 504).
-fn segment_italic(snapshot: &ClientShellSnapshot, index: usize) -> bool {
-    snapshot
-        .resource_facts
-        .as_ref()
-        .and_then(|facts| facts.tab_bar_styles.as_ref())
-        .filter(|styles| styles.len() == snapshot.tab_bar_right.len())
-        .and_then(|styles| styles.get(index))
-        .is_some_and(|style| style.italic)
+fn segment_italic(block: &StatusBlock, index: usize) -> bool {
+    segment_style_of(block, index).is_some_and(|style| style.italic)
 }
 
 /// The segments from `first` on, with separators and, for a Powerline arrow
 /// beside a coloured pill, an arrow at each end of the block.
-fn status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<StatusPart> {
-    if chip_look(snapshot).is_some() {
-        return chip_status_parts(snapshot, first);
+fn status_parts(block: &StatusBlock, first: usize) -> Vec<StatusPart> {
+    if chip_look(block).is_some() {
+        return chip_status_parts(block, first);
     }
-    let separator = &snapshot.tab_bar_right_separator;
+    let separator = &block.separator;
     let direction = arrow_direction(separator);
-    let count = snapshot.tab_bar_right.len();
+    let count = block.segments.len();
     let mut parts = Vec::new();
-    let pill = |index: usize| segment_colours(snapshot, index).1.is_some();
+    let pill = |index: usize| segment_colours(block, index).1.is_some();
     for index in first..count {
         if index == first {
             if direction == Some(ArrowDirection::Left) && pill(index) {
@@ -381,7 +470,7 @@ fn status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<StatusPart>
                 next: Some(index),
             });
         }
-        let text = &snapshot.tab_bar_right[index].text;
+        let text = &block.segments[index].text;
         parts.push(StatusPart::Segment {
             index,
             text: if pill(index) {
@@ -405,13 +494,13 @@ fn status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<StatusPart>
 /// The chip look's parts: per entry the arrow into the chip, the chip and the
 /// notch when it has an icon, then its value on the neutral area. The
 /// separator is not used; the value area's padding spaces the entries.
-fn chip_status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<StatusPart> {
+fn chip_status_parts(block: &StatusBlock, first: usize) -> Vec<StatusPart> {
     let mut parts = Vec::new();
-    for index in first..snapshot.tab_bar_right.len() {
-        let (icon, value) = if snapshot.tab_bar_right[index].accent {
-            (None, snapshot.tab_bar_right[index].text.as_str())
+    for index in first..block.segments.len() {
+        let (icon, value) = if block.segments[index].accent {
+            (None, block.segments[index].text.as_str())
         } else {
-            chip_split(snapshot, index)
+            chip_split(block, index)
         };
         if let Some(icon) = icon {
             parts.push(StatusPart::ChipOpen { index });
@@ -429,8 +518,8 @@ fn chip_status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<Status
     parts
 }
 
-fn status_parts_width(snapshot: &ClientShellSnapshot, parts: &[StatusPart]) -> u16 {
-    let separator_width = display_width(&snapshot.tab_bar_right_separator);
+fn status_parts_width(block: &StatusBlock, parts: &[StatusPart]) -> u16 {
+    let separator_width = display_width(&block.separator);
     let arrow_width = display_width(CHIP_ARROW);
     parts.iter().fold(0u16, |width, part| {
         width.saturating_add(match part {
@@ -444,19 +533,17 @@ fn status_parts_width(snapshot: &ClientShellSnapshot, parts: &[StatusPart]) -> u
 }
 
 pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
-    status_parts_width(snapshot, &status_parts(snapshot, 0))
+    let block = StatusBlock::new(snapshot, None);
+    status_parts_width(&block, &status_parts(&block, 0))
 }
 
 /// Where the status block goes and what it holds. When the whole block would
 /// squeeze the tabs below their minimum, the leftmost segments are dropped
 /// first, and all of it goes when not even the last one fits.
-fn tab_bar_status_layout(
-    snapshot: &ClientShellSnapshot,
-    area: Rect,
-) -> Option<(Rect, Vec<StatusPart>)> {
-    for first in 0..snapshot.tab_bar_right.len() {
-        let parts = status_parts(snapshot, first);
-        let width = status_parts_width(snapshot, &parts);
+fn tab_bar_status_layout(block: &StatusBlock, area: Rect) -> Option<(Rect, Vec<StatusPart>)> {
+    for first in 0..block.segments.len() {
+        let parts = status_parts(block, first);
+        let width = status_parts_width(block, &parts);
         if width == 0 {
             continue;
         }
@@ -471,8 +558,8 @@ fn tab_bar_status_layout(
     None
 }
 
-fn tab_bar_content_area(snapshot: &ClientShellSnapshot, area: Rect) -> Rect {
-    let reserved = tab_bar_status_layout(snapshot, area)
+fn tab_bar_content_area(block: &StatusBlock, area: Rect) -> Rect {
+    let reserved = tab_bar_status_layout(block, area)
         .map(|(status, _)| status.width.saturating_add(1))
         .unwrap_or(0);
     Rect {
@@ -499,13 +586,16 @@ fn contrasting_foreground(background: Color, palette: &Palette) -> Color {
 fn render_tab_bar_status(
     buffer: &mut Buffer,
     area: Rect,
-    snapshot: &ClientShellSnapshot,
+    block: &StatusBlock,
     palette: &Palette,
-) {
-    let Some((status, parts)) = tab_bar_status_layout(snapshot, area) else {
-        return;
+) -> Rect {
+    let Some((status, parts)) = tab_bar_status_layout(block, area) else {
+        return Rect::default();
     };
-    let separator = &snapshot.tab_bar_right_separator;
+    // Where the notification chip ended up: the click target of the toast it replaces.
+    let slot = block.notification.map(|(index, _)| index);
+    let mut chip_span: Option<(u16, u16)> = None;
+    let separator = &block.separator;
     let separator_width = display_width(separator);
     let direction = arrow_direction(separator);
     // What an edge of the block is painted on: the segment's own fill, or the bar.
@@ -513,21 +603,22 @@ fn render_tab_bar_status(
         let Some(index) = index else {
             return palette.panel_bg;
         };
-        match segment_colours(snapshot, index).1 {
+        match segment_colours(block, index).1 {
             Some(color) => color,
-            None if snapshot.tab_bar_right[index].accent => palette.accent,
+            None if block.segments[index].accent => palette.accent,
             None => palette.panel_bg,
         }
     };
-    let chip = chip_look(snapshot);
+    let chip = chip_look(block);
     let value_bg = chip.and_then(|(bg, _)| bg).unwrap_or(palette.panel_bg);
     let value_fg_default = chip.and_then(|(_, fg)| fg).unwrap_or(palette.overlay1);
     // The chip's colour: the entry's `bg`, the accent without one.
-    let chip_colour = |index: usize| segment_colours(snapshot, index).1.unwrap_or(palette.accent);
+    let chip_colour = |index: usize| segment_colours(block, index).1.unwrap_or(palette.accent);
     // What the part drawn last ended on, so an arrow into a chip sits on it.
     let mut last_bg = palette.panel_bg;
     let mut x = status.x;
     for part in &parts {
+        let part_start = x;
         match part {
             StatusPart::ChipOpen { index } => {
                 let style = Style::default().fg(chip_colour(*index)).bg(last_bg);
@@ -538,7 +629,7 @@ fn render_tab_bar_status(
             }
             StatusPart::ChipIcon { index, text } => {
                 let colour = chip_colour(*index);
-                let fg = segment_colours(snapshot, *index)
+                let fg = segment_colours(block, *index)
                     .0
                     .unwrap_or_else(|| contrasting_foreground(colour, palette));
                 let width = display_width(text);
@@ -560,8 +651,8 @@ fn render_tab_bar_status(
                 last_bg = value_bg;
             }
             StatusPart::ChipValue { index, text } => {
-                let segment = &snapshot.tab_bar_right[*index];
-                let own_fg = segment_style_of(snapshot, *index)
+                let segment = &block.segments[*index];
+                let own_fg = segment_style_of(block, *index)
                     .and_then(|style| style.value_fg.as_deref())
                     .and_then(crate::config::try_parse_color);
                 let mut style = if segment.accent {
@@ -576,7 +667,7 @@ fn render_tab_bar_status(
                         .fg(own_fg.unwrap_or(value_fg_default))
                         .bg(value_bg)
                 };
-                if segment_italic(snapshot, *index) {
+                if segment_italic(block, *index) {
                     style = style.add_modifier(Modifier::ITALIC);
                 }
                 let width = display_width(text);
@@ -598,8 +689,8 @@ fn render_tab_bar_status(
                 x = x.saturating_add(separator_width);
             }
             StatusPart::Segment { index, text } => {
-                let segment = &snapshot.tab_bar_right[*index];
-                let (fg, bg) = segment_colours(snapshot, *index);
+                let segment = &block.segments[*index];
+                let (fg, bg) = segment_colours(block, *index);
                 let mut style = if let Some(bg) = bg {
                     Style::default()
                         .fg(fg.unwrap_or_else(|| contrasting_foreground(bg, palette)))
@@ -616,7 +707,7 @@ fn render_tab_bar_status(
                 if segment.accent {
                     style = style.add_modifier(Modifier::BOLD);
                 }
-                if segment_italic(snapshot, *index) {
+                if segment_italic(block, *index) {
                     style = style.add_modifier(Modifier::ITALIC);
                 }
                 let width = display_width(text);
@@ -624,7 +715,22 @@ fn render_tab_bar_status(
                 x = x.saturating_add(width);
             }
         }
+        let own = match part {
+            StatusPart::Segment { index, .. }
+            | StatusPart::ChipOpen { index }
+            | StatusPart::ChipIcon { index, .. }
+            | StatusPart::ChipNotch { index }
+            | StatusPart::ChipValue { index, .. } => Some(*index),
+            StatusPart::Separator { .. } => None,
+        };
+        if own.is_some() && own == slot {
+            let first = chip_span.map_or(part_start, |(first, _)| first);
+            chip_span = Some((first, x));
+        }
     }
+    chip_span.map_or_else(Rect::default, |(first, end)| {
+        Rect::new(first, area.y, end.saturating_sub(first), 1)
+    })
 }
 
 fn tab_drop_indicator_x(
