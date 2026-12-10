@@ -563,6 +563,7 @@ impl ClientShellState {
                 | PendingEndpointKind::WorkRepoIssues
                 | PendingEndpointKind::WorkTasks
                 | PendingEndpointKind::WorkAsks
+                | PendingEndpointKind::WorkAskAnswer { .. }
                 | PendingEndpointKind::TodoMutation { .. }
                 | PendingEndpointKind::TodoSave { .. }
                 | PendingEndpointKind::PaneMove

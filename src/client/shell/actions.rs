@@ -758,6 +758,9 @@ impl ClientShellState {
                             "pane move failed"
                         } else if matches!(pending.kind, PendingEndpointKind::AgentMessage) {
                             "send failed"
+                        } else if matches!(pending.kind, PendingEndpointKind::WorkAskAnswer { .. })
+                        {
+                            "answer not saved"
                         } else {
                             "Action rejected"
                         },
@@ -772,6 +775,7 @@ impl ClientShellState {
                         PendingEndpointKind::TodoSave { .. }
                             | PendingEndpointKind::PaneMove
                             | PendingEndpointKind::AgentMessage
+                            | PendingEndpointKind::WorkAskAnswer { .. }
                     );
                 if feedback {
                     self.push_feedback_toast(title, body);
@@ -1098,6 +1102,15 @@ impl ClientShellState {
                 let mut outcome = ClientShellInput::default();
                 let repaint = self.handle_work_panel_result(kind, result, &mut outcome);
                 return (repaint || outcome.repaint, outcome.actions);
+            }
+            PendingEndpointKind::WorkAskAnswer {
+                title,
+                answer,
+                take_back,
+            } => {
+                let mut outcome = ClientShellInput::default();
+                self.handle_work_ask_answer_result(&title, answer, take_back, result, &mut outcome);
+                return (true, outcome.actions);
             }
             PendingEndpointKind::TodoBoardList { key } => {
                 let mut outcome = ClientShellInput::default();

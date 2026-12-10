@@ -1,4 +1,4 @@
-//! The work panel (fork issue 241, task 2.14): a read-only popup over what the
+//! The work panel (fork issue 241, tasks 2.14 and 3.8): a popup over what the
 //! server knows about work. It has four views, each a list built from three
 //! server answers and nothing else; the client never holds bus credentials.
 //!
@@ -22,7 +22,10 @@
 //! "This repo" is the server's answer: `issue.list {pane}` reads the pane's
 //! git remote and keeps that repo's issues; `w` adds the issues closed in the
 //! last seven days. "Assigned to ac" is the server's `mine` mark, from
-//! `[tasks.forge_accounts]`. Left for Phase 3: ac's intents.
+//! `[tasks.forge_accounts]`. `d` and `n` on one of ac's own task rows send
+`ask.answer_task` (done, not doing, or the answer taken back) with the row's
+fingerprint as drawn; the server runs the gestore's tool and the client only
+shows how it ended. The rest of ac's intents are left for Phase 3.
 //!
 //! The panel keeps the last answer it got and marks it stale when a later ask
 //! fails, rather than blanking the view. Everything it shows is computed when
@@ -35,7 +38,7 @@ use super::render::put_text;
 use super::todo_panel::render_panel_shell;
 use super::*;
 use crate::api::schema::{
-    AskInfo, AskListParams, IssueInfo, IssueListParams, IssueProjectInfo, IssueRepoInfo, Method,
+    AskAnswerTaskParams, AskInfo, AskListParams, AskTaskAnswer, IssueInfo, IssueListParams, IssueProjectInfo, IssueRepoInfo, Method,
     MirrorInfo, ResponseResult, TaskInfo, TaskListParams, TaskShownInfo, TaskStoreInfo,
 };
 use crate::ui::text::{display_width as width_of, truncate_end};
@@ -321,6 +324,11 @@ pub(super) struct ClientWorkPanelOverlay {
     pub(super) scroll: usize,
     pub(super) in_flight: u8,
     pub(super) last_fetch: Instant,
+    /// Whether the server advertises `ask.answer_task`; without it the
+    /// done and not-doing keys are not drawn and do nothing.
+    pub(super) can_answer: bool,
+    /// The task row whose answer is on its way to the server.
+    pub(super) answering: Option<String>,
 }
 
 impl ClientWorkPanelOverlay {
@@ -344,7 +352,46 @@ impl ClientWorkPanelOverlay {
             scroll: 0,
             in_flight: 0,
             last_fetch: Instant::now(),
+            can_answer: false,
+            answering: None,
         }
+    }
+
+    /// The selected row when it is one of ac's own task rows that can still
+    /// be answered or have its answer taken back.
+    fn answerable_ask(&self) -> Option<&AskInfo> {
+        let WorkRow::Ask(index) = self.rows.get(self.selected)? else {
+            return None;
+        };
+        let ask = self.asks.data()?.asks.get(*index)?;
+        (ask.kind.as_deref() == Some("task")
+            && ask.fingerprint.is_some()
+            && matches!(ask.status.as_str(), "open" | "answered"))
+        .then_some(ask)
+    }
+
+    /// The key bar's words for the done and not-doing keys of the selected
+    /// row: `None` when it takes neither.
+    fn answer_labels(&self) -> Option<(&'static str, &'static str)> {
+        if !self.can_answer {
+            return None;
+        }
+        let ask = self.answerable_ask()?;
+        let given = ask.status == "answered";
+        let label = |answer| {
+            if given && ask.answer.as_deref() == Some(answer_token(answer)) {
+                match answer {
+                    AskTaskAnswer::Done => "undo done",
+                    AskTaskAnswer::NotDoing => "undo not doing",
+                }
+            } else {
+                match answer {
+                    AskTaskAnswer::Done => "done",
+                    AskTaskAnswer::NotDoing => "not doing",
+                }
+            }
+        };
+        Some((label(AskTaskAnswer::Done), label(AskTaskAnswer::NotDoing)))
     }
 
     /// A row's identity across answers: the key of what it shows.
@@ -1298,8 +1345,29 @@ fn render_row(
 
 /// The key bar: `key label` pairs, the key in bold accent, the label dim, two
 /// spaces apart; pairs that do not fit are dropped from the right.
-fn render_key_bar(b: &mut Buffer, row: Rect, p: &Palette, view: WorkView, week: bool) {
+/// What asks.py's `task-answer` calls an answer, and what the row's `answer`
+/// field holds once it is given.
+fn answer_token(answer: AskTaskAnswer) -> &'static str {
+    match answer {
+        AskTaskAnswer::Done => "done",
+        AskTaskAnswer::NotDoing => "not doing",
+    }
+}
+
+fn render_key_bar(
+    b: &mut Buffer,
+    row: Rect,
+    p: &Palette,
+    view: WorkView,
+    week: bool,
+    answers: Option<(&'static str, &'static str)>,
+) {
     let mut keys = vec![("1-4", "view"), ("tab", "next"), ("j/k", "move")];
+    if let Some((done, not_doing)) = answers {
+        // Room for the two answer keys: `tab` is in the help.
+        keys.retain(|(key, _)| *key != "tab");
+        keys.extend([("d", done), ("n", not_doing)]);
+    }
     if view == WorkView::ThisRepo {
         keys.push(("w", if week { "hide closed" } else { "closed 7d" }));
     }
@@ -1456,7 +1524,14 @@ pub(super) fn render_work_panel(
         );
     }
     if let Some(footer) = layout.footer_row {
-        render_key_bar(b, footer, p, panel.view, panel.week);
+        render_key_bar(
+            b,
+            footer,
+            p,
+            panel.view,
+            panel.week,
+            panel.answer_labels(),
+        );
     }
     Some(layout)
 }
@@ -1562,9 +1637,11 @@ impl ClientShellState {
         {
             return;
         }
+        let can_answer = self.supports_endpoint_method_name("ask.answer_task");
         if let Some(panel) = self.work_panel_mut() {
             panel.last_fetch = Instant::now();
             panel.issue_stage = None;
+            panel.can_answer = can_answer;
         }
         self.ask_work_source(
             Self::issue_page_request(0),
@@ -1734,6 +1811,110 @@ impl ClientShellState {
         }
     }
 
+    /// `d` and `n` on one of ac's own task rows: the server runs the
+    /// gestore's tool and says how it went. The key on the answer the row
+    /// already holds takes it back. The fingerprint sent is the one the row
+    /// had when it was drawn, so a row that changed since is refused.
+    fn answer_selected_task(&mut self, answer: AskTaskAnswer, outcome: &mut ClientShellInput) {
+        if !self.supports_endpoint_method_name("ask.answer_task") {
+            return;
+        }
+        let Some(panel) = self.work_panel_mut() else {
+            return;
+        };
+        if panel.answering.is_some() {
+            return;
+        }
+        let Some(ask) = panel.answerable_ask() else {
+            return;
+        };
+        let Some(fingerprint) = ask.fingerprint.clone() else {
+            return;
+        };
+        let take_back = ask.status == "answered" && ask.answer.as_deref() == Some(answer_token(answer));
+        let key = ask.key.clone();
+        let title = ask.title.clone().unwrap_or_else(|| key.clone());
+        panel.answering = Some(key.clone());
+        let sent = self.push_endpoint_method_with_kind(
+            Method::AskAnswerTask(AskAnswerTaskParams {
+                key,
+                answer,
+                take_back,
+                fingerprint,
+            }),
+            PendingEndpointKind::WorkAskAnswer {
+                title,
+                answer,
+                take_back,
+            },
+            outcome,
+        );
+        if !sent {
+            if let Some(panel) = self.work_panel_mut() {
+                panel.answering = None;
+            }
+        }
+    }
+
+    /// How a `d` or `n` ended: a toast for each outcome, then the lists are
+    /// asked again. A refusal by the server already has its toast.
+    pub(super) fn handle_work_ask_answer_result(
+        &mut self,
+        title: &str,
+        answer: AskTaskAnswer,
+        take_back: bool,
+        result: Result<ResponseResult, ClientShellEndpointError>,
+        outcome: &mut ClientShellInput,
+    ) {
+        if let Some(panel) = self.work_panel_mut() {
+            panel.answering = None;
+        }
+        match result {
+            Ok(ResponseResult::AskTaskAnswered { state, error, .. }) => match state.as_str() {
+                "saved" => {
+                    let said = match answer {
+                        AskTaskAnswer::Done => "task done",
+                        AskTaskAnswer::NotDoing => "task not doing",
+                    };
+                    self.push_feedback_toast(said, title.to_owned());
+                }
+                "taken_back" => {
+                    self.push_feedback_toast("answer taken back", title.to_owned());
+                }
+                other => {
+                    let why = match other {
+                        "conflict" => "the row changed or has another answer",
+                        "bus_down" => "the bus is unreachable",
+                        "timeout" => "the gestore's tool took too long",
+                        "refused" => "refused",
+                        _ => "failed",
+                    };
+                    let body = match error.as_deref().filter(|text| !text.is_empty()) {
+                        Some(text) => format!("{title}: {why} ({text})"),
+                        None => format!("{title}: {why}"),
+                    };
+                    let heading = if take_back {
+                        "answer not taken back"
+                    } else {
+                        "answer not saved"
+                    };
+                    self.push_feedback_toast(heading, body);
+                }
+            },
+            Ok(_) => {
+                self.push_feedback_toast("answer not saved", "unexpected answer from the server");
+            }
+            Err(_) => {}
+        }
+        if matches!(self.overlay, Some(ClientShellOverlay::WorkPanel(_))) {
+            if let Some(panel) = self.work_panel_mut() {
+                panel.in_flight = 0;
+            }
+            self.request_work_panel(outcome);
+        }
+        outcome.repaint = true;
+    }
+
     fn work_panel_visible_rows(&self) -> usize {
         self.hits
             .work_panel
@@ -1778,6 +1959,16 @@ impl ClientShellState {
                 panel.week = !panel.week;
                 panel.in_flight = 0;
                 self.request_work_panel(outcome);
+            }
+            // `d` and `n` answer one of ac's own task rows; on any other row
+            // they do nothing.
+            KeyCode::Char(letter @ ('d' | 'n')) if modifiers.is_empty() => {
+                let answer = if letter == 'd' {
+                    AskTaskAnswer::Done
+                } else {
+                    AskTaskAnswer::NotDoing
+                };
+                self.answer_selected_task(answer, outcome);
             }
             // h, l and the other letters are the actions' keys, kept free.
             KeyCode::Tab | KeyCode::Right if modifiers.is_empty() => {

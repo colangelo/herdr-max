@@ -878,6 +878,12 @@ pub(super) enum PendingEndpointKind {
     WorkRepoIssues,
     WorkTasks,
     WorkAsks,
+    /// The `ask.answer_task` a done or not-doing key sent: what to say when it ends.
+    WorkAskAnswer {
+        title: String,
+        answer: crate::api::schema::AskTaskAnswer,
+        take_back: bool,
+    },
     TodoMutation {
         pane_id: String,
     },

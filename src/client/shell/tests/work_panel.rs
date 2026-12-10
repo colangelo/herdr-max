@@ -147,6 +147,7 @@ fn ask(key: &str, title: &str, status: &str, kind: &str, wher: &str) -> AskInfo 
         source: None,
         created_at: None,
         updated_at: None,
+        fingerprint: Some("0123456789abcdef".into()),
     }
 }
 
@@ -1145,4 +1146,209 @@ fn keybind_help_lists_open_work_panel() {
         .1
         .iter()
         .any(|(key, label)| key == "esc / q" && label == "close panel"));
+}
+
+// -- done and not-doing on ac's own task rows (task 3.8) --------------------------------
+
+/// A key press, with what it asked the server.
+fn key_out(state: &mut ClientShellState, ch: char) -> Vec<(String, Method)> {
+    let mut outcome = ClientShellInput::default();
+    state.route_overlay_key(
+        &crate::input::TerminalKey::new(
+            crossterm::event::KeyCode::Char(ch),
+            crossterm::event::KeyModifiers::empty(),
+        ),
+        &mut outcome,
+    );
+    requests(&outcome)
+}
+
+fn on_my_tasks() -> ClientShellState {
+    let mut state = sample();
+    key(&mut state, crossterm::event::KeyCode::Char('4'));
+    assert!(matches!(
+        panel(&state).rows[panel(&state).selected],
+        WorkRow::Ask(0)
+    ));
+    state
+}
+
+fn answer_params(sent: &[(String, Method)]) -> crate::api::schema::AskAnswerTaskParams {
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    match &sent[0].1 {
+        Method::AskAnswerTask(params) => params.clone(),
+        other => panic!("expected ask.answer_task, got {other:?}"),
+    }
+}
+
+fn answered(state: &mut ClientShellState, id: &str, ended: &str) -> Vec<(String, Method)> {
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        id,
+        Ok(ResponseResult::AskTaskAnswered {
+            key: "gestore-lab.a1".into(),
+            state: ended.into(),
+            error: (ended == "conflict").then(|| "the row changed".to_owned()),
+            answer: None,
+        }),
+    );
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => {
+                Some((request.id.clone(), request.method.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn d_and_n_send_the_row_and_the_fingerprint_it_showed_and_say_how_it_went() {
+    use crate::api::schema::AskTaskAnswer;
+    let mut state = on_my_tasks();
+    let text = boxed(&mut state).join("\n");
+    assert!(text.contains("d done"), "{text}");
+    assert!(text.contains("n not doing"), "{text}");
+    assert!(text.contains("esc close"), "{text}");
+
+    let sent = key_out(&mut state, 'd');
+    let params = answer_params(&sent);
+    assert_eq!(params.key, "gestore-lab.a1");
+    assert_eq!(params.answer, AskTaskAnswer::Done);
+    assert!(!params.take_back);
+    assert_eq!(params.fingerprint, "0123456789abcdef");
+    // One answer at a time: a second key while it is on its way sends nothing.
+    assert!(key_out(&mut state, 'n').is_empty());
+
+    let again = answered(&mut state, &sent[0].0, "saved");
+    let toast = &state.visible_notification.as_ref().expect("toast").event;
+    assert_eq!(toast.title, "task done");
+    assert_eq!(toast.body.as_deref(), Some("do the thing"));
+    let names: Vec<_> = again
+        .iter()
+        .map(|(_, method)| crate::api::api_method_name(method))
+        .collect();
+    assert!(names.contains(&"ask.list"), "the lists are asked again: {names:?}");
+
+    let sent = key_out(&mut state, 'n');
+    assert_eq!(answer_params(&sent).answer, AskTaskAnswer::NotDoing);
+}
+
+#[test]
+fn the_key_on_the_answer_a_row_holds_takes_it_back() {
+    use crate::api::schema::AskTaskAnswer;
+    let mut a = answers();
+    a.asks[0].status = "answered".into();
+    a.asks[0].answer = Some("done".into());
+    let mut state = state_with();
+    open_with(&mut state, &a);
+    key(&mut state, crossterm::event::KeyCode::Char('4'));
+    let text = boxed(&mut state).join("\n");
+    assert!(text.contains("d undo done"), "{text}");
+    assert!(text.contains("n not doing"), "{text}");
+
+    let sent = key_out(&mut state, 'd');
+    let params = answer_params(&sent);
+    assert_eq!(params.answer, AskTaskAnswer::Done);
+    assert!(params.take_back);
+    answered(&mut state, &sent[0].0, "taken_back");
+    let toast = &state.visible_notification.as_ref().expect("toast").event;
+    assert_eq!(toast.title, "answer taken back");
+
+    // The other key gives the other answer: not a take-back.
+    let params = answer_params(&key_out(&mut state, 'n'));
+    assert_eq!(params.answer, AskTaskAnswer::NotDoing);
+    assert!(!params.take_back);
+}
+
+#[test]
+fn a_changed_row_is_said_in_the_toast_and_nothing_else_moves() {
+    let mut state = on_my_tasks();
+    let sent = key_out(&mut state, 'd');
+    answered(&mut state, &sent[0].0, "conflict");
+    let toast = &state.visible_notification.as_ref().expect("toast").event;
+    assert_eq!(toast.title, "answer not saved");
+    let body = toast.body.as_deref().unwrap_or_default();
+    assert!(body.contains("the row changed or has another answer"), "{body}");
+    assert!(state.overlay.is_some(), "the panel stays open");
+}
+
+#[test]
+fn rows_that_are_not_ac_task_rows_get_no_answer_keys() {
+    let mut a = answers();
+    a.asks
+        .push(ask("gestore-lab.d2", "a decision", "open", "decision", ""));
+    a.asks.push(ask("gestore-lab.c3", "gone", "closed", "task", ""));
+    a.asks.push(AskInfo {
+        fingerprint: None,
+        ..ask("gestore-lab.o4", "from an older server", "open", "task", "")
+    });
+    let mut state = state_with();
+    open_with(&mut state, &a);
+    key(&mut state, crossterm::event::KeyCode::Char('4'));
+    let panel_rows = panel(&state).rows.clone();
+    let mut tried = 0;
+    for (index, row) in panel_rows.iter().enumerate() {
+        let WorkRow::Ask(i) = row else { continue };
+        let ask_key = panel(&state).asks.data().unwrap().asks[*i].key.clone();
+        if let Some(ClientShellOverlay::WorkPanel(panel)) = state.overlay.as_mut() {
+            panel.select(index);
+        }
+        state.compose(W, H).unwrap();
+        let sent = key_out(&mut state, 'd');
+        let text = boxed(&mut state).join("\n");
+        if ask_key == "gestore-lab.a1" {
+            assert_eq!(sent.len(), 1);
+            assert!(text.contains("d done"));
+            let id = sent[0].0.clone();
+            answered(&mut state, &id, "saved");
+        } else {
+            assert!(sent.is_empty(), "{ask_key}: {sent:?}");
+            assert!(!text.contains("d done") && !text.contains("n not doing"), "{ask_key}\n{text}");
+            tried += 1;
+        }
+    }
+    // The panel lists only open or answered task rows (a decision or a closed
+    // row is not in the view), and one of them has no fingerprint.
+    assert_eq!(tried, 1, "the row without a fingerprint was tried");
+    // An issue row takes neither key.
+    key(&mut state, crossterm::event::KeyCode::Char('1'));
+    assert!(key_out(&mut state, 'd').is_empty());
+    assert!(key_out(&mut state, 'n').is_empty());
+}
+
+#[test]
+fn a_server_without_ask_answer_task_hides_the_keys() {
+    let mut state = state_with();
+    state.set_endpoint_methods(Some(
+        ["issue.list", "task.list", "ask.list"]
+            .map(str::to_owned)
+            .to_vec(),
+    ));
+    open_with(&mut state, &answers());
+    key(&mut state, crossterm::event::KeyCode::Char('4'));
+    let text = boxed(&mut state).join("\n");
+    assert!(!text.contains("d done") && !text.contains("not doing"), "{text}");
+    assert!(key_out(&mut state, 'd').is_empty());
+    assert!(state.overlay.is_some());
+}
+
+#[test]
+fn keybind_help_lists_the_answer_keys() {
+    let (live, _) = Config::default().live_keybinds_with_diagnostics().unwrap();
+    let groups = crate::input::keybind_help_groups(&live.keybinds, &live.prefix);
+    let chords = &groups
+        .iter()
+        .find(|(name, _)| *name == "work panel")
+        .expect("the panel's own chords have a group")
+        .1;
+    for key in ["d", "n"] {
+        assert!(
+            chords
+                .iter()
+                .any(|(k, label)| k == key && label.contains("take back")),
+            "{key}"
+        );
+    }
 }

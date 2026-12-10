@@ -638,6 +638,9 @@ pub(crate) fn command_table(
             entry("up / down / j / k", "previous / next row"),
             entry("pgup / pgdn", "half page up / down"),
             entry("r", "ask the server again"),
+            entry("w", "this repo: show issues closed in 7 days"),
+            entry("d", "task row: mark done, again to take back"),
+            entry("n", "task row: mark not doing, again to take back"),
             entry("esc / q", "close panel"),
         ],
     ));
