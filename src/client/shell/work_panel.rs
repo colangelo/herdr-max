@@ -23,9 +23,9 @@
 //! git remote and keeps that repo's issues; `w` adds the issues closed in the
 //! last seven days. "Assigned to ac" is the server's `mine` mark, from
 //! `[tasks.forge_accounts]`. `d` and `n` on one of ac's own task rows send
-`ask.answer_task` (done, not doing, or the answer taken back) with the row's
-fingerprint as drawn; the server runs the gestore's tool and the client only
-shows how it ended. The rest of ac's intents are left for Phase 3.
+//! `ask.answer_task` (done, not doing, or the answer taken back) with the row's
+//! fingerprint as drawn; the server runs the gestore's tool and the client only
+//! shows how it ended. The rest of ac's intents are left for Phase 3.
 //!
 //! The panel keeps the last answer it got and marks it stale when a later ask
 //! fails, rather than blanking the view. Everything it shows is computed when
