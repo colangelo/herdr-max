@@ -48,7 +48,9 @@ pub use self::{
     },
     sound::SoundConfig,
     status_order::StatusOrder,
-    tab_bar::{TabBarCpuMode, TabBarEntryStyle, TabBarRightEntryConfig},
+    tab_bar::{
+        TabBarCpuMode, TabBarEntryStyle, TabBarHostStyle, TabBarRightEntryConfig, TabBarRightLook,
+    },
     theme::{parse_color, CustomThemeColors, ModeThemeColors, ThemeConfig, THEME_NAMES},
     window_title::{WindowTitlePart, WindowTitleTemplate, WindowTitleToken},
 };
@@ -68,7 +70,8 @@ pub(crate) use self::{
     io::upsert_top_level_bool,
     sidebar::sidebar_style_diagnostics,
     tab_bar::{
-        parse_tab_bar_datetime_format, tab_bar_right_diagnostics,
+        host_style_for, parse_tab_bar_datetime_format, tab_bar_right_diagnostics,
+        DEFAULT_TAB_BAR_RIGHT_VALUE_BG, DEFAULT_TAB_BAR_RIGHT_VALUE_FG,
         MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS, MAX_TAB_BAR_COMMAND_TIMEOUT_SECONDS,
         MAX_TAB_BAR_RIGHT_ENTRIES,
     },
@@ -251,6 +254,7 @@ impl Config {
             .chain(self.ui.state_symbols.diagnostics())
             .chain(self.ui.status_order_diagnostics())
             .chain(tab_bar_right_diagnostics(&self.ui.tab_bar_right))
+            .chain(self.tab_bar_right_look_diagnostics())
             .chain(sidebar_style_diagnostics(&self.ui.sidebar))
             .chain(window_title_diagnostics(&self.ui.window_title))
             .chain(self.invalid_sidebar_bounds_diagnostic())
@@ -325,6 +329,63 @@ impl Config {
     /// [`Self::sidebar_fog_diagnostics`] says so.
     pub(crate) fn sidebar_fog_style(&self) -> SidebarFogStyle {
         SidebarFogStyle::parse(&self.ui.sidebar_fog_style).unwrap_or_default()
+    }
+
+    /// The look of the tab bar's right side; an unknown value is "pill" and
+    /// [`Self::tab_bar_right_look_diagnostics`] says so (fork issue 508).
+    pub(crate) fn tab_bar_right_look(&self) -> TabBarRightLook {
+        TabBarRightLook::parse(&self.ui.tab_bar_right_look).unwrap_or_default()
+    }
+
+    /// The value area colours of the `chip` look: the configured colour, or
+    /// the default for one that is not a colour.
+    pub(crate) fn tab_bar_right_value_colours(&self) -> (String, String) {
+        let pick = |value: &str, default: &str| {
+            if try_parse_color(value).is_some() {
+                value.to_string()
+            } else {
+                default.to_string()
+            }
+        };
+        (
+            pick(
+                &self.ui.tab_bar_right_value_bg,
+                DEFAULT_TAB_BAR_RIGHT_VALUE_BG,
+            ),
+            pick(
+                &self.ui.tab_bar_right_value_fg,
+                DEFAULT_TAB_BAR_RIGHT_VALUE_FG,
+            ),
+        )
+    }
+
+    pub(crate) fn tab_bar_right_look_diagnostics(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if TabBarRightLook::parse(&self.ui.tab_bar_right_look).is_none() {
+            out.push(format!(
+                "ui.tab_bar_right_look (\"{}\") is not pill or chip; using pill",
+                self.ui.tab_bar_right_look
+            ));
+        }
+        for (key, value, default) in [
+            (
+                "tab_bar_right_value_bg",
+                &self.ui.tab_bar_right_value_bg,
+                DEFAULT_TAB_BAR_RIGHT_VALUE_BG,
+            ),
+            (
+                "tab_bar_right_value_fg",
+                &self.ui.tab_bar_right_value_fg,
+                DEFAULT_TAB_BAR_RIGHT_VALUE_FG,
+            ),
+        ] {
+            if try_parse_color(value).is_none() {
+                out.push(format!(
+                    "ui.{key} `{value}` is not a colour; using {default}"
+                ));
+            }
+        }
+        out
     }
 
     pub(crate) fn sidebar_fog_diagnostics(&self) -> Vec<String> {

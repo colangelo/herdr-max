@@ -38,6 +38,132 @@ pub struct TabBarEntryStyle {
     /// Draw the value in italics (fork issue 504).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub italic: Option<bool>,
+    /// Colour of the value text in the `chip` look (fork issue 508); the
+    /// neutral `tab_bar_right_value_fg` when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fg: Option<String>,
+}
+
+/// What a `hostname` entry changes for one machine (fork issue 508): the
+/// shown text and the entry's look. Unset keys keep the entry's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TabBarHostStyle {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fg: Option<String>,
+}
+
+/// The `chip` and `pill` looks of the right side of the tab bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TabBarRightLook {
+    /// Each entry is one pill in its own colour.
+    #[default]
+    Pill,
+    /// Each entry's colour holds only its icon; the value sits on a shared
+    /// neutral area (fork issue 508).
+    Chip,
+}
+
+impl TabBarRightLook {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pill" => Some(Self::Pill),
+            "chip" => Some(Self::Chip),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) const DEFAULT_TAB_BAR_RIGHT_VALUE_BG: &str = "#31353f";
+pub(crate) const DEFAULT_TAB_BAR_RIGHT_VALUE_FG: &str = "#abb2bf";
+
+/// How a host name is compared with a `hosts` key: lower case, without a
+/// trailing dot or `.local`.
+pub(crate) fn normalize_host_name(name: &str) -> String {
+    let lower = name.trim().trim_end_matches('.').to_ascii_lowercase();
+    lower.strip_suffix(".local").unwrap_or(&lower).to_string()
+}
+
+/// The `hosts` entry for `hostname`, if any (exact match, case-insensitive,
+/// with or without `.local`).
+pub(crate) fn host_style_for<'a>(
+    hosts: &'a std::collections::BTreeMap<String, TabBarHostStyle>,
+    hostname: &str,
+) -> Option<&'a TabBarHostStyle> {
+    let wanted = normalize_host_name(hostname);
+    hosts
+        .iter()
+        .find(|(key, _)| normalize_host_name(key) == wanted)
+        .map(|(_, style)| style)
+}
+
+/// Reads one `hosts` table. A key that cannot be used is left out and
+/// reported in `notes`; the others stay.
+fn parse_hosts(
+    table: toml::Table,
+    notes: &mut Vec<String>,
+) -> std::collections::BTreeMap<String, TabBarHostStyle> {
+    let mut hosts = std::collections::BTreeMap::new();
+    for (key, value) in table {
+        if normalize_host_name(&key).is_empty() {
+            notes.push(format!("hosts key `{key}` is empty; ignoring key"));
+            continue;
+        }
+        let toml::Value::Table(fields) = value else {
+            notes.push(format!(
+                "hosts.{key} is not a table (expected alias, fg, bg, value_fg, icon); ignoring key"
+            ));
+            continue;
+        };
+        let mut host = TabBarHostStyle::default();
+        let mut problem = None;
+        for (name, value) in fields {
+            let slot = match name.as_str() {
+                "alias" => &mut host.alias,
+                "icon" => &mut host.icon,
+                "fg" => &mut host.fg,
+                "bg" => &mut host.bg,
+                "value_fg" => &mut host.value_fg,
+                other => {
+                    notes.push(format!(
+                        "hosts.{key} has an unknown key `{other}`; ignoring key"
+                    ));
+                    continue;
+                }
+            };
+            let toml::Value::String(text) = value else {
+                problem = Some(format!(
+                    "hosts.{key} has a wrong value type for `{name}` (expected a string)"
+                ));
+                break;
+            };
+            if matches!(name.as_str(), "fg" | "bg" | "value_fg")
+                && crate::config::try_parse_color(&text).is_none()
+            {
+                problem = Some(format!("hosts.{key} {name} `{text}` is not a colour"));
+                break;
+            }
+            if name == "alias" && text.trim().is_empty() {
+                problem = Some(format!("hosts.{key} alias is empty"));
+                break;
+            }
+            *slot = Some(text);
+        }
+        match problem {
+            Some(problem) => notes.push(format!("{problem}; ignoring key")),
+            None => {
+                hosts.insert(key, host);
+            }
+        }
+    }
+    hosts
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -61,6 +187,12 @@ pub enum TabBarRightEntryConfig {
     Hostname {
         #[serde(flatten)]
         style: TabBarEntryStyle,
+        /// Per-machine alias and look, by host name (fork issue 508).
+        #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        hosts: std::collections::BTreeMap<String, TabBarHostStyle>,
+        /// What was wrong with some `hosts` key; reported by the diagnostics.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        host_notes: Vec<String>,
     },
     Datetime {
         #[serde(default = "default_datetime_format")]
@@ -151,6 +283,7 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                 let mut interval_seconds: Option<u64> = None;
                 let mut timeout_seconds: Option<u64> = None;
                 let mut mode: Option<String> = None;
+                let mut hosts: Option<toml::Table> = None;
                 let mut style = TabBarEntryStyle::default();
                 // What is wrong with this entry, if anything. A wrong-typed
                 // value is read through `toml::Value` so the entry survives
@@ -199,6 +332,11 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                         "icon" => {
                             style.icon = lenient(&mut map, "icon", "a string", &mut problems)?
                         }
+                        "hosts" => hosts = lenient(&mut map, "hosts", "a table", &mut problems)?,
+                        "value_fg" => {
+                            style.value_fg =
+                                lenient(&mut map, "value_fg", "a string", &mut problems)?
+                        }
                         "fg" => style.fg = lenient(&mut map, "fg", "a string", &mut problems)?,
                         "bg" => style.bg = lenient(&mut map, "bg", "a string", &mut problems)?,
                         "italic" => {
@@ -233,6 +371,7 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                         ("interval_seconds", interval_seconds.is_some()),
                         ("timeout_seconds", timeout_seconds.is_some()),
                         ("mode", mode.is_some()),
+                        ("hosts", hosts.is_some()),
                     ];
                     given
                         .iter()
@@ -242,7 +381,8 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                         })
                 };
                 let allowed: &[&str] = match kind.as_str() {
-                    "zoom" | "hostname" => &[],
+                    "zoom" => &[],
+                    "hostname" => &["hosts"],
                     "datetime" => &["format"],
                     "text" => &["text"],
                     "command" => &["command", "interval_seconds", "timeout_seconds"],
@@ -261,7 +401,15 @@ impl<'de> Deserialize<'de> for TabBarRightEntryConfig {
                     || interval_seconds.unwrap_or_else(default_stats_interval_seconds);
                 match kind.as_str() {
                     "zoom" => Ok(TabBarRightEntryConfig::Zoom { style }),
-                    "hostname" => Ok(TabBarRightEntryConfig::Hostname { style }),
+                    "hostname" => {
+                        let mut host_notes = Vec::new();
+                        let hosts = parse_hosts(hosts.unwrap_or_default(), &mut host_notes);
+                        Ok(TabBarRightEntryConfig::Hostname {
+                            style,
+                            hosts,
+                            host_notes,
+                        })
+                    }
                     "datetime" => Ok(TabBarRightEntryConfig::Datetime {
                         format: format.unwrap_or_else(default_datetime_format),
                         style,
@@ -322,7 +470,7 @@ impl TabBarRightEntryConfig {
     pub(crate) fn style(&self) -> Option<&TabBarEntryStyle> {
         match self {
             Self::Zoom { style }
-            | Self::Hostname { style }
+            | Self::Hostname { style, .. }
             | Self::Datetime { style, .. }
             | Self::Text { style, .. }
             | Self::Command { style, .. }
@@ -359,7 +507,11 @@ pub(crate) fn tab_bar_right_diagnostics(entries: &[TabBarRightEntryConfig]) -> V
 
     for (index, entry) in entries.iter().enumerate().take(MAX_TAB_BAR_RIGHT_ENTRIES) {
         if let Some(style) = entry.style() {
-            for (key, value) in [("fg", &style.fg), ("bg", &style.bg)] {
+            for (key, value) in [
+                ("fg", &style.fg),
+                ("bg", &style.bg),
+                ("value_fg", &style.value_fg),
+            ] {
                 if let Some(value) = value {
                     if crate::config::try_parse_color(value).is_none() {
                         diagnostics.push(format!(
@@ -437,9 +589,12 @@ pub(crate) fn tab_bar_right_diagnostics(entries: &[TabBarRightEntryConfig]) -> V
                     ));
                 }
             }
-            TabBarRightEntryConfig::Zoom { .. }
-            | TabBarRightEntryConfig::Hostname { .. }
-            | TabBarRightEntryConfig::Text { .. } => {}
+            TabBarRightEntryConfig::Hostname { host_notes, .. } => {
+                for note in host_notes {
+                    diagnostics.push(format!("ui.tab_bar_right[{index}] {note}"));
+                }
+            }
+            TabBarRightEntryConfig::Zoom { .. } | TabBarRightEntryConfig::Text { .. } => {}
         }
     }
 
@@ -557,6 +712,7 @@ entries = [
                     fg: Some("#fff".into()),
                     bg: Some("#335577".into()),
                     italic: Some(true),
+                    value_fg: None,
                 },
             }
         );
@@ -577,7 +733,7 @@ entries = [
         ));
         assert!(matches!(
             &entries[4],
-            TabBarRightEntryConfig::Hostname { style } if style.bg.as_deref() == Some("#000000")
+            TabBarRightEntryConfig::Hostname { style, .. } if style.bg.as_deref() == Some("#000000")
         ));
         assert_eq!(
             entries[5],
@@ -637,5 +793,64 @@ entries = [
             &entries[0],
             TabBarRightEntryConfig::Invalid { reason } if reason.contains("`format`")
         ));
+    }
+
+    #[test]
+    fn hostname_hosts_and_value_fg_parse_and_stay_off_other_entry_types() {
+        let entries = parse(
+            r##"
+  { type = "hostname", value_fg = "#fff", hosts = { "m4m.local" = { alias = "m4m", bg = "#d78700", icon = "M" }, "ac-mbm5.local" = { alias = "mbm5", fg = "#000", value_fg = "red" } } },
+  { type = "load", value_fg = "#abcdef" },
+  { type = "load", hosts = { x = { alias = "y" } } },
+  { type = "hostname", hosts = "m4m" },
+  { type = "hostname", value_fg = "nonsense" },
+"##,
+        );
+        let TabBarRightEntryConfig::Hostname {
+            style,
+            hosts,
+            host_notes,
+        } = &entries[0]
+        else {
+            panic!("hostname entry");
+        };
+        assert_eq!(style.value_fg.as_deref(), Some("#fff"));
+        assert!(host_notes.is_empty());
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts["m4m.local"].alias.as_deref(), Some("m4m"));
+        assert_eq!(hosts["ac-mbm5.local"].value_fg.as_deref(), Some("red"));
+        assert!(matches!(
+            &entries[1],
+            TabBarRightEntryConfig::Load { style, .. } if style.value_fg.as_deref() == Some("#abcdef")
+        ));
+        assert!(matches!(
+            &entries[2],
+            TabBarRightEntryConfig::Invalid { reason } if reason.contains("`hosts`, which does not belong to type `load`")
+        ));
+        assert!(matches!(
+            &entries[3],
+            TabBarRightEntryConfig::Invalid { reason } if reason.contains("wrong value type for `hosts`")
+        ));
+        let diagnostics = tab_bar_right_diagnostics(&entries);
+        assert_eq!(diagnostics.len(), 3, "{diagnostics:#?}");
+        assert!(diagnostics[2].contains("[4] value_fg `nonsense` is not a colour"));
+    }
+
+    #[test]
+    fn host_names_compare_lowercase_without_local() {
+        assert_eq!(normalize_host_name("AC-MBM5.Local"), "ac-mbm5");
+        assert_eq!(normalize_host_name("m4m."), "m4m");
+        assert_eq!(normalize_host_name(".local"), "");
+        let hosts = std::collections::BTreeMap::from([(
+            "M4M.local".to_string(),
+            TabBarHostStyle {
+                alias: Some("a".into()),
+                ..Default::default()
+            },
+        )]);
+        assert!(host_style_for(&hosts, "m4m").is_some());
+        assert!(host_style_for(&hosts, "m4m.local").is_some());
+        assert!(host_style_for(&hosts, "m4mx").is_none());
+        assert!(host_style_for(&hosts, "").is_none());
     }
 }

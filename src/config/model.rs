@@ -1545,6 +1545,13 @@ pub struct UiConfig {
     pub tab_bar_right: Vec<TabBarRightEntryConfig>,
     /// Text inserted between visible right-side tab bar entries. Default: one space.
     pub tab_bar_right_separator: String,
+    /// Look of the right side: "pill" (one coloured pill per entry, default)
+    /// or "chip" (a coloured icon chip and the value on a neutral area).
+    pub tab_bar_right_look: String,
+    /// Background of the value area in the "chip" look. Default: #31353f.
+    pub tab_bar_right_value_bg: String,
+    /// Text colour of the value in the "chip" look. Default: #abb2bf.
+    pub tab_bar_right_value_fg: String,
     /// Format for the outer terminal window title. Empty leaves the title alone.
     /// Default: "{hostname}: {workspace}".
     pub window_title: String,
@@ -2180,6 +2187,9 @@ impl Default for UiConfig {
             tab_bar_position: TabBarPositionConfig::Top,
             tab_bar_right: Vec::new(),
             tab_bar_right_separator: " ".into(),
+            tab_bar_right_look: "pill".into(),
+            tab_bar_right_value_bg: super::tab_bar::DEFAULT_TAB_BAR_RIGHT_VALUE_BG.into(),
+            tab_bar_right_value_fg: super::tab_bar::DEFAULT_TAB_BAR_RIGHT_VALUE_FG.into(),
             window_title: super::window_title::default_window_title(),
             show_workspace_numbers: false,
             show_agent_numbers: false,
@@ -3685,6 +3695,52 @@ scrollback_lines = 12345
             vec!["ui.sidebar_fog_style (\"blur\") is not lift, dim or both; using lift"]
         );
         assert!(toml::from_str::<Config>("[ui]\nsidebar_fog_style = 3").is_err());
+    }
+
+    #[test]
+    fn tab_bar_right_look_parses_and_a_bad_value_falls_back_with_a_diagnostic() {
+        let config = Config::default();
+        assert_eq!(
+            config.tab_bar_right_look(),
+            crate::config::TabBarRightLook::Pill
+        );
+        assert_eq!(
+            config.tab_bar_right_value_colours(),
+            ("#31353f".to_string(), "#abb2bf".to_string())
+        );
+        assert!(config.tab_bar_right_look_diagnostics().is_empty());
+
+        let config: Config = toml::from_str(
+            "[ui]\ntab_bar_right_look = \"chip\"\ntab_bar_right_value_bg = \"#101010\"\ntab_bar_right_value_fg = \"white\"",
+        )
+        .unwrap();
+        assert_eq!(
+            config.tab_bar_right_look(),
+            crate::config::TabBarRightLook::Chip
+        );
+        assert_eq!(
+            config.tab_bar_right_value_colours(),
+            ("#101010".to_string(), "white".to_string())
+        );
+        assert!(config.collect_diagnostics().is_empty());
+
+        let config: Config = toml::from_str(
+            "[ui]\ntab_bar_right_look = \"round\"\ntab_bar_right_value_bg = \"nope\"",
+        )
+        .unwrap();
+        assert_eq!(
+            config.tab_bar_right_look(),
+            crate::config::TabBarRightLook::Pill
+        );
+        assert_eq!(config.tab_bar_right_value_colours().0, "#31353f");
+        assert_eq!(
+            config.tab_bar_right_look_diagnostics(),
+            vec![
+                "ui.tab_bar_right_look (\"round\") is not pill or chip; using pill",
+                "ui.tab_bar_right_value_bg `nope` is not a colour; using #31353f",
+            ]
+        );
+        assert!(toml::from_str::<Config>("[ui]\ntab_bar_right_look = 3").is_err());
     }
 
     #[test]
