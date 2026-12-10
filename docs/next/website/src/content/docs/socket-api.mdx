@@ -697,7 +697,23 @@ never sent.
 unless `include_closed` is set. A task that names an ask row in `waits_on` is
 `waiting` while that row is open or answered; a row that is not there flags the
 task with `waits_on_missing`, and until the asks have been read no row is called
-missing.
+missing. A task row carries `fingerprint`, the gestore's fingerprint of what ac was
+shown (title, how, where); other rows have none.
+
+`ask.answer_task {key, answer, take_back?, fingerprint}` is ac's done or not-doing on
+one of their own task rows: `answer` is `done` or `not-doing`, `take_back` takes that
+answer back, and `fingerprint` is the row's fingerprint as it was shown, so a row that
+changed since is refused. The server runs the gestore's `asks.py task-answer ... --via
+herdr --client <id>` on its own machine (`[tasks] asks_py` names the script) and
+answers `{type: "ask_task_answered", key, state, error?, answer?}` when it ends, up to
+20 seconds later. `state` is `saved` or `taken_back` when the row changed, and
+`conflict`, `refused`, `bus_down`, `timeout` or `failed` when it did not. The child
+gets a fixed environment (`PATH`, `HOME`, `LANG`, `PYTHONIOENCODING`) and nothing of
+the server's own: it holds no bus credential of herdr's, and asks.py reads the relay
+file itself. The method is advertised to client shells only where the server has it;
+a request for a key that is not a task row, or not a row the server has read, is an
+error (`not_a_task_row`, `ask_not_found`), and so is a second answer while two are
+still being saved (`ask_answer_busy`).
 
 Both lists are paged: `limit` (500 when absent, 2000 at most) and `offset`, in key
 order, and the answer's `total` counts every match before the page is cut. Each
