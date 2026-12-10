@@ -1270,7 +1270,7 @@
           "key": "ui.tab_bar_right",
           "type": "array",
           "default": "[]",
-          "description": "Configure ordered right-aligned tab bar entries. Supported types are zoom, hostname, datetime, text, command, load, uptime, cpu, and memory. Any entry takes optional icon, fg, bg, value_fg, and italic keys; a hostname entry also takes a hosts table of per-machine aliases and colours.",
+          "description": "Configure ordered right-aligned tab bar entries. Supported types are zoom, hostname, datetime, text, command, load, uptime, cpu, memory, and notification. Any entry takes optional icon, fg, bg, value_fg, and italic keys; a hostname entry also takes a hosts table of per-machine aliases and colours.",
           "values": [
             "zoom",
             "hostname",
@@ -1280,7 +1280,8 @@
             "load",
             "uptime",
             "memory",
-            "cpu"
+            "cpu",
+            "notification"
           ]
         },
         {
@@ -1492,6 +1493,12 @@
             "corner",
             "pane"
           ]
+        },
+        {
+          "key": "ui.toast.herdr.in_tab_bar",
+          "type": "boolean",
+          "default": "false",
+          "description": "Show the visible notification as the tab bar's notification chip instead of the floating card, while a notification entry of ui.tab_bar_right is shown there. A click on the chip does what a click on the card does. Without such an entry, or on a narrow bar that drops it, the card is drawn as usual."
         },
         {
           "key": "ui.toast.clipboard.enabled",

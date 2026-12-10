@@ -438,6 +438,12 @@ Four more entry types show the host's numbers. They resolve on the Herdr server,
 
 One sampler reads the OS every `interval_seconds` (default 2, 1–31,536,000; the shortest value among these entries wins) and never runs while drawing. A CPU figure needs two samples, so it appears about half a second after startup or reload. An entry whose value the platform cannot read is hidden: Windows shows none of the four. macOS and Linux read them natively without starting a process.
 
+#### Notification chip
+
+`{ type = "notification" }` shows the notification that is on screen (the one the floating card would draw) as its own entry at the place it is listed, for example just left of `load`: a dot coloured by kind (red when an agent needs attention, blue when it finished, the accent otherwise) and the title and body on one line, such as `manager-lab finished · g-lab`, cut at 40 cells. The client fills it, so it takes no space while there is no notification, and it takes the same `icon`, `fg`, `bg`, `value_fg` and `italic` keys as any entry; an entry `bg` or `icon` replaces the colour or dot. It works in both looks and drops like any entry on a narrow bar. A click on the chip does what a click on the card does. An older client shows nothing for it.
+
+Set `ui.toast.herdr.in_tab_bar = true` to stop the floating card while the chip is drawn; without the chip (no such entry, or dropped on a narrow bar) the card is drawn as usual. A card that stays floating never covers the tab row.
+
 #### Icons and pills
 
 Every entry type takes five optional style keys:
