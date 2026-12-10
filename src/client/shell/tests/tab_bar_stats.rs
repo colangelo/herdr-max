@@ -1,6 +1,8 @@
 //! Styled `tab_bar_right` pills with Powerline arrows (fork issue 502).
 use super::*;
-use crate::protocol::{ClientShellResourceFacts, ClientShellTabStatusSegment, ClientTabBarStyle};
+use crate::protocol::{
+    ClientShellResourceFacts, ClientShellTabStatusSegment, ClientTabBarLook, ClientTabBarStyle,
+};
 use ratatui::style::Color;
 
 const LEFT_ARROW: &str = "\u{e0b2}";
@@ -17,6 +19,7 @@ fn pill(fg: Option<&str>, bg: Option<&str>) -> ClientTabBarStyle {
         fg: fg.map(str::to_owned),
         bg: bg.map(str::to_owned),
         italic: false,
+        ..Default::default()
     }
 }
 
@@ -187,4 +190,173 @@ fn an_italic_style_draws_the_value_in_italics() {
     assert!(!row[clock]
         .modifier
         .contains(ratatui::style::Modifier::ITALIC));
+}
+
+fn chip_entry(icon: Option<&str>, bg: Option<&str>) -> ClientTabBarStyle {
+    ClientTabBarStyle {
+        bg: bg.map(str::to_owned),
+        icon: icon.map(str::to_owned),
+        ..Default::default()
+    }
+}
+
+fn chip_status(
+    segments: Vec<ClientShellTabStatusSegment>,
+    styles: Vec<ClientTabBarStyle>,
+) -> ClientShellSnapshot {
+    let mut projected = with_status(segments, " · ", Some(styles));
+    if let Some(facts) = projected.resource_facts.as_mut() {
+        facts.tab_bar_look = Some(ClientTabBarLook {
+            look: "chip".into(),
+            value_bg: Some("#31353f".into()),
+            value_fg: Some("#abb2bf".into()),
+        });
+    }
+    projected
+}
+
+#[test]
+fn chip_look_draws_the_icon_on_the_entry_colour_and_the_value_on_the_neutral_area() {
+    let row = top_row(
+        chip_status(
+            vec![segment("I  1.52"), segment("J  m4m")],
+            vec![
+                chip_entry(Some("I"), Some("#61afef")),
+                ClientTabBarStyle {
+                    value_fg: Some("#112233".into()),
+                    italic: true,
+                    ..chip_entry(Some("J"), Some("#d78700"))
+                },
+            ],
+        ),
+        120,
+    );
+    let grey = Color::Rgb(0x31, 0x35, 0x3f);
+    let chip = Color::Rgb(0x61, 0xaf, 0xef);
+    let icon = position(&row, "I");
+    // The chip: the icon on the entry colour with a readable text colour.
+    assert_eq!(row[icon].bg, chip);
+    assert_ne!(row[icon].fg, chip);
+    // The arrow into the chip: chip colour over the bar (first entry).
+    assert_eq!(row[icon - 2].symbol(), LEFT_ARROW);
+    assert_eq!(row[icon - 2].fg, chip);
+    assert_ne!(row[icon - 2].bg, chip);
+    // The notch into the value area: grey over the chip.
+    assert_eq!(row[icon + 2].symbol(), LEFT_ARROW);
+    assert_eq!(row[icon + 2].fg, grey);
+    assert_eq!(row[icon + 2].bg, chip);
+    // The value: neutral text on the neutral area, upright, no icon in it.
+    let value = position(&row, "1.52");
+    assert_eq!(row[value].bg, grey);
+    assert_eq!(row[value].fg, Color::Rgb(0xab, 0xb2, 0xbf));
+    assert!(!row[value]
+        .modifier
+        .contains(ratatui::style::Modifier::ITALIC));
+    assert!(
+        !row_text(&row).contains("I  1.52"),
+        "icon is not in the value"
+    );
+    // The second entry opens on the first value area, and its value takes
+    // its own colour and italics.
+    let second = position(&row, "J");
+    assert_eq!(row[second - 2].symbol(), LEFT_ARROW);
+    assert_eq!(row[second - 2].fg, Color::Rgb(0xd7, 0x87, 0x00));
+    assert_eq!(row[second - 2].bg, grey);
+    assert_eq!(row[second].bg, Color::Rgb(0xd7, 0x87, 0x00));
+    let host = position(&row, "m4m");
+    assert_eq!(row[host].fg, Color::Rgb(0x11, 0x22, 0x33));
+    assert_eq!(row[host].bg, grey);
+    assert!(row[host]
+        .modifier
+        .contains(ratatui::style::Modifier::ITALIC));
+    assert!(!row[second]
+        .modifier
+        .contains(ratatui::style::Modifier::ITALIC));
+    // The value area carries on past the text and the block ends on it.
+    assert_eq!(row[host + 3].bg, grey);
+    assert_eq!(row[host + 4].bg, grey);
+}
+
+#[test]
+fn chip_look_entry_without_an_icon_is_only_the_value_area() {
+    let row = top_row(
+        chip_status(
+            vec![segment("m4m")],
+            vec![chip_entry(None, Some("#d78700"))],
+        ),
+        100,
+    );
+    let value = position(&row, "m4m");
+    assert_eq!(row[value].bg, Color::Rgb(0x31, 0x35, 0x3f));
+    assert!(
+        !row.iter().any(|cell| cell.symbol() == LEFT_ARROW),
+        "no chip, no arrows: {:?}",
+        row_text(&row)
+    );
+    assert!(!row
+        .iter()
+        .any(|cell| cell.bg == Color::Rgb(0xd7, 0x87, 0x00)));
+}
+
+#[test]
+fn chip_look_narrow_bar_drops_the_leftmost_entry_first() {
+    let projected = chip_status(
+        vec![segment("A  FIRST"), segment("B  SECOND")],
+        vec![
+            chip_entry(Some("A"), Some("#101010")),
+            chip_entry(Some("B"), Some("#202020")),
+        ],
+    );
+    let shown = |width: u16| {
+        let text = row_text(&top_row(projected.clone(), width));
+        (text.contains("FIRST"), text.contains("SECOND"))
+    };
+    assert_eq!(shown(120), (true, true));
+    let widths: Vec<(u16, (bool, bool))> = (20..=120u16).rev().map(|w| (w, shown(w))).collect();
+    let (_, only_last) = widths
+        .iter()
+        .find(|(_, state)| *state == (false, true))
+        .expect("a width that keeps only the last entry");
+    assert_eq!(*only_last, (false, true));
+    assert!(
+        widths.iter().all(|(_, state)| *state != (true, false)),
+        "the rightmost stays longest"
+    );
+    assert_eq!(widths.last().unwrap().1, (false, false), "tabs win last");
+}
+
+#[test]
+fn chip_look_without_readable_colours_falls_back_and_pill_look_is_unchanged() {
+    // An unreadable value area colour leaves the bar background and the
+    // theme's text colour; the entry colour still holds the chip.
+    let mut projected = chip_status(
+        vec![segment("I  1")],
+        vec![chip_entry(Some("I"), Some("#61afef"))],
+    );
+    if let Some(look) = projected
+        .resource_facts
+        .as_mut()
+        .and_then(|facts| facts.tab_bar_look.as_mut())
+    {
+        look.value_bg = Some("nonsense".into());
+        look.value_fg = None;
+    }
+    let row = top_row(projected, 100);
+    let icon = position(&row, "I");
+    assert_eq!(row[icon].bg, Color::Rgb(0x61, 0xaf, 0xef));
+    assert_ne!(row[position(&row, "1")].bg, Color::Rgb(0x31, 0x35, 0x3f));
+
+    // Another look name, or none, is the pill look with the folded text.
+    let mut other = chip_status(
+        vec![segment("I  1")],
+        vec![chip_entry(Some("I"), Some("#61afef"))],
+    );
+    if let Some(look) = other
+        .resource_facts
+        .as_mut()
+        .and_then(|facts| facts.tab_bar_look.as_mut())
+    {
+        look.look = "future".into();
+    }
+    assert!(row_text(&top_row(other, 100)).contains(" I  1 "));
 }

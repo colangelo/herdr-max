@@ -239,7 +239,30 @@ enum StatusPart {
         prev: Option<usize>,
         next: Option<usize>,
     },
+    /// `chip` look (fork issue 508): the arrow into the chip, in the chip's
+    /// colour over whatever came before.
+    ChipOpen {
+        index: usize,
+    },
+    /// The chip itself, the icon on the entry's colour.
+    ChipIcon {
+        index: usize,
+        text: String,
+    },
+    /// The arrow from the chip into the value area, in the area's colour.
+    ChipNotch {
+        index: usize,
+    },
+    /// The value on the neutral area.
+    ChipValue {
+        index: usize,
+        text: String,
+    },
 }
+
+/// The glyph of the chip look's arrow and notch: a left-pointing wedge, as
+/// in ac's tmux line.
+const CHIP_ARROW: &str = "\u{e0b2}";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArrowDirection {
@@ -283,6 +306,45 @@ fn segment_colours(snapshot: &ClientShellSnapshot, index: usize) -> (Option<Colo
     (parse(&style.fg), parse(&style.bg))
 }
 
+/// The `chip` look and its value area colours, when the endpoint asked for it
+/// (fork issue 508). The colours are `None` when the client cannot read them.
+fn chip_look(snapshot: &ClientShellSnapshot) -> Option<(Option<Color>, Option<Color>)> {
+    let look = snapshot
+        .resource_facts
+        .as_ref()
+        .and_then(|facts| facts.tab_bar_look.as_ref())
+        .filter(|look| look.look == "chip")?;
+    let parse = |value: &Option<String>| value.as_deref().and_then(crate::config::try_parse_color);
+    Some((parse(&look.value_bg), parse(&look.value_fg)))
+}
+
+/// The style the endpoint sent for segment `index`, if the list fits.
+fn segment_style_of(
+    snapshot: &ClientShellSnapshot,
+    index: usize,
+) -> Option<&crate::protocol::ClientTabBarStyle> {
+    snapshot
+        .resource_facts
+        .as_ref()
+        .and_then(|facts| facts.tab_bar_styles.as_ref())
+        .filter(|styles| styles.len() == snapshot.tab_bar_right.len())
+        .and_then(|styles| styles.get(index))
+}
+
+/// The chip's icon and the value, split from the folded segment text. An
+/// entry without a separate icon is all value.
+fn chip_split(snapshot: &ClientShellSnapshot, index: usize) -> (Option<&str>, &str) {
+    let text = snapshot.tab_bar_right[index].text.as_str();
+    let icon = segment_style_of(snapshot, index).and_then(|style| style.icon.as_deref());
+    match icon.and_then(|icon| {
+        text.strip_prefix(icon)
+            .map(|rest| (icon, rest.trim_start_matches(' ')))
+    }) {
+        Some((icon, value)) => (Some(icon), value),
+        None => (None, text),
+    }
+}
+
 /// The endpoint asked for an italic value (fork issue 504).
 fn segment_italic(snapshot: &ClientShellSnapshot, index: usize) -> bool {
     snapshot
@@ -297,6 +359,9 @@ fn segment_italic(snapshot: &ClientShellSnapshot, index: usize) -> bool {
 /// The segments from `first` on, with separators and, for a Powerline arrow
 /// beside a coloured pill, an arrow at each end of the block.
 fn status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<StatusPart> {
+    if chip_look(snapshot).is_some() {
+        return chip_status_parts(snapshot, first);
+    }
     let separator = &snapshot.tab_bar_right_separator;
     let direction = arrow_direction(separator);
     let count = snapshot.tab_bar_right.len();
@@ -337,12 +402,43 @@ fn status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<StatusPart>
     parts
 }
 
+/// The chip look's parts: per entry the arrow into the chip, the chip and the
+/// notch when it has an icon, then its value on the neutral area. The
+/// separator is not used; the value area's padding spaces the entries.
+fn chip_status_parts(snapshot: &ClientShellSnapshot, first: usize) -> Vec<StatusPart> {
+    let mut parts = Vec::new();
+    for index in first..snapshot.tab_bar_right.len() {
+        let (icon, value) = if snapshot.tab_bar_right[index].accent {
+            (None, snapshot.tab_bar_right[index].text.as_str())
+        } else {
+            chip_split(snapshot, index)
+        };
+        if let Some(icon) = icon {
+            parts.push(StatusPart::ChipOpen { index });
+            parts.push(StatusPart::ChipIcon {
+                index,
+                text: format!(" {icon} "),
+            });
+            parts.push(StatusPart::ChipNotch { index });
+        }
+        parts.push(StatusPart::ChipValue {
+            index,
+            text: format!(" {value}  "),
+        });
+    }
+    parts
+}
+
 fn status_parts_width(snapshot: &ClientShellSnapshot, parts: &[StatusPart]) -> u16 {
     let separator_width = display_width(&snapshot.tab_bar_right_separator);
+    let arrow_width = display_width(CHIP_ARROW);
     parts.iter().fold(0u16, |width, part| {
         width.saturating_add(match part {
-            StatusPart::Segment { text, .. } => display_width(text),
+            StatusPart::Segment { text, .. }
+            | StatusPart::ChipIcon { text, .. }
+            | StatusPart::ChipValue { text, .. } => display_width(text),
             StatusPart::Separator { .. } => separator_width,
+            StatusPart::ChipOpen { .. } | StatusPart::ChipNotch { .. } => arrow_width,
         })
     })
 }
@@ -423,9 +519,70 @@ fn render_tab_bar_status(
             None => palette.panel_bg,
         }
     };
+    let chip = chip_look(snapshot);
+    let value_bg = chip.and_then(|(bg, _)| bg).unwrap_or(palette.panel_bg);
+    let value_fg_default = chip.and_then(|(_, fg)| fg).unwrap_or(palette.overlay1);
+    // The chip's colour: the entry's `bg`, the accent without one.
+    let chip_colour = |index: usize| segment_colours(snapshot, index).1.unwrap_or(palette.accent);
+    // What the part drawn last ended on, so an arrow into a chip sits on it.
+    let mut last_bg = palette.panel_bg;
     let mut x = status.x;
     for part in &parts {
         match part {
+            StatusPart::ChipOpen { index } => {
+                let style = Style::default().fg(chip_colour(*index)).bg(last_bg);
+                let width = display_width(CHIP_ARROW);
+                put_text(buffer, x, area.y, width, CHIP_ARROW, style);
+                x = x.saturating_add(width);
+                last_bg = chip_colour(*index);
+            }
+            StatusPart::ChipIcon { index, text } => {
+                let colour = chip_colour(*index);
+                let fg = segment_colours(snapshot, *index)
+                    .0
+                    .unwrap_or_else(|| contrasting_foreground(colour, palette));
+                let width = display_width(text);
+                put_text(
+                    buffer,
+                    x,
+                    area.y,
+                    width,
+                    text,
+                    Style::default().fg(fg).bg(colour),
+                );
+                x = x.saturating_add(width);
+            }
+            StatusPart::ChipNotch { index } => {
+                let style = Style::default().fg(value_bg).bg(chip_colour(*index));
+                let width = display_width(CHIP_ARROW);
+                put_text(buffer, x, area.y, width, CHIP_ARROW, style);
+                x = x.saturating_add(width);
+                last_bg = value_bg;
+            }
+            StatusPart::ChipValue { index, text } => {
+                let segment = &snapshot.tab_bar_right[*index];
+                let own_fg = segment_style_of(snapshot, *index)
+                    .and_then(|style| style.value_fg.as_deref())
+                    .and_then(crate::config::try_parse_color);
+                let mut style = if segment.accent {
+                    last_bg = palette.accent;
+                    Style::default()
+                        .fg(palette.accent_foreground())
+                        .bg(palette.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    last_bg = value_bg;
+                    Style::default()
+                        .fg(own_fg.unwrap_or(value_fg_default))
+                        .bg(value_bg)
+                };
+                if segment_italic(snapshot, *index) {
+                    style = style.add_modifier(Modifier::ITALIC);
+                }
+                let width = display_width(text);
+                put_text(buffer, x, area.y, width, text, style);
+                x = x.saturating_add(width);
+            }
             StatusPart::Separator { prev, next } => {
                 let (left, right) = (fill(*prev), fill(*next));
                 let style = match direction {
