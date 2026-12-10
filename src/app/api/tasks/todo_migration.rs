@@ -149,10 +149,6 @@ impl App {
             self.todo_migration.captured.clone().unwrap_or_default()
         };
 
-        let stamped_before = captured
-            .iter()
-            .filter(|(_, source)| self.todo_is_stamped(source))
-            .count();
         let mut queued = 0;
         let mut stamped_now = false;
         let mut entries = Vec::with_capacity(captured.len());
@@ -184,6 +180,11 @@ impl App {
         if stamped_now {
             self.state.mark_session_dirty_urgent();
         }
+        // Counted after this pass, so the run that writes the stamps reports them.
+        let stamped = captured
+            .iter()
+            .filter(|(_, source)| self.todo_is_stamped(source))
+            .count();
         let count = |status: &str| entries.iter().filter(|e| e.status == status).count() as u32;
         let report = TodoMigrationReport {
             host: identity.host.to_string(),
@@ -203,7 +204,7 @@ impl App {
             would_create: count("would_create"),
             mismatch: count("mismatch"),
             failed: count("failed"),
-            stamped: stamped_before as u32,
+            stamped: stamped as u32,
             entries,
         };
         encode_success(
@@ -419,6 +420,7 @@ mod tests {
         assert_eq!(first["total"], 2);
         assert_eq!(first["ok"], 2);
         assert_eq!(first["clean"], true);
+        assert_eq!(first["stamped"], 2, "the run that stamps reports it");
         let keys = |report: &serde_json::Value| -> Vec<String> {
             report["entries"]
                 .as_array()
