@@ -26,6 +26,7 @@ mod repo;
 mod runs;
 mod service;
 mod store;
+mod todo_migration;
 
 pub(crate) use asks::parse_event as parse_ask_event;
 pub(crate) use asks::{AskCache, AskChange, AskEntry, AskRecord};
@@ -54,3 +55,4 @@ pub(crate) use store::{
     Mirror, MirrorEvent, MirrorSink, StoreError, StoreKey, StoreResult, TaskStore, WatchEvent,
     WatchSink,
 };
+pub(crate) use todo_migration::{expected_task, mismatches, LinkSource, TodoSource};
