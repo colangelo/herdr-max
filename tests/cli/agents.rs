@@ -755,11 +755,16 @@ fn agent_start_follows_its_named_terminal_when_the_pane_moves() {
     let socket_path = runtime_dir.join("herdr.sock");
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
+    // The fake agent shows itself only once the test has moved the pane, so
+    // the start (which settles a fixed delay after the agent shows) cannot
+    // finish on the old pane however slow the host is.
+    let moved_marker = base.join("moved");
     let fake_pi = bin.join("pi");
     fs::write(
         &fake_pi,
         format!(
-            "#!/bin/sh\nHERDR_AGENT=pi exec '{}' 10\n",
+            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nHERDR_AGENT=pi exec '{}' 10\n",
+            moved_marker.display(),
             readable_sleep(&bin).display()
         ),
     )
@@ -821,6 +826,7 @@ fn agent_start_follows_its_named_terminal_when_the_pane_moves() {
         "move failed: {}",
         String::from_utf8_lossy(&moved.stderr)
     );
+    fs::write(&moved_marker, "").unwrap();
 
     let started = starter.join().unwrap();
     assert!(
