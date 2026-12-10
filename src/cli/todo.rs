@@ -3,6 +3,10 @@ use crate::api::schema::Method;
 pub(crate) mod bindings;
 
 pub(super) fn run_todo_command(args: &[String]) -> std::io::Result<i32> {
+    // A task key in place of a todo number names the task itself.
+    if let Some(task_args) = super::todo_alias::task_args(args) {
+        return super::task::run_task_command(&task_args);
+    }
     use super::projection::ParseError;
     let invocation = match bindings::invocation(args, super::target::caller_pane_id().as_deref()) {
         Ok(invocation) => invocation,
@@ -13,6 +17,10 @@ pub(super) fn run_todo_command(args: &[String]) -> std::io::Result<i32> {
         }
         Err(ParseError::Io(error)) => return Err(error),
     };
+    // On a server with the task store the todo verbs are task calls.
+    if let Some(code) = super::todo_alias::run(&invocation)? {
+        return Ok(code);
+    }
     let response = super::send_request(&invocation.request)?;
     if invocation.json || response.get("error").is_some() {
         return super::print_response(&response);
@@ -89,7 +97,7 @@ fn todo_mutation_line(response: &serde_json::Value, verb: &str) -> String {
 /// One rendered todo. `*` marks an outstanding todo, matching how
 /// `herdr notification list` marks unread entries. A link is shown by the
 /// label it captured, with `(gone)` when its target pane no longer exists.
-fn format_todo_line(todo: &serde_json::Value, show_pane: bool) -> String {
+pub(super) fn format_todo_line(todo: &serde_json::Value, show_pane: bool) -> String {
     let done = todo["done"].as_bool().unwrap_or(false);
     let marker = if done { " " } else { "*" };
     let id = todo["id"].as_u64().unwrap_or(0);

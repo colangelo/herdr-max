@@ -11,10 +11,11 @@
     ],
     "requests": [
       {
-        "method": "todo.add",
+        "method": "task.add",
         "params": {
+          "title": "review the port",
           "pane_id": "w1:p2",
-          "text": "review the port"
+          "via": "cli"
         }
       }
     ]
@@ -34,12 +35,12 @@
     ],
     "requests": [
       {
-        "method": "todo.add",
+        "method": "task.add",
         "params": {
-          "link_pane_id": "w1:p3",
+          "title": "high priority",
           "pane_id": "w1:p2",
-          "priority": "high",
-          "text": "high priority"
+          "via": "cli",
+          "priority": "high"
         }
       }
     ]
@@ -55,9 +56,10 @@
     ],
     "requests": [
       {
-        "method": "todo.list",
+        "method": "task.list",
         "params": {
-          "pane_id": "w1:p2"
+          "pane_id": "w1:p2",
+          "include_closed": true
         }
       }
     ]
@@ -72,8 +74,10 @@
     ],
     "requests": [
       {
-        "method": "todo.list",
-        "params": {}
+        "method": "task.list",
+        "params": {
+          "include_closed": true
+        }
       }
     ]
   },
@@ -88,6 +92,13 @@
       "--json"
     ],
     "requests": [
+      {
+        "method": "task.list",
+        "params": {
+          "pane_id": "w1:p2",
+          "include_closed": true
+        }
+      },
       {
         "method": "todo.update",
         "params": {
@@ -109,6 +120,13 @@
       "--json"
     ],
     "requests": [
+      {
+        "method": "task.list",
+        "params": {
+          "pane_id": "w1:p2",
+          "include_closed": true
+        }
+      },
       {
         "method": "todo.update",
         "params": {
@@ -137,6 +155,13 @@
     ],
     "requests": [
       {
+        "method": "task.list",
+        "params": {
+          "pane_id": "w1:p2",
+          "include_closed": true
+        }
+      },
+      {
         "method": "todo.update",
         "params": {
           "id": 7,
@@ -161,6 +186,13 @@
     ],
     "requests": [
       {
+        "method": "task.list",
+        "params": {
+          "pane_id": "w1:p2",
+          "include_closed": true
+        }
+      },
+      {
         "method": "todo.update",
         "params": {
           "clear_link": true,
@@ -182,6 +214,13 @@
     ],
     "requests": [
       {
+        "method": "task.list",
+        "params": {
+          "pane_id": "w1:p2",
+          "include_closed": true
+        }
+      },
+      {
         "method": "todo.remove",
         "params": {
           "id": 7,
@@ -201,7 +240,7 @@
     ],
     "requests": [
       {
-        "method": "todo.clear",
+        "method": "task.list",
         "params": {
           "pane_id": "w1:p2"
         }
@@ -220,9 +259,8 @@
     ],
     "requests": [
       {
-        "method": "todo.clear",
+        "method": "task.list",
         "params": {
-          "done_only": true,
           "pane_id": "w1:p2"
         }
       }

@@ -53,6 +53,7 @@ mod target;
 mod task;
 mod title;
 mod todo;
+mod todo_alias;
 mod workspace;
 pub(crate) mod workspace_bindings;
 pub(crate) mod worktree;

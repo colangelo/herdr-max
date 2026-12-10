@@ -14,13 +14,13 @@ use serde_json::Value;
 use super::projection::ParseError;
 use crate::api::schema::{
     Method, Request, TaskAddParams, TaskBindParams, TaskFields, TaskListParams,
-    TaskMoveStatusParams, TaskPriorityInfo, TaskTarget, TaskUpdateParams, TaskWriteStatusParams,
-    TodoAddParams, TodoListParams, TodoRemoveParams, TodoUpdateParams,
+    TaskMigrateTodosParams, TaskMoveStatusParams, TaskPriorityInfo, TaskTarget, TaskUpdateParams,
+    TaskWriteStatusParams, TodoAddParams, TodoListParams, TodoRemoveParams, TodoUpdateParams,
 };
 use crate::terminal::todo::TodoPriority;
 
 /// How long a write is waited for before it is reported "pending sync".
-const DEFAULT_WAIT: Duration = Duration::from_millis(3000);
+pub(super) const DEFAULT_WAIT: Duration = Duration::from_millis(3000);
 const POLL: Duration = Duration::from_millis(50);
 
 fn key_arg() -> Arg {
@@ -115,6 +115,23 @@ pub(crate) fn command() -> Command {
         .subcommand(status_command("done", "Mark a task done"))
         .subcommand(status_command("drop", "Drop a task"))
         .subcommand(status_command("reopen", "Reopen a done or dropped task"))
+        .subcommand(
+            Command::new("migrate-todos")
+                .about("Move every pane todo of this server into the task store, and report")
+                .arg(
+                    Arg::new("dry-run")
+                        .long("dry-run")
+                        .action(ArgAction::SetTrue)
+                        .help("Only report what would be made; write nothing, freeze nothing"),
+                )
+                .arg(Arg::new("json").long("json").action(ArgAction::SetTrue))
+                .arg(
+                    Arg::new("wait-ms")
+                        .long("wait-ms")
+                        .value_name("MS")
+                        .help("How long to wait for the store (default 60000)"),
+                ),
+        )
         .subcommand(common(pane_args(
             Command::new("bind")
                 .about("Put a task on a pane, or take it off")
@@ -368,6 +385,9 @@ fn plan(args: &[String], caller: Option<&str>) -> Result<Plan, ParseError> {
 }
 
 pub(super) fn run_task_command(args: &[String]) -> std::io::Result<i32> {
+    if args.first().map(String::as_str) == Some("migrate-todos") {
+        return run_migrate_todos(args);
+    }
     let plan = match plan(args, super::target::caller_pane_id().as_deref()) {
         Ok(plan) => plan,
         Err(ParseError::Clap(error)) => return super::print_clap_error(&error),
@@ -432,7 +452,7 @@ fn run_plan(mut plan: Plan) -> std::io::Result<i32> {
 }
 
 /// Ask `task.write_status` until the write has an outcome or `wait` is up.
-fn wait_for_outcome(write_id: &str, wait: Duration) -> std::io::Result<Option<Value>> {
+pub(super) fn wait_for_outcome(write_id: &str, wait: Duration) -> std::io::Result<Option<Value>> {
     let deadline = Instant::now() + wait;
     loop {
         let status = super::send_request(&Request {
@@ -705,6 +725,121 @@ fn todo_fallback(plan: &Plan) -> std::io::Result<i32> {
         named_println!("{past} todo");
     }
     Ok(0)
+}
+
+/// How long `migrate-todos` waits for the store to take every task.
+const MIGRATE_WAIT: Duration = Duration::from_secs(60);
+const MIGRATE_POLL: Duration = Duration::from_millis(300);
+
+fn run_migrate_todos(args: &[String]) -> std::io::Result<i32> {
+    let (dry_run, json, wait) =
+        match super::projection::parse(command().bin_name("herdr task"), args, |matches| {
+            let (_, matches) = matches
+                .subcommand()
+                .ok_or_else(|| ParseError::Usage("missing task command".into()))?;
+            Ok((
+                flag(matches, "dry-run"),
+                flag(matches, "json"),
+                number(matches, "wait-ms")?
+                    .map(Duration::from_millis)
+                    .unwrap_or(MIGRATE_WAIT),
+            ))
+        }) {
+            Ok(parsed) => parsed,
+            Err(ParseError::Clap(error)) => return super::print_clap_error(&error),
+            Err(ParseError::Usage(message)) => {
+                named_eprintln!("{message}");
+                return Ok(2);
+            }
+            Err(ParseError::Io(error)) => return Err(error),
+        };
+    let deadline = Instant::now() + wait;
+    let mut restart = true;
+    let response = loop {
+        let response = super::send_request(&Request {
+            id: "cli:task:migrate-todos".into(),
+            method: Method::TaskMigrateTodos(TaskMigrateTodosParams { dry_run, restart }),
+        })?;
+        restart = false;
+        if response.get("error").is_some() {
+            if error_code(&response) == Some("unknown_method") {
+                named_eprintln!("this server has no task store to migrate todos into");
+                return Ok(1);
+            }
+            return super::print_response(&response);
+        }
+        let report = &response["result"]["report"];
+        if report["state"].as_str() != Some("pending") || Instant::now() >= deadline {
+            break response;
+        }
+        std::thread::sleep(MIGRATE_POLL.min(deadline.saturating_duration_since(Instant::now())));
+    };
+    let report = &response["result"]["report"];
+    if json {
+        super::print_json(&response);
+    } else {
+        print!("{}", migration_text(report));
+    }
+    let clean = report["clean"].as_bool() == Some(true);
+    Ok(if clean || dry_run { 0 } else { 1 })
+}
+
+/// The per-Mac report: a summary line, then every todo with the task it became.
+fn migration_text(report: &Value) -> String {
+    use super::target::shown;
+    use std::fmt::Write as _;
+    let number = |field: &str| report[field].as_u64().unwrap_or(0);
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "todo migration on {} ({}){}: {} todos, {} ok, {} pending, {} mismatch, {} failed{}",
+        shown(report["host"].as_str().unwrap_or("?")),
+        shown(report["session"].as_str().unwrap_or("?")),
+        if report["dry_run"].as_bool() == Some(true) {
+            " [dry run]"
+        } else {
+            ""
+        },
+        number("total"),
+        number("ok"),
+        number("pending"),
+        number("mismatch"),
+        number("failed"),
+        if report["dry_run"].as_bool() == Some(true) {
+            format!(", {} would be made", number("would_create"))
+        } else {
+            String::new()
+        },
+    );
+    for entry in report["entries"].as_array().into_iter().flatten() {
+        let _ = write!(
+            out,
+            "{:<12} {} {:>4}  {}  {}",
+            shown(entry["status"].as_str().unwrap_or("?")),
+            shown(entry["pane_id"].as_str().unwrap_or("")),
+            entry["todo_id"].as_u64().unwrap_or(0),
+            shown(entry["task_key"].as_str().unwrap_or("")),
+            shown(entry["text"].as_str().unwrap_or("")),
+        );
+        if let Some(review) = entry["review"].as_str() {
+            let _ = write!(out, "  [{}]", shown(review));
+        }
+        for problem in entry["problems"].as_array().into_iter().flatten() {
+            let _ = write!(out, "  ! {}", shown(problem.as_str().unwrap_or("")));
+        }
+        out.push('\n');
+    }
+    let verdict = if report["dry_run"].as_bool() == Some(true) {
+        "dry run: nothing was written and the todo store was not frozen"
+    } else if report["clean"].as_bool() == Some(true) {
+        "clean: every todo matches its task"
+    } else if report["state"].as_str() == Some("pending") {
+        "not settled: the store has not taken every task yet; run it again"
+    } else {
+        "NOT clean: the todo store stays read-only until every todo is ok"
+    };
+    let _ = writeln!(out, "{verdict}");
+    out
 }
 
 #[cfg(test)]

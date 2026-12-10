@@ -191,11 +191,16 @@ herdr task show <key> [--json]
 herdr task update <key> [--title TEXT] [--body TEXT] [--priority P] [--horizon H] [--owner SESSION] [--waits-on ROW] [--review TEXT] [--rev N] [--json]
 herdr task done|drop|reopen <key> [--reason TEXT] [--rev N] [--by NAME] [--json]
 herdr task bind <key> [--pane ID|--current|--clear] [--related] [--rev N] [--json]
+herdr task migrate-todos [--dry-run] [--wait-ms MS] [--json]
 ```
 
 Tasks are the shared counterpart of todos: they live in the task store (see the `[tasks]` config), belong to a host, can name an agent session as their owner, and can sit on a pane. A task key looks like `task.m4m.tk-01j...`. `task add` puts the task on the calling pane (`HERDR_PANE_ID`) unless you pass `--pane`; `task list` shows every pane's tasks unless you narrow it with `--pane` or `--current`, and leaves done and dropped tasks out unless you pass `--closed`.
 
 A write is taken at once and kept on disk before the store has it. The command then waits up to three seconds (`--wait-ms`, or `--no-wait`) for the store to take it and prints `saved (revision N)`. If the store has not answered by then, it prints `pending sync` and exits 0: the write is not lost. A write the store refused because the task changed under you exits 1 with `conflict`. `update` and `bind` read the task first and write against that revision; pass `--rev` to write against one you read earlier. With `--json` the answer of the write carries an `outcome` and `synced` field once the wait is over.
+
+`task migrate-todos` moves every pane todo of the server into the task store and prints a report: one line per todo with the task it became, checked by content (text, done, priority and both pane bindings) against the todos as they were when the run began. From the moment a real run starts, `todo.add`, `todo.update`, `todo.remove` and `todo.clear` answer `todo_migrating` and `todo.list` keeps working. A task is `tk-m-<h>`, where `<h>` is fixed by the todo's host, pane, number and creation time, so the command is safe to run again: nothing is made twice, and each task is checked again. It exits 0 only when every todo matches its task; `--dry-run` writes nothing, freezes nothing and always exits 0. A todo that starts `your call:` becomes a task with `review` set to `your-call`, listed for the desk to decide; nothing is written to the asks bucket.
+
+Once the task store is on, `herdr todo add|done|undone|edit|rm|clear|list` are carried out as `task` calls and print one note on stderr saying so. A todo's old number still names its task (the task records the todo it came from), and a task key can stand in for the number: `herdr todo done task.m4m.tk-01j...`. A todo that has not been migrated yet is still listed and still handled by the old store.
 
 Against a server that has no task store (an older one), `add`, `list`, `done`, `reopen` and `drop` use that pane's todos instead, name the todo by its number, and say so on stderr. The other verbs report that the server cannot do them.
 

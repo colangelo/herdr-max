@@ -93,8 +93,14 @@ fn fork_cli_requests_match_the_unit_inventory_over_the_socket() {
             "{argv:?}: {:?}",
             captured.output
         );
+        // The todo verbs are task calls now and say so, once, on stderr.
+        let stderr = String::from_utf8_lossy(&captured.output.stderr);
         assert!(
-            captured.output.stderr.is_empty(),
+            stderr.is_empty()
+                || (argv[0] == "todo"
+                    && stderr.starts_with(
+                        "note: herdr todo is an alias of herdr task; todos are now tasks",
+                    )),
             "{argv:?}: {:?}",
             captured.output
         );
