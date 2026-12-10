@@ -127,6 +127,7 @@ fn fork_methods_are_in_the_operations_table() {
         "task.done",
         "task.drop",
         "task.list",
+        "task.migrate_todos",
         "task.reopen",
         "task.resolve_conflict",
         "task.show",

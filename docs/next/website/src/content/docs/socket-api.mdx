@@ -100,7 +100,7 @@ Raw socket method names use dot notation:
 | Server | `ping`, `server.stop`, `server.reload_config`, `server.agent_manifests`, `server.reload_agent_manifests` |
 | Notification | `notification.show`, `notification.list`, `notification.mark_seen`, `notification.clear` |
 | Todo | `todo.list`, `todo.add`, `todo.update`, `todo.remove`, `todo.clear` |
-| Task | `task.list`, `task.show`, `task.add`, `task.update`, `task.done`, `task.drop`, `task.reopen`, `task.bind`, `task.conflicts`, `task.resolve_conflict`, `task.write_status` |
+| Task | `task.list`, `task.show`, `task.add`, `task.update`, `task.done`, `task.drop`, `task.reopen`, `task.bind`, `task.conflicts`, `task.resolve_conflict`, `task.write_status`, `task.migrate_todos` |
 | Work | `issue.list`, `ask.list` |
 | Client | `client.list`, `client.window_title.set`, `client.window_title.clear` |
 | Session | `session.snapshot` |
@@ -646,6 +646,8 @@ optional `expected_rev`; without one they are checked against the version the
 server holds.
 
 `task.write_status {write_id}` answers whether a write is still waiting for the store (and whether it is saved on disk) or how it ended, for a caller that prefers asking to subscribing; the server remembers the last thousand outcomes.
+
+`task.migrate_todos {dry_run?, restart?}` moves the server's pane todos into the task store and answers a `todo_migration` report: per todo the pane, the todo's number, the task key (`task.<host>.tk-m-<h>`, fixed by the todo), and `ok`, `pending`, `would_create`, `mismatch` or `failed`, with the fields that differ. A real run first freezes the todo writes (`todo.add`, `todo.update`, `todo.remove` and `todo.clear` answer `todo_migrating`; `todo.list` and `todo.changed` keep working), then captures the todos once. A call is idempotent: send it again until `state` is `settled`; `restart` begins a new capture and tries the failed writes again. A task records the todo it came from in `legacy`.
 
 `shown` is the status a reader should display: the stored `status`, changed by
 the task's run records and by the asks row it waits on (`waiting`,

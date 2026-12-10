@@ -109,6 +109,7 @@ fn task(key: &str, title: &str, shown: TaskShownInfo, owner: &str, pane: &str) -
         created_at: "2026-10-21T10:00:00Z".into(),
         updated_at: "2026-10-21T10:00:00Z".into(),
         closed: None,
+        legacy: None,
         moved_to: None,
         moved_from: None,
         pending: false,

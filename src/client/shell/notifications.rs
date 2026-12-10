@@ -268,6 +268,13 @@ pub(super) fn render_visible_notification_for_source(
         (source, crate::config::ToastHerdrPosition::Center)
     } else if position == crate::config::ToastHerdrPosition::Center && !pane_area.is_empty() {
         (pane_area, position)
+    } else if !pane_area.is_empty() {
+        // Keep the card off the tab row (and its status pills): it spans the frame's
+        // width but only the panes' rows (ac, fork issue 509).
+        (
+            Rect::new(frame.x, pane_area.y, frame.width, pane_area.height),
+            position,
+        )
     } else {
         (frame, position)
     };
@@ -588,6 +595,47 @@ mod tests {
                 assert!(rect.bottom() <= area.bottom());
             }
         }
+    }
+    #[test]
+    fn a_top_toast_stays_below_the_tab_row() {
+        let mut config = Config::default();
+        config.ui.toast.herdr.position = crate::config::ToastHerdrPosition::TopRight;
+        let config = ClientShellConfig::from_config(&config);
+        let frame = Rect::new(0, 0, 100, 30);
+        // The tab row is row 0; the sidebar takes the left 30 columns.
+        let panes = Rect::new(30, 1, 70, 29);
+        let mut buffer = Buffer::empty(frame);
+        let rect = render_visible_notification_for_source(
+            &mut buffer,
+            frame,
+            panes,
+            None,
+            &notification(),
+            &config,
+            0,
+        );
+        assert_eq!(rect.y, panes.y, "first row under the tab row");
+        assert_eq!(rect.right(), frame.right(), "still at the right edge");
+    }
+    #[test]
+    fn a_bottom_toast_stays_above_a_bottom_tab_row() {
+        let mut config = Config::default();
+        config.ui.toast.herdr.position = crate::config::ToastHerdrPosition::BottomRight;
+        let config = ClientShellConfig::from_config(&config);
+        let frame = Rect::new(0, 0, 100, 30);
+        // The tab row is the last row.
+        let panes = Rect::new(30, 0, 70, 29);
+        let mut buffer = Buffer::empty(frame);
+        let rect = render_visible_notification_for_source(
+            &mut buffer,
+            frame,
+            panes,
+            None,
+            &notification(),
+            &config,
+            0,
+        );
+        assert_eq!(rect.bottom(), panes.bottom(), "last row under the panes");
     }
     #[test]
     fn centered_toast_uses_pane_area_and_size_presets() {

@@ -77,6 +77,7 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
+            tab_bar_notification: None,
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -252,6 +253,10 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
+                tab_bar_notification: self
+                    .visible_notification
+                    .as_ref()
+                    .filter(|_| self.visible_endpoint_notice.is_none()),
             },
         );
         self.hits.panes = surface
@@ -596,6 +601,9 @@ impl ClientShellState {
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
+        // Bottom edge of the banners drawn from the frame's top; cards anchored to the
+        // pane surface only step down by the rows these take from it.
+        let mut banner_bottom = 0u16;
         let active_lifecycle = self
             .endpoints
             .iter()
@@ -615,15 +623,18 @@ impl ClientShellState {
                 } else {
                     layout.pane_surface
                 };
-                crate::ui::render_config_diagnostic_buffer(
+                let rendered = crate::ui::render_config_diagnostic_buffer(
                     &mut composed,
                     diagnostic_area,
                     diagnostic,
                     &self.config.palette,
                     |rect| occlusion.cover(rect),
                 );
+                banner_bottom = diagnostic_area.y.saturating_add(rendered);
             }
             let lifecycle_offset = active_lifecycle.as_ref().map_or(0, |(label, status)| {
+                banner_bottom = banner_bottom
+                    .max(u16::from(has_config_diagnostic) + layout.mobile_header.height + 1);
                 occlusion.cover(endpoint_notices::render_lifecycle_banner(
                     &mut composed,
                     Rect::new(0, 0, cols, rows),
@@ -634,13 +645,19 @@ impl ClientShellState {
                 ));
                 1
             });
+            let pane_rows = layout.pane_surface;
+            let card_offset = banner_overlap(banner_bottom, pane_rows);
             if let Some(notice) = self.visible_endpoint_notice.as_ref() {
                 self.hits.notification_toast = if layout.mobile_header.is_empty() {
                     endpoint_notices::render_notice(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        if pane_rows.is_empty() {
+                            Rect::new(0, 0, cols, rows)
+                        } else {
+                            Rect::new(0, pane_rows.y, cols, pane_rows.height)
+                        },
                         notice,
-                        u16::from(has_config_diagnostic) + lifecycle_offset,
+                        card_offset,
                         &self.config.palette,
                     )
                 } else {
@@ -653,7 +670,14 @@ impl ClientShellState {
                     )
                 };
             } else if let Some(notification) = self.visible_notification.as_ref() {
-                self.hits.notification_toast = if layout.mobile_header.is_empty() {
+                // The bar shows it as a chip: the card stays away and the chip takes the click.
+                let chip = self.hits.notification_chip;
+                self.hits.notification_toast = if self.config.herdr_toast.in_tab_bar
+                    && layout.mobile_header.is_empty()
+                    && !chip.is_empty()
+                {
+                    chip
+                } else if layout.mobile_header.is_empty() {
                     notifications::render_visible_notification_for_source(
                         &mut composed,
                         Rect::new(0, 0, cols, rows),
@@ -671,7 +695,7 @@ impl ClientShellState {
                             .flatten(),
                         notification,
                         &self.config,
-                        u16::from(has_config_diagnostic) + lifecycle_offset,
+                        card_offset,
                     )
                 } else {
                     notifications::render_mobile_notification_banner(
@@ -689,7 +713,7 @@ impl ClientShellState {
         if let Some(feedback) = self.copy_feedback.as_ref() {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
-            let base_offset = u16::from(has_config_diagnostic);
+            let base_offset = banner_overlap(banner_bottom, layout.pane_surface);
             let feedback_area = if layout.mobile_header.is_empty() {
                 layout.pane_surface
             } else {
@@ -1075,4 +1099,13 @@ fn client_popup_size(size: crate::protocol::ClientShellPopupSize) -> crate::popu
             crate::popup_size::PopupSize::Percent(percent)
         }
     }
+}
+
+/// Rows of the pane surface that the top banners cover (the tab row above it is not counted).
+fn banner_overlap(banner_bottom: u16, pane_surface: Rect) -> u16 {
+    banner_bottom.saturating_sub(if pane_surface.is_empty() {
+        0
+    } else {
+        pane_surface.y
+    })
 }

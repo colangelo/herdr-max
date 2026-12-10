@@ -120,6 +120,9 @@ pub struct TaskInfo {
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<TaskClosedInfo>,
+    /// The todo this task was migrated from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy: Option<TaskLegacyInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -523,4 +526,73 @@ pub struct AskInfo {
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+}
+
+/// The todo a task was migrated from, so an old todo number still names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TaskLegacyInfo {
+    pub host: String,
+    pub pane_key: String,
+    pub todo_id: u64,
+    pub created_at_unix: u64,
+}
+
+/// Params for `task.migrate_todos`: move every todo of this server into the
+/// task store (fork issue 241, phase 5). Safe to send again: ids are fixed, a
+/// task that exists is checked, never made twice.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TaskMigrateTodosParams {
+    /// Report what would happen: no barrier, nothing written.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub dry_run: bool,
+    /// Begin a run again: todos whose write failed are written again. A call
+    /// without it only follows the run in progress.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub restart: bool,
+}
+
+/// One todo in the migration report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TodoMigrationEntry {
+    /// The pane that holds the todo.
+    pub pane_id: String,
+    pub todo_id: u64,
+    /// The text, cut for the report.
+    pub text: String,
+    /// `task.<host>.<id>` the todo becomes.
+    pub task_key: String,
+    /// `ok` (the task is there and matches), `pending` (the store has not
+    /// taken it yet), `would_create` (a dry run, no task yet), `mismatch`
+    /// (the task differs from the todo) or `failed` (the write was refused).
+    pub status: String,
+    /// The fields that differ, or the reason a write failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+    /// `your-call` when the todo starts `your call:`: for the desk to decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+}
+
+/// The per-Mac report of the todo migration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TodoMigrationReport {
+    pub host: String,
+    pub session: String,
+    pub dry_run: bool,
+    /// The todo writes are refused with `todo_migrating`.
+    pub barrier: bool,
+    /// `settled` (nothing waits for the store) or `pending`.
+    pub state: String,
+    /// True when every todo is `ok`: the only report that may start the
+    /// read-only week.
+    pub clean: bool,
+    pub total: u32,
+    pub ok: u32,
+    pub pending: u32,
+    pub would_create: u32,
+    pub mismatch: u32,
+    pub failed: u32,
+    /// Todos that were already stamped `migrated_to` before this call.
+    pub stamped: u32,
+    pub entries: Vec<TodoMigrationEntry>,
 }

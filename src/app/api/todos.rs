@@ -160,6 +160,9 @@ impl App {
     }
 
     pub(super) fn handle_todo_add(&mut self, id: String, params: TodoAddParams) -> String {
+        if let Some(refused) = self.todo_barrier(&id) {
+            return refused;
+        }
         let Some((public_pane_id, terminal_id)) = self.resolve_todo_target(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
@@ -189,6 +192,9 @@ impl App {
     }
 
     pub(super) fn handle_todo_update(&mut self, id: String, params: TodoUpdateParams) -> String {
+        if let Some(refused) = self.todo_barrier(&id) {
+            return refused;
+        }
         let Some((public_pane_id, terminal_id)) = self.resolve_todo_target(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
@@ -228,6 +234,9 @@ impl App {
     }
 
     pub(super) fn handle_todo_remove(&mut self, id: String, params: TodoRemoveParams) -> String {
+        if let Some(refused) = self.todo_barrier(&id) {
+            return refused;
+        }
         let Some((public_pane_id, terminal_id)) = self.resolve_todo_target(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
@@ -243,6 +252,9 @@ impl App {
     }
 
     pub(super) fn handle_todo_clear(&mut self, id: String, params: TodoClearParams) -> String {
+        if let Some(refused) = self.todo_barrier(&id) {
+            return refused;
+        }
         let Some((public_pane_id, terminal_id)) = self.resolve_todo_target(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };

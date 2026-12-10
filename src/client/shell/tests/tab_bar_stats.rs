@@ -360,3 +360,167 @@ fn chip_look_without_readable_colours_falls_back_and_pill_look_is_unchanged() {
     }
     assert!(row_text(&top_row(other, 100)).contains(" I  1 "));
 }
+
+// The `notification` entry (fork issue 509): the client's visible notification
+// as its own chip, at the slot the server named.
+
+fn notification_event(kind: SemanticNotificationKind) -> ClientVisibleNotification {
+    ClientVisibleNotification {
+        endpoint_id: ClientEndpointId::Local,
+        event: SemanticNotification {
+            kind,
+            title: "manager-lab finished".into(),
+            body: Some("g-lab".into()),
+            sound: None,
+            agent: None,
+            workspace_id: None,
+            tab_id: None,
+            pane_id: None,
+            position: None,
+        },
+        deadline: None,
+    }
+}
+
+/// `load` then `notification` listed first: the slot is position 0.
+fn notification_status(chip: bool) -> ClientShellSnapshot {
+    let mut projected = if chip {
+        chip_status(
+            vec![segment("L  1.52")],
+            vec![chip_entry(Some("L"), Some("#61afef"))],
+        )
+    } else {
+        with_status(
+            vec![segment("L 1.52")],
+            " ",
+            Some(vec![pill(None, Some("#112233"))]),
+        )
+    };
+    if let Some(facts) = projected.resource_facts.as_mut() {
+        facts.tab_bar_notification = Some(crate::protocol::ClientTabBarNotification {
+            position: 0,
+            style: ClientTabBarStyle::default(),
+        });
+    }
+    projected
+}
+
+fn notification_state(
+    projected: ClientShellSnapshot,
+    notification: Option<ClientVisibleNotification>,
+    in_tab_bar: bool,
+) -> ClientShellState {
+    let mut config = ClientShellConfig::from_config(&Config::default());
+    config.mobile_width_threshold = 0;
+    config.herdr_toast.in_tab_bar = in_tab_bar;
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.visible_notification = notification;
+    state
+}
+
+fn top_cells(state: &mut ClientShellState, width: u16) -> Vec<ratatui::buffer::Cell> {
+    let frame = state.compose(width, 20).expect("frame");
+    let buffer = frame.to_ratatui_buffer().expect("buffer");
+    (0..width)
+        .map(|x| buffer.cell((x, 0)).expect("cell").clone())
+        .collect()
+}
+
+#[test]
+fn notification_chip_sits_left_of_load_and_takes_the_kind_colour_in_the_pill_look() {
+    let mut state = notification_state(
+        notification_status(false),
+        Some(notification_event(SemanticNotificationKind::NeedsAttention)),
+        true,
+    );
+    let row = top_cells(&mut state, 140);
+    let notice = position(&row, "manager-lab finished · g-lab");
+    assert!(notice < position(&row, "L 1.52"), "left of the load");
+    let red = state.config.palette.red;
+    assert_eq!(row[notice].bg, red);
+
+    let mut finished = notification_state(
+        notification_status(false),
+        Some(notification_event(SemanticNotificationKind::Finished)),
+        true,
+    );
+    let row = top_cells(&mut finished, 140);
+    assert_eq!(
+        row[position(&row, "manager-lab")].bg,
+        finished.config.palette.blue
+    );
+}
+
+#[test]
+fn notification_chip_holds_a_dot_on_the_kind_colour_in_the_chip_look() {
+    let mut state = notification_state(
+        notification_status(true),
+        Some(notification_event(SemanticNotificationKind::NeedsAttention)),
+        true,
+    );
+    let row = top_cells(&mut state, 140);
+    let dot = position(&row, "●");
+    assert_eq!(row[dot].bg, state.config.palette.red);
+    let value = position(&row, "manager-lab finished · g-lab");
+    assert_eq!(row[value].bg, Color::Rgb(0x31, 0x35, 0x3f));
+    assert!(
+        !row_text(&row).contains("●  manager"),
+        "dot is not in the value"
+    );
+}
+
+#[test]
+fn notification_chip_takes_no_space_without_a_notification_or_a_slot() {
+    let mut without = notification_state(notification_status(false), None, true);
+    let row = top_cells(&mut without, 140);
+    assert!(!row_text(&row).contains("manager"));
+    assert!(without.hits.notification_chip.is_empty());
+    let mut plain = notification_state(
+        with_status(
+            vec![segment("L 1.52")],
+            " ",
+            Some(vec![pill(None, Some("#112233"))]),
+        ),
+        Some(notification_event(SemanticNotificationKind::Finished)),
+        true,
+    );
+    let row = top_cells(&mut plain, 140);
+    assert!(!row_text(&row).contains("manager-lab finished · g-lab"));
+    assert!(plain.hits.notification_chip.is_empty());
+}
+
+#[test]
+fn in_tab_bar_swaps_the_floating_card_for_the_chip_and_the_chip_takes_the_click() {
+    let finished = || notification_event(SemanticNotificationKind::Finished);
+    let mut bar = notification_state(notification_status(false), Some(finished()), true);
+    bar.compose(140, 20).unwrap();
+    let chip = bar.hits.notification_chip;
+    assert!(!chip.is_empty());
+    assert_eq!(chip.y, 0);
+    assert_eq!(
+        bar.hits.notification_toast, chip,
+        "the click is the toast's"
+    );
+
+    // Option off: both, and the card is a separate target below the tab row.
+    let mut both = notification_state(notification_status(false), Some(finished()), false);
+    both.compose(140, 20).unwrap();
+    assert!(!both.hits.notification_chip.is_empty());
+    assert_ne!(both.hits.notification_toast, both.hits.notification_chip);
+    assert!(both.hits.notification_toast.y > 0);
+}
+
+#[test]
+fn a_bar_too_narrow_for_the_chip_keeps_the_floating_card() {
+    let mut state = notification_state(
+        notification_status(false),
+        Some(notification_event(SemanticNotificationKind::Finished)),
+        true,
+    );
+    state.compose(40, 20).unwrap();
+    assert!(state.hits.notification_chip.is_empty());
+    assert!(!state.hits.notification_toast.is_empty());
+    assert!(state.hits.notification_toast.y > 0);
+}

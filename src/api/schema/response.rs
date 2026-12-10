@@ -272,6 +272,10 @@ pub enum ResponseResult {
         #[serde(default, skip_serializing_if = "super::is_false")]
         pending: bool,
     },
+    /// The report of `task.migrate_todos`.
+    TodoMigration {
+        report: Box<super::tasks::TodoMigrationReport>,
+    },
     /// How a write fared: waiting for the store (and whether it is saved on
     /// disk yet), or ended with an outcome.
     TaskWrite {

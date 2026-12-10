@@ -173,6 +173,8 @@ pub struct App {
     pub(crate) task_config: crate::config::TasksConfig,
     /// Reads a pane's git remote off the app loop, for `issue.list {pane}`.
     pub(crate) repo_resolver: crate::tasks::RepoResolver,
+    /// The todo migration: its barrier, capture and writes (fork issue 241).
+    pub(crate) todo_migration: crate::app::api::TodoMigration,
     #[cfg(unix)]
     pub(crate) task_store_dir: std::path::PathBuf,
     pub(crate) config_diagnostic_deadline: Option<Instant>,
@@ -955,6 +957,7 @@ impl App {
             task_timer_deadline: None,
             task_config: config.tasks.clone(),
             repo_resolver: crate::tasks::RepoResolver::default(),
+            todo_migration: Default::default(),
             #[cfg(unix)]
             task_store_dir,
             event_tx,

@@ -1140,6 +1140,9 @@ impl PaneAppearance {
 pub enum TabBarStatusSegment {
     Zoom,
     Text(Option<String>),
+    /// Filled by the client from its visible notification (fork issue 509);
+    /// the snapshot carries only where it goes.
+    Notification,
 }
 
 /// The look of one `tab_bar_right` segment, parallel to the segment itself

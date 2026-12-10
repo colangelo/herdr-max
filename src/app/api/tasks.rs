@@ -15,6 +15,9 @@ use crate::api::schema::{
     TaskResolutionInfo, TaskResolveConflictParams, TaskShownInfo, TaskStatusInfo, TaskStoreInfo,
     TaskTarget, TaskUpdateParams, TaskWriteStatusParams,
 };
+pub(crate) use todo_migration::TodoMigration;
+mod todo_migration;
+
 use crate::app::App;
 use crate::tasks::{
     Choice, IssueRef, MoveContext, Origin, Owner, PaneBinding, Priority, ResolveOutcome, Rev,
@@ -31,7 +34,7 @@ struct InfoContext {
     now: SystemTime,
 }
 
-fn error_text(err: &SubmitError) -> String {
+pub(super) fn error_text(err: &SubmitError) -> String {
     match err {
         SubmitError::Disabled => "tasks are off in this server".to_owned(),
         SubmitError::Stopped => "the task store has stopped".to_owned(),
@@ -47,7 +50,7 @@ fn error_text(err: &SubmitError) -> String {
     }
 }
 
-fn submit_failed(id: String, err: &SubmitError) -> String {
+pub(super) fn submit_failed(id: String, err: &SubmitError) -> String {
     encode_error(id, err.code(), error_text(err))
 }
 
@@ -307,6 +310,15 @@ impl App {
                 by: closed.by.clone(),
                 reason: closed.reason.clone(),
             }),
+            legacy: task
+                .legacy
+                .as_ref()
+                .map(|legacy| crate::api::schema::TaskLegacyInfo {
+                    host: legacy.host.clone(),
+                    pane_key: legacy.pane_key.clone(),
+                    todo_id: legacy.todo_id,
+                    created_at_unix: legacy.created_at_unix,
+                }),
             moved_to: task.moved_to.as_ref().map(ToString::to_string),
             moved_from: task.moved_from.as_ref().map(ToString::to_string),
             pending: context.pending.contains(&key),
@@ -907,9 +919,9 @@ mod tests {
     use crate::config::Config;
     use crate::workspace::Workspace;
 
-    struct Harness {
-        app: App,
-        pane_id: String,
+    pub(super) struct Harness {
+        pub(super) app: App,
+        pub(super) pane_id: String,
         dir: std::path::PathBuf,
         _runtime: tokio::runtime::Runtime,
     }
@@ -921,7 +933,7 @@ mod tests {
     }
 
     /// An app whose task service runs on a real file store in a scratch dir.
-    fn harness() -> Harness {
+    pub(super) fn harness() -> Harness {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _guard = runtime.enter();
         let dir = std::env::temp_dir().join(format!(
@@ -962,7 +974,7 @@ mod tests {
             self
         }
 
-        fn request(&mut self, method: Method) -> serde_json::Value {
+        pub(super) fn request(&mut self, method: Method) -> serde_json::Value {
             let raw = self.app.handle_api_request(Request {
                 id: "test".into(),
                 method,
@@ -970,7 +982,7 @@ mod tests {
             serde_json::from_str(&raw).unwrap()
         }
 
-        fn wait(&mut self, mut done: impl FnMut(&mut App) -> bool) {
+        pub(super) fn wait(&mut self, mut done: impl FnMut(&mut App) -> bool) {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 self.app.drain_all_internal_events();
@@ -982,7 +994,7 @@ mod tests {
             }
         }
 
-        fn loaded(mut self) -> Self {
+        pub(super) fn loaded(mut self) -> Self {
             self.wait(|app| app.tasks.is_loaded());
             self
         }

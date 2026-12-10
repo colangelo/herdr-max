@@ -252,7 +252,7 @@ mod tests {
     fn text(segment: &TabBarStatusSegment) -> Option<&str> {
         match segment {
             TabBarStatusSegment::Text(text) => text.as_deref(),
-            TabBarStatusSegment::Zoom => None,
+            TabBarStatusSegment::Zoom | TabBarStatusSegment::Notification => None,
         }
     }
 

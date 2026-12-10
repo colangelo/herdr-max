@@ -223,6 +223,8 @@ operations::define_operations! {
     TaskConflicts(EmptyParams) => "task.conflicts", false, true;
     // Not advertised to the client shell: the CLI polls it for a write's outcome.
     TaskWriteStatus(TaskWriteStatusParams) => "task.write_status", false, false;
+    // Not advertised to the client shell: the todo migration is run from the CLI.
+    TaskMigrateTodos(TaskMigrateTodosParams) => "task.migrate_todos", false, false;
     TaskResolveConflict(TaskResolveConflictParams) => "task.resolve_conflict", false, true;
     // Read-only views of the buckets worklink and the gestore fill (issue 241, 2.13).
     IssueList(IssueListParams) => "issue.list", false, true;

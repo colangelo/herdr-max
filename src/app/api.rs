@@ -18,6 +18,7 @@ mod session;
 mod sync_pair;
 mod tabs;
 mod tasks;
+pub(crate) use tasks::TodoMigration;
 mod todos;
 mod work;
 mod workspaces;
@@ -1695,6 +1696,9 @@ impl App {
             }
             Method::TaskWriteStatus(params) => {
                 return self.handle_task_write_status(request.id, params);
+            }
+            Method::TaskMigrateTodos(params) => {
+                return self.handle_task_migrate_todos(request.id, params);
             }
             Method::TaskConflicts(_) => {
                 return self.handle_task_conflicts(request.id);

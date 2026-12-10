@@ -1466,6 +1466,17 @@
               "description": "`task.<owner_host>.<id>`.",
               "type": "string"
             },
+            "legacy": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/TaskLegacyInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The todo this task was migrated from."
+            },
             "moved_from": {
               "type": [
                 "string",
@@ -1611,6 +1622,34 @@
             "project_id",
             "project_path",
             "number"
+          ],
+          "type": "object"
+        },
+        "TaskLegacyInfo": {
+          "description": "The todo a task was migrated from, so an old todo number still names it.",
+          "properties": {
+            "created_at_unix": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "host": {
+              "type": "string"
+            },
+            "pane_key": {
+              "type": "string"
+            },
+            "todo_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "host",
+            "pane_key",
+            "todo_id",
+            "created_at_unix"
           ],
           "type": "object"
         },
@@ -6117,6 +6156,20 @@
           },
           "type": "object"
         },
+        "TaskMigrateTodosParams": {
+          "description": "Params for `task.migrate_todos`: move every todo of this server into the\ntask store (fork issue 241, phase 5). Safe to send again: ids are fixed, a\ntask that exists is checked, never made twice.",
+          "properties": {
+            "dry_run": {
+              "description": "Report what would happen: no barrier, nothing written.",
+              "type": "boolean"
+            },
+            "restart": {
+              "description": "Begin a run again: todos whose write failed are written again. A call\nwithout it only follows the run in progress.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
         "TaskMoveStatusParams": {
           "description": "Params for `task.done`, `task.drop` and `task.reopen`. Without\n`expected_rev` the move is checked against the version the server holds.",
           "properties": {
@@ -9046,6 +9099,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/TaskWriteStatusParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.migrate_todos",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskMigrateTodosParams"
             }
           },
           "required": [
@@ -14138,6 +14207,23 @@
               "type": "object"
             },
             {
+              "description": "The report of `task.migrate_todos`.",
+              "properties": {
+                "report": {
+                  "$ref": "#/schemas/success_response/$defs/TodoMigrationReport"
+                },
+                "type": {
+                  "const": "todo_migration",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "report"
+              ],
+              "type": "object"
+            },
+            {
               "description": "How a write fared: waiting for the store (and whether it is saved on\ndisk yet), or ended with an outcome.",
               "properties": {
                 "outcome": {
@@ -15143,6 +15229,17 @@
               "description": "`task.<owner_host>.<id>`.",
               "type": "string"
             },
+            "legacy": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/TaskLegacyInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The todo this task was migrated from."
+            },
             "moved_from": {
               "type": [
                 "string",
@@ -15288,6 +15385,34 @@
             "project_id",
             "project_path",
             "number"
+          ],
+          "type": "object"
+        },
+        "TaskLegacyInfo": {
+          "description": "The todo a task was migrated from, so an old todo number still names it.",
+          "properties": {
+            "created_at_unix": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "host": {
+              "type": "string"
+            },
+            "pane_key": {
+              "type": "string"
+            },
+            "todo_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "host",
+            "pane_key",
+            "todo_id",
+            "created_at_unix"
           ],
           "type": "object"
         },
@@ -15652,6 +15777,139 @@
             "priority",
             "created_at_unix",
             "updated_at_unix"
+          ],
+          "type": "object"
+        },
+        "TodoMigrationEntry": {
+          "description": "One todo in the migration report.",
+          "properties": {
+            "pane_id": {
+              "description": "The pane that holds the todo.",
+              "type": "string"
+            },
+            "problems": {
+              "description": "The fields that differ, or the reason a write failed.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "review": {
+              "description": "`your-call` when the todo starts `your call:`: for the desk to decide.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "description": "`ok` (the task is there and matches), `pending` (the store has not\ntaken it yet), `would_create` (a dry run, no task yet), `mismatch`\n(the task differs from the todo) or `failed` (the write was refused).",
+              "type": "string"
+            },
+            "task_key": {
+              "description": "`task.<host>.<id>` the todo becomes.",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text, cut for the report.",
+              "type": "string"
+            },
+            "todo_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane_id",
+            "todo_id",
+            "text",
+            "task_key",
+            "status"
+          ],
+          "type": "object"
+        },
+        "TodoMigrationReport": {
+          "description": "The per-Mac report of the todo migration.",
+          "properties": {
+            "barrier": {
+              "description": "The todo writes are refused with `todo_migrating`.",
+              "type": "boolean"
+            },
+            "clean": {
+              "description": "True when every todo is `ok`: the only report that may start the\nread-only week.",
+              "type": "boolean"
+            },
+            "dry_run": {
+              "type": "boolean"
+            },
+            "entries": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/TodoMigrationEntry"
+              },
+              "type": "array"
+            },
+            "failed": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "host": {
+              "type": "string"
+            },
+            "mismatch": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pending": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "session": {
+              "type": "string"
+            },
+            "stamped": {
+              "description": "Todos that were already stamped `migrated_to` before this call.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "description": "`settled` (nothing waits for the store) or `pending`.",
+              "type": "string"
+            },
+            "total": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "would_create": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "host",
+            "session",
+            "dry_run",
+            "barrier",
+            "state",
+            "clean",
+            "total",
+            "ok",
+            "pending",
+            "would_create",
+            "mismatch",
+            "failed",
+            "stamped",
+            "entries"
           ],
           "type": "object"
         },
