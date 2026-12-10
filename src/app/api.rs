@@ -1709,6 +1709,13 @@ impl App {
             Method::AskList(params) => {
                 return self.handle_ask_list(request.id, params);
             }
+            Method::AskAnswerTask(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "ask.answer_task requests are handled asynchronously by the app runtime",
+                );
+            }
             Method::TaskResolveConflict(params) => {
                 return self.handle_task_resolve_conflict(request.id, params);
             }

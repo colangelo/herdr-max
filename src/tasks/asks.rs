@@ -47,6 +47,43 @@ pub(crate) struct AskRecord {
     pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
+    /// The gestore's fingerprint of the row as it was read (asks.py
+    /// `fingerprint`), taken from the raw document before any cleaning.
+    /// Only task rows have one here.
+    #[serde(skip)]
+    pub fingerprint: Option<String>,
+}
+
+/// asks.py's `fingerprint` of a task row: the first 16 hex digits of the
+/// SHA-256 of `json.dumps({how, title, where}, sort_keys=True,
+/// ensure_ascii=False)`. `None` when one of the three is neither a string
+/// nor null, since Python's text for it is not reproduced here.
+fn task_fingerprint(row: &serde_json::Value) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut text = String::from("{");
+    for (index, field) in ["how", "title", "where"].into_iter().enumerate() {
+        if index > 0 {
+            text.push_str(", ");
+        }
+        text.push_str(&serde_json::to_string(field).ok()?);
+        text.push_str(": ");
+        match row.get(field) {
+            None | Some(serde_json::Value::Null) => text.push_str("null"),
+            Some(value @ serde_json::Value::String(_)) => {
+                text.push_str(&serde_json::to_string(value).ok()?)
+            }
+            Some(_) => return None,
+        }
+    }
+    text.push('}');
+    let digest = Sha256::digest(text.as_bytes());
+    Some(
+        digest
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
 }
 
 impl AskRecord {
@@ -121,7 +158,16 @@ pub(crate) fn parse_event(event: &WatchEvent) -> Option<AskChange> {
     let Some(bytes) = &event.value else {
         return Some(AskChange::Gone { name: name.clone() });
     };
-    match serde_json::from_slice::<AskRecord>(bytes) {
+    let parsed = serde_json::from_slice::<serde_json::Value>(bytes).and_then(|value| {
+        let fingerprint = (value.get("kind").and_then(serde_json::Value::as_str) == Some("task"))
+            .then(|| task_fingerprint(&value))
+            .flatten();
+        serde_json::from_value::<AskRecord>(value).map(|mut record| {
+            record.fingerprint = fingerprint;
+            record
+        })
+    });
+    match parsed {
         Ok(mut record) => {
             record.sanitize();
             Some(AskChange::Row {
@@ -150,6 +196,10 @@ impl AskCache {
 
     pub(crate) fn rejected(&self) -> &[(String, String)] {
         &self.rejected
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<&AskEntry> {
+        self.rows.get(key)
     }
 
     pub(crate) fn rows(&self) -> impl Iterator<Item = (&String, &AskEntry)> {
@@ -228,6 +278,45 @@ mod tests {
             value: Some(serde_json::to_vec(&doc).unwrap()),
             at: None,
         }
+    }
+
+    /// The two values come from asks.py's own `fingerprint`, including
+    /// non-ASCII, quote, backslash and control characters, an absent field
+    /// and a field the server does not show (`extra`).
+    #[test]
+    fn a_task_row_has_the_gestores_fingerprint() {
+        let mut cache = AskCache::default();
+        assert!(cache.apply_event(&event(
+            "m4m.t1",
+            1,
+            serde_json::json!({
+                "status": "open", "kind": "task", "extra": 1,
+                "title": "Pay \u{dc}n\u{ef} \"x\"\n\\ tab\t\u{1}",
+                "how": null, "where": "m4m",
+            }),
+        )));
+        assert!(cache.apply_event(&event(
+            "m4m.t2",
+            1,
+            serde_json::json!({"status": "open", "kind": "task", "title": "t"}),
+        )));
+        assert!(cache.apply_event(&event(
+            "m4m.q1",
+            1,
+            serde_json::json!({"status": "open", "title": "a question"}),
+        )));
+        let prints: Vec<_> = cache
+            .rows()
+            .map(|(key, entry)| (key.as_str(), entry.record.fingerprint.as_deref()))
+            .collect();
+        assert_eq!(
+            prints,
+            [
+                ("m4m.q1", None),
+                ("m4m.t1", Some("f918985e1d7fe335")),
+                ("m4m.t2", Some("a6845b9644e41387")),
+            ]
+        );
     }
 
     #[test]

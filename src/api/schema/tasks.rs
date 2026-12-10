@@ -526,6 +526,34 @@ pub struct AskInfo {
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    /// What the question looked like when this row was read: the value
+    /// `ask.answer_task` takes back, so an answer lands only on the row that
+    /// was shown. Absent when the server could not compute it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+}
+
+/// The two answers ac gives a task row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AskTaskAnswer {
+    Done,
+    NotDoing,
+}
+
+/// Params for `ask.answer_task`: ac's done or not-doing on one of their own
+/// task rows, or the answer taken back. The server runs the gestore's
+/// `asks.py task-answer` on its own Mac; the request carries no credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AskAnswerTaskParams {
+    /// The row's key, `<gestore>.<id>`.
+    pub key: String,
+    pub answer: AskTaskAnswer,
+    /// Take that answer back instead of giving it.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub take_back: bool,
+    /// The row's `fingerprint` as it was shown: a changed row is refused.
+    pub fingerprint: String,
 }
 
 /// The todo a task was migrated from, so an old todo number still names it.

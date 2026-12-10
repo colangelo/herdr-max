@@ -124,7 +124,8 @@ pub(crate) fn classify(name: &str) -> Option<ViewMethod> {
         | "task.conflicts"
         | "task.resolve_conflict"
         | "issue.list"
-        | "ask.list" => Local,
+        | "ask.list"
+        | "ask.answer_task" => Local,
         _ => return None,
     })
 }

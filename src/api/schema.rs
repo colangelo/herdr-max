@@ -229,6 +229,10 @@ operations::define_operations! {
     // Read-only views of the buckets worklink and the gestore fill (issue 241, 2.13).
     IssueList(IssueListParams) => "issue.list", false, true;
     AskList(AskListParams) => "ask.list", false, true;
+    // Fork: ac's done / not-doing on a task row, run by the server through the
+    // gestore's asks.py in a fixed environment (issue 241, 3.8). Optional: a
+    // server without it hides the panel's keys.
+    AskAnswerTask(AskAnswerTaskParams) => "ask.answer_task", false, true;
     // Fork: scroll an agent's own alternate-screen view to the start of its
     // last answer, steering its scroll keys from the server
     // (https://gitea.cat-bluegill.ts.net/AC-forks/herdr-max/issues/325).

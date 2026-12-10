@@ -439,6 +439,10 @@ mod tests {
         // `task.move` is not here: it comes with its own method name later.
         for (method, digest) in [
             (
+                "ask.answer_task",
+                "cdddddf672e4c73f25266c18f27bb6a2b605ab38e524857ad3c6f91ad9ec8ac5",
+            ),
+            (
                 "ask.list",
                 "819cff50eadf473b50e1c279757ca1dbf00da988a912e7d8c4261be3e3d4113c",
             ),

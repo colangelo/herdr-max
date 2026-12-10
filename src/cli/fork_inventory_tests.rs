@@ -98,6 +98,7 @@ fn fork_methods_are_in_the_operations_table() {
         "agent.message",
         "agent.pin",
         "agent.unpin",
+        "ask.answer_task",
         "ask.list",
         "client.list",
         "issue.list",

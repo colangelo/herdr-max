@@ -8,9 +8,10 @@ use std::path::PathBuf;
 use super::responses::{encode_error, encode_success};
 use crate::api::schema::{
     AskInfo, AskListParams, IssueInfo, IssueListParams, IssueProjectInfo, IssueRefInfo,
-    IssueRepoInfo, MirrorInfo, ResponseResult,
+    IssueRepoInfo, Method, MirrorInfo, Request, ResponseResult,
 };
 use crate::app::App;
+use crate::tasks::ask_answer;
 use crate::tasks::{
     AskCache, AskRecord, IssueCache, IssueRecord, IssueRow, IssueState, Mirror, MirrorStatus,
     RepoRemote, RepoState, Rev,
@@ -135,7 +136,22 @@ pub(crate) fn ask_info(key: &str, rev: Rev, record: &AskRecord) -> AskInfo {
         source: record.source.clone(),
         created_at: record.created_at.clone(),
         updated_at: record.updated_at.clone(),
+        fingerprint: record.fingerprint.clone(),
     }
+}
+
+/// Which client a request came from, for asks.py's `--client`: the client
+/// shell lane names it in the request id (`endpoint:<boot>:<client>:<id>`);
+/// any other caller is `herdr-api`.
+fn client_label(request_id: &str) -> String {
+    request_id
+        .strip_prefix("endpoint:")
+        .and_then(|rest| rest.split(':').nth(1))
+        .filter(|client| !client.is_empty() && client.chars().all(|c| c.is_ascii_digit()))
+        .map_or_else(
+            || "herdr-api".to_owned(),
+            |client| format!("herdr-client-{client}"),
+        )
 }
 
 const DEFAULT_LIMIT: usize = 500;
@@ -348,6 +364,103 @@ impl App {
                     .get(terminal_id)
                     .map(|terminal| terminal.cwd.clone())
             })
+    }
+
+    /// `ask.answer_task`: ac's done or not-doing on a task row, or the answer
+    /// taken back. The gestore's `asks.py` does the write in a child process
+    /// with a fixed environment, so this only checks the request and hands it
+    /// to a worker thread, which answers `respond_to` when the child ends
+    /// (task 3.8). Returns whether anything changed on the loop: never.
+    pub(crate) fn handle_deferred_ask_answer(
+        &mut self,
+        request: Request,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) -> bool {
+        let id = request.id;
+        let Method::AskAnswerTask(params) = request.method else {
+            let _ = respond_to.send(encode_error(
+                id,
+                "invalid_request",
+                "not an ask.answer_task request",
+            ));
+            return false;
+        };
+        let refuse = |code: &str, message: String| {
+            let _ = respond_to.send(encode_error(id.clone(), code, message));
+        };
+        if !ask_answer::valid_key(&params.key) {
+            refuse("invalid_ask_key", format!("{:?} is not an ask key", params.key));
+            return false;
+        }
+        if !ask_answer::valid_fingerprint(&params.fingerprint) {
+            refuse(
+                "invalid_fingerprint",
+                "the fingerprint is not one asks.py writes".to_owned(),
+            );
+            return false;
+        }
+        match self.tasks.asks().get(&params.key) {
+            None => {
+                refuse(
+                    "ask_not_found",
+                    format!("{} is not a row this server has read", params.key),
+                );
+                return false;
+            }
+            Some(entry) if !entry.record.is_task() => {
+                refuse(
+                    "not_a_task_row",
+                    format!("{} is not a task row; only those take this answer", params.key),
+                );
+                return false;
+            }
+            Some(_) => {}
+        }
+        let Some(home) = crate::config::home_env().map(std::path::PathBuf::from) else {
+            refuse("ask_answer_unavailable", "this server has no home folder".to_owned());
+            return false;
+        };
+        let Some(place) = ask_answer::take_place() else {
+            refuse(
+                "ask_answer_busy",
+                "another answer is still being saved; try again".to_owned(),
+            );
+            return false;
+        };
+        let script = ask_answer::script_path(&self.task_config.asks_py, &home);
+        let call = ask_answer::AnswerCall {
+            key: params.key.clone(),
+            answer: params.answer,
+            take_back: params.take_back,
+            fingerprint: params.fingerprint,
+            client: client_label(&id),
+        };
+        let key = params.key;
+        let worker_id = id.clone();
+        let worker_respond = respond_to.clone();
+        let worker = std::thread::Builder::new()
+            .name("herdr-ask-answer".into())
+            .spawn(move || {
+                let outcome = ask_answer::run(&script, &home, &call, ask_answer::CHILD_TIMEOUT);
+                drop(place);
+                let _ = worker_respond.send(encode_success(
+                    worker_id,
+                    ResponseResult::AskTaskAnswered {
+                        key: call.key,
+                        state: outcome.state.to_owned(),
+                        error: outcome.error,
+                        answer: outcome.answer,
+                    },
+                ));
+            });
+        if let Err(err) = worker {
+            tracing::warn!(err = %err, key = %key, "could not start the answer to a task row");
+            refuse(
+                "ask_answer_unavailable",
+                format!("could not start the answer: {err}"),
+            );
+        }
+        false
     }
 
     pub(super) fn handle_ask_list(&mut self, id: String, params: AskListParams) -> String {
@@ -850,6 +963,88 @@ mod tests {
         );
         assert_eq!(keys(&paged), ["gestore-lab.a2"]);
         assert_eq!(paged["result"]["total"], 3);
+    }
+
+    fn answer_request(key: &str, fingerprint: &str) -> Request {
+        Request {
+            id: "endpoint:boot-9:3:req-1".into(),
+            method: Method::AskAnswerTask(crate::api::schema::AskAnswerTaskParams {
+                key: key.into(),
+                answer: crate::api::schema::AskTaskAnswer::Done,
+                take_back: false,
+                fingerprint: fingerprint.into(),
+            }),
+        }
+    }
+
+    fn deferred(app: &mut App, request: Request) -> serde_json::Value {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(!app.handle_deferred_ask_answer(request, tx));
+        let text = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("an answer");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn ask_list_carries_the_fingerprint_of_task_rows_only() {
+        let mut app = asks_app();
+        let any = call(
+            &mut app,
+            Method::AskList(AskListParams {
+                kind: Some("any".into()),
+                ..AskListParams::default()
+            }),
+        );
+        let task = &any["result"]["asks"][0];
+        assert_eq!(task["key"], "gestore-lab.a1");
+        let fingerprint = task["fingerprint"].as_str().expect("a fingerprint");
+        assert_eq!(fingerprint.len(), 16);
+        assert!(any["result"]["asks"][1].get("fingerprint").is_none());
+    }
+
+    #[test]
+    fn a_bad_ask_answer_is_refused_before_any_child_starts() {
+        let mut app = asks_app();
+        for (key, fingerprint, code) in [
+            ("--take-back", "0123456789abcdef", "invalid_ask_key"),
+            ("gestore-lab.a1", "--via", "invalid_fingerprint"),
+            ("gestore-lab.nope", "0123456789abcdef", "ask_not_found"),
+            ("gestore-lab.a2", "0123456789abcdef", "not_a_task_row"),
+        ] {
+            let answer = deferred(&mut app, answer_request(key, fingerprint));
+            assert_eq!(answer["error"]["code"], code, "{key} {fingerprint}");
+        }
+    }
+
+    #[test]
+    fn the_client_a_request_came_from_is_named_for_asks_py() {
+        assert_eq!(super::client_label("endpoint:boot-9:3:req-1"), "herdr-client-3");
+        assert_eq!(super::client_label("endpoint:boot:x:req"), "herdr-api");
+        assert_eq!(super::client_label("cli-7"), "herdr-api");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ask_answer_runs_the_configured_script_and_reports_its_outcome() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("herdr-ask-answer-api-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("asks.py");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho '{\"state\": \"saved\", \"key\": \"gestore-lab.a1\", \"error\": null, \"answer\": \"done\"}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut app = asks_app();
+        app.task_config.asks_py = script.display().to_string();
+        let answer = deferred(&mut app, answer_request("gestore-lab.a1", "0123456789abcdef"));
+        assert_eq!(answer["result"]["type"], "ask_task_answered");
+        assert_eq!(answer["result"]["state"], "saved");
+        assert_eq!(answer["result"]["answer"], "done");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Put a task that waits on `row` into the cache and read it back through

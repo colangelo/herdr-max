@@ -2665,6 +2665,32 @@
             }
           ]
         },
+        "AskAnswerTaskParams": {
+          "description": "Params for `ask.answer_task`: ac's done or not-doing on one of their own\ntask rows, or the answer taken back. The server runs the gestore's\n`asks.py task-answer` on its own Mac; the request carries no credential.",
+          "properties": {
+            "answer": {
+              "$ref": "#/schemas/request/$defs/AskTaskAnswer"
+            },
+            "fingerprint": {
+              "description": "The row's `fingerprint` as it was shown: a changed row is refused.",
+              "type": "string"
+            },
+            "key": {
+              "description": "The row's key, `<gestore>.<id>`.",
+              "type": "string"
+            },
+            "take_back": {
+              "description": "Take that answer back instead of giving it.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "key",
+            "answer",
+            "fingerprint"
+          ],
+          "type": "object"
+        },
         "AskListParams": {
           "description": "Params for `ask.list`: ac's rows in the asks bucket.",
           "properties": {
@@ -2699,6 +2725,14 @@
             }
           },
           "type": "object"
+        },
+        "AskTaskAnswer": {
+          "description": "The two answers ac gives a task row.",
+          "enum": [
+            "done",
+            "not-doing"
+          ],
+          "type": "string"
         },
         "ClientShellSurfaceSetParams": {
           "description": "Updates whether the requesting client shell receives and controls pane presentation.",
@@ -9174,6 +9208,22 @@
         {
           "properties": {
             "method": {
+              "const": "ask.answer_task",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AskAnswerTaskParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "pane.scroll_to_last_answer",
               "type": "string"
             },
@@ -9836,6 +9886,13 @@
               ]
             },
             "filed_by": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fingerprint": {
+              "description": "What the question looked like when this row was read: the value\n`ask.answer_task` takes back, so an answer lands only on the row that\nwas shown. Absent when the server could not compute it.",
               "type": [
                 "string",
                 "null"
@@ -14352,6 +14409,41 @@
                 "asks",
                 "total",
                 "mirror"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "How an `ask.answer_task` ended. `state` is `saved`, `taken_back`,\n`conflict` (the row changed, or has another answer), `refused`,\n`bus_down`, `timeout` or `failed`; only the first two changed the row.",
+              "properties": {
+                "answer": {
+                  "description": "The row's answer after the call.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "description": "Why it did not work, in the words of the gestore's tool.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "key": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "ask_task_answered",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "key",
+                "state"
               ],
               "type": "object"
             },

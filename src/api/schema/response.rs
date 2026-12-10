@@ -304,6 +304,19 @@ pub enum ResponseResult {
         total: u64,
         mirror: super::tasks::MirrorInfo,
     },
+    /// How an `ask.answer_task` ended. `state` is `saved`, `taken_back`,
+    /// `conflict` (the row changed, or has another answer), `refused`,
+    /// `bus_down`, `timeout` or `failed`; only the first two changed the row.
+    AskTaskAnswered {
+        key: String,
+        state: String,
+        /// Why it did not work, in the words of the gestore's tool.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        /// The row's answer after the call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
+    },
     /// A `task.resolve_conflict` that was taken: how it ended arrives later as
     /// `task.changed`, under this ticket.
     TaskResolving {
