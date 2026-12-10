@@ -1831,6 +1831,8 @@ pub struct TasksConfig {
     pub bus_env: String,
     /// Which account is ac on each forge, as `forge_id = "account"` (for example `gitea-lab = "ac"`). An issue assigned to that account is marked as ac's in the work panel and counts as needing ac. A config reload picks changes up. Default: empty.
     pub forge_accounts: std::collections::BTreeMap<String, String>,
+    /// The gestore's `asks.py`, which the done and not-doing keys of the work panel run on this machine, in a fixed environment that holds no bus credential of herdr's. A leading `~/` is your home folder. A config reload picks changes up. Default: unset, which means `~/_sync/dev/CONTEXT/SKILLS/gestore/asks.py`.
+    pub asks_py: String,
 }
 
 impl Default for TasksConfig {
@@ -1841,6 +1843,7 @@ impl Default for TasksConfig {
             bus_session: String::new(),
             bus_env: "bus.env".to_owned(),
             forge_accounts: std::collections::BTreeMap::new(),
+            asks_py: String::new(),
         }
     }
 }

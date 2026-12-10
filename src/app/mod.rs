@@ -1366,6 +1366,7 @@ impl App {
 
         if !invalid_section("tasks") {
             self.task_config.forge_accounts = config.tasks.forge_accounts.clone();
+            self.task_config.asks_py = config.tasks.asks_py.clone();
         }
 
         if !invalid_section("keys") {
@@ -2227,6 +2228,7 @@ mod tests {
             bus_session: "default".into(),
             bus_env: bus_env.into(),
             forge_accounts: Default::default(),
+            asks_py: String::new(),
         }
     }
 

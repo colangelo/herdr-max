@@ -8,6 +8,7 @@
 // types and their re-exports; drop the allow when they land.
 #![allow(dead_code, unused_imports)]
 
+pub(crate) mod ask_answer;
 mod asks;
 mod bus_env;
 mod cache;
