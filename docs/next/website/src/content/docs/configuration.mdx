@@ -440,11 +440,12 @@ One sampler reads the OS every `interval_seconds` (default 2, 1–31,536,000; th
 
 #### Icons and pills
 
-Every entry type takes four optional style keys:
+Every entry type takes five optional style keys:
 
 - `icon` is text shown before the value, followed by two spaces so a Nerd Font glyph, which draws wider than its one cell, keeps a gap.
 - `fg` and `bg` are colours in the theme colour syntax: `#rrggbb`, `#rgb`, `rgb(r,g,b)`, or a name such as `blue`. An entry with a `bg` is drawn as a pill padded by one cell on each side; with only a `fg`, the text is recoloured on the bar. Without `fg`, a pill picks black or white text for contrast. A colour that is not valid hides that entry and `herdr config check` reports it by position.
 - `italic = true` draws the value in italics.
+- `value_fg` is the value's text colour in the `chip` look (below); the pill look ignores it.
 
 If `tab_bar_right_separator` holds a Powerline arrow (a glyph from U+E0B0 to U+E0BF), the arrows take the neighbouring pills' colours, so the pills join into a tmux-style line. The block also opens and closes with an arrow in the same direction, so a left-pointing arrow (such as U+E0B2) leaves a notch at the right end:
 
@@ -461,7 +462,48 @@ tab_bar_right = [
 ]
 ```
 
-Older clients and clients that cannot read the colours show the same entries without them, with the icon in the text. The colours travel as an optional field of the endpoint snapshot, so the stable client endpoint contract is unchanged.
+#### Chip look
+
+`tab_bar_right_look = "chip"` draws the entries the way a tmux status line with icon chips does. Each entry's `bg` colours only a chip holding its `icon`, and the value sits on one shared neutral area. Per entry, from left to right: a left-pointing arrow in the chip colour, the chip with the icon (`fg`, or black or white for contrast), a notch into the value area, and the value (italic when set). The default is `"pill"`, the look above. `herdr server reload-config` applies it live.
+
+- `tab_bar_right_value_bg` (default `#31353f`) and `tab_bar_right_value_fg` (default `#abb2bf`) colour the value area and its text. An entry's own `value_fg` overrides the text colour. A colour that is not valid is reported and the default is used.
+- An entry without an `icon` shows only its value on the neutral area, with no chip. An entry without a `bg` uses the theme accent for its chip.
+- `tab_bar_right_separator` is not used in the chip look: the padding of the value area spaces the entries. The `zoom` entry keeps its accent pill.
+- On a narrow tab row the leftmost entries drop first, as in the pill look.
+
+This reproduces the line of a tmux config with a blue load, green uptime, yellow date and orange host chip:
+
+```toml
+[ui]
+tab_bar_right_look = "chip"
+tab_bar_right = [
+  { type = "load",     icon = "\uf2db", fg = "#1b1f27", bg = "#61afef" },
+  { type = "uptime",   icon = "\uf017", fg = "#1b1f27", bg = "#a3be8c" },
+  { type = "datetime", icon = "\uf073", fg = "#1b1f27", bg = "#ebcb8b", format = "%a %d %b %H:%M" },
+  { type = "hostname", icon = "\uf109", fg = "#1b1f27", bg = "#d78700", hosts = {
+      "m4m.local"     = { alias = "m4m" },
+      "ac-mbm5.local" = { alias = "mbm5" },
+  } },
+]
+```
+
+#### Host aliases and colours
+
+A `hostname` entry takes a `hosts` table that renames or recolours it per machine:
+
+```toml
+{ type = "hostname", icon = "\uf109", bg = "#d78700", hosts = {
+    "m4m.local"     = { alias = "m4m" },
+    "ac-mbm5.local" = { alias = "mbm5", bg = "#c678dd", value_fg = "#e5c07b" },
+} }
+```
+
+- A key matches the machine's host name exactly, ignoring case and with or without `.local` (`"m4m"` and `"M4M.local"` both match `m4m.local`). There is no prefix or wildcard matching.
+- `alias` replaces the shown text. `fg`, `bg`, `value_fg` and `icon` replace the entry's own value for that machine; keys not set keep the entry's.
+- The host name is resolved on the Herdr server, like the entry itself, so `herdr --remote` shows the far machine's alias and colour.
+- A host key that is not a table, has a wrong value type, an alias that is empty, or a colour that is not valid is ignored and reported by `herdr config check` by position and key; the other hosts and the entry stay. An unknown key inside a host is reported and skipped. `hosts` belongs to `hostname` entries only.
+
+Older clients and clients that cannot read the colours show the same entries without them, with the icon in the text. The colours, and for the chip look the icon, value colour and look, travel as optional fields of the endpoint snapshot, so the stable client endpoint contract is unchanged.
 
 ### Dimming unfocused panes
 

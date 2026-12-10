@@ -1270,7 +1270,7 @@
           "key": "ui.tab_bar_right",
           "type": "array",
           "default": "[]",
-          "description": "Configure ordered right-aligned tab bar entries. Supported types are zoom, hostname, datetime, text, command, load, uptime, cpu, and memory. Any entry takes optional icon, fg, bg, and italic keys.",
+          "description": "Configure ordered right-aligned tab bar entries. Supported types are zoom, hostname, datetime, text, command, load, uptime, cpu, and memory. Any entry takes optional icon, fg, bg, value_fg, and italic keys; a hostname entry also takes a hosts table of per-machine aliases and colours.",
           "values": [
             "zoom",
             "hostname",
@@ -1288,6 +1288,28 @@
           "type": "string",
           "default": "\" \"",
           "description": "Text inserted between visible right-aligned tab bar entries."
+        },
+        {
+          "key": "ui.tab_bar_right_look",
+          "type": "enum",
+          "default": "\"pill\"",
+          "description": "Look of the right-aligned tab bar entries. \"pill\" draws each entry as one pill in its own colour. \"chip\" colours only a chip holding the icon and puts the value on a shared neutral area. Reloads live.",
+          "values": [
+            "pill",
+            "chip"
+          ]
+        },
+        {
+          "key": "ui.tab_bar_right_value_bg",
+          "type": "color",
+          "default": "\"#31353f\"",
+          "description": "Background of the value area in the chip look. Same syntax as `accent`; an invalid colour is reported and the default is used."
+        },
+        {
+          "key": "ui.tab_bar_right_value_fg",
+          "type": "color",
+          "default": "\"#abb2bf\"",
+          "description": "Text colour of the value in the chip look. Same syntax as `accent`; an entry's own `value_fg` overrides it."
         },
         {
           "key": "ui.window_title",
