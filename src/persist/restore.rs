@@ -129,6 +129,7 @@ fn restore_pane_todos(
                 .map(|label| crate::terminal::todo::TodoLink { pane: None, label }),
             created_at_unix: snap.created_at_unix,
             updated_at_unix: snap.updated_at_unix,
+            migrated_to: snap.migrated_to.clone(),
         })
         .collect();
     terminal.restore_todos(todos, saved_next_todo_id);
@@ -2058,6 +2059,7 @@ mod tests {
                 link_label: link_label.map(str::to_string),
                 created_at_unix: 100,
                 updated_at_unix: 140 + id,
+                migrated_to: None,
             }
         };
         let owner_pane = super::super::snapshot::PaneSnapshot {
@@ -3030,6 +3032,7 @@ mod tests {
                     link_label: link_pane.map(|raw| format!("pane {raw}")),
                     created_at_unix: 100 + id,
                     updated_at_unix: 140 + id,
+                    migrated_to: None,
                 }
             };
             let launch = |agent: &str, flag: &str, started_at_ms: i64| {

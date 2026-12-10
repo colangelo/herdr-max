@@ -383,6 +383,9 @@ pub struct PaneTodoSnapshot {
     pub link_label: Option<String>,
     pub created_at_unix: u64,
     pub updated_at_unix: u64,
+    /// The task key the todo migration made of this todo (fork issue 241).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrated_to: Option<String>,
 }
 
 fn default_next_todo_id() -> u64 {
@@ -940,6 +943,7 @@ fn capture_pane_todos(terminal: &crate::terminal::TerminalState) -> Vec<PaneTodo
             link_label: todo.link.as_ref().map(|link| link.label.clone()),
             created_at_unix: todo.created_at_unix,
             updated_at_unix: todo.updated_at_unix,
+            migrated_to: todo.migrated_to.clone(),
         })
         .collect()
 }
@@ -2345,6 +2349,7 @@ mod tests {
                 link_label: Some("infra".into()),
                 created_at_unix: 100,
                 updated_at_unix: 200,
+                migrated_to: Some("ac.tk-m-abc".into()),
             }],
             next_todo_id: 4,
             last_input_at_ms: None,
@@ -2370,6 +2375,7 @@ mod tests {
         );
         assert_eq!(back.todos[0].link_pane, Some(11));
         assert_eq!(back.todos[0].link_label.as_deref(), Some("infra"));
+        assert_eq!(back.todos[0].migrated_to.as_deref(), Some("ac.tk-m-abc"));
         assert_eq!(back.next_todo_id, 4);
     }
 

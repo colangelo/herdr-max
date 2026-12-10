@@ -54,6 +54,9 @@ pub struct PaneTodo {
     pub link: Option<TodoLink>,
     pub created_at_unix: u64,
     pub updated_at_unix: u64,
+    /// The key of the task this todo became in the todo migration (fork issue
+    /// 241, contracts 2.6). Stamped by the server only, saved with the pane.
+    pub migrated_to: Option<String>,
 }
 
 /// Partial update. `None` leaves a field alone; for `link`, `Some(None)` clears
@@ -142,6 +145,7 @@ impl TerminalState {
             link,
             created_at_unix: now_unix,
             updated_at_unix: now_unix,
+            migrated_to: None,
         };
         self.next_todo_id += 1;
         self.todos.push(todo.clone());
@@ -236,6 +240,18 @@ impl TerminalState {
     }
 
     /// Restore path only: install saved todos and the saved id counter.
+    /// Stamp the task a todo became. Not a todo edit: the time and the
+    /// revision stay as they were.
+    pub(crate) fn stamp_todo_migrated(&mut self, id: u64, task_key: &str) -> bool {
+        match self.todos.iter_mut().find(|todo| todo.id == id) {
+            Some(todo) if todo.migrated_to.as_deref() != Some(task_key) => {
+                todo.migrated_to = Some(task_key.to_owned());
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn restore_todos(&mut self, todos: Vec<PaneTodo>, next_todo_id: u64) {
         let highest = todos.iter().map(|todo| todo.id).max().unwrap_or(0);
         self.next_todo_id = next_todo_id.max(highest + 1);
