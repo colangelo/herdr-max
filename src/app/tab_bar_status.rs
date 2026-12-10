@@ -11,7 +11,7 @@ use tokio::io::AsyncReadExt;
 
 use super::tab_bar_stats::TabBarStatsRuntime;
 use super::{
-    state::{TabBarSegmentStyle, TabBarStatusSegment},
+    state::{TabBarChipLook, TabBarSegmentStyle, TabBarStatusSegment},
     App,
 };
 use crate::config::TabBarRightEntryConfig;
@@ -46,10 +46,35 @@ impl Drop for TabBarCommandRuntime {
 }
 
 impl App {
+    pub(super) fn configure_tab_bar_look(&mut self, config: &crate::config::Config) {
+        self.state.tab_bar_chip = match config.tab_bar_right_look() {
+            crate::config::TabBarRightLook::Pill => None,
+            crate::config::TabBarRightLook::Chip => {
+                let (value_bg, value_fg) = config.tab_bar_right_value_colours();
+                Some(TabBarChipLook { value_bg, value_fg })
+            }
+        };
+    }
+
     pub(super) fn configure_tab_bar_status(
         &mut self,
         entries: &[TabBarRightEntryConfig],
         separator: &str,
+    ) {
+        self.configure_tab_bar_status_on_host(
+            entries,
+            separator,
+            crate::platform::hostname().as_deref(),
+        );
+    }
+
+    /// [`Self::configure_tab_bar_status`] for a given host name, so the
+    /// `hosts` match is testable (fork issue 508).
+    pub(super) fn configure_tab_bar_status_on_host(
+        &mut self,
+        entries: &[TabBarRightEntryConfig],
+        separator: &str,
+        host: Option<&str>,
     ) {
         self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
         self.tab_bar_datetimes.clear();
@@ -66,8 +91,14 @@ impl App {
         {
             // A bad colour hides the entry, like the other bad values; the
             // diagnostics name it.
+            let host_style = match entry {
+                TabBarRightEntryConfig::Hostname { hosts, .. } => {
+                    host.and_then(|host| crate::config::host_style_for(hosts, host))
+                }
+                _ => None,
+            };
             let style = match entry.style() {
-                Some(style) if entry_colours_valid(style) => segment_style(style),
+                Some(style) if entry_colours_valid(style) => segment_style(style, host_style),
                 // Reported by `tab_bar_right_diagnostics`; shows nothing.
                 _ => continue,
             };
@@ -78,11 +109,12 @@ impl App {
                 }
                 TabBarRightEntryConfig::Invalid { .. } => continue,
                 TabBarRightEntryConfig::Hostname { .. } => {
+                    let shown = host_style
+                        .and_then(|host_style| host_style.alias.as_deref())
+                        .unwrap_or_else(|| host.unwrap_or_default());
                     self.state
                         .tab_bar_right
-                        .push(TabBarStatusSegment::Text(sanitize_status_text(
-                            crate::platform::hostname().as_deref().unwrap_or_default(),
-                        )));
+                        .push(TabBarStatusSegment::Text(sanitize_status_text(shown)));
                 }
                 TabBarRightEntryConfig::Datetime { format, .. } => {
                     let Ok(format) = crate::config::parse_tab_bar_datetime_format(format) else {
@@ -259,18 +291,28 @@ impl App {
 }
 
 fn entry_colours_valid(style: &crate::config::TabBarEntryStyle) -> bool {
-    [&style.fg, &style.bg]
+    [&style.fg, &style.bg, &style.value_fg]
         .into_iter()
         .flatten()
         .all(|value| crate::config::try_parse_color(value).is_some())
 }
 
-fn segment_style(style: &crate::config::TabBarEntryStyle) -> TabBarSegmentStyle {
+/// The entry's look, with what a matching `hosts` entry overrides.
+fn segment_style(
+    style: &crate::config::TabBarEntryStyle,
+    host: Option<&crate::config::TabBarHostStyle>,
+) -> TabBarSegmentStyle {
+    let pick = |own: &Option<String>, over: Option<&Option<String>>| {
+        over.and_then(Clone::clone).or_else(|| own.clone())
+    };
     TabBarSegmentStyle {
-        icon: style.icon.as_deref().and_then(sanitize_literal_text),
-        fg: style.fg.clone(),
-        bg: style.bg.clone(),
+        icon: pick(&style.icon, host.map(|host| &host.icon))
+            .as_deref()
+            .and_then(sanitize_literal_text),
+        fg: pick(&style.fg, host.map(|host| &host.fg)),
+        bg: pick(&style.bg, host.map(|host| &host.bg)),
         italic: style.italic.unwrap_or(false),
+        value_fg: pick(&style.value_fg, host.map(|host| &host.value_fg)),
     }
 }
 
@@ -874,6 +916,112 @@ mod tests {
 
         let styled = format!("\x1b[38;2;1;2;3m{}\x1b[0m", "x".repeat(80));
         assert_eq!(command_output_text(styled.as_bytes()), Some("x".repeat(80)));
+    }
+
+    fn hostname_entry(hosts: &str) -> Vec<TabBarRightEntryConfig> {
+        #[derive(serde::Deserialize)]
+        struct Wrapper {
+            entries: Vec<TabBarRightEntryConfig>,
+        }
+        // An inline table sits on one line.
+        let hosts = hosts.replace('\n', " ");
+        toml::from_str::<Wrapper>(&format!(
+            "entries = [{{ type = \"hostname\", icon = \"H\", bg = \"#111111\", hosts = {{ {hosts} }} }}]"
+        ))
+        .expect("parse hostname entry")
+        .entries
+    }
+
+    fn host_segment(
+        entries: &[TabBarRightEntryConfig],
+        host: Option<&str>,
+    ) -> (String, TabBarSegmentStyle) {
+        let mut app = test_app();
+        app.configure_tab_bar_status_on_host(entries, " ", host);
+        let TabBarStatusSegment::Text(Some(text)) = app.state.tab_bar_right[0].clone() else {
+            panic!("hostname segment has text");
+        };
+        (text, app.state.tab_bar_right_styles[0].clone())
+    }
+
+    #[test]
+    fn hosts_match_exactly_ignoring_case_and_local_and_override_the_entry_look() {
+        let entries = hostname_entry(
+            r##""m4m.local" = { alias = "m4m", bg = "#d78700", icon = "M" },
+               "AC-MBM5" = { alias = "mbm5", fg = "#000000", value_fg = "#cccccc" }"##,
+        );
+        // With or without .local, either case, on either side.
+        for host in ["m4m.local", "m4m", "M4M.LOCAL", "m4m."] {
+            let (text, style) = host_segment(&entries, Some(host));
+            assert_eq!(text, "m4m", "{host}");
+            assert_eq!(style.bg.as_deref(), Some("#d78700"), "override bg: {host}");
+            assert_eq!(style.icon.as_deref(), Some("M"));
+        }
+        let (text, style) = host_segment(&entries, Some("ac-mbm5.local"));
+        assert_eq!(text, "mbm5");
+        // Overrides only what the host sets; the entry's own look stays.
+        assert_eq!(style.bg.as_deref(), Some("#111111"));
+        assert_eq!(style.icon.as_deref(), Some("H"));
+        assert_eq!(style.fg.as_deref(), Some("#000000"));
+        assert_eq!(style.value_fg.as_deref(), Some("#cccccc"));
+        // No match is the plain entry; matching is exact, not a prefix.
+        for host in ["m4m-2.local", "xm4m", "mbm5"] {
+            let (text, style) = host_segment(&entries, Some(host));
+            assert_eq!(text, host);
+            assert_eq!(style.bg.as_deref(), Some("#111111"));
+            assert_eq!(style.icon.as_deref(), Some("H"));
+        }
+    }
+
+    #[test]
+    fn a_bad_host_key_is_dropped_and_reported_and_the_others_apply() {
+        let entries = hostname_entry(
+            r##""a" = { alias = "good" },
+               "b" = { bg = "not-a-colour" },
+               "c" = { wobble = 1, alias = "kept" },
+               "d" = "text",
+               "e" = { alias = "" },
+               "f" = { alias = 3 }"##,
+        );
+        let diagnostics = crate::config::tab_bar_right_diagnostics(&entries);
+        assert_eq!(diagnostics.len(), 5, "{diagnostics:#?}");
+        let joined = diagnostics.join("\n");
+        assert!(joined.contains("hosts.b bg `not-a-colour` is not a colour; ignoring key"));
+        assert!(joined.contains("hosts.c has an unknown key `wobble`"));
+        assert!(joined.contains("hosts.d is not a table"));
+        assert!(joined.contains("hosts.e alias is empty"));
+        assert!(joined.contains("hosts.f has a wrong value type for `alias`"));
+        assert!(diagnostics
+            .iter()
+            .all(|d| d.starts_with("ui.tab_bar_right[0] ")));
+        assert_eq!(host_segment(&entries, Some("a")).0, "good");
+        // The unknown key is skipped, the rest of that host stays.
+        assert_eq!(host_segment(&entries, Some("c")).0, "kept");
+        // A dropped key does not touch the entry: the plain host name shows.
+        for host in ["b", "d", "e", "f"] {
+            let (text, style) = host_segment(&entries, Some(host));
+            assert_eq!(text, host);
+            assert_eq!(style.bg.as_deref(), Some("#111111"));
+        }
+    }
+
+    #[test]
+    fn the_chip_look_is_read_from_the_config() {
+        let mut app = test_app();
+        assert!(app.state.tab_bar_chip.is_none());
+        let config: Config = toml::from_str(
+            "[ui]\ntab_bar_right_look = \"chip\"\ntab_bar_right_value_bg = \"#101010\"\ntab_bar_right_value_fg = \"nonsense\"",
+        )
+        .unwrap();
+        app.configure_tab_bar_look(&config);
+        let chip = app.state.tab_bar_chip.clone().expect("chip look");
+        assert_eq!(chip.value_bg, "#101010");
+        assert_eq!(
+            chip.value_fg, "#abb2bf",
+            "an unreadable colour uses the default"
+        );
+        app.configure_tab_bar_look(&Config::default());
+        assert!(app.state.tab_bar_chip.is_none());
     }
 
     #[test]

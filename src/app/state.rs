@@ -1150,6 +1150,16 @@ pub struct TabBarSegmentStyle {
     pub fg: Option<String>,
     pub bg: Option<String>,
     pub italic: bool,
+    /// Value text colour in the chip look (fork issue 508).
+    pub value_fg: Option<String>,
+}
+
+/// The `chip` look of the tab bar's right side with its value area colours
+/// (fork issue 508). `None` in [`AppState::tab_bar_chip`] is the pill look.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabBarChipLook {
+    pub value_bg: String,
+    pub value_fg: String,
 }
 
 pub struct AppState {
@@ -1216,6 +1226,7 @@ pub struct AppState {
     /// One entry per `tab_bar_right` segment, same order.
     pub tab_bar_right_styles: Vec<TabBarSegmentStyle>,
     pub tab_bar_right_separator: String,
+    pub tab_bar_chip: Option<TabBarChipLook>,
     /// Expose the focused pane's cursor anchor to the outer terminal even when
     /// the pane requested `?25l`. See `[experimental] reveal_hidden_cursor_for_cjk_ime`.
     pub reveal_hidden_cursor_for_cjk_ime: bool,
@@ -1487,6 +1498,7 @@ impl AppState {
             tab_bar_right: Vec::new(),
             tab_bar_right_styles: Vec::new(),
             tab_bar_right_separator: " ".into(),
+            tab_bar_chip: None,
             reveal_hidden_cursor_for_cjk_ime: false,
             cjk_ime_agent_filter_configured: false,
             cjk_ime_agents: Vec::new(),

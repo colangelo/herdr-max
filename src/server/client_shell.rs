@@ -212,6 +212,7 @@ pub(super) fn snapshot_with_completions(
         .is_some_and(|tab| tab.zoomed);
     let mut tab_bar_right = Vec::new();
     let mut tab_bar_styles = Vec::new();
+    let chip = app.state.tab_bar_chip.as_ref();
     for (index, segment) in app.state.tab_bar_right.iter().enumerate() {
         let (value, accent) = match segment {
             crate::app::state::TabBarStatusSegment::Zoom if zoomed => ("ZOOM", true),
@@ -235,12 +236,31 @@ pub(super) fn snapshot_with_completions(
             fg: style.and_then(|style| style.fg.clone()),
             bg: style.and_then(|style| style.bg.clone()),
             italic: style.is_some_and(|style| style.italic),
+            // Only the chip look draws the icon apart; old clients and the
+            // pill look keep the folded text.
+            icon: style
+                .filter(|_| chip.is_some())
+                .and_then(|style| style.icon.clone()),
+            value_fg: style
+                .filter(|_| chip.is_some())
+                .and_then(|style| style.value_fg.clone()),
         });
     }
     let tab_bar_styles = tab_bar_styles
         .iter()
-        .any(|style| style.fg.is_some() || style.bg.is_some() || style.italic)
+        .any(|style| {
+            style.fg.is_some()
+                || style.bg.is_some()
+                || style.italic
+                || style.icon.is_some()
+                || style.value_fg.is_some()
+        })
         .then_some(tab_bar_styles);
+    let tab_bar_look = chip.map(|chip| protocol::ClientTabBarLook {
+        look: "chip".to_owned(),
+        value_bg: Some(chip.value_bg.clone()),
+        value_fg: Some(chip.value_fg.clone()),
+    });
 
     let product_announcement = app.state.product_announcement.as_ref().map(|announcement| {
         protocol::ClientShellProductAnnouncement {
@@ -290,6 +310,7 @@ pub(super) fn snapshot_with_completions(
     };
     let mut facts = resource_facts(app, &shell);
     facts.tab_bar_styles = tab_bar_styles;
+    facts.tab_bar_look = tab_bar_look;
     shell.resource_facts = Some(facts);
     (shell, completions)
 }
@@ -448,6 +469,7 @@ fn resource_facts(
         pane_process: (!pane_process.is_empty()).then_some(pane_process),
         pane_terminals: Some(pane_terminals),
         tab_bar_styles: None,
+        tab_bar_look: None,
     }
 }
 
@@ -1146,6 +1168,7 @@ mod tests {
                 fg: None,
                 bg: Some("#336699".into()),
                 italic: true,
+                value_fg: Some("#abcdef".into()),
             },
             TabBarSegmentStyle::default(),
             TabBarSegmentStyle {
@@ -1153,6 +1176,7 @@ mod tests {
                 fg: None,
                 bg: Some("#ff0000".into()),
                 italic: false,
+                value_fg: None,
             },
         ];
 
@@ -1188,6 +1212,50 @@ mod tests {
             .resource_facts
             .as_ref()
             .is_some_and(|facts| facts.tab_bar_styles.is_none()));
+    }
+
+    #[test]
+    fn chip_look_sends_the_icon_and_value_colour_apart_and_the_look_alone() {
+        use crate::app::state::{TabBarSegmentStyle, TabBarStatusSegment};
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.tab_bar_right = vec![TabBarStatusSegment::Text(Some("m4m".into()))];
+        app.state.tab_bar_right_styles = vec![TabBarSegmentStyle {
+            icon: Some("H".into()),
+            bg: Some("#d78700".into()),
+            value_fg: Some("#abcdef".into()),
+            ..Default::default()
+        }];
+        // The pill look sends neither the icon nor the look.
+        let pill = snapshot(&app, "boot", 1, None, None);
+        let facts = pill.resource_facts.as_ref().expect("facts");
+        assert!(facts.tab_bar_look.is_none());
+        let styles = facts.tab_bar_styles.as_ref().expect("styles");
+        assert!(styles[0].icon.is_none() && styles[0].value_fg.is_none());
+        assert_eq!(pill.tab_bar_right[0].text, "H  m4m");
+
+        app.state.tab_bar_chip = Some(crate::app::state::TabBarChipLook {
+            value_bg: "#31353f".into(),
+            value_fg: "#abb2bf".into(),
+        });
+        let chip = snapshot(&app, "boot", 2, None, None);
+        let facts = chip.resource_facts.as_ref().expect("facts");
+        let look = facts.tab_bar_look.as_ref().expect("look");
+        assert_eq!(look.look, "chip");
+        assert_eq!(look.value_bg.as_deref(), Some("#31353f"));
+        let styles = facts.tab_bar_styles.as_ref().expect("styles");
+        assert_eq!(styles[0].icon.as_deref(), Some("H"));
+        assert_eq!(styles[0].value_fg.as_deref(), Some("#abcdef"));
+        assert_eq!(
+            chip.tab_bar_right[0].text, "H  m4m",
+            "the folded text stays for old clients"
+        );
     }
 
     #[test]

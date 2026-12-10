@@ -54,6 +54,22 @@ pub struct ClientShellResourceFacts {
     /// draws the plain bar. The icon is already part of the segment text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_bar_styles: Option<Vec<ClientTabBarStyle>>,
+    /// The `chip` look of the tab bar's right side (fork issue 508). Absent
+    /// for the pill look; a client without it draws pills from the text and
+    /// colours it was always sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_bar_look: Option<ClientTabBarLook>,
+}
+
+/// How the `chip` look is drawn: the neutral area the values sit on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientTabBarLook {
+    /// `chip`; any other value is drawn as the pill look.
+    pub look: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_bg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_fg: Option<String>,
 }
 
 /// Colours of one tab bar status segment, as config strings (`#rrggbb`,
@@ -67,6 +83,13 @@ pub struct ClientTabBarStyle {
     /// Italic value (fork issue 504); absent means upright.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub italic: bool,
+    /// The icon apart from the value (fork issue 508), sent for the chip look
+    /// only. The segment text still holds it for a client that draws pills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Value text colour for the chip look (fork issue 508).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_fg: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +199,7 @@ impl ClientShellResourceFacts {
             pane_process: map(get("pane_process")),
             pane_terminals: map(get("pane_terminals")),
             tab_bar_styles: get("tab_bar_styles").and_then(|v| serde_json::from_value(v).ok()),
+            tab_bar_look: get("tab_bar_look").and_then(|v| serde_json::from_value(v).ok()),
         })
     }
 }
@@ -221,12 +245,16 @@ mod tests {
                     fg: None,
                     bg: Some("#112233".into()),
                     italic: false,
+                    icon: None,
+                    value_fg: None,
                 },
                 ClientTabBarStyle::default(),
                 ClientTabBarStyle {
                     fg: Some("red".into()),
                     bg: None,
                     italic: false,
+                    icon: None,
+                    value_fg: None,
                 },
             ]
         );
@@ -241,6 +269,32 @@ mod tests {
         // Unstyled bars add no key to the JSON at all.
         let json = serde_json::to_value(ClientShellResourceFacts::default()).unwrap();
         assert!(json.get("tab_bar_styles").is_none());
+        assert!(json.get("tab_bar_look").is_none());
+    }
+
+    #[test]
+    fn chip_look_fields_decode_alone_and_a_damaged_look_costs_nothing_else() {
+        let facts = ClientShellResourceFacts::decode(&serde_json::json!({
+            "pane_names": {"p": "name"},
+            "tab_bar_styles": [{"icon": "I", "value_fg": "#112233", "future": 1}],
+            "tab_bar_look": {"look": "chip", "value_bg": "#31353f", "future": true},
+        }))
+        .unwrap();
+        let style = &facts.tab_bar_styles.unwrap()[0];
+        assert_eq!(style.icon.as_deref(), Some("I"));
+        assert_eq!(style.value_fg.as_deref(), Some("#112233"));
+        let look = facts.tab_bar_look.unwrap();
+        assert_eq!(look.look, "chip");
+        assert_eq!(look.value_bg.as_deref(), Some("#31353f"));
+        assert!(look.value_fg.is_none());
+
+        let damaged = ClientShellResourceFacts::decode(&serde_json::json!({
+            "pane_names": {"p": "name"},
+            "tab_bar_look": 7,
+        }))
+        .unwrap();
+        assert!(damaged.tab_bar_look.is_none());
+        assert_eq!(damaged.pane_names.unwrap()["p"], "name");
     }
 
     #[test]
