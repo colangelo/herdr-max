@@ -106,7 +106,7 @@
 - [x] 4.3 Capture, deterministic ids, `migrated_to`, the mapping.
   Tests: `migration_is_idempotent`, `migration_keeps_link_as_related_pane`
 - [x] 4.4 The report, checked by content. Test: `report_flags_changed_text`
-- [ ] 4.5 Live: run on mbm5, then on m4m, and attach both reports to issue 241
+- [x] 4.5 Live: run on mbm5, then on m4m, and attach both reports to issue 241
 - [ ] 4.6 After one read-only week: stop advertising `todo.*` and `pane_todos`, but keep
   reading `PaneSnapshot.todos`. Test: `retired_server_loads_old_todos_file`
 - [ ] 4.7 `h` hand to pane and `t` new task go live in the panel
