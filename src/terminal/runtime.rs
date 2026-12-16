@@ -754,6 +754,30 @@ impl TerminalRuntime {
             .queue_user_input_submission(text, enter, delay, deadline)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_verdict_publisher(
+        &self,
+    ) -> impl Fn(crate::pane::DetectedVerdict) + Send + Sync + 'static {
+        self.0.test_verdict_publisher()
+    }
+
+    pub(crate) fn detected_verdict_reader(
+        &self,
+    ) -> impl Fn() -> crate::pane::DetectedVerdict + Send + Sync + 'static {
+        self.0.detected_verdict_reader()
+    }
+
+    pub(crate) fn queue_user_input_submission_gated(
+        &self,
+        text: Bytes,
+        enter: Bytes,
+        delay: std::time::Duration,
+        gate: crate::pty::SubmitGate,
+    ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
+        self.0
+            .queue_user_input_submission_gated(text, enter, delay, None, Some(gate))
+    }
+
     pub fn try_send_paste_from(
         &self,
         text: String,

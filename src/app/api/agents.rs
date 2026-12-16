@@ -19,6 +19,72 @@ const AGENT_PROMPT_SUBMIT_DELAY: Duration = Duration::from_millis(300);
 /// typing, not a paste. The same sizes as `herdr pane send-text --chunk 300`.
 const AGENT_SEND_PIECE_BYTES: usize = 300;
 const AGENT_SEND_PIECE_GAP: Duration = Duration::from_millis(20);
+/// Why `agent.message` stopped typing after it had started (fork issue 514).
+///
+/// The detector's verdict is the only agent state readable off the app thread,
+/// so the window this leaves is the detector's own latency: a prompt drawn on
+/// screen but not yet seen by the detection task (it probes every 300-500 ms,
+/// and a verdict also waits for screen text and a publish) can still be typed
+/// into. That is the same lag a person pressing Enter on a fresh prompt has;
+/// it is narrowed, not closed, by these checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MidSendStop {
+    Blocked,
+    AgentChanged,
+}
+
+impl MidSendStop {
+    fn of(verdict: crate::pane::DetectedVerdict, expected: crate::detect::Agent) -> Option<Self> {
+        if verdict.blocked {
+            return Some(Self::Blocked);
+        }
+        // A detector that sees no agent says nothing about a program that
+        // reports its own status; only a different agent counts.
+        match verdict.agent {
+            Some(agent) if verdict.published && agent != expected => Some(Self::AgentChanged),
+            _ => None,
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::Blocked => "agent_blocked_mid_send",
+            Self::AgentChanged => "agent_changed_mid_send",
+        }
+    }
+
+    fn message(self, target: &str, written: usize, count: usize, last_typed: bool) -> String {
+        let what = match self {
+            Self::Blocked => "turned blocked on a prompt",
+            Self::AgentChanged => "is no longer the same agent",
+        };
+        let typed = match (written, last_typed) {
+            (0, _) => "nothing was typed".to_owned(),
+            (_, true) => format!("all {count} pieces were typed, the last one included"),
+            _ => format!("{written} of {count} pieces were typed, the last not"),
+        };
+        format!(
+            "agent {target} {what} while the message was being sent: {typed}; no Enter was sent \
+             and nothing more will be. Any text already typed still sits in its input"
+        )
+    }
+}
+
+impl std::fmt::Display for MidSendStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for MidSendStop {}
+
+fn mid_send_stop_of(err: &std::io::Error) -> Option<MidSendStop> {
+    if err.kind() != crate::pty::SUBMIT_GATE_REFUSED {
+        return None;
+    }
+    err.get_ref()?.downcast_ref::<MidSendStop>().copied()
+}
+
 /// One line; a longer message belongs in a file the agent can read.
 const AGENT_SEND_MAX_BYTES: usize = 4000;
 const AGENT_NOTE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -356,29 +422,68 @@ impl App {
                 "agent message must not be empty",
             ));
         };
-        for piece in head {
+        // Re-checked before every piece and again before the Enter (fork
+        // issue 514): a permission prompt that opens mid-send must not get
+        // the rest of the text, and above all not the Enter, which confirms
+        // its highlighted option. Detector verdicts reach `AppState` only as
+        // events the app thread applies, and this loop holds the app thread,
+        // so it reads the detector's own latest verdict instead.
+        let verdict = runtime.detected_verdict_reader();
+        let stopped = |written: usize| -> Option<String> {
+            let stop = MidSendStop::of(verdict(), expected_agent)?;
+            Some(encode_error(
+                id.clone(),
+                stop.code(),
+                stop.message(&params.target, written, count, false),
+            ))
+        };
+        for (written, piece) in head.iter().enumerate() {
+            if let Some(refusal) = stopped(written) {
+                return respond(refusal);
+            }
             if let Err(err) = runtime.try_send_bytes(Bytes::copy_from_slice(piece.as_bytes())) {
                 return respond(encode_error(id, "agent_send_failed", err.to_string()));
             }
             std::thread::sleep(AGENT_SEND_PIECE_GAP);
         }
+        if let Some(refusal) = stopped(head.len()) {
+            return respond(refusal);
+        }
         let (_, enter) = super::super::api_helpers::encode_api_submission_parts(runtime, "");
-        let completion = match runtime.queue_user_input_submission(
+        // The pty writer runs this after the delay that follows the last
+        // piece, right before it writes the Enter.
+        let enter_gate: crate::pty::SubmitGate = {
+            let verdict = runtime.detected_verdict_reader();
+            std::sync::Arc::new(move || match MidSendStop::of(verdict(), expected_agent) {
+                Some(stop) => Err(std::io::Error::new(crate::pty::SUBMIT_GATE_REFUSED, stop)),
+                None => Ok(()),
+            })
+        };
+        let completion = match runtime.queue_user_input_submission_gated(
             Bytes::copy_from_slice(last.as_bytes()),
             Bytes::from(enter),
             AGENT_PROMPT_SUBMIT_DELAY,
-            None,
+            enter_gate,
         ) {
             Ok(completion) => completion,
             Err(err) => return respond(encode_error(id, "agent_send_failed", err.to_string())),
         };
         let result = sent(count, true, interrupted);
         let waiter_id = id.clone();
+        let waiter_target = params.target.clone();
         let waiter_respond_to = respond_to.clone();
         let spawned = crate::thread_spawn::spawn_named("herdr-agent-send", move || {
             let response = match completion.recv() {
                 Ok(Ok(())) => encode_success(waiter_id, result),
-                Ok(Err(err)) => encode_error(waiter_id, "agent_send_failed", err.to_string()),
+                Ok(Err(err)) => match mid_send_stop_of(&err) {
+                    // Every piece is typed; only the Enter was held back.
+                    Some(stop) => encode_error(
+                        waiter_id,
+                        stop.code(),
+                        stop.message(&waiter_target, count, count, true),
+                    ),
+                    None => encode_error(waiter_id, "agent_send_failed", err.to_string()),
+                },
                 Err(_) => encode_error(waiter_id, "agent_send_failed", "pty actor closed"),
             };
             let _ = waiter_respond_to.send(response);
@@ -1641,6 +1746,117 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().len(), 100);
         assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"\r"));
         assert!(started.elapsed() >= AGENT_PROMPT_SUBMIT_DELAY);
+    }
+
+    /// Plays the detection task for a send test: forwards what reaches the
+    /// pty, and publishes a blocked verdict once `after` messages have.
+    fn block_after_pieces(
+        runtime: &crate::terminal::TerminalRuntime,
+        mut rx: tokio::sync::mpsc::Receiver<Bytes>,
+        after: usize,
+    ) -> std::sync::mpsc::Receiver<Bytes> {
+        let publish = runtime.test_verdict_publisher();
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut count = 0;
+            while let Some(bytes) = rx.blocking_recv() {
+                count += 1;
+                let _ = seen_tx.send(bytes);
+                if count == after {
+                    publish(crate::pane::DetectedVerdict {
+                        published: true,
+                        agent: Some(Agent::Claude),
+                        blocked: true,
+                    });
+                }
+            }
+        });
+        seen_rx
+    }
+
+    /// Lengths of what reached the pty, after the Enter delay has passed.
+    fn settled_lengths(seen: &std::sync::mpsc::Receiver<Bytes>) -> Vec<usize> {
+        std::thread::sleep(AGENT_PROMPT_SUBMIT_DELAY * 2);
+        seen.try_iter().map(|bytes| bytes.len()).collect()
+    }
+
+    #[tokio::test]
+    async fn agent_send_stops_when_a_prompt_opens_after_the_first_piece() {
+        let mut app = app_with_agent();
+        let pane_id = named_agent(&mut app, Agent::Claude, AgentState::Idle);
+        let (runtime, rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                80, 24, 0, b"", 16,
+            );
+        let seen = block_after_pieces(&runtime, rx, 1);
+        app.state.insert_test_runtime(pane_id, runtime);
+
+        let response = send(&mut app, params(&"a".repeat(700)));
+        assert_eq!(error_code(&response), "agent_blocked_mid_send");
+        assert!(
+            response.contains("1 of 3 pieces were typed") && response.contains("no Enter"),
+            "the error says how far it got: {response}"
+        );
+        assert_eq!(
+            settled_lengths(&seen),
+            vec![300],
+            "one piece, no more pieces, no Enter"
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_send_holds_the_enter_when_a_prompt_opens_during_its_delay() {
+        let mut app = app_with_agent();
+        let pane_id = named_agent(&mut app, Agent::Claude, AgentState::Idle);
+        let (runtime, rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                80, 24, 0, b"", 16,
+            );
+        // The third message is the last piece; the Enter would follow it.
+        let seen = block_after_pieces(&runtime, rx, 3);
+        app.state.insert_test_runtime(pane_id, runtime);
+
+        let response = send(&mut app, params(&"a".repeat(700)));
+        assert_eq!(error_code(&response), "agent_blocked_mid_send");
+        assert!(
+            response.contains("all 3 pieces were typed") && response.contains("no Enter"),
+            "the error says the text is typed and the Enter held: {response}"
+        );
+        assert_eq!(
+            settled_lengths(&seen),
+            vec![300, 300, 100],
+            "every piece went, the Enter did not"
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_send_stops_when_the_agent_in_the_pane_is_another_one() {
+        let mut app = app_with_agent();
+        let pane_id = named_agent(&mut app, Agent::Claude, AgentState::Idle);
+        let (runtime, rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                80, 24, 0, b"", 16,
+            );
+        runtime.test_verdict_publisher()(crate::pane::DetectedVerdict {
+            published: true,
+            agent: Some(Agent::Codex),
+            blocked: false,
+        });
+        let seen = {
+            let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+            let mut rx = rx;
+            std::thread::spawn(move || {
+                while let Some(bytes) = rx.blocking_recv() {
+                    let _ = seen_tx.send(bytes);
+                }
+            });
+            seen_rx
+        };
+        app.state.insert_test_runtime(pane_id, runtime);
+
+        let response = send(&mut app, params("hello"));
+        assert_eq!(error_code(&response), "agent_changed_mid_send");
+        assert!(settled_lengths(&seen).is_empty(), "nothing was typed");
     }
 
     #[tokio::test]

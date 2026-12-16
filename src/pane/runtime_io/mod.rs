@@ -1072,27 +1072,30 @@ impl PaneIo {
         }
     }
 
-    pub(super) fn queue_user_input_submission(
+    /// Queues a text and its Enter, with a check the writer runs right
+    /// before the Enter (fork issue 514).
+    pub(super) fn queue_user_input_submission_gated(
         &self,
         text: Bytes,
         enter: Bytes,
         delay: std::time::Duration,
         deadline: Option<std::time::Instant>,
+        gate: Option<crate::pty::SubmitGate>,
     ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
         match self {
             PaneIo::Actor(actor) => {
                 #[cfg(windows)]
-                return actor.queue_user_input_submission(text, enter, delay, deadline);
+                return actor.queue_user_input_submission_gated(text, enter, delay, deadline, gate);
                 #[cfg(unix)]
                 {
                     let _ = deadline;
-                    actor.queue_user_input_submission(text, enter, delay)
+                    actor.queue_user_input_submission_gated(text, enter, delay, gate)
                 }
             }
             #[cfg(unix)]
             PaneIo::Core(core) => {
                 let _ = deadline;
-                core.queue_user_input_submission(text, enter, delay)
+                core.queue_user_input_submission_gated(text, enter, delay, gate)
             }
             #[cfg(test)]
             PaneIo::TestChannel { sender, .. } => {
@@ -1105,6 +1108,9 @@ impl PaneIo {
                         .map_err(std::io::Error::other)
                         .and_then(|()| {
                             std::thread::sleep(delay);
+                            if let Some(gate) = &gate {
+                                gate()?;
+                            }
                             sender.try_send(enter).map_err(std::io::Error::other)
                         });
                     let _ = reply_tx.send(result);
