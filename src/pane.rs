@@ -71,6 +71,7 @@ mod input_activity;
 mod kitty_keyboard;
 mod osc;
 mod runtime_io;
+pub(crate) use runtime_io::{SubmitGate, SUBMIT_GATE_REFUSED};
 mod state;
 mod terminal;
 mod xtgettcap;
@@ -4953,7 +4954,7 @@ impl PaneRuntime {
         enter: Bytes,
         delay: std::time::Duration,
         deadline: Option<std::time::Instant>,
-        gate: Option<crate::pty::SubmitGate>,
+        gate: Option<SubmitGate>,
     ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
         let delivered = self
             .io

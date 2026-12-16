@@ -79,7 +79,7 @@ impl std::fmt::Display for MidSendStop {
 impl std::error::Error for MidSendStop {}
 
 fn mid_send_stop_of(err: &std::io::Error) -> Option<MidSendStop> {
-    if err.kind() != crate::pty::SUBMIT_GATE_REFUSED {
+    if err.kind() != crate::pane::SUBMIT_GATE_REFUSED {
         return None;
     }
     err.get_ref()?.downcast_ref::<MidSendStop>().copied()
@@ -452,10 +452,10 @@ impl App {
         let (_, enter) = super::super::api_helpers::encode_api_submission_parts(runtime, "");
         // The pty writer runs this after the delay that follows the last
         // piece, right before it writes the Enter.
-        let enter_gate: crate::pty::SubmitGate = {
+        let enter_gate: crate::pane::SubmitGate = {
             let verdict = runtime.detected_verdict_reader();
             std::sync::Arc::new(move || match MidSendStop::of(verdict(), expected_agent) {
-                Some(stop) => Err(std::io::Error::new(crate::pty::SUBMIT_GATE_REFUSED, stop)),
+                Some(stop) => Err(std::io::Error::new(crate::pane::SUBMIT_GATE_REFUSED, stop)),
                 None => Ok(()),
             })
         };

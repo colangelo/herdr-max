@@ -21,6 +21,9 @@ mod core_labels;
 mod core_status;
 mod pty;
 
+/// The Enter gate `agent.message` hands the writer (fork issue 514), named
+/// through the seam so callers outside it do not reach into the PTY layer.
+pub(crate) use crate::pty::{SubmitGate, SUBMIT_GATE_REFUSED};
 pub(crate) use choice::PtyReason;
 pub(crate) use choice::{set_core_pty_panes, stable_name, RuntimeChoice};
 
