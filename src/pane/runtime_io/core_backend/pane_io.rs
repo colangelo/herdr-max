@@ -399,7 +399,6 @@ enum WriteCmd {
         text: Bytes,
         enter: Bytes,
         delay: Duration,
-        gate: Option<crate::pty::SubmitGate>,
         reply: std_mpsc::Sender<std::io::Result<()>>,
     },
     Resize {
@@ -1492,24 +1491,11 @@ impl CorePaneIo {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn queue_user_input_submission(
         &self,
         text: Bytes,
         enter: Bytes,
         delay: Duration,
-    ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
-        self.queue_user_input_submission_gated(text, enter, delay, None)
-    }
-
-    /// As `queue_user_input_submission`, with a check the writer runs right
-    /// before the Enter (fork issue 514).
-    pub(crate) fn queue_user_input_submission_gated(
-        &self,
-        text: Bytes,
-        enter: Bytes,
-        delay: Duration,
-        gate: Option<crate::pty::SubmitGate>,
     ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
         if self.machine_away() {
             return Err(std::io::Error::other(format!(
@@ -1525,7 +1511,6 @@ impl CorePaneIo {
             text,
             enter,
             delay,
-            gate,
             reply,
         })
         .map_err(|_| std::io::Error::other("herdr-core pane input queue is full or closed"))?;
@@ -1994,21 +1979,15 @@ fn spawn_writer(
                         text,
                         enter,
                         delay,
-                        gate,
                         reply,
                     } => {
                         let result = shared
                             .send(kind::DATA, text.to_vec())
-                            .map_err(std::io::Error::other)
                             .and_then(|()| {
                                 std::thread::sleep(delay);
-                                if let Some(gate) = &gate {
-                                    gate()?;
-                                }
-                                shared
-                                    .send(kind::DATA, enter.to_vec())
-                                    .map_err(std::io::Error::other)
-                            });
+                                shared.send(kind::DATA, enter.to_vec())
+                            })
+                            .map_err(std::io::Error::other);
                         let _ = reply.send(result);
                     }
                     WriteCmd::Resize {
@@ -2086,7 +2065,6 @@ fn view_writer(shared: &Shared, view: &ViewIo, mut rx: mpsc::Receiver<WriteCmd>)
                 text,
                 enter,
                 delay,
-                gate,
                 reply,
             } => {
                 let result = if view.read_only {
@@ -2100,16 +2078,11 @@ fn view_writer(shared: &Shared, view: &ViewIo, mut rx: mpsc::Receiver<WriteCmd>)
                 } else {
                     shared
                         .send(kind::AUTOMATIC_INPUT, text.to_vec())
-                        .map_err(std::io::Error::other)
                         .and_then(|()| {
                             std::thread::sleep(delay);
-                            if let Some(gate) = &gate {
-                                gate()?;
-                            }
-                            shared
-                                .send(kind::AUTOMATIC_INPUT, enter.to_vec())
-                                .map_err(std::io::Error::other)
+                            shared.send(kind::AUTOMATIC_INPUT, enter.to_vec())
                         })
+                        .map_err(std::io::Error::other)
                 };
                 let _ = reply.send(result);
             }
