@@ -239,8 +239,23 @@ struct ProgramStatusInbox {
     latest: Option<ProgramStatusReport>,
 }
 
+/// What the screen detector last published for a pane, readable off the app
+/// thread. `AppState` learns the same facts only by applying an
+/// `AppEvent::StateChanged` on the app thread, so a loop that runs there (the
+/// pieces of `agent message`) can never see a change in `AppState`; this is the
+/// copy it can read (fork issue 514).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DetectedVerdict {
+    /// False until the detector publishes its first verdict.
+    pub published: bool,
+    pub agent: Option<crate::detect::Agent>,
+    /// The detector's state is blocked, or it sees a blocking prompt on screen.
+    pub blocked: bool,
+}
+
 pub(crate) struct PaneTerminal {
     pub(crate) ghostty: GhosttyPaneTerminal,
+    detected_verdict: Mutex<DetectedVerdict>,
     program_status: Mutex<ProgramStatusInbox>,
     pub(super) program_status_ready: Notify,
     /// Set for a pane that shows a herdr-core terminal: core's stream carries
@@ -251,9 +266,26 @@ pub(crate) struct PaneTerminal {
 }
 
 impl PaneTerminal {
+    /// Records the verdict the detector is about to publish as a
+    /// `StateChanged` event. Called from the detection task, before the send.
+    pub(crate) fn publish_detected_verdict(&self, verdict: DetectedVerdict) {
+        *self
+            .detected_verdict
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = verdict;
+    }
+
+    pub(crate) fn detected_verdict(&self) -> DetectedVerdict {
+        *self
+            .detected_verdict
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub(crate) fn new(ghostty: GhosttyPaneTerminal) -> Self {
         Self {
             ghostty,
+            detected_verdict: Mutex::default(),
             program_status: Mutex::default(),
             program_status_ready: Notify::new(),
             program_status_ignored: std::sync::atomic::AtomicBool::new(false),

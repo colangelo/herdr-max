@@ -99,11 +99,12 @@ pub(crate) use self::terminal::test_encode_key_for_app;
 pub use self::terminal::InputState;
 #[cfg(test)]
 pub(crate) use self::terminal::SYNC_HOLD_MAX;
-use self::terminal::{GhosttyPaneTerminal, PaneTerminal};
 pub(crate) use self::terminal::{
-    TerminalCompressionStep, TerminalDirtyPatch, TerminalDirtyPatchOutcome, TerminalReadSnapshot,
-    TerminalSearchDirection, TerminalSearchWindow, TerminalTextPoint, TerminalWordMotion,
+    DetectedVerdict, TerminalCompressionStep, TerminalDirtyPatch, TerminalDirtyPatchOutcome,
+    TerminalReadSnapshot, TerminalSearchDirection, TerminalSearchWindow, TerminalTextPoint,
+    TerminalWordMotion,
 };
+use self::terminal::{GhosttyPaneTerminal, PaneTerminal};
 pub use self::{
     state::PaneState,
     terminal::{ScrollMetrics, TerminalCursorState},
@@ -1112,6 +1113,17 @@ fn observe_foreground_agent(
     (action, changed)
 }
 
+fn detected_verdict_unless_program_authority(
+    terminal: &PaneTerminal,
+    authority: &AtomicU8,
+) -> terminal::DetectedVerdict {
+    if authority.load(Ordering::Acquire) == DetectionAuthority::Program as u8 {
+        terminal::DetectedVerdict::default()
+    } else {
+        terminal.detected_verdict()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetectionAuthority {
     Process,
@@ -1969,6 +1981,11 @@ fn spawn_basic_detection_task(
                     blocked_reason,
                     process_exited: publish_process_exited,
                 } => {
+                    terminal.publish_detected_verdict(terminal::DetectedVerdict {
+                        published: true,
+                        agent,
+                        blocked: new_state == AgentState::Blocked || visible_blocker,
+                    });
                     apply_agent_detection_publish_update(
                         state_events.clone(),
                         pane_id,
@@ -4276,6 +4293,11 @@ impl PaneRuntime {
                             blocked_reason,
                             process_exited: publish_process_exited,
                         } => {
+                            terminal.publish_detected_verdict(terminal::DetectedVerdict {
+                                published: true,
+                                agent,
+                                blocked: new_state == AgentState::Blocked || visible_blocker,
+                            });
                             apply_agent_detection_publish_update(
                                 state_events.clone(),
                                 pane_id,
@@ -4895,9 +4917,47 @@ impl PaneRuntime {
         delay: std::time::Duration,
         deadline: Option<std::time::Instant>,
     ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
+        self.queue_user_input_submission_gated(text, enter, delay, deadline, None)
+    }
+
+    /// A writer of the detector's verdict that a test can hand to another
+    /// thread, to play the detection task.
+    #[cfg(test)]
+    pub(crate) fn test_verdict_publisher(
+        &self,
+    ) -> impl Fn(terminal::DetectedVerdict) + Send + Sync + 'static {
+        let terminal = Arc::clone(&self.terminal);
+        move |verdict| terminal.publish_detected_verdict(verdict)
+    }
+
+    /// A reader of what the screen detector last published for this pane,
+    /// that outlives the borrow of the runtime, for a check that runs on
+    /// another thread (fork issue 514). A pane whose program reports its own
+    /// status (`DetectionAuthority::Program`) has no detector verdict: the
+    /// task publishes nothing there, so what it left behind could be stale
+    /// and must not refuse a send.
+    pub(crate) fn detected_verdict_reader(
+        &self,
+    ) -> impl Fn() -> terminal::DetectedVerdict + Send + Sync + 'static {
+        let terminal = Arc::clone(&self.terminal);
+        let authority = Arc::clone(&self.detection_authority);
+        move || detected_verdict_unless_program_authority(&terminal, &authority)
+    }
+
+    /// As `queue_user_input_submission`, with a check the writer runs right
+    /// before the Enter; an `Err` from it skips the Enter and answers the
+    /// submission with that error (fork issue 514).
+    pub(crate) fn queue_user_input_submission_gated(
+        &self,
+        text: Bytes,
+        enter: Bytes,
+        delay: std::time::Duration,
+        deadline: Option<std::time::Instant>,
+        gate: Option<crate::pty::SubmitGate>,
+    ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
         let delivered = self
             .io
-            .queue_user_input_submission(text, enter, delay, deadline)?;
+            .queue_user_input_submission_gated(text, enter, delay, deadline, gate)?;
         self.input.submit_queued();
         let input = Arc::clone(&self.input);
         let (forward, answer) = std::sync::mpsc::channel();

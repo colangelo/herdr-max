@@ -50,6 +50,7 @@ mod windows {
             enter: Bytes,
             delay: Duration,
             deadline: Option<Instant>,
+            gate: Option<crate::pty::SubmitGate>,
             reply: std_mpsc::Sender<std::io::Result<()>>,
         },
     }
@@ -114,12 +115,15 @@ mod windows {
                 })
         }
 
-        pub(crate) fn queue_user_input_submission(
+        /// Queues a text and its Enter; the optional gate runs right before
+        /// the Enter (fork issue 514).
+        pub(crate) fn queue_user_input_submission_gated(
             &self,
             text: Bytes,
             enter: Bytes,
             delay: Duration,
             deadline: Option<Instant>,
+            gate: Option<crate::pty::SubmitGate>,
         ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
             let accepting = self
                 .accepting
@@ -138,6 +142,7 @@ mod windows {
                     enter,
                     delay,
                     deadline,
+                    gate,
                     reply: reply_tx,
                 })
                 .map_err(|err| match err {
@@ -361,6 +366,7 @@ mod windows {
                     enter,
                     delay,
                     deadline,
+                    gate,
                     reply,
                 } => {
                     let result = if deadline.is_some_and(|deadline| {
@@ -376,6 +382,10 @@ mod windows {
                             // stops waiting so a timeout cannot leave a partial prompt.
                             if !delay.is_zero() {
                                 tokio::time::sleep(delay).await;
+                            }
+                            // The last look before the Enter (fork issue 514).
+                            if let Some(gate) = &gate {
+                                gate()?;
                             }
                             write_submission_part(&write_tx, enter, None, Some(&accepting)).await
                         }
@@ -532,6 +542,7 @@ mod windows {
                     enter: Bytes::from_static(b"\r"),
                     delay,
                     deadline,
+                    gate: None,
                     reply: reply_tx,
                 })
                 .unwrap();
@@ -623,6 +634,7 @@ mod windows {
                     enter: Bytes::from_static(b"\r"),
                     delay: Duration::from_millis(30),
                     deadline: None,
+                    gate: None,
                     reply: first_reply_tx,
                 })
                 .unwrap();
@@ -632,6 +644,7 @@ mod windows {
                     enter: Bytes::from_static(b"\r"),
                     delay: Duration::ZERO,
                     deadline: Some(Instant::now() + Duration::from_millis(10)),
+                    gate: None,
                     reply: expired_reply_tx,
                 })
                 .unwrap();
@@ -675,6 +688,7 @@ mod windows {
                     enter: Bytes::from_static(b"\r"),
                     delay: Duration::from_millis(20),
                     deadline: Some(deadline),
+                    gate: None,
                     reply: reply_tx,
                 })
                 .unwrap();
