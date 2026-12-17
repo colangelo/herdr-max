@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Users/ac/_sync/dev/slack-gateway/hooks/slack-gateway-hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Users/ac/_sync/dev/slack-gateway/hooks/slack-gateway-hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
