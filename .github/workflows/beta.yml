@@ -1,0 +1,181 @@
+name: Beta
+
+# Fork: the rolling herdr-max build (the `beta` release). Manual dispatch builds macOS binaries from the
+# chosen ref, publishes a single rolling `beta` prerelease, and updates the
+# separate colangelo/homebrew-tap `herdr-max` formula (plus the transitional
+# `herdr-beta` alias formula) so it can be installed alongside stable herdr. See .claude/skills/herdr-release/SKILL.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or commit to build (default: master)"
+        required: false
+        default: "master"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Must match rust-toolchain.toml so the cross target's std is installed for the
+  # pinned toolchain (otherwise the build fails with "can't find crate for core").
+  RUST_TOOLCHAIN_VERSION: 1.96.1
+
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build_id: ${{ steps.compute.outputs.build_id }}
+      version: ${{ steps.compute.outputs.version }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ inputs.ref || 'master' }}
+          persist-credentials: false
+
+      - name: Compute shared beta build id and version
+        id: compute
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # The version is Cargo.toml's and must be higher than the published
+        # one; the build id is the commit date and short sha. Scheme:
+        # scripts/beta_version.sh.
+        run: scripts/beta_version.sh >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prep
+    name: Build ${{ matrix.name }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-apple-darwin
+            name: herdr-macos-x86_64
+          - target: aarch64-apple-darwin
+            name: herdr-macos-aarch64
+    runs-on: macos-latest
+    env:
+      LIBGHOSTTY_VT_OPTIMIZE: ReleaseFast
+      LIBGHOSTTY_VT_SIMD: "true"
+      HERDR_BUILD_CHANNEL: max
+      HERDR_BUILD_ID: ${{ needs.prep.outputs.build_id }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ inputs.ref || 'master' }}
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          targets: ${{ matrix.target }}
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+
+      - name: Install macOS build tools
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake ninja
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: beta-${{ matrix.target }}
+
+      - name: Remove Zig caches
+        run: rm -rf .zig-cache vendor/libghostty-vt/.zig-cache vendor/libghostty-vt/zig-out
+
+      - name: Build
+        run: cargo build --release --locked --features tasks-kv --target ${{ matrix.target }}
+
+      - name: Rename binary
+        run: cp target/${{ matrix.target }}/release/herdr ${{ matrix.name }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.name }}
+
+  publish:
+    needs: [prep, build]
+    name: Publish rolling beta prerelease
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ inputs.ref || 'master' }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+
+      - name: Publish rolling beta prerelease
+        # Publishes to a staging tag first and only then moves `beta`, so a
+        # refused publish leaves the previous beta release downloadable.
+        # Order and failure modes: scripts/beta_publish.sh.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BETA_VERSION: ${{ needs.prep.outputs.version }}
+          BUILD_ID: ${{ needs.prep.outputs.build_id }}
+          SOURCE_REF: ${{ inputs.ref || 'master' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          BETA_NOTES="herdr-max \`${BETA_VERSION}\` (build \`${BUILD_ID}\`) from \`${SOURCE_REF}\`."$'\n\n'"Install: \`brew install colangelo/tap/herdr-max\`"$'\n'"Upgrade: \`brew update && brew upgrade herdr-max\`"
+          export BETA_NOTES
+          TARGET_SHA=$(git rev-parse HEAD) scripts/beta_publish.sh \
+            herdr-macos-aarch64/herdr-macos-aarch64 \
+            herdr-macos-x86_64/herdr-macos-x86_64
+
+  update-homebrew:
+    needs: [prep, publish]
+    name: Update Homebrew Formula (beta)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      BETA_VERSION: ${{ needs.prep.outputs.version }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ inputs.ref || 'master' }}
+          persist-credentials: false
+
+      - name: Calculate checksums
+        run: |
+          BASE_URL="https://github.com/colangelo/herdr-max/releases/download/beta"
+          # Give the freshly uploaded release assets a moment to propagate.
+          sleep 5
+          curl -fsSL "${BASE_URL}/herdr-macos-aarch64" | sha256sum | cut -d' ' -f1 > darwin-arm64.sha
+          curl -fsSL "${BASE_URL}/herdr-macos-x86_64" | sha256sum | cut -d' ' -f1 > darwin-amd64.sha
+
+      - name: Update homebrew-tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          DARWIN_ARM64=$(cat darwin-arm64.sha)
+          DARWIN_AMD64=$(cat darwin-amd64.sha)
+
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/colangelo/homebrew-tap.git"
+          cd homebrew-tap
+
+          ../scripts/beta_formula.sh "${BETA_VERSION}" "${DARWIN_ARM64}" "${DARWIN_AMD64}" > Formula/herdr-max.rb
+          ../scripts/beta_formula.sh --alias "${BETA_VERSION}" "${DARWIN_ARM64}" "${DARWIN_AMD64}" > Formula/herdr-beta.rb
+          ../scripts/beta_formula.sh --alias=herdr "${BETA_VERSION}" "${DARWIN_ARM64}" "${DARWIN_AMD64}" > Formula/herdr.rb
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/herdr-max.rb Formula/herdr-beta.rb Formula/herdr.rb
+          git diff --staged --quiet || git commit -m "Update herdr-max, herdr-beta and herdr to ${BETA_VERSION}"
+          git push

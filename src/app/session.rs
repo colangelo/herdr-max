@@ -12,16 +12,34 @@ enum SessionSaveJob {
 
 impl App {
     pub(super) fn schedule_session_save(&mut self) {
+        self.state.core_spaces_dirty = true;
+        self.state.core_view_dirty = true;
         if self.policy.persist_session {
             self.pane_exit_checkpoint_pending = false;
             self.session_save_deadline = Some(Instant::now() + SESSION_SAVE_DEBOUNCE);
         }
     }
 
+    /// Pull a pending save forward to now. The snapshot is captured on the
+    /// next loop pass and written on the save thread, so the window in which
+    /// a forced shutdown loses the change shrinks from the debounce to the
+    /// write itself.
+    fn schedule_session_save_now(&mut self) {
+        self.state.core_spaces_dirty = true;
+        self.state.core_view_dirty = true;
+        if self.policy.persist_session {
+            self.session_save_deadline = Some(Instant::now());
+        }
+    }
+
     pub(crate) fn sync_session_save_schedule(&mut self) {
         if self.state.session_dirty {
             self.state.session_dirty = false;
-            self.schedule_session_save();
+            if std::mem::take(&mut self.state.session_save_urgent) {
+                self.schedule_session_save_now();
+            } else {
+                self.schedule_session_save();
+            }
         }
     }
 
@@ -41,12 +59,18 @@ impl App {
         if self.state.workspaces.is_empty() {
             SessionSaveJob::Clear
         } else {
-            let snapshot = crate::persist::capture(
+            let mut snapshot = crate::persist::capture(
                 &self.state.workspaces,
                 &self.state.terminals,
                 &self.terminal_runtimes,
                 self.state.active,
                 self.state.selected,
+                self.state.last_client_size,
+            );
+            crate::persist::record_former_public_ids(
+                &mut snapshot,
+                &self.state.workspaces,
+                &self.state.public_pane_id_aliases,
             );
             let history = self.persist_pane_history.then(|| {
                 crate::persist::capture_history(

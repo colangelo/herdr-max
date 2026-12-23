@@ -81,7 +81,7 @@ pub fn configure_from_args(args: &[String]) -> Result<Vec<String>, String> {
 
     if let Some(session) = requested_session {
         apply_explicit_name(&session)?;
-    } else if std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR).is_some() {
+    } else if crate::config::path_env(crate::api::SOCKET_PATH_ENV_VAR).is_some() {
         EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
     } else if let Ok(session) = std::env::var(SESSION_ENV_VAR) {
         if normalize_name(&session)?.is_none() {
@@ -132,7 +132,7 @@ pub fn restart_after_update_guidance(stop_command: &str, attach_command: Option<
 
 pub fn active_restart_after_update_guidance() -> String {
     if !explicit_session_requested() {
-        if let Ok(socket_path) = std::env::var(crate::api::SOCKET_PATH_ENV_VAR) {
+        if let Some(socket_path) = socket_path_override() {
             return restart_after_update_guidance(
                 &format!(
                     "{}={} herdr server stop",
@@ -172,11 +172,18 @@ pub fn api_socket_path_for(name: Option<&str>) -> PathBuf {
     data_dir_for(name).join("herdr.sock")
 }
 
+/// The `HERDR_SOCKET_PATH` override, when one is set and usable.
+fn socket_path_override() -> Option<String> {
+    crate::config::path_env(crate::api::SOCKET_PATH_ENV_VAR)?
+        .into_string()
+        .ok()
+}
+
 pub fn active_api_socket_path() -> PathBuf {
     if explicit_session_requested() {
         return api_socket_path_for(active_name().as_deref());
     }
-    if let Ok(path) = std::env::var(crate::api::SOCKET_PATH_ENV_VAR) {
+    if let Some(path) = socket_path_override() {
         return PathBuf::from(path);
     }
     api_socket_path_for(active_name().as_deref())
@@ -253,6 +260,43 @@ pub(crate) fn stop_active_server() -> Result<(), String> {
     )
 }
 
+/// How `herdr server restart` stopped the server
+/// (fork issue 227).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestartStop {
+    /// Attached windows wait for the server the caller starts next, and reattach.
+    Followed,
+    /// An older server without `server.stop_for_restart`: its windows exit.
+    Plain,
+}
+
+pub(crate) fn stop_active_server_for_restart() -> Result<RestartStop, String> {
+    let socket_path = active_api_socket_path();
+    let client_socket_path = crate::server::socket_paths::client_socket_path();
+    restart_stop_outcome(
+        stop_socket_with_method(
+            socket_path.clone(),
+            vec![socket_path, client_socket_path],
+            STOP_WAIT_TIMEOUT,
+            "server",
+            "server.stop_for_restart",
+        ),
+        stop_active_server,
+    )
+}
+
+/// An older server answers `unknown_method`: stop it the plain way instead.
+fn restart_stop_outcome(
+    followed: Result<(), String>,
+    plain_stop: impl FnOnce() -> Result<(), String>,
+) -> Result<RestartStop, String> {
+    match followed {
+        Ok(()) => Ok(RestartStop::Followed),
+        Err(err) if err.contains("\"unknown_method\"") => plain_stop().map(|()| RestartStop::Plain),
+        Err(err) => Err(err),
+    }
+}
+
 fn stop_session_with_timeout(name: Option<&str>, timeout: Duration) -> Result<SessionInfo, String> {
     let socket_path = api_socket_path_for(name);
     let client_socket_path = client_socket_path_for(name);
@@ -272,10 +316,26 @@ fn stop_socket_with_timeout(
     timeout: Duration,
     label: &str,
 ) -> Result<(), String> {
+    stop_socket_with_method(
+        socket_path,
+        stopped_socket_paths,
+        timeout,
+        label,
+        "server.stop",
+    )
+}
+
+fn stop_socket_with_method(
+    socket_path: PathBuf,
+    stopped_socket_paths: Vec<PathBuf>,
+    timeout: Duration,
+    label: &str,
+    method: &str,
+) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     let request = serde_json::json!({
         "id": "cli:session:stop",
-        "method": "server.stop",
+        "method": method,
         "params": {}
     });
     let stream = crate::ipc::connect_local_stream(&socket_path).map_err(|err| {
@@ -284,6 +344,8 @@ fn stop_socket_with_timeout(
             socket_path.display()
         )
     })?;
+    let server_pid =
+        crate::platform::local_stream_peer_pid(&stream).filter(|pid| *pid != std::process::id());
     let stop_response = send_stop_request(stream, &request, deadline)?;
     if let Some(response) = stop_response {
         if let Some(error) = response.get("error") {
@@ -302,6 +364,37 @@ fn stop_socket_with_timeout(
                 .join(", ")
         ));
     }
+    // The server saves its session and holds its instance lock after closing
+    // its sockets. A server started before that save ends would restore the
+    // previous one (fork issue 227), and a delete would find the lock still
+    // held (fork issue 470), so a stop is done only once the process is gone.
+    if let Some(pid) = server_pid {
+        while crate::platform::process_running(pid) {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "{label} (pid {pid}) did not exit within {}ms; its final session save may not be done",
+                    timeout.as_millis()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    // A process can stop being visible before the kernel has closed its
+    // files, so the session lock beside the socket, the one a delete checks,
+    // is waited for too (fork issue 470).
+    #[cfg(unix)]
+    if let Some(dir) = socket_path.parent() {
+        let lock_path = crate::server::instance_lock::lock_path_in(dir);
+        while crate::server::instance_lock::holder_at(&lock_path).is_some() {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "{label} still holds its session lock after {}ms; its final session save may not be done",
+                    timeout.as_millis()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     Ok(())
 }
 
@@ -318,6 +411,18 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
         return Err(format!(
             "session {name} is running; stop it before deleting"
         ));
+    }
+    // A live handoff removes the old server's sockets before the importer
+    // binds its own; the server lock is held across that gap, and the kernel
+    // frees it when the holder dies, so a dead server's stale file never blocks.
+    #[cfg(unix)]
+    {
+        use crate::server::instance_lock::{holder_at, lock_path_in};
+        if holder_at(&lock_path_in(&dir)).is_some() {
+            return Err(format!(
+                "session {name} is running or handing off; stop it before deleting"
+            ));
+        }
     }
     let info = session_info(Some(name));
     match std::fs::remove_dir_all(&dir) {
@@ -511,6 +616,148 @@ mod tests {
         crate::config::test_config_env_lock()
     }
 
+    /// Set only in the child that `a_stop_returns_only_once_the_server_process_is_gone`
+    /// starts: the socket that child serves.
+    #[cfg(unix)]
+    const LINGERING_SERVER_SOCKET: &str = "HERDR_TEST_LINGERING_SERVER_SOCKET";
+
+    /// A stand-in server in its own process: it answers `server.stop`, closes
+    /// its socket, then lingers before it exits, as a real server does while
+    /// it saves its session and holds its instance lock. Does nothing unless
+    /// started by the test below.
+    #[cfg(unix)]
+    #[test]
+    fn lingering_server_child() {
+        use std::io::Write as _;
+        let Some(socket_path) = std::env::var_os(LINGERING_SERVER_SOCKET) else {
+            return;
+        };
+        let socket_path = PathBuf::from(socket_path);
+        let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        // Probes that only check the socket answers send nothing; the stop
+        // request is the first connection with a line.
+        let mut stream = loop {
+            let (stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            let read = BufReader::new(stream.try_clone().unwrap()).read_line(&mut request);
+            if matches!(read, Ok(n) if n > 0) {
+                assert!(request.contains("server.stop"), "{request}");
+                break stream;
+            }
+        };
+        stream
+            .write_all(b"{\"id\":\"cli:session:stop\",\"result\":{}}\n")
+            .unwrap();
+        drop(stream);
+        drop(listener);
+        std::fs::remove_file(&socket_path).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    // Fork issue 470: a stop that says the server stopped must mean its
+    // process is gone, or a delete right after finds its lock still held.
+    // Fails when the stop returns once the sockets close.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_returns_only_once_the_server_process_is_gone() {
+        let dir = PathBuf::from(format!("/tmp/hs-stop-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket_path = dir.join("herdr.sock");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session::tests::lingering_server_child",
+                "--nocapture",
+            ])
+            .env(LINGERING_SERVER_SOCKET, &socket_path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // This test does not reap the child until the end: an exited server
+        // its parent has not reaped yet is a zombie, and still counts as gone.
+        let pid = child.id();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !is_running_at(&socket_path) {
+            assert!(
+                Instant::now() < deadline,
+                "the stand-in server never listened"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        stop_socket_with_timeout(
+            socket_path.clone(),
+            vec![socket_path],
+            Duration::from_secs(10),
+            "test server",
+        )
+        .expect("the stand-in server stops");
+
+        assert!(
+            !crate::platform::process_running(pid),
+            "the stop returned while the server process still ran"
+        );
+        assert!(child.wait().unwrap().success());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Fork issue 470: the delete after a stop checks the session lock, so a
+    // stop waits for the lock as well as for the process. The server here
+    // runs in this process (no pid to wait for) and keeps the lock 400 ms
+    // after its socket is gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_returns_only_once_the_session_lock_is_free() {
+        use std::io::Write as _;
+        let dir = PathBuf::from(format!("/tmp/hs-stop-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket_path = dir.join("herdr.sock");
+        let lock_path = crate::server::instance_lock::lock_path_in(&dir);
+        let lock = crate::server::instance_lock::take_at(&lock_path, Duration::ZERO)
+            .unwrap()
+            .expect("lock is free");
+        let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        let server_socket = socket_path.clone();
+        let server = std::thread::spawn(move || {
+            let mut stream = loop {
+                let (stream, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                let read = BufReader::new(stream.try_clone().unwrap()).read_line(&mut request);
+                if matches!(read, Ok(n) if n > 0) {
+                    break stream;
+                }
+            };
+            stream
+                .write_all(b"{\"id\":\"cli:session:stop\",\"result\":{}}\n")
+                .unwrap();
+            drop(stream);
+            drop(listener);
+            std::fs::remove_file(&server_socket).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            drop(lock);
+        });
+
+        let started = Instant::now();
+        stop_socket_with_timeout(
+            socket_path.clone(),
+            vec![socket_path],
+            Duration::from_secs(10),
+            "test server",
+        )
+        .expect("the server stops");
+
+        assert!(
+            started.elapsed() >= Duration::from_millis(400),
+            "the stop returned while the session lock was still held"
+        );
+        assert!(crate::server::instance_lock::holder_at(&lock_path).is_none());
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(windows)]
     #[test]
     fn session_discovery_distinguishes_denied_running_and_stopped_servers() {
@@ -594,6 +841,27 @@ mod tests {
         let client = crate::ipc::connect_local_stream(&path).unwrap();
         let server = listener.accept().unwrap();
         (client, server, path)
+    }
+
+    #[test]
+    fn restart_falls_back_to_a_plain_stop_only_for_an_older_server() {
+        assert_eq!(
+            restart_stop_outcome(Ok(()), || panic!("no fallback")),
+            Ok(RestartStop::Followed)
+        );
+        let unknown = serde_json::json!({
+            "code": "unknown_method",
+            "message": "unknown method: server.stop_for_restart"
+        })
+        .to_string();
+        assert_eq!(
+            restart_stop_outcome(Err(unknown), || Ok(())),
+            Ok(RestartStop::Plain)
+        );
+        assert_eq!(
+            restart_stop_outcome(Err("server did not stop".into()), || panic!("no fallback")),
+            Err("server did not stop".into())
+        );
     }
 
     #[test]
@@ -1128,6 +1396,34 @@ mod tests {
     fn parse_default_target_name_maps_to_default_session() {
         assert_eq!(parse_target_name(DEFAULT_SESSION_NAME).unwrap(), None);
         assert_eq!(parse_target_name("work").unwrap(), Some("work".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_refuses_a_session_whose_server_lock_is_held() {
+        let _guard = env_lock().lock().unwrap();
+        let config_home = PathBuf::from(format!("/tmp/hs-del-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&config_home);
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        let dir = data_dir_for(Some("handoff"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock_path = crate::server::instance_lock::lock_path_in(&dir);
+        let lock = crate::server::instance_lock::take_at(&lock_path, Duration::ZERO)
+            .unwrap()
+            .expect("lock is free");
+
+        let err = delete_session("handoff").unwrap_err();
+        assert!(err.contains("running or handing off"), "{err}");
+        assert!(dir.exists());
+
+        // A stale lock file of a dead server does not block a delete.
+        drop(lock);
+        assert!(lock_path.exists());
+        delete_session("handoff").unwrap();
+        assert!(!dir.exists());
+
+        let _ = std::fs::remove_dir_all(&config_home);
+        std::env::remove_var("XDG_CONFIG_HOME");
     }
 
     #[test]

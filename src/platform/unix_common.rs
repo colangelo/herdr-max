@@ -51,11 +51,19 @@ impl std::io::Write for ChildPipe {
     }
 }
 
+/// Exit statuses a macOS pane keeper gives for a program whose own exit it
+/// did not report: its job was stopped (a logout, `launchctl remove`), or the
+/// keeper itself is gone (fork issue 288). The pane is suspended, not closed.
+pub(crate) const PANE_JOB_STOPPED: &str = "pane job stopped";
+pub(crate) const PANE_KEEPER_LOST: &str = "pane keeper lost";
+
 pub(crate) fn classify_child_exit(status: &portable_pty::ExitStatus) -> super::ChildExitReason {
-    if status.signal().is_some() {
-        super::ChildExitReason::Interrupted
-    } else {
-        super::ChildExitReason::Exited
+    match status.signal() {
+        Some(PANE_JOB_STOPPED | PANE_KEEPER_LOST) => {
+            super::ChildExitReason::Suspended(super::SuspendCause::PaneJobEnded)
+        }
+        Some(_) => super::ChildExitReason::Interrupted,
+        None => super::ChildExitReason::Exited,
     }
 }
 
@@ -399,6 +407,293 @@ pub(crate) fn spawn_server_signal_monitor(
     }
 }
 
+/// The process on the other end of a local socket.
+pub(crate) fn local_stream_peer_pid(stream: &crate::ipc::LocalStream) -> Option<u32> {
+    use std::os::fd::{AsFd as _, AsRawFd as _};
+
+    let crate::ipc::LocalStream::UdSocket(socket) = stream;
+    super::socket_peer_pid(socket.as_fd().as_raw_fd())
+}
+
+/// The process on the other end of a Unix socket.
+pub(crate) fn unix_stream_peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd as _;
+
+    super::socket_peer_pid(stream.as_raw_fd())
+}
+
+/// The effective uid of the process serving a Unix socket we connected to.
+pub(crate) fn unix_stream_peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd as _;
+
+    super::socket_peer_uid(stream.as_raw_fd())
+}
+
+/// Whether the process on the other end of a socket runs as `our_uid`. A peer
+/// the OS cannot name is not trusted.
+fn peer_is_us(peer_uid: Option<u32>, our_uid: u32) -> bool {
+    peer_uid == Some(our_uid)
+}
+
+/// Whether the Unix socket `stream` is held by a process running as `uid`.
+pub(crate) fn unix_stream_peer_is(stream: &std::os::unix::net::UnixStream, uid: u32) -> bool {
+    peer_is_us(unix_stream_peer_uid(stream), uid)
+}
+
+/// A token of 128 bits from the OS random source, as 32 lowercase hex digits.
+pub(crate) fn random_token() -> std::io::Result<String> {
+    let mut bytes = [0u8; 16];
+    super::fill_random(&mut bytes)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Binds a socket at `path` that only this user can reach from the moment
+/// it exists, rather than after a chmod (security review H7). The mask is the
+/// process's: a file another thread creates meanwhile is owner-only too,
+/// never more open.
+pub(crate) fn bind_owner_only(path: &Path) -> std::io::Result<std::os::unix::net::UnixListener> {
+    // SAFETY: umask only swaps the process mask; it is restored right after.
+    let umask = unsafe { libc::umask(0o077) };
+    let bound = std::os::unix::net::UnixListener::bind(path);
+    unsafe { libc::umask(umask) };
+    bound
+}
+
+/// The session `pid` belongs to, when it exists.
+pub(crate) fn process_session(pid: u32) -> Option<u32> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return None;
+    }
+    let session = unsafe { libc::getsid(pid as libc::pid_t) };
+    (session > 0).then_some(session as u32)
+}
+
+/// A process as it was when first seen: its session and start time. A later
+/// process that reuses its pid is never taken for it (security review M2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcessIdentity {
+    pub(crate) session: u32,
+    pub(crate) started: u64,
+}
+
+impl ProcessIdentity {
+    pub(crate) fn of(pid: u32) -> Option<Self> {
+        Some(Self {
+            session: process_session(pid)?,
+            started: super::process_start_token(pid)?,
+        })
+    }
+
+    /// Whether `pid` is still the process `identity` describes; never when
+    /// the identity was not known.
+    // Only the macOS pane keeper asks this; the handoff compares identities.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn is(identity: Option<Self>, pid: u32) -> bool {
+        identity.is_some_and(|identity| Self::of(pid) == Some(identity))
+    }
+}
+
+/// The parent of process `pid`, when it can be read.
+/// Starts a background command in a process group of its own, so
+/// `kill_background_child` also reaches what it starts.
+pub(crate) fn isolate_background_command(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+/// Stops a child started by `isolate_background_command` and every process
+/// still in its group. The group outlives a reaped leader while any member
+/// lives, so this also reaches a grandchild after the child itself exited.
+pub(crate) fn kill_background_child(child: &mut std::process::Child) {
+    if let Ok(group) = i32::try_from(child.id()) {
+        // SAFETY: kill only sends a signal; a negative id names the child's own group.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+}
+
+pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+    super::process_name_and_parent(pid).map(|(_, parent)| parent)
+}
+
+/// The short name of process `pid` (its executable's), when it can be read.
+pub(crate) fn process_name(pid: u32) -> Option<String> {
+    super::process_name_and_parent(pid).map(|(name, _)| name)
+}
+
+/// A program's own terminal, pinned when herdr attached to the program: its
+/// pid, that process's identity and its terminal's device id
+/// (openspec/changes/core-status-mirror, D4; security review 2026-11-21 M1).
+/// A write goes only to that terminal while that same process still has it,
+/// so a reused pid never receives a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcessTerminal {
+    pid: u32,
+    identity: ProcessIdentity,
+    device: u64,
+}
+
+impl ProcessTerminal {
+    /// The terminal of `pid` now, or `None` when it has none or the process
+    /// changed while it was read.
+    pub(crate) fn of(pid: u32) -> Option<Self> {
+        let identity = ProcessIdentity::of(pid)?;
+        let device = super::controlling_terminal_id(pid)?;
+        (ProcessIdentity::of(pid) == Some(identity)).then_some(Self {
+            pid,
+            identity,
+            device,
+        })
+    }
+
+    fn still_ours(&self) -> bool {
+        ProcessIdentity::of(self.pid) == Some(self.identity)
+    }
+
+    /// Writes `bytes` to the terminal as output, as `write(1)` does, failing
+    /// closed unless the pinned process still owns the pinned device, before
+    /// and after the open. `WouldBlock` means the buffer is full and nothing
+    /// was written, so the caller may retry.
+    pub(crate) fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+        let refused = || {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("process {} no longer owns its terminal", self.pid),
+            )
+        };
+        if !self.still_ours() {
+            return Err(refused());
+        }
+        let (path, device) = super::controlling_terminal_device(self.pid).ok_or_else(refused)?;
+        if device != self.device {
+            return Err(refused());
+        }
+        let file = open_terminal_device(&path, device)?;
+        if !self.still_ours() {
+            return Err(refused());
+        }
+        write_bounded(&file, bytes)
+    }
+}
+
+/// Opens `path` without making it our controlling terminal, only when it is a
+/// terminal with device id `device` owned by our effective uid.
+fn open_terminal_device(path: &Path, device: u64) -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    let ours = meta.file_type().is_char_device()
+        && meta.rdev() == device
+        && meta.uid() == unsafe { libc::geteuid() }
+        && unsafe { libc::isatty(file.as_raw_fd()) } == 1;
+    if !ours {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{} is not the program's own terminal", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
+/// Writes all of `bytes` within a bounded wait (interrupts and a full buffer
+/// count alike, 20 x 5 ms at most). A record cut short is closed with ST, so
+/// the terminal does not stay inside an unfinished OSC (security M4).
+fn write_bounded(file: &std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    const WAITS: u32 = 20;
+    let mut written = 0;
+    let mut waits = 0;
+    while written < bytes.len() {
+        match (&*file).write(&bytes[written..]) {
+            Ok(0) => break,
+            Ok(count) => written += count,
+            Err(err) if written == 0 && err.kind() == std::io::ErrorKind::WouldBlock => {
+                return Err(err);
+            }
+            Err(err)
+                if waits < WAITS
+                    && matches!(
+                        err.kind(),
+                        std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                    ) =>
+            {
+                waits += 1;
+                if err.kind() == std::io::ErrorKind::WouldBlock {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            Err(err) if written == 0 => return Err(err),
+            Err(_) => break,
+        }
+    }
+    if written == bytes.len() {
+        return Ok(());
+    }
+    if written > 0 {
+        let _ = (&*file).write(b"\x1b\\");
+    }
+    Err(std::io::ErrorKind::WriteZero.into())
+}
+
+/// Publishes `source` as `destination` by a hard link, then removes `source`.
+/// A link never replaces a name, so an error of kind `AlreadyExists` means
+/// `destination` was kept; `Unsupported` means the filesystem has no hard
+/// links (some network shares).
+pub(crate) fn link_no_replace(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    if let Err(err) = std::fs::hard_link(source, destination) {
+        // ENOTSUP and EOPNOTSUPP are one value on Linux and two on macOS.
+        let unsupported = err
+            .raw_os_error()
+            .is_some_and(|code| [libc::EPERM, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code));
+        return Err(if unsupported {
+            std::io::Error::new(std::io::ErrorKind::Unsupported, err)
+        } else {
+            err
+        });
+    }
+    std::fs::remove_file(source)
+}
+
+/// Publishes `source` as `destination` by copying it into a private file
+/// created only if the name is free, synced, then removes `source`. For
+/// storage with neither a no-replace rename nor hard links. An error of kind
+/// `AlreadyExists` means `destination` was kept; on any other error a
+/// `destination` this call created is removed again, so no partial copy
+/// stays under the name.
+pub(crate) fn copy_no_replace(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    // Created only if the name is free, private like the pending copy.
+    let mut output = super::create_config_temporary(destination, true)?;
+    let copied = (|| {
+        let mut input = std::fs::File::open(source)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.sync_all()
+    })();
+    if let Err(err) = copied {
+        drop(output);
+        let _ = std::fs::remove_file(destination);
+        return Err(err);
+    }
+    drop(output);
+    std::fs::remove_file(source)
+}
+
+#[cfg(test)]
+fn write_to_terminal_device(path: &Path, device: u64, bytes: &[u8]) -> std::io::Result<()> {
+    write_bounded(&open_terminal_device(path, device)?, bytes)
+}
+
 /// Describes the process on the other end of a local socket, for logs.
 pub(crate) fn local_stream_peer_description(stream: &crate::ipc::LocalStream) -> Option<String> {
     use std::os::fd::{AsFd as _, AsRawFd as _};
@@ -428,7 +723,7 @@ pub(crate) fn end_cli_output() {
 
 pub(crate) fn remote_ssh_config_paths() -> super::RemoteSshConfigPaths {
     super::RemoteSshConfigPaths {
-        user_config: std::env::var_os("HOME")
+        user_config: crate::config::home_env()
             .map(PathBuf::from)
             .map(|home| home.join(".ssh").join("config")),
         system_config: Some(PathBuf::from("/etc/ssh/ssh_config")),
@@ -644,6 +939,112 @@ pub(crate) fn set_default_plugin_pane_pwd(env: &mut Vec<(String, String)>, cwd: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pinned_terminal_refuses_a_process_that_is_not_the_one_pinned() {
+        let pid = std::process::id();
+        let identity = ProcessIdentity::of(pid).expect("our own identity");
+        let reused = ProcessTerminal {
+            pid,
+            identity: ProcessIdentity {
+                started: identity.started.wrapping_add(1),
+                ..identity
+            },
+            device: 0,
+        };
+        assert_eq!(
+            reused.write(b"x").map_err(|err| err.kind()),
+            Err(std::io::ErrorKind::PermissionDenied)
+        );
+    }
+
+    #[test]
+    fn a_terminal_write_reaches_the_master_and_refuses_what_is_not_a_terminal() {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        use std::os::unix::fs::MetadataExt;
+
+        let (mut master_fd, mut slave_fd) = (-1, -1);
+        let opened = unsafe {
+            libc::openpty(
+                &mut master_fd,
+                &mut slave_fd,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(opened, 0, "openpty");
+        let mut master = unsafe { std::fs::File::from_raw_fd(master_fd) };
+        let slave = unsafe { std::fs::File::from_raw_fd(slave_fd) };
+        let name = unsafe { std::ffi::CStr::from_ptr(libc::ttyname(slave_fd)) }
+            .to_str()
+            .expect("tty name")
+            .to_string();
+        let device = slave.metadata().expect("fstat slave").rdev();
+
+        let record = b"\x1b]7501;state=working:app=claude\x1b\\";
+        write_to_terminal_device(Path::new(&name), device, record).expect("write");
+        let mut got = vec![0; 256];
+        let read = master.read(&mut got).expect("read master");
+        assert_eq!(&got[..read], record);
+
+        let wrong_device = write_to_terminal_device(Path::new(&name), device + 1, record);
+        assert_eq!(
+            wrong_device.map_err(|err| err.kind()),
+            Err(std::io::ErrorKind::PermissionDenied)
+        );
+        let file = std::env::temp_dir().join(format!("herdr-not-a-tty-{}", std::process::id()));
+        std::fs::write(&file, b"").expect("scratch file");
+        let file_device = std::fs::metadata(&file).expect("stat").rdev();
+        let not_a_tty = write_to_terminal_device(&file, file_device, record);
+        let written = std::fs::read(&file).expect("read scratch");
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(
+            not_a_tty.map_err(|err| err.kind()),
+            Err(std::io::ErrorKind::PermissionDenied)
+        );
+        assert!(written.is_empty(), "nothing written to a file");
+        drop(slave);
+    }
+
+    #[test]
+    fn only_this_user_reaches_the_socket() {
+        assert!(peer_is_us(Some(501), 501));
+        assert!(!peer_is_us(Some(0), 501));
+        assert!(!peer_is_us(None, 501));
+    }
+
+    #[test]
+    fn random_tokens_are_128_bits_and_never_repeat() {
+        let first = random_token().unwrap();
+        let second = random_token().unwrap();
+        assert_eq!(first.len(), 32, "{first}");
+        assert!(
+            first.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "{first}"
+        );
+        assert_ne!(first, second);
+    }
+
+    /// Security review H7: the socket is owner-only from the moment it
+    /// exists, whatever the server's umask.
+    #[test]
+    fn an_owner_only_socket_is_owner_only_when_bound() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("herdr-owner-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        // SAFETY: swaps this test process's mask; restored below.
+        let umask = unsafe { libc::umask(0) };
+        let bound = bind_owner_only(&path);
+        unsafe { libc::umask(umask) };
+        let _listener = bound.unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(mode & 0o077, 0, "mode {mode:o}");
+    }
 
     #[test]
     fn server_hangup_evidence_expires() {

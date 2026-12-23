@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use crate::api::schema::{
-    EventData, EventEnvelope, EventKind, ResponseResult, TabCreateParams, TabListParams,
-    TabMoveParams, TabRenameParams, TabTarget,
+    EventData, EventEnvelope, EventKind, ResponseResult, SyncMode, TabCloseParams, TabCreateParams,
+    TabListParams, TabMoveParams, TabRenameParams, TabSyncParams, TabTarget,
 };
 use crate::app::{App, Mode};
 
@@ -51,6 +51,7 @@ impl App {
             focus,
             label,
             env,
+            on,
         } = params;
         let ws_idx = if let Some(workspace_id) = workspace_id {
             let Some(ws_idx) = self.parse_workspace_id(&workspace_id) else {
@@ -62,9 +63,15 @@ impl App {
         } else {
             return encode_error(id, "workspace_not_found", "no active workspace");
         };
-        let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| {
-            self.resolve_new_terminal_cwd(self.focused_pane_cwd_in_workspace(ws_idx))
-        });
+        let machine_cwd = cwd.clone();
+        // With `on`, `cwd` names a folder on the machine: it goes there only,
+        // and the pane's folder here is a new pane's (security review M1).
+        let cwd = cwd
+            .filter(|_| on.is_none())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                self.resolve_new_terminal_cwd(self.focused_pane_cwd_in_workspace(ws_idx))
+            });
         let (rows, cols) = self.state.new_pane_size(crate::ui::NewPanePlacement::Alone);
         let default_shell = self.state.default_shell.clone();
         let scrollback_limit_bytes = self.state.pane_scrollback_limit_bytes;
@@ -72,6 +79,11 @@ impl App {
         let host_terminal_appearance = self.pane_host_terminal_appearance();
         let extra_env = match super::env::normalize_launch_env(env) {
             Ok(env) => env,
+            Err((code, message)) => return encode_error(id, &code, message),
+        };
+        let run_id = super::env::run_id_from_env(&extra_env);
+        let extra_env = match super::env::launch_extra(extra_env, on, machine_cwd.as_deref()) {
+            Ok(extra) => extra,
             Err((code, message)) => return encode_error(id, &code, message),
         };
         let result = self
@@ -92,7 +104,8 @@ impl App {
                 )
             });
         match result {
-            Ok((tab_idx, terminal, runtime)) => {
+            Ok((tab_idx, mut terminal, runtime)) => {
+                terminal.run_id = run_id;
                 self.terminal_runtimes.insert(terminal.id.clone(), runtime);
                 self.state.terminals.insert(terminal.id.clone(), terminal);
                 self.state.remove_alias_shadowed_by_new_pane(
@@ -171,6 +184,47 @@ impl App {
         encode_success(id, ResponseResult::TabInfo { tab })
     }
 
+    /// `tab.sync`: turn input sync on or off for a tab (fork issue 141).
+    /// Turning it on starts from every pane of the tab.
+    pub(super) fn handle_tab_sync(&mut self, id: String, params: TabSyncParams) -> String {
+        let target =
+            match params.tab_id.as_deref() {
+                Some(tab_id) => match self.parse_tab_id(tab_id) {
+                    Some(target) => target,
+                    None => return tab_not_found(id, tab_id),
+                },
+                None => match self.state.active.and_then(|ws_idx| {
+                    Some((ws_idx, self.state.workspaces.get(ws_idx)?.active_tab))
+                }) {
+                    Some(target) => target,
+                    None => return tab_not_found(id, "current"),
+                },
+            };
+        let (ws_idx, tab_idx) = target;
+        let Some(syncing) = self
+            .state
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.tabs.get(tab_idx))
+            .map(crate::workspace::Tab::is_syncing)
+        else {
+            return tab_not_found(id, params.tab_id.as_deref().unwrap_or("current"));
+        };
+        let on = match params.mode {
+            SyncMode::Toggle => !syncing,
+            SyncMode::On => true,
+            SyncMode::Off => false,
+        };
+        // Asking for "on" while it is on keeps the exclusions.
+        if on != syncing {
+            self.state.set_tab_sync(ws_idx, tab_idx, on);
+        }
+        match self.tab_info(ws_idx, tab_idx) {
+            Some(tab) => encode_success(id, ResponseResult::TabInfo { tab }),
+            None => tab_not_found(id, params.tab_id.as_deref().unwrap_or("current")),
+        }
+    }
+
     pub(super) fn handle_tab_move(&mut self, id: String, params: TabMoveParams) -> String {
         let Some((ws_idx, tab_idx)) = self.parse_tab_id(&params.tab_id) else {
             return tab_not_found(id, &params.tab_id);
@@ -213,7 +267,10 @@ impl App {
         encode_success(id, ResponseResult::TabList { tabs })
     }
 
-    pub(super) fn handle_tab_close(&mut self, id: String, target: TabTarget) -> String {
+    /// Same rule as `close_pane`: only the TUI's own close may open a modal
+    /// (and it never asked about todos); any other caller is answered, and
+    /// open todos need `force`.
+    pub(super) fn handle_tab_close(&mut self, id: String, target: TabCloseParams) -> String {
         let Some((ws_idx, tab_idx)) = self.parse_tab_id(&target.tab_id) else {
             return tab_not_found(id, &target.tab_id);
         };
@@ -232,19 +289,48 @@ impl App {
             .map(|tab| tab.layout.pane_ids())
             .unwrap_or_default();
 
-        if closes_workspace {
-            if let Err(response) = self.require_restored_group_close_ready(
-                &id,
-                &self.state.workspace_close_indices(ws_idx),
-            ) {
-                return response;
+        let close_indices = if closes_workspace {
+            self.state.workspace_close_indices(ws_idx)
+        } else {
+            vec![ws_idx]
+        };
+        // A last-tab close cascades to the whole group: its todos count too.
+        let (todo_panes, what) = if closes_workspace {
+            (
+                self.panes_in_workspaces(&close_indices),
+                if close_indices.len() >= 2 {
+                    "this worktree group"
+                } else {
+                    "this tab"
+                },
+            )
+        } else {
+            (
+                pane_ids.iter().map(|pane_id| (ws_idx, *pane_id)).collect(),
+                "this tab",
+            )
+        };
+
+        if !target.force {
+            // Open todos first: a forced retry of the group question would
+            // drop them unseen.
+            let open = self.open_todos_in(todo_panes.iter().copied());
+            if !open.is_empty() {
+                return super::panes::open_todos_refusal(id, what, &open);
             }
-            if self.state.confirm_implicit_worktree_group_close(ws_idx) {
+            if closes_workspace && self.would_ask_before_closing_worktree_group(ws_idx) {
                 return encode_error(
                     id,
                     "confirmation_required",
-                    "closing this tab would close a worktree group",
+                    "closing this tab would close a worktree group; pass --force (force=true) to close it anyway",
                 );
+            }
+        }
+        let dropped = self.open_todos_in(todo_panes);
+
+        if closes_workspace {
+            if let Err(response) = self.require_restored_group_close_ready(&id, &close_indices) {
+                return response;
             }
             let workspace = self.workspace_info(ws_idx);
             self.state.selected = ws_idx;
@@ -265,7 +351,7 @@ impl App {
                     workspace: Some(workspace),
                 },
             });
-            return encode_success(id, ResponseResult::Ok {});
+            return super::panes::closed_response(id, target.force, dropped);
         }
 
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
@@ -290,7 +376,7 @@ impl App {
             },
         });
 
-        encode_success(id, ResponseResult::Ok {})
+        super::panes::closed_response(id, target.force, dropped)
     }
 
     fn tab_list_info(&self, ws_idx: usize) -> Vec<crate::api::schema::TabInfo> {
@@ -328,6 +414,107 @@ mod tests {
         workspace::Workspace,
     };
 
+    // Fork issue 141: `tab.sync` and `pane.sync` over the API.
+    #[test]
+    fn api_tab_sync_and_pane_sync_change_the_synced_set() {
+        use crate::api::schema::{PaneSyncParams, SyncMode};
+        let event_hub = crate::api::EventHub::default();
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            event_hub,
+        );
+        let mut workspace = Workspace::test_new("sync");
+        let right = workspace.test_split(ratatui::layout::Direction::Horizontal);
+        app.state.workspaces = vec![workspace];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        let tab_id = app.public_tab_id(0, 0).unwrap();
+        let right_id = app.public_pane_id(0, right).unwrap();
+        let tab_of = |response: String| match serde_json::from_str::<SuccessResponse>(&response)
+            .unwrap()
+            .result
+        {
+            ResponseResult::TabInfo { tab } => tab,
+            other => panic!("tab info expected, got {other:?}"),
+        };
+        let pane_of = |response: String| match serde_json::from_str::<SuccessResponse>(&response)
+            .unwrap()
+            .result
+        {
+            ResponseResult::PaneInfo { pane } => pane,
+            other => panic!("pane info expected, got {other:?}"),
+        };
+        let pane_sync = |app: &mut App, mode| {
+            app.handle_pane_sync(
+                "req".into(),
+                PaneSyncParams {
+                    pane_id: Some(right_id.clone()),
+                    mode,
+                },
+            )
+        };
+
+        // Not syncing: pane.sync says so and changes nothing.
+        let refused = pane_sync(&mut app, SyncMode::Off);
+        assert!(refused.contains("sync_not_active"), "{refused}");
+
+        let tab = tab_of(app.handle_tab_sync(
+            "req".into(),
+            TabSyncParams {
+                tab_id: Some(tab_id.clone()),
+                mode: SyncMode::On,
+            },
+        ));
+        assert!(tab.sync);
+        assert!(pane_of(pane_sync(&mut app, SyncMode::On)).synced);
+
+        assert!(!pane_of(pane_sync(&mut app, SyncMode::Off)).synced);
+        // "on" for a tab that already syncs keeps the exclusion.
+        let tab = tab_of(app.handle_tab_sync(
+            "req".into(),
+            TabSyncParams {
+                tab_id: None,
+                mode: SyncMode::On,
+            },
+        ));
+        assert!(tab.sync);
+        assert!(!app.state.workspaces[0].tabs[0].pane_synced(right));
+
+        // Fork issue 202: the toggle_pane_sync key sends `pane.sync` toggles.
+        // The last member out starts the grace; a pane back in cancels it.
+        let left = app.state.workspaces[0].tabs[0].root_pane;
+        let left_id = app.public_pane_id(0, left).unwrap();
+        let toggle = |app: &mut App, pane_id: &str| {
+            pane_of(app.handle_pane_sync(
+                "req".into(),
+                PaneSyncParams {
+                    pane_id: Some(pane_id.to_owned()),
+                    mode: SyncMode::Toggle,
+                },
+            ))
+        };
+        assert!(!toggle(&mut app, &left_id).synced);
+        assert!(app.state.workspaces[0].tabs[0].sync_ending());
+        assert!(toggle(&mut app, &right_id).synced);
+        assert!(!app.state.workspaces[0].tabs[0].sync_ending());
+        assert!(toggle(&mut app, &left_id).synced);
+
+        let tab = tab_of(app.handle_tab_sync(
+            "req".into(),
+            TabSyncParams {
+                tab_id: Some(tab_id),
+                mode: SyncMode::Toggle,
+            },
+        ));
+        assert!(!tab.sync);
+        assert!(!app.state.workspaces[0].tabs[0].is_syncing());
+    }
+
     #[test]
     fn api_tab_close_last_tab_closes_workspace_and_emits_both_events() {
         let event_hub = crate::api::EventHub::default();
@@ -347,8 +534,9 @@ mod tests {
 
         let response = app.handle_tab_close(
             "req".into(),
-            TabTarget {
+            TabCloseParams {
                 tab_id: tab_id.clone(),
+                force: false,
             },
         );
 
@@ -465,6 +653,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                on: None,
             },
         );
 

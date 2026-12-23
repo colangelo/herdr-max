@@ -159,6 +159,11 @@ impl ActiveSubscription {
                 Ok(event_subscription(EventKind::PaneAgentDetected))
             }
             Subscription::LayoutUpdated {} => Ok(event_subscription(EventKind::LayoutUpdated)),
+            Subscription::NotificationPosted {} => {
+                Ok(event_subscription(EventKind::NotificationPosted))
+            }
+            Subscription::TodoChanged {} => Ok(event_subscription(EventKind::TodoChanged)),
+            Subscription::TaskChanged {} => Ok(event_subscription(EventKind::TaskChanged)),
             Subscription::PaneOutputMatched {
                 pane_id,
                 source,
@@ -588,6 +593,7 @@ fn pane_read(
                 lines,
                 format: crate::api::schema::ReadFormat::Text,
                 strip_ansi,
+                strip_dim: false,
                 intent: crate::api::schema::ReadIntent::Passive,
             }),
         },
@@ -702,6 +708,16 @@ mod tests {
             cwd: None,
             foreground_cwd: None,
             restore_error: None,
+            suspended: false,
+            core_waiting: false,
+            core_unreachable_since: None,
+            core_waiting_cause: None,
+            machine: None,
+            core_address: None,
+            core_session: None,
+            machine_address: None,
+            machine_core_session: None,
+            suspend_cause: None,
             label: None,
             agent: None,
             title: None,
@@ -709,9 +725,17 @@ mod tests {
             terminal_title_stripped: None,
             display_agent: None,
             agent_status: AgentStatus::Unknown,
+            pinned: false,
+            synced: false,
+            blocked_reason: None,
+            blocked_since: None,
             state_labels: HashMap::new(),
             tokens: HashMap::new(),
             agent_session: None,
+            last_input_at_unix: None,
+            last_human_input_at_unix: None,
+            pane_key: None,
+            run_id: None,
             scroll,
             revision: 0,
         }
@@ -865,11 +889,13 @@ mod tests {
             offset_from_bottom: 0,
             max_offset_from_bottom: 40,
             viewport_rows: 20,
+            alternate_screen: false,
         };
         let scrolled_back = PaneScrollInfo {
             offset_from_bottom: 8,
             max_offset_from_bottom: 40,
             viewport_rows: 20,
+            alternate_screen: false,
         };
         let mut subscription = ActiveScrollChangedSubscription {
             pane_id: "pane_1".into(),

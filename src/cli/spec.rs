@@ -6,13 +6,23 @@ mod completion;
 mod machine;
 
 pub(super) fn command() -> Command {
-    let command = Command::new("herdr")
+    command_named(crate::build_info::program_name())
+}
+
+/// The command tree for a program that calls itself `program` (`herdr`, or `herdr-max` on
+/// the max channel, fork issue 332).
+fn command_named(program: &'static str) -> Command {
+    let machine = option("machine", "LABEL-OR-ID")
+        .help("Run an API command on a saved SSH or Herdr Core machine");
+    let dial = flag("dial").help("With --machine: dial a core machine that is not connected");
+    let command = Command::new(program)
         .about("terminal workspace manager for AI coding agents")
         .disable_help_flag(true)
         .disable_version_flag(true)
         .arg(help_flag())
         .arg(option("session", "NAME").help("Use or create a named persistent session"))
-        .arg(option("machine", "LABEL-OR-ID").help("Run an API command on a saved SSH machine"))
+        .arg(machine)
+        .arg(dial)
         .arg(option("remote", "TARGET").help("Attach through SSH to a remote Herdr server"))
         .arg(
             option("remote-keybindings", "MODE")
@@ -40,13 +50,16 @@ pub(super) fn command() -> Command {
         .subcommand(workspace_command())
         .subcommand(worktree_command())
         .subcommand(tab_command())
+        .subcommand(super::todo::bindings::command())
         .subcommand(notification_command())
         .subcommand(agent_command())
         .subcommand(pane_command())
         .subcommand(terminal_command())
         .subcommand(session_command())
         .subcommand(integration_command())
-        .subcommand(plugin_command());
+        .subcommand(plugin_command())
+        .subcommand(super::client_bindings::command())
+        .subcommand(super::plugin::bindings::popup_command());
     configure_help(command, 0)
 }
 
@@ -68,10 +81,16 @@ fn configure_help(command: Command, depth: usize) -> Command {
 
 pub(super) fn print_requested_help(args: &[String]) -> std::io::Result<bool> {
     let mut stdout = std::io::stdout().lock();
-    write_requested_help(args, &mut stdout, crate::platform::begin_cli_output)
+    write_requested_help(
+        crate::build_info::program_name(),
+        args,
+        &mut stdout,
+        crate::platform::begin_cli_output,
+    )
 }
 
 fn write_requested_help(
+    program: &'static str,
     args: &[String],
     output: &mut impl Write,
     before_write: impl FnOnce(),
@@ -89,10 +108,10 @@ fn write_requested_help(
         return Ok(false);
     }
 
-    let mut root = command();
+    let mut root = command_named(program);
     root.build();
     let mut selected = &mut root;
-    let mut path = vec!["herdr".to_string()];
+    let mut path = vec![program.to_string()];
     for segment in &args[1..help_index] {
         if selected.find_subcommand(segment).is_none() {
             break;
@@ -108,7 +127,12 @@ fn write_requested_help(
 
     selected.set_bin_name(path.join(" "));
     before_write();
-    selected.write_long_help(&mut *output)?;
+    // Hand-written usage lines and `next:` hints in the tree say `herdr`; the rendered text is
+    // renamed for a build that calls itself `herdr-max` (fork issue 332).
+    let mut rendered = Vec::new();
+    selected.write_long_help(&mut rendered)?;
+    let rendered = String::from_utf8_lossy(&rendered);
+    output.write_all(crate::build_info::rename_program(program, &rendered).as_bytes())?;
     writeln!(output)?;
     Ok(true)
 }
@@ -161,6 +185,11 @@ fn server_command() -> Command {
         .about("Run or control the headless server")
         .subcommand(super::server::live_handoff_command())
         .subcommand(Command::new("stop").about("Stop the running server"))
+        .subcommand(
+            Command::new("restart")
+                .about("Stop the server and start a fresh one from this terminal; windows reattach")
+                .arg(flag("yes").short('y').help("Restart without asking")),
+        )
         .subcommand(Command::new("reload-config").about("Reload config in the running server"))
         .subcommand(
             Command::new("agent-manifests")
@@ -441,7 +470,7 @@ mod tests {
                 args.push(flag.to_string());
                 let mut output = Vec::new();
                 assert!(
-                    super::write_requested_help(&args, &mut output, || {}).unwrap(),
+                    super::write_requested_help("herdr", &args, &mut output, || {}).unwrap(),
                     "help was not handled for herdr {} {flag}",
                     path.join(" ")
                 );
@@ -555,6 +584,7 @@ mod tests {
 
         let mut help = Vec::new();
         super::write_requested_help(
+            "herdr",
             &[
                 "herdr".to_string(),
                 "agent".to_string(),
@@ -675,7 +705,7 @@ mod tests {
         args.push("--help".to_string());
         let mut output = Vec::new();
         assert!(
-            super::write_requested_help(&args, &mut output, || {}).unwrap(),
+            super::write_requested_help("herdr", &args, &mut output, || {}).unwrap(),
             "help was not handled for herdr {}",
             path.join(" ")
         );
@@ -734,5 +764,30 @@ mod tests {
             clap_complete::generate(shell, &mut cmd, "herdr", &mut output);
             assert!(!output.is_empty(), "empty {shell:?} completion output");
         }
+    }
+
+    #[test]
+    fn subcommand_help_and_usage_name_herdr_max_on_the_max_channel() {
+        let help = |program: &'static str, words: &[&str]| {
+            let mut args = vec![program.to_string()];
+            args.extend(words.iter().map(|word| word.to_string()));
+            args.push("--help".to_string());
+            let mut output = Vec::new();
+            assert!(super::write_requested_help(program, &args, &mut output, || {}).unwrap());
+            String::from_utf8(output).unwrap()
+        };
+        let max = help("herdr-max", &["agent", "start"]);
+        assert!(max.contains("Usage: herdr-max agent start"), "{max}");
+        assert!(max.contains("next: herdr-max agent prompt"), "{max}");
+        assert!(!max.contains("herdr agent"), "{max}");
+        let max_rename = help("herdr-max", &["agent", "rename"]);
+        assert!(
+            max_rename.contains("Usage: herdr-max agent rename"),
+            "{max_rename}"
+        );
+        let stable = help("herdr", &["agent", "start"]);
+        assert!(stable.contains("Usage: herdr agent start"), "{stable}");
+        assert!(stable.contains("next: herdr agent prompt"), "{stable}");
+        assert!(!stable.contains("herdr-max"), "{stable}");
     }
 }

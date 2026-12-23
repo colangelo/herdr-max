@@ -122,6 +122,8 @@ pub(crate) fn agent_rows(
 }
 
 pub(crate) struct SpaceTokenContext<'a> {
+    /// The machine's label; set only for rows of the merged spaces list.
+    pub(crate) machine: Option<&'a str>,
     pub(crate) workspace: &'a str,
     pub(crate) branch: Option<&'a str>,
     pub(crate) state_text: &'a str,
@@ -147,6 +149,9 @@ pub(crate) fn space_rows(
                         SpaceSidebarToken::StateText => {
                             Some(ResolvedTokenKind::StateText(context.state_text.to_string()))
                         }
+                        SpaceSidebarToken::Machine => context
+                            .machine
+                            .map(|value| ResolvedTokenKind::Machine(value.to_string())),
                         SpaceSidebarToken::Workspace => {
                             Some(ResolvedTokenKind::Workspace(context.workspace.to_string()))
                         }
@@ -326,6 +331,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, dim = true }] }]]
             let spaces = space_rows(
                 &config.spaces,
                 SpaceTokenContext {
+                    machine: None,
                     workspace: "repo",
                     branch: None,
                     state_text: "working",
@@ -375,6 +381,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             let rows = space_rows(
                 &config.spaces,
                 SpaceTokenContext {
+                    machine: None,
                     workspace: "repo",
                     branch: None,
                     state_text: "working",
@@ -544,6 +551,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             space_rows(
                 &config,
                 SpaceTokenContext {
+                    machine: None,
                     workspace: "feature",
                     branch: Some("worktree/feature"),
                     state_text: "idle",
@@ -571,6 +579,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             space_rows(
                 &config,
                 SpaceTokenContext {
+                    machine: None,
                     workspace: "repo",
                     branch: None,
                     state_text: "idle",
@@ -583,5 +592,53 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                 "2 changes".into()
             ))]]
         );
+    }
+
+    #[test]
+    fn space_machine_token_resolves_only_in_the_merged_list_and_takes_rules() {
+        let config: crate::config::Config = toml::from_str(
+            r#"
+[ui.sidebar.spaces]
+rows = [["state_icon", { token = "machine", rules = [{ equals = "Local", hide = true }] }, "workspace"]]
+"#,
+        )
+        .unwrap();
+        let spaces = config.ui.sidebar.spaces;
+        let rows = |machine| {
+            space_rows(
+                &spaces,
+                SpaceTokenContext {
+                    machine,
+                    workspace: "api",
+                    branch: None,
+                    state_text: "idle",
+                    ahead_behind: None,
+                    tokens: &std::collections::HashMap::new(),
+                    suppress_git_details: false,
+                },
+            )
+        };
+        let kinds = |rows: Vec<Vec<ResolvedToken>>| {
+            rows[0]
+                .iter()
+                .map(|token| token.kind.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kinds(rows(None)),
+            [
+                ResolvedTokenKind::StateIcon,
+                ResolvedTokenKind::Workspace("api".into())
+            ]
+        );
+        assert_eq!(
+            kinds(rows(Some("R"))),
+            [
+                ResolvedTokenKind::StateIcon,
+                ResolvedTokenKind::Machine("R".into()),
+                ResolvedTokenKind::Workspace("api".into())
+            ]
+        );
+        assert_eq!(kinds(rows(Some("Local"))).len(), 2, "the rule hides Local");
     }
 }

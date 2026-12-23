@@ -20,6 +20,9 @@ pub(crate) struct PopupPaneState {
     pub terminal_id: crate::terminal::TerminalId,
     pub width: Option<crate::popup_size::PopupSize>,
     pub height: Option<crate::popup_size::PopupSize>,
+    /// Plugin that opened this popup through `plugin.pane.open`. `None` for a
+    /// popup opened from a keybinding.
+    pub plugin_id: Option<String>,
 }
 
 use crate::terminal_theme::{HostAppearance, TerminalTheme};
@@ -75,7 +78,53 @@ pub struct Palette {
     pub peach: Color,
 }
 
+/// The yellow of sync mode (fork issue 155): the synced pane borders and the
+/// bar chip. A fixed bright yellow, not the theme's, which is the pale one.
+pub const SYNC_YELLOW: Color = Color::Rgb(0xff, 0xd6, 0x0a);
+
 impl Palette {
+    /// The border of a pane outside the sync group (fork issue 155): a gray
+    /// dimmer than the normal inactive border, so "not syncing" reads at a
+    /// glance.
+    pub fn sync_outsider(&self) -> Color {
+        self.surface1
+    }
+
+    /// A mode colour pulled halfway toward its own grey: the inactive borders of info mode
+    /// (from `red`, a rose on dark themes) and resize mode (from [`Self::resize_violet`]), so a
+    /// custom theme's colour carries through. A colour the terminal names rather than gives as
+    /// RGB cannot be mixed, so it falls back to the dimmer theme grey.
+    pub fn muted(&self, colour: Color) -> Color {
+        match colour {
+            Color::Rgb(r, g, b) => {
+                let grey =
+                    (0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)).round();
+                let mix = |channel: u8| ((f32::from(channel) + grey) / 2.0).round() as u8;
+                Color::Rgb(mix(r), mix(g), mix(b))
+            }
+            _ => self.overlay1,
+        }
+    }
+
+    /// The RESIZE mode colour (fork issue 331): the theme's `mauve` pushed away from its own grey
+    /// by 40%, so a violet that reads a bit more saturated than the mauve it came from while a
+    /// custom theme's mauve still carries through. A mauve the terminal names rather than gives
+    /// as RGB cannot be mixed and stays as it is.
+    pub fn resize_violet(&self) -> Color {
+        match self.mauve {
+            Color::Rgb(r, g, b) => {
+                let grey = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
+                let push = |channel: u8| {
+                    (grey + (f32::from(channel) - grey) * 1.4)
+                        .round()
+                        .clamp(0.0, 255.0) as u8
+                };
+                Color::Rgb(push(r), push(g), push(b))
+            }
+            other => other,
+        }
+    }
+
     pub(crate) fn accent_foreground(&self) -> Color {
         self.accent_fg.unwrap_or(match self.panel_bg {
             Color::Reset => self.surface_dim,
@@ -833,6 +882,133 @@ pub struct ToastNotification {
     pub context: String,
     pub position: Option<crate::config::ToastHerdrPosition>,
     pub target: Option<ToastTarget>,
+    /// The pane a note about a pane action is about; with
+    /// `[ui.toast.herdr] pane_feedback = "pane"` it is drawn there (fork
+    /// issue 129). `None` for every other toast.
+    pub anchor_pane: Option<PaneId>,
+}
+
+/// Upper bound on retained notification log entries; older entries are
+/// evicted. Deliberately a constant, not config.
+pub const NOTIFICATION_LOG_CAPACITY: usize = 100;
+
+/// One entry in the server-owned notification log. Mirrors the toast that was
+/// shown; `target` reuses the toast's workspace/pane identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationEntry {
+    pub id: u64,
+    pub kind: ToastKind,
+    pub title: String,
+    pub context: String,
+    pub target: Option<ToastTarget>,
+    pub posted_at_unix: u64,
+    /// Per-entry read flag: false when posted, set when the user activates
+    /// the entry (or marks all read). Unread is counted from this, not from
+    /// a high-water mark, so visiting one notification quiets exactly one.
+    pub read: bool,
+}
+
+/// Server-owned bounded notification log with per-entry read flags. Every
+/// herdr toast is appended here through `AppState::post_notification`, so the
+/// log cannot disagree with the toasts the user actually saw. In-memory
+/// only: empties on a cold server restart.
+#[derive(Debug, Default)]
+pub struct NotificationLog {
+    entries: std::collections::VecDeque<NotificationEntry>,
+    last_id: u64,
+    /// Entries posted but not yet emitted as `notification.posted` events.
+    /// Drained by the App layer, which owns the event hub.
+    pending_events: Vec<NotificationEntry>,
+}
+
+impl NotificationLog {
+    pub(crate) fn post(&mut self, toast: &ToastNotification, posted_at_unix: u64) -> u64 {
+        self.last_id += 1;
+        let entry = NotificationEntry {
+            id: self.last_id,
+            kind: toast.kind,
+            title: toast.title.clone(),
+            context: toast.context.clone(),
+            target: toast.target.clone(),
+            posted_at_unix,
+            read: false,
+        };
+        self.entries.push_back(entry.clone());
+        while self.entries.len() > NOTIFICATION_LOG_CAPACITY {
+            self.entries.pop_front();
+        }
+        self.pending_events.push(entry);
+        self.last_id
+    }
+
+    /// The id the newest post got; moves on every post, even once the log is
+    /// full and the counts stay put.
+    pub fn latest_id(&self) -> u64 {
+        self.last_id
+    }
+
+    pub fn entries_newest_first(&self) -> impl Iterator<Item = &NotificationEntry> {
+        self.entries.iter().rev()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    // Nothing asks yet, but clippy's len_without_is_empty wants it next to `len`.
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Entries not yet read. Evicted entries cannot be unread.
+    pub fn unread_count(&self) -> usize {
+        self.entries.iter().filter(|entry| !entry.read).count()
+    }
+
+    /// Mark one entry read. Idempotent; returns whether the flag changed
+    /// (false for unknown ids and already-read entries).
+    pub fn mark_read(&mut self, id: u64) -> bool {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.id == id && !entry.read)
+            .map(|entry| {
+                entry.read = true;
+            })
+            .is_some()
+    }
+
+    /// Mark every entry read, keeping the log. Idempotent; returns whether
+    /// any entry changed.
+    pub fn mark_all_seen(&mut self) -> bool {
+        let mut changed = false;
+        for entry in self.entries.iter_mut() {
+            changed |= !entry.read;
+            entry.read = true;
+        }
+        changed
+    }
+
+    /// Empty the log. `last_id` stays monotonic so future entries never reuse
+    /// an id; an empty log has zero unread. Returns how many entries were
+    /// removed.
+    pub(crate) fn clear(&mut self) -> usize {
+        let removed = self.entries.len();
+        self.entries.clear();
+        self.pending_events.clear();
+        removed
+    }
+
+    pub(crate) fn take_pending_events(&mut self) -> Vec<NotificationEntry> {
+        std::mem::take(&mut self.pending_events)
+    }
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -861,6 +1037,8 @@ pub struct AgentNotificationDelivery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyFeedback {
     pub message: String,
+    /// The pane the copied text came from, when known (fork issue 129).
+    pub source_pane: Option<PaneId>,
 }
 
 #[derive(Debug)]
@@ -887,15 +1065,108 @@ pub(crate) struct PaneFocusTarget {
     pub pane_id: PaneId,
 }
 
+/// Endpoint-configured pane appearance; resolved at startup/reload, pure during rendering.
+#[derive(Clone, Copy)]
+pub(crate) struct PaneAppearance {
+    pub(crate) show_todos: bool,
+    pub(crate) todo_color: Option<Color>,
+    pub(crate) border_active: Option<Color>,
+    pub(crate) border_inactive: Option<Color>,
+    pub(crate) border_style: crate::config::PaneBorderActiveStyleConfig,
+    pub(crate) title_active: Option<Color>,
+    pub(crate) title_inactive: Option<Color>,
+    pub(crate) active_bg: Option<Color>,
+    pub(crate) inactive_bg: Option<Color>,
+    pub(crate) dim_inactive: bool,
+    pub(crate) inactive_dim: u32,
+}
+
+impl Default for PaneAppearance {
+    fn default() -> Self {
+        Self {
+            show_todos: true,
+            todo_color: None,
+            border_active: None,
+            border_inactive: None,
+            border_style: crate::config::PaneBorderActiveStyleConfig::Light,
+            title_active: None,
+            title_inactive: None,
+            active_bg: None,
+            inactive_bg: None,
+            dim_inactive: false,
+            inactive_dim: 0,
+        }
+    }
+}
+
+impl PaneAppearance {
+    pub(crate) fn from_config(config: &crate::config::Config) -> Self {
+        let ui = &config.ui;
+        let parse = |value: &Option<String>| value.as_deref().map(crate::config::parse_color);
+        Self {
+            show_todos: ui.show_pane_todo_indicator,
+            todo_color: parse(&ui.pane_todo_color),
+            border_active: parse(&ui.pane_border_active_color),
+            border_inactive: parse(&ui.pane_border_inactive_color),
+            border_style: ui.pane_border_active_style,
+            title_active: parse(&ui.pane_title_active_color),
+            title_inactive: parse(&ui.pane_title_inactive_color),
+            active_bg: parse(&ui.pane_active_bg),
+            inactive_bg: parse(&ui.pane_inactive_bg),
+            dim_inactive: ui.dim_inactive_panes,
+            inactive_dim: config.inactive_pane_dim(),
+        }
+    }
+    pub(crate) fn border_color(&self, focused: bool, palette: &Palette) -> Color {
+        if focused {
+            self.border_active.unwrap_or(palette.accent)
+        } else {
+            self.border_inactive.unwrap_or(palette.overlay0)
+        }
+    }
+    pub(crate) fn title_color(&self, focused: bool, palette: &Palette) -> Color {
+        (if focused {
+            self.title_active
+        } else {
+            self.title_inactive
+        })
+        .unwrap_or_else(|| self.border_color(focused, palette))
+    }
+}
+
 /// All application state — pure data, no channels or async runtime.
 /// Testable without PTYs or a tokio runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TabBarStatusSegment {
     Zoom,
     Text(Option<String>),
+    /// Filled by the client from its visible notification (fork issue 509);
+    /// the snapshot carries only where it goes.
+    Notification,
+}
+
+/// The look of one `tab_bar_right` segment, parallel to the segment itself
+/// (fork issue 502). The icon joins the text when the snapshot is built.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TabBarSegmentStyle {
+    pub icon: Option<String>,
+    pub fg: Option<String>,
+    pub bg: Option<String>,
+    pub italic: bool,
+    /// Value text colour in the chip look (fork issue 508).
+    pub value_fg: Option<String>,
+}
+
+/// The `chip` look of the tab bar's right side with its value area colours
+/// (fork issue 508). `None` in [`AppState::tab_bar_chip`] is the pill look.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabBarChipLook {
+    pub value_bg: String,
+    pub value_fg: String,
 }
 
 pub struct AppState {
+    pub(crate) pane_appearance: PaneAppearance,
     pub terminals:
         std::collections::HashMap<crate::terminal::TerminalId, crate::terminal::TerminalState>,
     /// Terminal ids whose size is currently owned by a direct attach client.
@@ -924,6 +1195,8 @@ pub struct AppState {
     pub update_dismissed: bool,
     pub config_diagnostic: Option<String>,
     pub toast: Option<ToastNotification>,
+    /// Server-owned notification log fed by `post_notification`.
+    pub notification_log: NotificationLog,
     pub pending_agent_notifications: std::collections::HashMap<PaneId, PendingAgentNotification>,
     /// Last reported focus state for the outer terminal hosting herdr.
     /// None means unsupported or not yet reported, which preserves active-pane suppression.
@@ -932,11 +1205,19 @@ pub struct AppState {
     pub prefix_keys: Vec<(KeyCode, KeyModifiers)>,
     /// Virtual terminal size (columns, rows) used when no client is attached.
     pub(crate) headless_size: (u16, u16),
+    /// The size, (cols, rows), of the last foreground client that was at least
+    /// [`REMEMBERED_CLIENT_SIZE_FLOOR`]. The session file keeps it, so it
+    /// outlives the client and the server.
+    pub(crate) last_client_size: Option<(u16, u16)>,
+    /// `server.remember_client_size`: whether the last client size is kept
+    /// and used as the no-client size.
+    pub(crate) remember_client_size: bool,
     pub agent_panel_sort: AgentPanelSort,
     /// Transient session-wide projection override for the built-in Agents view.
     pub agent_view_override: Option<crate::api::schema::AgentViewSetParams>,
     pub sidebar_agents: crate::config::AgentsSidebarConfig,
     pub sidebar_spaces: crate::config::SpacesSidebarConfig,
+    pub workspace_sort: WorkspaceSort,
     pub next_agent_state_change_seq: u64,
     pub confirm_close: bool,
     pub pane_borders: crate::config::PaneBordersConfig,
@@ -945,7 +1226,10 @@ pub struct AppState {
     pub pane_gaps: bool,
     pub show_agent_labels_on_pane_borders: bool,
     pub tab_bar_right: Vec<TabBarStatusSegment>,
+    /// One entry per `tab_bar_right` segment, same order.
+    pub tab_bar_right_styles: Vec<TabBarSegmentStyle>,
     pub tab_bar_right_separator: String,
+    pub tab_bar_chip: Option<TabBarChipLook>,
     /// Expose the focused pane's cursor anchor to the outer terminal even when
     /// the pane requested `?25l`. See `[experimental] reveal_hidden_cursor_for_cjk_ime`.
     pub reveal_hidden_cursor_for_cjk_ime: bool,
@@ -994,6 +1278,19 @@ pub struct AppState {
     pub(crate) host_cell_size: crate::kitty_graphics::HostCellSize,
     /// Set when a persisted session snapshot would change.
     pub session_dirty: bool,
+    /// Set alongside `session_dirty` by mutations that must reach disk
+    /// without the debounce: pane todos are small, rare, user-authored, and
+    /// the only session content that exists nowhere else, so a forced
+    /// shutdown inside the debounce window must not lose them.
+    pub session_save_urgent: bool,
+    /// Set with `session_dirty`: the `herdr-app` document may have changed
+    /// (openspec/changes/core-spaces-doc, D4). Kept apart because pane-exit
+    /// checkpoints clear `session_dirty` without a schedule pass.
+    pub(crate) core_spaces_dirty: bool,
+    /// What a person sees, or what they have read, may have changed: a
+    /// session-saving change, a client's focus, a pane marked read. Core panes
+    /// re-offer their mirrored record (openspec/changes/core-phase4, D6).
+    pub(crate) core_view_dirty: bool,
     /// Terminal runtimes that should be shut down by the app/runtime layer
     /// after state has detached their terminal metadata.
     pub(crate) terminal_runtime_shutdowns: Vec<crate::terminal::TerminalId>,
@@ -1002,6 +1299,16 @@ pub struct AppState {
 impl AppState {
     pub(crate) fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
+        self.core_spaces_dirty = true;
+        self.core_view_dirty = true;
+    }
+
+    /// [`Self::mark_session_dirty`] for content that skips the save debounce.
+    pub(crate) fn mark_session_dirty_urgent(&mut self) {
+        self.session_dirty = true;
+        self.session_save_urgent = true;
+        self.core_spaces_dirty = true;
+        self.core_view_dirty = true;
     }
 
     pub(crate) fn remove_alias_shadowed_by_new_pane(&mut self, pane_id: PaneId) {
@@ -1168,6 +1475,7 @@ impl AppState {
             update_dismissed: false,
             config_diagnostic: None,
             toast: None,
+            notification_log: NotificationLog::default(),
             pending_agent_notifications: std::collections::HashMap::new(),
             outer_terminal_focus: None,
             prefix_keys: vec![(KeyCode::Char('b'), KeyModifiers::CONTROL)],
@@ -1175,19 +1483,25 @@ impl AppState {
                 crate::config::DEFAULT_HEADLESS_COLS,
                 crate::config::DEFAULT_HEADLESS_ROWS,
             ),
+            last_client_size: None,
+            remember_client_size: true,
             agent_panel_sort: AgentPanelSort::Spaces,
             agent_view_override: None,
             sidebar_agents: crate::config::AgentsSidebarConfig::default(),
             sidebar_spaces: crate::config::SpacesSidebarConfig::default(),
+            workspace_sort: WorkspaceSort::Manual,
             next_agent_state_change_seq: 0,
             confirm_close: true,
+            pane_appearance: PaneAppearance::default(),
             pane_borders: crate::config::PaneBordersConfig::Auto,
             pane_outer_borders: true,
             pane_scrollbars: true,
             pane_gaps: false,
             show_agent_labels_on_pane_borders: false,
             tab_bar_right: Vec::new(),
+            tab_bar_right_styles: Vec::new(),
             tab_bar_right_separator: " ".into(),
+            tab_bar_chip: None,
             reveal_hidden_cursor_for_cjk_ime: false,
             cjk_ime_agent_filter_configured: false,
             cjk_ime_agents: Vec::new(),
@@ -1228,6 +1542,9 @@ impl AppState {
             host_terminal_theme: TerminalTheme::default(),
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
+            session_save_urgent: false,
+            core_spaces_dirty: false,
+            core_view_dirty: false,
             terminal_runtime_shutdowns: Vec::new(),
         }
     }
@@ -1261,6 +1578,18 @@ impl AppState {
     }
 
     pub fn assert_invariants_for_test(&self) {
+        // A pin order names one place in the pinned block: no two spaces share it.
+        let mut pin_orders: Vec<u64> = self
+            .workspaces
+            .iter()
+            .filter_map(|ws| ws.pin_order)
+            .collect();
+        pin_orders.sort_unstable();
+        assert!(
+            pin_orders.windows(2).all(|pair| pair[0] != pair[1]),
+            "two workspaces share a pin order: {pin_orders:?}"
+        );
+
         if self.workspaces.is_empty() {
             assert!(
                 self.active.is_none(),
@@ -1429,6 +1758,72 @@ impl AppState {
     }
 }
 
+// Restored fork items (v0.9.3 sync): re-home next to their kin later.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WorkspaceSort {
+    #[default]
+    Manual,
+    Priority,
+}
+
+/// `size` if it is big enough to remember, or `None`. A zero or corrupt size
+/// from a session file falls below the floor too.
+pub(crate) fn rememberable_client_size(size: (u16, u16)) -> Option<(u16, u16)> {
+    let (min_cols, min_rows) = REMEMBERED_CLIENT_SIZE_FLOOR;
+    (size.0 >= min_cols && size.1 >= min_rows).then_some(size)
+}
+
+impl AppState {
+    /// The size, (cols, rows), panes are laid out at while no client is
+    /// attached: a size a live handoff carried, then the remembered client
+    /// size, then the configured headless size.
+    pub(crate) fn no_client_size(&self, handoff_client_size: Option<(u16, u16)>) -> (u16, u16) {
+        handoff_client_size
+            .or(self.last_client_size.filter(|_| self.remember_client_size))
+            .unwrap_or(self.headless_size)
+    }
+
+    /// Remembers the foreground client's size, (cols, rows), unless
+    /// remembering is off or the size is below the floor. A change is saved
+    /// with the session.
+    pub(crate) fn remember_foreground_client_size(&mut self, size: (u16, u16)) {
+        if !self.remember_client_size {
+            return;
+        }
+        let Some(size) = rememberable_client_size(size) else {
+            return;
+        };
+        if self.last_client_size != Some(size) {
+            self.last_client_size = Some(size);
+            self.mark_session_dirty();
+        }
+    }
+
+    /// The terminal backing a pane, wherever that pane lives. Todos are stored
+    /// on `TerminalState`, so every todo surface resolves through here.
+    pub(crate) fn pane_terminal(&self, pane_id: PaneId) -> Option<&crate::terminal::TerminalState> {
+        let pane = self
+            .workspaces
+            .iter()
+            .find_map(|workspace| workspace.pane_state(pane_id))?;
+        self.terminals.get(&pane.attached_terminal_id)
+    }
+
+    /// Post a herdr toast: shows it as the transient toast (behavior
+    /// unchanged) and appends it to the notification log. All production
+    /// toast sites go through here so the log stays complete.
+    pub(crate) fn post_notification(&mut self, toast: ToastNotification) {
+        self.notification_log.post(&toast, now_unix());
+        self.toast = Some(toast);
+    }
+}
+
+// Restored fork items (v0.9.3 sync): re-home next to their kin later.
+/// The smallest client size, (cols, rows), remembered as the no-client size.
+/// A quick look from a phone or a tiny split is used while it is attached,
+/// but must not leave every pane that small once it detaches.
+pub(crate) const REMEMBERED_CLIENT_SIZE_FLOOR: (u16, u16) = (80, 24);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1444,6 +1839,118 @@ mod tests {
             state.new_pane_size(crate::ui::NewPanePlacement::Alone),
             (41, 132)
         );
+    }
+
+    fn test_toast(kind: ToastKind, title: &str, target: Option<ToastTarget>) -> ToastNotification {
+        ToastNotification {
+            kind,
+            title: title.to_string(),
+            context: "ctx".to_string(),
+            position: None,
+            target,
+            anchor_pane: None,
+        }
+    }
+
+    #[test]
+    fn notification_log_assigns_monotonic_ids_and_evicts_beyond_capacity() {
+        let mut log = NotificationLog::default();
+        for i in 0..NOTIFICATION_LOG_CAPACITY + 5 {
+            log.post(
+                &test_toast(ToastKind::Finished, &format!("toast {i}"), None),
+                i as u64,
+            );
+        }
+
+        assert_eq!(log.len(), NOTIFICATION_LOG_CAPACITY);
+        let ids: Vec<u64> = log.entries_newest_first().map(|entry| entry.id).collect();
+        assert_eq!(ids.first(), Some(&(NOTIFICATION_LOG_CAPACITY as u64 + 5)));
+        assert_eq!(ids.last(), Some(&6), "oldest entries evicted");
+        assert!(
+            ids.windows(2).all(|pair| pair[0] == pair[1] + 1),
+            "ids strictly descending newest-first: {ids:?}"
+        );
+    }
+
+    #[test]
+    fn notification_log_unread_tracks_read_flags_and_mark_seen_is_idempotent() {
+        let mut log = NotificationLog::default();
+        log.post(&test_toast(ToastKind::Finished, "one", None), 1);
+        assert_eq!(log.unread_count(), 1);
+        assert!(log.mark_all_seen());
+        assert_eq!(log.unread_count(), 0);
+
+        log.post(&test_toast(ToastKind::NeedsAttention, "two", None), 2);
+        log.post(&test_toast(ToastKind::UpdateInstalled, "three", None), 3);
+        assert_eq!(log.unread_count(), 2);
+
+        assert!(log.mark_all_seen());
+        assert!(!log.mark_all_seen(), "second mark_seen is a no-op");
+        assert_eq!(log.unread_count(), 0);
+    }
+
+    #[test]
+    fn notification_log_mark_read_quiets_exactly_one_entry() {
+        let mut log = NotificationLog::default();
+        let one = log.post(&test_toast(ToastKind::Finished, "one", None), 1);
+        let two = log.post(&test_toast(ToastKind::NeedsAttention, "two", None), 2);
+        log.post(&test_toast(ToastKind::UpdateInstalled, "three", None), 3);
+        assert_eq!(log.unread_count(), 3);
+
+        assert!(log.mark_read(two));
+        assert_eq!(log.unread_count(), 2);
+        assert!(!log.mark_read(two), "second mark_read is a no-op");
+        assert!(!log.mark_read(9999), "unknown ids change nothing");
+        assert_eq!(log.unread_count(), 2);
+
+        let read_flags: Vec<(u64, bool)> = log
+            .entries_newest_first()
+            .map(|entry| (entry.id, entry.read))
+            .collect();
+        assert!(
+            read_flags.contains(&(two, true)) && read_flags.contains(&(one, false)),
+            "only the marked entry is read: {read_flags:?}"
+        );
+    }
+
+    #[test]
+    fn notification_log_clear_empties_entries_and_keeps_ids_monotonic() {
+        let mut log = NotificationLog::default();
+        log.post(&test_toast(ToastKind::Finished, "one", None), 1);
+        log.post(&test_toast(ToastKind::Finished, "two", None), 2);
+        log.mark_all_seen();
+
+        assert_eq!(log.clear(), 2, "clear reports the number removed");
+        assert!(log.is_empty());
+        assert_eq!(log.unread_count(), 0);
+
+        // Ids never rewind: the next post continues past the cleared entries.
+        let next_id = log.post(&test_toast(ToastKind::Finished, "three", None), 3);
+        assert_eq!(next_id, 3);
+        assert_eq!(log.unread_count(), 1, "the post-clear entry is unread");
+    }
+
+    #[test]
+    fn post_notification_shows_toast_and_appends_log_entry() {
+        let mut state = AppState::test_new();
+        state.post_notification(test_toast(ToastKind::Finished, "claude finished", None));
+
+        assert_eq!(
+            state.toast.as_ref().map(|toast| toast.title.as_str()),
+            Some("claude finished")
+        );
+        let entry = state
+            .notification_log
+            .entries_newest_first()
+            .next()
+            .cloned()
+            .expect("entry logged");
+        assert_eq!(entry.title, "claude finished");
+        assert_eq!(entry.kind, ToastKind::Finished);
+        let pending = state.notification_log.take_pending_events();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, entry.id);
+        assert!(state.notification_log.take_pending_events().is_empty());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use crate::api::schema::IntegrationTarget;
+use crate::build_info::{named_eprintln, named_println};
 
 pub(super) fn run_integration_command(args: &[String]) -> std::io::Result<i32> {
     let Some(subcommand) = args.first().map(|arg| arg.as_str()) else {
@@ -26,7 +27,7 @@ fn integration_status(args: &[String]) -> std::io::Result<i32> {
         [] => false,
         [flag] if flag == "--outdated-only" => true,
         _ => {
-            eprintln!("usage: herdr integration status [--outdated-only]");
+            named_eprintln!("usage: herdr integration status [--outdated-only]");
             return Ok(2);
         }
     };
@@ -43,7 +44,7 @@ fn integration_status(args: &[String]) -> std::io::Result<i32> {
             status.installed_version,
             status.expected_version,
         );
-        println!("{target}: {state} ({})", status.path.display());
+        named_println!("{target}: {state} ({})", status.path.display());
     }
 
     if let Some(status) = crate::integration::experimental_letta_integration_status() {
@@ -52,7 +53,7 @@ fn integration_status(args: &[String]) -> std::io::Result<i32> {
             status.installed_version,
             status.expected_version,
         );
-        println!(
+        named_println!(
             "{} (experimental): {state} ({})",
             status.label,
             status.path.display()
@@ -100,7 +101,7 @@ fn integration_install(args: &[String]) -> std::io::Result<i32> {
             Ok(0)
         }
         Err(err) => {
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             Ok(1)
         }
     }
@@ -121,7 +122,7 @@ fn integration_uninstall(args: &[String]) -> std::io::Result<i32> {
             Ok(0)
         }
         Err(err) => {
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             Ok(1)
         }
     }
@@ -129,7 +130,7 @@ fn integration_uninstall(args: &[String]) -> std::io::Result<i32> {
 
 fn print_integration_messages(messages: Vec<String>) {
     for message in messages {
-        println!("{message}");
+        named_println!("{message}");
     }
 }
 
@@ -146,13 +147,13 @@ fn parse_integration_target(
     action: &str,
 ) -> std::io::Result<Option<IntegrationCommandTarget>> {
     let Some(target) = args.first().map(|arg| arg.as_str()) else {
-        eprintln!(
+        named_eprintln!(
             "usage: herdr integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|grok>"
         );
         return Ok(None);
     };
     if args.len() != 1 {
-        eprintln!(
+        named_eprintln!(
             "usage: herdr integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|grok>"
         );
         return Ok(None);
@@ -180,8 +181,8 @@ fn parse_integration_target(
         }
         "grok" => IntegrationCommandTarget::Builtin(IntegrationTarget::Grok),
         _ => {
-            eprintln!("unknown integration target: {target}");
-            eprintln!(
+            named_eprintln!("unknown integration target: {target}");
+            named_eprintln!(
                 "currently supported: pi, omp, claude, codex, copilot, devin, droid, kimi, opencode, kilo, hermes, qodercli, qwen, letta, cursor, mastracode, antigravity-cli, grok"
             );
             return Ok(None);
@@ -192,42 +193,42 @@ fn parse_integration_target(
 }
 
 fn print_integration_help() {
-    eprintln!("herdr integration commands:");
-    eprintln!("  herdr integration install pi");
-    eprintln!("  herdr integration install omp");
-    eprintln!("  herdr integration install claude");
-    eprintln!("  herdr integration install codex");
-    eprintln!("  herdr integration install copilot");
-    eprintln!("  herdr integration install devin");
-    eprintln!("  herdr integration install droid");
-    eprintln!("  herdr integration install kimi");
-    eprintln!("  herdr integration install opencode");
-    eprintln!("  herdr integration install kilo");
-    eprintln!("  herdr integration install hermes");
-    eprintln!("  herdr integration install qodercli");
-    eprintln!("  herdr integration install qwen");
-    eprintln!("  herdr integration install letta");
-    eprintln!("  herdr integration install cursor");
-    eprintln!("  herdr integration install mastracode");
-    eprintln!("  herdr integration install antigravity-cli");
-    eprintln!("  herdr integration install grok");
-    eprintln!("  herdr integration uninstall pi");
-    eprintln!("  herdr integration uninstall omp");
-    eprintln!("  herdr integration uninstall claude");
-    eprintln!("  herdr integration uninstall codex");
-    eprintln!("  herdr integration uninstall copilot");
-    eprintln!("  herdr integration uninstall devin");
-    eprintln!("  herdr integration uninstall droid");
-    eprintln!("  herdr integration uninstall kimi");
-    eprintln!("  herdr integration uninstall opencode");
-    eprintln!("  herdr integration uninstall kilo");
-    eprintln!("  herdr integration uninstall hermes");
-    eprintln!("  herdr integration uninstall qodercli");
-    eprintln!("  herdr integration uninstall qwen");
-    eprintln!("  herdr integration uninstall letta");
-    eprintln!("  herdr integration uninstall cursor");
-    eprintln!("  herdr integration uninstall mastracode");
-    eprintln!("  herdr integration uninstall antigravity-cli");
-    eprintln!("  herdr integration uninstall grok");
-    eprintln!("  herdr integration status [--outdated-only]");
+    named_eprintln!("herdr integration commands:");
+    named_eprintln!("  herdr integration install pi");
+    named_eprintln!("  herdr integration install omp");
+    named_eprintln!("  herdr integration install claude");
+    named_eprintln!("  herdr integration install codex");
+    named_eprintln!("  herdr integration install copilot");
+    named_eprintln!("  herdr integration install devin");
+    named_eprintln!("  herdr integration install droid");
+    named_eprintln!("  herdr integration install kimi");
+    named_eprintln!("  herdr integration install opencode");
+    named_eprintln!("  herdr integration install kilo");
+    named_eprintln!("  herdr integration install hermes");
+    named_eprintln!("  herdr integration install qodercli");
+    named_eprintln!("  herdr integration install qwen");
+    named_eprintln!("  herdr integration install letta");
+    named_eprintln!("  herdr integration install cursor");
+    named_eprintln!("  herdr integration install mastracode");
+    named_eprintln!("  herdr integration install antigravity-cli");
+    named_eprintln!("  herdr integration install grok");
+    named_eprintln!("  herdr integration uninstall pi");
+    named_eprintln!("  herdr integration uninstall omp");
+    named_eprintln!("  herdr integration uninstall claude");
+    named_eprintln!("  herdr integration uninstall codex");
+    named_eprintln!("  herdr integration uninstall copilot");
+    named_eprintln!("  herdr integration uninstall devin");
+    named_eprintln!("  herdr integration uninstall droid");
+    named_eprintln!("  herdr integration uninstall kimi");
+    named_eprintln!("  herdr integration uninstall opencode");
+    named_eprintln!("  herdr integration uninstall kilo");
+    named_eprintln!("  herdr integration uninstall hermes");
+    named_eprintln!("  herdr integration uninstall qodercli");
+    named_eprintln!("  herdr integration uninstall qwen");
+    named_eprintln!("  herdr integration uninstall letta");
+    named_eprintln!("  herdr integration uninstall cursor");
+    named_eprintln!("  herdr integration uninstall mastracode");
+    named_eprintln!("  herdr integration uninstall antigravity-cli");
+    named_eprintln!("  herdr integration uninstall grok");
+    named_eprintln!("  herdr integration status [--outdated-only]");
 }

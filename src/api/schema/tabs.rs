@@ -36,6 +36,11 @@ cli_params! {
         pub label: Option<String> => Field::new(None).input(bindings::optional_text("label", "TEXT").order(2)),
         #[serde(default, skip_serializing_if = "HashMap::is_empty")]
         pub env: HashMap<String, String> => Field::new(HashMap::new()).input(bindings::environment().order(3)),
+        /// Runs the new tab's pane on this core machine (`herdr machine add --core`)
+        /// instead of this Mac. Sent only to a server that advertises
+        /// `spawn_on_machine`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub on: Option<String> => Field::new(None).input(bindings::optional_text("on", "MACHINE").order(6)),
     }
 }
 
@@ -69,5 +74,32 @@ pub struct TabInfo {
     pub label: String,
     pub focused: bool,
     pub pane_count: usize,
+    /// Aggregated over every pane in the tab by display ranking, so a tab
+    /// containing a working agent reports `working` even when a sibling pane
+    /// has finished unseen. Blocked still outranks working. This is the state
+    /// the tab *is*, not the one that most wants attention.
     pub agent_status: AgentStatus,
+    /// Input typed into one pane goes to every synced pane of the tab.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub sync: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TabSyncParams {
+    /// The tab to change; the tab on screen when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default)]
+    pub mode: SyncMode,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncMode {
+    #[default]
+    Toggle,
+    On,
+    Off,
 }

@@ -75,7 +75,7 @@ herdr --remote workbox
 
 Remote attach and saved SSH machines support Linux, macOS, and Windows local clients connecting to Linux or macOS hosts on x86_64 and aarch64, or Windows hosts on x86_64. Windows ARM64 hosts are supported on a best-effort basis using the x64 build under Windows emulation; bugs and issues are expected. Explicit remote attach and saved-machine setup display an emulation note when the host reports ARM64. Local and remote versions do not need to match once both support the stable endpoint generation. On Linux and macOS hosts, Herdr prefers a compatible `herdr` already on the remote `PATH`, then checks common direct, Homebrew, mise, and Nix profile install paths. On Windows hosts, Herdr checks `PATH` and the active managed release. If no compatible binary exists, interactive runs prompt to install or update one; non-interactive runs fail instead of modifying the host. Linux and macOS installs use `~/.local/bin/herdr`; Windows installs use the complete Windows package and its app-local ConPTY runtime. If `~/.local/bin` is not on the remote `PATH`, Herdr warns after install.
 
-By default, `herdr --remote` runs remote setup and the bridge through a temporary SSH config that includes your SSH config first, then adds fallback keepalive settings. Existing user keepalive settings win. Linux and macOS clients also use a private per-attach control socket for connection reuse; Windows OpenSSH does not. Set `[remote].manage_ssh_config = false` to use plain `ssh` without Herdr's generated config or control socket.
+By default, `herdr --remote` runs remote setup and the bridge through a temporary SSH config that includes your SSH config. Herdr adds no keepalive of its own, so a sleeping remote Mac is not woken; your own `ServerAliveInterval` still applies. After 10 minutes without input, the client stops pinging and reconnecting remote machines until your next key or click. This holds for Linux and macOS clients only: a Windows client does not go dormant yet, and keeps pinging and reconnecting. A link that closed while the client was idle comes back quietly when the terminal window gets focus again or on the next key: the tab keeps its last picture, shows no error, and delivers the keys you typed meanwhile once it is back. If the remote server restarted meanwhile, or the pane's program started again, those keys are not sent, and a notice says so. Only a reconnect that fails shows the usual error. Linux and macOS clients also use a private per-attach control socket for connection reuse; Windows OpenSSH does not. Set `[remote].manage_ssh_config = false` to use plain `ssh` without Herdr's generated config or control socket.
 
 Remote attach uses your normal OpenSSH authentication. If the target uses a passphrase-protected key in a non-interactive shell, script, CI job, or mobile terminal that cannot show the passphrase prompt, load the key into ssh-agent first:
 
@@ -96,6 +96,8 @@ If you SSH into the server first and run `herdr` there, Herdr runs entirely on t
 
 For Linux and macOS hosts, Herdr can copy the current local binary when the platforms match. For Homebrew, mise, and Nix installs, when the platforms differ, or for Windows hosts, it downloads the matching release asset for the current client version from `https://herdr.dev/latest.json`.
 
+An open `--remote` view runs the local machine's Herdr, so a live handoff of the local server does not reach it. On Linux and macOS it checks the local install every 30 seconds instead. Once another version is installed through the link it was started from (for example the Homebrew `bin` or `opt` link), the view detaches from the remote server, restarts onto the new local binary with the same arguments, and attaches again. Each new install is followed once. If the restart fails, the view stays on its current build.
+
 For local builds or custom packages, set `HERDR_REMOTE_BINARY` to a local file path before running remote attach. Use a bare Herdr executable for Linux or macOS targets and a complete `herdr-windows-x86_64.zip` package for Windows targets.
 
 ```bash
@@ -109,6 +111,50 @@ Use `--session` with `--remote` to attach to a named session on the remote host:
 ```bash
 herdr --remote workbox --session agents
 ```
+
+## Resume after a terminal restart (Rex)
+
+A terminal that speaks the [Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume) (OSC 7577), such as Rex, can reopen Herdr after the terminal itself restarts. When the terminal sets `OSC7577_TOKEN`, the Herdr client reports how to reattach: `herdr-max session attach <name>` (the program name as you ran it, so `herdr-beta` while the old command is used). The session is always named, also for the default session. The client reports again after a reattach or when it is continued from a stop.
+
+The client sends `clear=1` only when you detach on purpose. SIGHUP, SIGTERM and a lost terminal, which is what a terminal restart looks like, leave the record in place. The token is removed from the environment of everything the client starts and is never sent over `--remote`.
+
+Rex only resumes commands you trust. Add one rule per name you run to its `init.lua`: `herdr-max`, and `herdr-beta` for as long as that alias is installed. The match accepts session names of letters, digits and `_`:
+
+```lua
+rex.set("resume.trust.herdr-max", {
+  command = { "herdr-max", "session", "attach", rex.match.id },
+})
+
+rex.set("resume.trust.herdr-beta", {
+  command = { "herdr-beta", "session", "attach", rex.match.id },
+})
+```
+
+Check it with `rex config check` and `rex block call -b "$REX_BLOCK" program_resume_records`. The Herdr server keeps running through a Rex restart, so the reopened block reconnects to the same panes.
+
+### Remote tabs
+
+A `--remote` tab reports too. The local launcher reports itself after any install or restart question and before the screen starts. It reports its own launch line as you typed it: `--remote <target>` first, then `--remote-keybindings` and `--session` only if you gave them. Rex compares the report with the program's real command line, and an added flag would make the record untrusted (`flags_differ`). A session that came only from `HERDR_SESSION` is not reported, because Rex carries no environment and the replay would open another session; pass `--session` to have such a tab come back. `--handoff` is never part of it, so a resumed tab never hands off the far server: if a restart is needed then, it asks before stopping the far server, and the default answer is no. `--remote core:<machine>` tabs do not report. The client that draws the screen stays silent, so the tab has one record. The token stays on this machine: it is not in the ssh command, the far command or any environment the launcher passes on.
+
+The launcher reports once. It does not report again after a stop, because the client it starts owns the terminal output by then. It never sends `clear=1`, because it cannot tell a detach from a lost connection; the terminal drops the record when the launcher exits.
+
+A resumed tab runs the same checks as a fresh one: if the far Herdr needs an install or a restart, it asks first. If the far host cannot be reached at that moment, the launcher exits and the tab does not come back.
+
+Trust the hosts you use by name. `rex.match.id` does not accept dots or dashes, so list the targets. `--remote` is listed as a dropped flag because the rule's command already restores it, the same shape Rex's own Claude rule uses for `--resume`:
+
+```lua
+rex.set("resume.trust.herdr-max-remote", {
+  command = { "herdr-max", "--remote", { "workbox", "devbox.local" } },
+  flags = {
+    ["--remote"] = { "drop", values = 1 },
+    ["--handoff"] = "drop",
+    ["--remote-keybindings"] = { "keep", values = 1 },
+    ["--session"] = { "keep", values = 1 },
+  },
+})
+```
+
+Add a matching `herdr-beta-remote` rule with `"herdr-beta"` as the first word for as long as that alias is installed. A target that is not listed stays untrusted (`no_rule`). `--handoff` is listed as dropped so that a tab you started with it is still trusted; the report never carries it.
 
 ## Direct terminal attach
 

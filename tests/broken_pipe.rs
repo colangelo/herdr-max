@@ -47,3 +47,20 @@ fn terminal_help_uses_cli_sigpipe_behavior_before_attach_starts() {
 fn completion_direct_writer_uses_cli_sigpipe_behavior() {
     assert_quiet_sigpipe(run_with_closed_stdout(&["completion", "bash"]));
 }
+
+// Fork issue 332: text printed with `named_println!` keeps the CLI's closed-stdout behaviour.
+#[test]
+fn named_cli_output_uses_cli_sigpipe_behavior() {
+    let config = std::env::temp_dir().join(format!(
+        "herdr-broken-pipe-{}-absent-config.toml",
+        std::process::id()
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_herdr"))
+        .args(["status", "client"])
+        .env("HERDR_CONFIG_PATH", &config)
+        .stdout(closed_pipe_writer())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run herdr CLI");
+    assert_quiet_sigpipe(output);
+}

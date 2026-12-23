@@ -1,3 +1,4 @@
+use crate::build_info::named_eprintln;
 use std::io;
 
 pub(crate) const HERDR_ENV_VAR: &str = "HERDR_ENV";
@@ -11,6 +12,7 @@ const NESTED_HERDR_MESSAGES: [&str; 6] = [
     "recursion detected. base case not found. aborting.",
 ];
 
+mod agent_priority;
 mod agent_resume;
 mod agent_view_eval;
 mod api;
@@ -19,12 +21,16 @@ mod build_info;
 mod checksum;
 mod cli;
 mod client;
+mod codex_app_server;
 mod config;
 mod copy_mode;
+#[cfg(unix)]
+mod core_machine;
 mod detect;
 mod events;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
+mod host_stats;
 mod input;
 mod integration;
 mod ipc;
@@ -53,14 +59,20 @@ mod selection;
 mod server;
 mod session;
 mod sound;
+mod tasks;
 mod terminal;
 mod terminal_effects;
 mod terminal_modes;
 mod terminal_notify;
 mod terminal_theme;
+#[cfg(test)]
+mod test_git;
 mod thread_spawn;
 mod ui;
+mod ulid;
 mod update;
+#[cfg(unix)]
+mod view;
 mod workspace;
 mod worktree;
 
@@ -142,6 +154,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Most reliable direct bindings are ctrl+letter, function keys, and explicit modified chords.
 # alt+..., cmd/super, and punctuation-with-modifiers may depend on your terminal/tmux setup.
 # prefix = "ctrl+b"
+# A list gives more than one prefix, for example one for each hand: any listed
+# key enters prefix mode and every "prefix+X" binding works after any of them.
+# The first is the primary one shown in help. "ctrl+;" only arrives through the
+# kitty keyboard protocol (Ghostty, kitty, WezTerm, recent iTerm2); avoid
+# "ctrl+/", which a legacy terminal sends as ctrl+_ (the shell's undo).
+# prefix = ["ctrl+b", "ctrl+;"]
 
 # Prefix-mode actions
 # help = "prefix+?"
@@ -149,6 +167,14 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # detach = "prefix+q"
 # reload_config = "prefix+shift+r"
 # open_notification_target = "prefix+o"
+# open_notification_center = "prefix+ctrl+n"
+# open_pane_todos = "prefix+ctrl+t"
+# add_pane_todo = ""      # optional, unset by default; compose a new todo for the focused pane
+# open_todo_board = ""    # optional, unset by default; every pane's todos in one board
+# open_work_panel = ""    # optional, unset by default; forge issues, decisions, work in flight and agents' tasks
+# command_palette = "prefix+:"  # one bar for every command and its shortcut; also sends a message to a session
+# info_mode = "alt+i"  # the same view without the prefix; r in it enters resize mode
+# display_panes = "prefix+i"  # every pane's number, address, name and size, like tmux's prefix+q
 # workspace_picker = "prefix+w"
 # goto = "prefix+g"
 # new_workspace = "prefix+shift+n"
@@ -156,12 +182,20 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # open_worktree = ""    # optional, unset by default
 # remove_worktree = ""  # optional, unset by default; opens confirmation
 # rename_workspace = "prefix+shift+w"
+# toggle_pin_agent = ""      # optional, unset by default; pin or unpin the focused pane's agent to the top of the agent panel
+# mark_all_read = "prefix+shift+m"  # mark every done agent on this machine as read
+# toggle_sync_panes = "prefix+shift+s"  # type into every pane of the current tab at once
+# redraw_panes = "prefix+ctrl+l"         # every pane repaints at herdr's size, e.g. after a small client left them small
+# toggle_pane_sync = "ctrl+space"        # while syncing: focused pane out of the group or back in; else sent to the pane
+# toggle_pin_workspace = ""  # optional, unset by default; pin or unpin the selected space to the top of the list
 # close_workspace = "prefix+shift+d"
 # previous_workspace = "" # optional, unset by default
 # next_workspace = ""     # optional, unset by default
 # previous_agent = ""     # optional, unset by default
 # next_agent = ""         # optional, unset by default
-# focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9"
+# focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9";
+#                          # add an "a..z" range for entries 10-35, e.g.
+#                          # ["prefix+alt+1..9", "prefix+alt+a..z"]
 # remote_image_paste = "ctrl+v" # only active in herdr --remote; empty disables raw-key image paste
 # new_tab = "prefix+c"
 # rename_tab = "prefix+shift+t"
@@ -170,27 +204,55 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # move_tab_previous = ""   # optional, e.g. "alt+shift+left" moves the tab toward the front
 # move_tab_next = ""       # optional, e.g. "alt+shift+right" moves the tab toward the back
 # switch_tab = "prefix+1..9"
-# switch_workspace = ""   # optional indexed binding, e.g. "prefix+shift+1..9"
+# switch_workspace = ""   # optional indexed binding, e.g. "prefix+shift+1..9";
+#                          # letters reach spaces 10, 11, ... in list order, e.g.
+#                          # ["prefix+1..9", "prefix+a", "prefix+d", "prefix+f"]
 # close_tab = "prefix+shift+x"
 # rename_pane = "prefix+shift+p"
+# break_pane = "prefix+!"
+# move_pane_to_tab = "prefix+m"
+# move_pane_next_tab = "prefix+>"
+# move_pane_prev_tab = "prefix+<"
 # edit_scrollback = "prefix+e"
 # clear_pane = ""                  # unbound; e.g. "prefix+ctrl+k"
+# clear_scrollback = ""   # optional, unset by default; purge saved scrollback (tmux clear-history)
+# copy_mode = "prefix+["                    # enter keyboard copy mode for the focused pane
+# copy_mode_page_up = "prefix+pageup"       # enter copy mode + page up in one gesture (tmux copy-mode -u)
+# copy_mode_half_page_up = "prefix+ctrl+u"  # enter copy mode + half page up
+# copy_mode_line_up = "prefix+ctrl+k"       # enter copy mode + one line up; with a non-ctrl+b prefix
+#                                           # "prefix+ctrl+b" is also free (the default prefix shadows it via send-prefix)
+#                                           # On a fullscreen (alt-screen) app like vim, the scroll gestures
+#                                           # scroll the app itself instead: ctrl+u/d page, ctrl+k/j line,
+#                                           # g/G top/bottom, esc exits
+# copy_mode_page_down = "prefix+pagedown"     # the mirrors: scroll back down a page,
+# copy_mode_half_page_down = "prefix+ctrl+d"  # half page, or one line. On a fullscreen app they
+# copy_mode_line_down = "prefix+ctrl+j"       # re-enter the scroll mode going down; on an ordinary
+#                                             # pane they do nothing unless copy mode is already open
+# scroll_to_last_answer = "prefix+shift+u"    # an agent pane (Claude Code): scroll so its last answer
+#                                             # starts at the top, then stay in the scroll mode
 # focus_pane_left = "prefix+h"
 # focus_pane_down = "prefix+j"
 # focus_pane_up = "prefix+k"
 # focus_pane_right = "prefix+l"
+# swap_pane_left = "prefix+shift+h"    # swap the focused pane with the pane to the left
+# swap_pane_down = "prefix+shift+j"
+# swap_pane_up = "prefix+shift+k"
+# swap_pane_right = "prefix+shift+l"
 # cycle_pane_next = "prefix+tab"
 # cycle_pane_previous = "prefix+shift+tab"
 # last_pane = ""          # optional, unset by default; bind e.g. "prefix+tab" for global back-and-forth
 # split_vertical = "prefix+v"
 # split_horizontal = "prefix+minus"
 # close_pane = "prefix+x"
+# respawn_pane = "prefix+ctrl+x"   # restart the focused pane's process in place
 # zoom = "prefix+z"       # legacy alias: fullscreen
 # resize_mode = "prefix+r"
 # resize_pane_left = ""   # optional, e.g. "ctrl+shift+alt+left" resizes without entering resize mode
 # resize_pane_down = ""   # optional, e.g. "ctrl+shift+alt+down"
 # resize_pane_up = ""     # optional, e.g. "ctrl+shift+alt+up"
 # resize_pane_right = ""  # optional, e.g. "ctrl+shift+alt+right"
+# balance_panes = "prefix+="              # balance all panes in the current tab to equal sizes
+# next_layout = "prefix+space"            # cycle the tab through layout presets (even-h -> even-v -> tiled -> main-vertical)
 # toggle_sidebar = "prefix+b"
 
 # Navigate-mode movement. These local shortcuts win while navigate mode is open.
@@ -230,6 +292,10 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # allow_unelevated_clients = false
 # headless_cols = 120
 # headless_rows = 40
+# Keep the last attached client's size (80x24 or larger) for panes while no
+# client is attached, across restarts too. The headless size above is then
+# only the first-start fallback. false: always use the headless size.
+# remember_client_size = true
 
 # [worktrees]
 # directory = "~/.herdr/worktrees"
@@ -281,6 +347,11 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Pane scrollback lines to scroll per mouse wheel notch.
 # mouse_scroll_lines = 3
 
+# Ease wheel scrolling of pane scrollback: each notch's rows arrive over a few
+# frames, fast at first and one row at a time at the end, instead of all at once.
+# Apps that take the wheel themselves (mouse reporting, alternate screen) are unchanged.
+# smooth_scroll = false
+
 # Ask for confirmation before closing a workspace
 # confirm_close = true
 
@@ -319,10 +390,16 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # tab_bar_position = "top"
 
 # Ordered status entries at the right edge of the desktop tab bar.
-# Supported types: zoom, hostname, datetime, text, and command.
-# Hostname, datetime, and command entries resolve on the Herdr server.
+# Supported types: zoom, hostname, datetime, text, command, load, uptime, cpu, and memory.
+# Hostname, datetime, command, load, uptime, cpu, and memory entries resolve on the Herdr server.
+# Any entry takes optional icon, fg, bg, and value_fg keys; a bg makes it a coloured pill.
+# A hostname entry also takes hosts = { "name.local" = { alias, fg, bg, value_fg, icon } }.
 # tab_bar_right = []
 # tab_bar_right_separator = " "
+# "pill" (default) or "chip": the colour holds only the icon, the value sits on a neutral area.
+# tab_bar_right_look = "pill"
+# tab_bar_right_value_bg = "#31353f"
+# tab_bar_right_value_fg = "#abb2bf"
 
 # Title Herdr writes to the terminal it runs in, which is what window managers
 # show in title, tab, and group bars. Tokens are {hostname}, {workspace}, {tab},
@@ -336,6 +413,13 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # "workspaces" is accepted as an alias for "spaces".
 # agent_panel_sort = "spaces"
 
+# Slot order of the agent panel under agent_panel_sort = "priority": a comma list of
+# blocked, working, background, done, idle. An agent takes the slot of the first token
+# it matches; "background" matches any agent with background activity. Tokens left out
+# follow in the built-in order (blocked, done, working, idle); unknown and repeated
+# tokens are skipped with a warning. Unset keeps the built-in order. Reloads live.
+# agent_panel_order = "blocked, working, background, done, idle"
+
 # Agent status indicators: "dots" preserves the compact color marks; "symbols" uses
 # distinct static glyphs for blocked, working, done, idle, and unknown states.
 # status_indicators = "dots"
@@ -346,8 +430,26 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 
 # Expanded agent rows. Built-ins are state_icon, state_text, machine, workspace, tab,
 # pane, agent, terminal_title, and terminal_title_stripped.
+# Working icon in agent rows: "on" steps a spinner on a slow shared tick while
+# any agent is working (the tick is armed only then); "off" keeps the static
+# working glyph. status_spinner_ms is the frame interval, clamped to 50..=2000.
+# status_spinner = "on"
+# status_spinner_ms = 200
+
+# How long the prefix+i labels and the resize labels (window or pane) stay up,
+# in milliseconds, clamped to 500..=60000.
+# display_panes_ms = 3000
+
+# After prefix+h/j/k/l (focus) or prefix+shift+h/j/k/l (swap), the same keys
+# keep moving without the prefix for this many milliseconds, like tmux
+# repeat-time. Each repeat restarts the window; any other key ends it and goes
+# to the pane. 0 is off; clamped to 0..=10000. Try 400.
+# repeat_time_ms = 0
+
 # Custom values reported through pane metadata use a $name token.
-# A token occurrence may be styled with { token = "workspace", fg = "#89b4fa", bold = true, dim = false }.
+# A token occurrence may be styled with { token = "workspace", fg = "#89b4fa", bold = true, dim = false, italic = true }.
+# keep = true gives a token its full width before the row's other tokens shrink or drop;
+# truncate = "start" cuts a long token from its beginning ("…text") instead of its end.
 # Omitted style fields preserve the contextual default.
 # [ui.sidebar.agents]
 # Blank rows between agent entries. Set to 1 to restore the previous spacing.
@@ -359,11 +461,179 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 
 # Expanded space rows. Built-ins are state_icon, state_text, workspace, branch, and git_status.
 # Custom values reported through workspace metadata use a $name token, for example $jj_status.
-# Inline token styles accept strict #RGB/#RRGGBB foregrounds plus bold and dim booleans.
+# Inline token styles accept strict #RGB/#RRGGBB foregrounds plus bold, dim and italic booleans, keep, and truncate = "start" or "end".
 # [ui.sidebar.spaces]
 # Blank rows between space entries. Set to 1 to restore the previous spacing.
 # row_gap = 0
 # rows = [["state_icon", "workspace"], ["branch", "git_status"]]
+
+# Workspace list ordering: "manual" (your drag order) or "priority"
+# (attention-needing workspaces bubble to the top, like agent_panel_sort).
+# workspace_sort = "manual"
+
+# Slot order for workspace_sort = "priority", same tokens as agent_panel_order. A space
+# takes the slot of its best agent. Unset keeps the built-in order. Reloads live.
+# workspace_order = "blocked, working, background, done, idle"
+
+# With more than one machine connected: "per-host" draws one group of spaces
+# per machine (each sorted by that machine's own rules); "merged" draws one list
+# across machines, sorted by this client's workspace_sort, with the machine
+# shown by the "machine" row token. Reloads live.
+# spaces_grouping = "per-host"
+
+# How priority-sorted lists (spaces, agents panel) apply reorders: "bubble"
+# holds a row in place for sort_motion_settle_ms, then moves it one position
+# per sort_motion_step_ms so the list never teleports under the cursor;
+# "instant" re-sorts immediately.
+# sort_motion = "bubble"
+# sort_motion_settle_ms = 2000
+# sort_motion_step_ms = 150
+
+# Step cadence across a reshuffle: "linear" spaces every step evenly;
+# "bubble" eases in and out — slow to break away, quickest mid-flight,
+# slowing into the final slot. The curve stretches over the reshuffle, so it
+# only reads as acceleration when rows travel several positions.
+# sort_motion_easing = "linear"
+
+# Sidebar entry composition: "default" keeps the current layout; "editorial"
+# right-aligns jump numbers on the name row, renders thin uppercase section
+# headers, and dims inactive meta lines.
+# sidebar_style = "default"
+
+# Leader glyph(s) shown before the editorial jump numbers, hinting the jump
+# chord: workspaces jump with prefix+N, agents with prefix+alt+N. Rendered in
+# the matching *_number_color. Only applies when sidebar_style = "editorial".
+# workspace_number_prefix = "₽"
+# agent_number_prefix = "₽⌥"
+
+# Per-state color overrides for sidebar state glyphs and state text.
+# Same syntax as accent; unset values follow the theme.
+# [ui.state_colors]
+# working = "#f9e2af"
+# idle = "#a6e3a1"
+# done = "#94e2d5"
+# blocked = "#f38ba8"
+# unknown = "#6c7086"
+# Agents parked at their prompt behind work they launched; unset follows working.
+# background = "#94e2d5"
+
+# Per-state glyph overrides for sidebar state icons, layered on top of
+# status_indicators. Each value must be exactly one terminal cell wide.
+# "done" is a finished agent you have not looked at yet; "idle" is one you have.
+# [ui.state_symbols]
+# working = "◐"
+# idle = "✓"
+# done = "□"
+# blocked = "×"
+# unknown = "·"
+# An agent parked at its prompt while work it launched keeps running (a
+# background shell, a background agent, an MCP task) turns slowly between
+# these two instead of spinning.
+# background = "■"
+# background_alt = "◆"
+
+# How agent rows show background work (shells, monitors, agents, MCP tasks):
+# "frames" (default) is the pulse above for an agent held Working by it;
+# "braille" shows a braille cell of one dot per item, right column first, ⠠ ⠰ ⢰ ⢸
+# ⢼ ⢾ ⣾ ⣿ (8 or more), on any idle or done row too, and blanks it for 3 of
+# every 16 spinner ticks (status_spinner_ms). With the spinner off it shows the
+# small dot (state_symbols.background). Reloads live.
+# background_mark = "frames"
+
+# Notification center position: "top-right" keeps the indicator in the tab
+# bar with the dropdown under it; "bottom-right" floats the indicator in the
+# frame's bottom-right corner with the dropdown opening above it.
+# notification_center_position = "top-right"
+
+# Show each workspace's jump symbol on the sidebar branch line: 1-9, then the
+# letter of the switch_workspace binding that reaches the space, if one does.
+# show_workspace_numbers = false
+
+# Show each agent's jump symbol (1-9, then a-z; the focus_agent target) on
+# the agent panel status line.
+# show_agent_numbers = false
+
+# Show the herdr server's short host name, right-aligned on the sidebar
+# "SPACES" header row.
+# show_host = true
+
+# Color for show_workspace_numbers labels (same syntax as accent).
+# Unset uses the theme's muted number color.
+# workspace_number_color = "#89b4fa"
+
+# Color for show_agent_numbers labels (same syntax as accent).
+# Unset uses the theme's muted number color.
+# agent_number_color = "#89b4fa"
+
+# Color for the focused (active) pane border (same syntax as accent).
+# Unset uses the theme accent.
+# pane_border_active_color = "#d78700"
+
+# Color for unfocused (inactive) pane borders (same syntax as accent).
+# Unset uses the theme's muted border color.
+# pane_border_inactive_color = "#4a4a4a"
+
+# Box-drawing weight for the focused pane border: "light", "heavy", or "double".
+# pane_border_active_style = "light"
+
+# Colors for pane border titles (same syntax as accent). Unset follows the
+# matching border color.
+# pane_title_active_color = "#ffd700"
+# pane_title_inactive_color = "#7a7a7a"
+
+# Show a todo indicator (▾ N outstanding) at the far right of a split pane's
+# top border. Panes with no todos are unaffected.
+# show_pane_todo_indicator = true
+
+# Colour for the pane todo indicator while todos are outstanding (same syntax
+# as accent). Unset colours it by the highest outstanding priority.
+# pane_todo_color = "#f38ba8"
+
+# Highlight the active space and agent in the sidebar, using
+# pane_border_active_color and pane_border_active_style. Modes: "off",
+# "above", "below", "both" (lines in the spacer rows), "left", "right"
+# (a vertical bar on that edge). Booleans still work: true = "both".
+# sidebar_active_border = "off"
+
+# Show what is scrolled out of view in the spaces list and the agent panel.
+# "rows": a summary row at the edge ("↑ 2 pinned · 3 more", "↓ 5 more ·
+# ● 1 blocked"); click it to scroll a page. "fog": the two rows next to the
+# edge get a lighter background. "both" does both, "off" neither.
+# sidebar_overflow = "both"
+
+# How far the fog lifts the two rows next to a hidden edge, in percent of the
+# way from the background to the text colour, nearest row first. 0 to 2
+# entries, each 0..=60; 0 means no fog on that row.
+# sidebar_fog = [17, 7]
+# How much of the most urgent hidden state's colour the fog takes, 0..=100.
+# sidebar_fog_tint = 70
+# What the fog does: "lift" (a lighter background), "dim" (the text of those
+# rows fades toward the background) or "both".
+# sidebar_fog_style = "lift"
+# How far "dim" and "both" fade the text of the two fog rows toward the
+# background, in percent, nearest row first. 0 to 2 entries, each 0..=95; 0
+# means no fade on that row.
+# sidebar_fade = [85, 55]
+
+# Background of the active space and agent rows in the sidebar (same syntax
+# as accent). Unset uses the theme's subtle highlight.
+
+# Default backgrounds for focused/unfocused pane cells (same syntax as accent),
+# like tmux window-active-style / window-style. Only cells without an
+# app-painted background are tinted. Unset keeps the terminal default.
+# pane_active_bg = "#000000"
+# pane_inactive_bg = "#0c0c0c"
+
+# Dim unfocused pane content in all modes, not only while a herdr mode
+# (prefix/navigate) is active.
+# dim_inactive_panes = false
+
+# A lighter, always-on dim for unfocused panes: how far their text colour
+# moves toward the colour behind it, in percent (0..=90; 0 is off). It
+# recolours the text, so it stays weaker than the terminal's faint (which
+# dim_inactive_panes and prefix mode use) and the two stay different. 20 is
+# a good start.
+# inactive_pane_dim = 0
 
 # Background notification popup delivery
 [ui.toast]
@@ -375,10 +645,31 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # delay_seconds = 1
 
 [ui.toast.herdr]
+# In-app toast position: top-left, top-right, bottom-left, bottom-right, or center.
+# "center" floats the toast over the pane area, between the panes.
 # position = "bottom-right"
+# Toast box size: auto (hug the text), medium (>= 40% of the area width),
+# or large (>= 60%). medium/large add inner padding.
+# size = "auto"
+# How long each toast kind stays visible, in seconds. 0 keeps the toast
+# visible until clicked or replaced.
+# needs_attention_seconds = 8
+# finished_seconds = 5
+# update_seconds = 3
+# Where notes about a pane action (a refused pane move, a failed clear
+# scrollback) show: "corner" (the position above) or "pane" (centered in the
+# pane acted on, the corner when it is too small).
+# pane_feedback = "corner"
+# Show the visible notification as the tab bar's `notification` chip (a
+# `{ type = "notification" }` entry of ui.tab_bar_right) instead of the floating
+# card. The card is drawn as usual when the bar has no such entry or drops it.
+# in_tab_bar = false
 
 [ui.toast.clipboard]
 # enabled = true
+# Copied-to-clipboard popup position: top-left, top-center, top-right,
+# bottom-left, bottom-center, bottom-right, or "pane" (centered in the pane the
+# text came from, bottom-center when it is too small).
 # position = "bottom-center"
 
 # Play sounds when agents change state in background workspaces
@@ -388,6 +679,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # path = "sounds/notification.mp3"   # one mp3 file for all sound notifications
 # done_path = "sounds/done.mp3"      # overrides only finished notifications
 # request_path = "sounds/request.mp3" # overrides only needs-attention notifications
+# done = true                        # false: no finished sound, and no player process
+# request = true                     # false: no needs-attention sound, and no player process
 
 # Per-agent overrides: default | on | off
 # By default, droid is muted.
@@ -404,19 +697,48 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 [remote]
 # Whether herdr manages the ssh config used for `herdr --remote`.
 # When true (default), herdr runs remote ssh through a generated config that
-# includes your ~/.ssh/config first and adds ServerAliveInterval/
-# ServerAliveCountMax as fallbacks (so any keepalive values you set yourself
-# still win) to survive idle network/NAT timeouts. Herdr also uses a private
-# per-attach OpenSSH control socket to reuse the first authenticated connection.
+# includes your ~/.ssh/config and uses a private per-attach OpenSSH control
+# socket to reuse the first authenticated connection. Herdr adds no ssh
+# keepalive of its own (it would wake a sleeping remote Mac); set
+# ServerAliveInterval in your ~/.ssh/config if an idle link must survive a NAT
+# timeout. After 10 minutes without input the client also stops pinging and
+# reconnecting remotes until your next key or click.
 # Set false to run plain ssh against your ssh config unchanged — this does not
-# force keepalive or multiplexing off, it only stops herdr from adding its own.
+# force multiplexing off, it only stops herdr from adding its own.
 # manage_ssh_config = true
+# Which path `herdr --machine <name>` takes when a saved herdr machine and a
+# Herdr Core machine (`herdr machine add --core`) share the name: "ssh" (the
+# saved machine) or "core" (the Herdr Core machine link).
+# prefer = "ssh"
 
 [experimental]
 # Allow launching herdr from inside a herdr-managed pane.
 # allow_nested = false
 # Save recent pane screen history across full server restarts.
 pane_history = false
+# Which backend new panes run on: "pty" or "core", a herdr-core terminal
+# (Unix only; falls back to the PTY when core is not usable). Running panes,
+# and programs a live handoff adopts, keep their backend.
+# runtime = "pty"
+# Start each new macOS PTY pane under its own launchd job, so stopping an app
+# launched from one pane can end at most that pane. macOS only.
+# pane_jobs = false
+# Glob patterns for panes that always start on the PTY, even with
+# runtime = "core", matched against a pane's stable name. Applies on reload.
+# core_pty_panes = []
+# Mirror each herdr-core pane's agent status into herdr-core so its clients
+# (Herdr Mobile's Inbox) see it. Unix only.
+# core_status_mirror = false
+# Publish herdr's workspaces, tabs and splits into herdr-core as the
+# herdr-app document, so the Herdr apps show them as spaces. Unix only.
+# core_spaces_doc = false
+# Publish herdr-max's extras (pins, custom names, metadata tokens, pane
+# labels, agent names, open todo references) into herdr-core as the
+# herdr-max document. Unix only.
+# core_extras_doc = false
+# Share which agents a person has seen, and which are pinned, with the Herdr
+# apps through labels on herdr-core terminals. Unix only.
+# core_label_sync = false
 # While prefix mode is active, temporarily switch the host input source to
 # an ASCII-capable mode so prefix commands register even when an IME is
 # active, then restore the previous input source when prefix mode exits. On
@@ -470,9 +792,9 @@ fn random_nested_message() -> &'static str {
 
 fn exit_if_nested_disabled(config: &config::Config) {
     if should_block_nested(config) {
-        eprintln!("\x1b[1merror:\x1b[0m nested herdr is disabled by default.");
-        eprintln!("see configuration if you want to enable it.");
-        eprintln!();
+        named_eprintln!("\x1b[1merror:\x1b[0m nested herdr is disabled by default.");
+        named_eprintln!("see configuration if you want to enable it.");
+        named_eprintln!();
         eprintln!("\x1b[2m\"{}\"\x1b[0m", random_nested_message());
         std::process::exit(1);
     }
@@ -508,12 +830,158 @@ fn finish_cli(outcome: io::Result<cli::CommandOutcome>) -> io::Result<()> {
     }
 }
 
+/// The `--help` text of the bare command, naming the program `program` (fork issue 332).
+fn root_help_text(program: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    macro_rules! line {
+        () => {
+            out.push('\n')
+        };
+        ($($arg:tt)*) => {{
+            let _ = writeln!(out, $($arg)*);
+        }};
+    }
+    line!(
+        "{} — terminal workspace manager for AI coding agents",
+        program
+    );
+    line!();
+    line!("Usage: herdr [options]");
+    line!("       herdr --session <name> [options]");
+    line!("       herdr --machine <label-or-id> [--dial] <command>");
+    line!("       herdr --remote <ssh-target> [--session <name>]");
+    line!("       herdr session attach <name>");
+    line!("       herdr completion zsh");
+    line!("       herdr update [--handoff]");
+    line!("       herdr channel set <stable|preview>");
+    line!("       herdr machine <subcommand> ...");
+    line!("       herdr server stop");
+    line!("       herdr server reload-config");
+    line!("       herdr api <subcommand> ...");
+    line!("       herdr completion <shell>");
+    line!("       herdr config <subcommand> ...");
+    line!("       herdr channel <subcommand> ...");
+    line!("       herdr workspace <subcommand> ...");
+    line!("       herdr worktree <subcommand> ...");
+    line!("       herdr tab <subcommand> ...");
+    line!("       herdr notification <subcommand> ...");
+    line!("       herdr todo <subcommand> ...");
+    line!("       herdr agent <subcommand> ...");
+    line!("       herdr pane <subcommand> ...");
+    line!("       herdr session <subcommand> ...");
+    line!("       herdr integration <subcommand> ...");
+    line!();
+    line!("Common commands:");
+    for (command, description) in [
+        ("herdr", "Launch or attach to the persistent session"),
+        (
+            "herdr status [server|client]",
+            "Show local client and running server status",
+        ),
+        ("herdr update", "Download and install the latest version"),
+        ("herdr completion zsh", "Generate shell completions for zsh"),
+        (
+            "herdr server stop",
+            "Stop the running server via the API socket",
+        ),
+        (
+            "herdr channel set <stable|preview>",
+            "Choose the stable or preview update channel",
+        ),
+        (
+            "herdr server reload-config",
+            "Reload config.toml in the running server",
+        ),
+        (
+            "herdr config reset-keys",
+            "Back up config.toml and remove custom keybindings",
+        ),
+        (
+            "herdr channel <subcommand>",
+            "Manage the stable or preview update channel",
+        ),
+        ("herdr machine <subcommand>", "Manage saved SSH machines"),
+        (
+            "herdr api <subcommand>",
+            "Inspect socket API metadata and live runtime state",
+        ),
+        (
+            "herdr workspace <subcommand>",
+            "Workspace helpers over the socket API",
+        ),
+        (
+            "herdr worktree <subcommand>",
+            "Git worktree helpers over the socket API",
+        ),
+        ("herdr tab <subcommand>", "Tab helpers over the socket API"),
+        (
+            "herdr notification <subcommand>",
+            "Notification helpers over the socket API",
+        ),
+        (
+            "herdr todo <subcommand>",
+            "Per-pane todo helpers over the socket API",
+        ),
+        (
+            "herdr agent <subcommand>",
+            "Agent/terminal helpers over the socket API",
+        ),
+        (
+            "herdr pane <subcommand>",
+            "Pane control helpers over the socket API",
+        ),
+        (
+            "herdr session <subcommand>",
+            "Manage named persistent sessions",
+        ),
+        (
+            "herdr integration <subcommand>",
+            "Manage built-in agent integrations",
+        ),
+    ] {
+        line!(
+            "  {:<32} {description}",
+            crate::build_info::rename_program(program, command)
+        );
+    }
+    line!();
+    line!("Advanced commands:");
+    line!(
+        "  {:<32} Run as headless server",
+        crate::build_info::rename_program(program, "herdr server")
+    );
+    line!();
+    line!("Options:");
+    line!("  --session <name>    Use or create a named persistent session");
+    line!("  --machine <label-or-id>  Run an API command on a saved SSH or Herdr Core machine");
+    line!("  --dial              With --machine: reach a core machine that is not connected (opens ssh)");
+    line!("  --remote <target>   Attach through SSH to a remote Herdr server");
+    line!("  --remote-keybindings <local|server>");
+    line!("                      Keybindings for --remote app attach (default: local)");
+    line!("  --handoff           Opt into live handoff for update or remote attach");
+    line!("  --default-config    Print default configuration and exit");
+    line!("  --skill             Print the agent skill file and exit");
+    line!("  --version, -V       Print version and exit");
+    line!("  --help, -h          Show this help");
+    line!();
+    line!("Config: {}", config::config_path().display());
+    line!("Logs:   {}", logging::help_log_paths_summary());
+    line!("Env:    HERDR_CONFIG_PATH overrides config file path");
+    line!("Home:   https://herdr.dev");
+    line!();
+    line!("{}", cli::AGENT_HELP_FOOTER);
+    crate::build_info::rename_program(program, &out).into_owned()
+}
+
 fn main() -> io::Result<()> {
+    // The terminal's resume token stays out of every child's environment.
+    client::capture_rex_resume_token();
     let raw_args: Vec<String> = match args_as_utf8(std::env::args_os()) {
         Ok(args) => args,
         Err(err) => {
-            eprintln!("error: {err}");
-            eprintln!("run 'herdr --help' for usage");
+            named_eprintln!("error: {err}");
+            named_eprintln!("run 'herdr --help' for usage");
             std::process::exit(2);
         }
     };
@@ -521,22 +989,31 @@ fn main() -> io::Result<()> {
     if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
         return result;
     }
+    if let Some(result) = platform::maybe_run_pane_helper(&raw_args) {
+        return result;
+    }
+    // core-phase5 D2: core runs this for every dial. It forks and execs ssh,
+    // so it runs first, while the process has a single thread.
+    #[cfg(unix)]
+    if raw_args.get(1).map(String::as_str) == Some("core-link") {
+        std::process::exit(core_machine::link::run(&raw_args[2..]));
+    }
     if let Some(outcome) = cli::maybe_run_machine(&raw_args) {
         return finish_cli(outcome);
     }
     let args = match session::configure_from_args(&raw_args) {
         Ok(args) => args,
         Err(err) => {
-            eprintln!("error: {err}");
-            eprintln!("run 'herdr --help' for usage");
+            named_eprintln!("error: {err}");
+            named_eprintln!("run 'herdr --help' for usage");
             std::process::exit(2);
         }
     };
     let (args, remote_launch) = match remote::extract_remote_args(&args) {
         Ok(parsed) => parsed,
         Err(err) => {
-            eprintln!("error: {err}");
-            eprintln!("run 'herdr --help' for usage");
+            named_eprintln!("error: {err}");
+            named_eprintln!("run 'herdr --help' for usage");
             std::process::exit(2);
         }
     };
@@ -550,8 +1027,8 @@ fn main() -> io::Result<()> {
             )
         })
     {
-        eprintln!("error: --remote can only be used with the default launch command");
-        eprintln!("run 'herdr --help' for usage");
+        named_eprintln!("error: --remote can only be used with the default launch command");
+        named_eprintln!("run 'herdr --help' for usage");
         std::process::exit(2);
     }
 
@@ -567,7 +1044,7 @@ fn main() -> io::Result<()> {
     }
 
     if args.get(1).map(|s| s.as_str()) == Some("server") {
-        return server::headless::run_server();
+        return server::headless::run_server(&args);
     }
 
     // Hidden client mode: connect to an existing server's client socket.
@@ -581,12 +1058,12 @@ fn main() -> io::Result<()> {
         let options = match update::parse_self_update_args(&args[2..]) {
             Ok(options) => options,
             Err(err) if err.starts_with("usage:") => {
-                eprintln!("{err}");
+                named_eprintln!("{err}");
                 std::process::exit(0);
             }
             Err(err) => {
-                eprintln!("{err}");
-                eprintln!("usage: herdr update [--handoff]");
+                named_eprintln!("{err}");
+                named_eprintln!("usage: herdr update [--handoff]");
                 std::process::exit(2);
             }
         };
@@ -594,9 +1071,9 @@ fn main() -> io::Result<()> {
             Ok(_) => return Ok(()),
             Err(e) => {
                 if e.starts_with("self-update is disabled") {
-                    eprintln!("{e}");
+                    named_eprintln!("{e}");
                 } else {
-                    eprintln!("update failed: {e}");
+                    named_eprintln!("update failed: {e}");
                 }
                 std::process::exit(1);
             }
@@ -605,126 +1082,17 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
         platform::begin_cli_output();
-        println!("herdr — terminal workspace manager for AI coding agents");
-        println!();
-        println!("Usage: herdr [options]");
-        println!("       herdr --session <name> [options]");
-        println!("       herdr --machine <label-or-id> <command>");
-        println!("       herdr --remote <ssh-target> [--session <name>]");
-        println!("       herdr session attach <name>");
-        println!("       herdr completion zsh");
-        println!("       herdr update [--handoff]");
-        println!("       herdr channel set <stable|preview>");
-        println!("       herdr machine <subcommand> ...");
-        println!("       herdr server stop");
-        println!("       herdr server reload-config");
-        println!("       herdr api <subcommand> ...");
-        println!("       herdr completion <shell>");
-        println!("       herdr config <subcommand> ...");
-        println!("       herdr channel <subcommand> ...");
-        println!("       herdr workspace <subcommand> ...");
-        println!("       herdr worktree <subcommand> ...");
-        println!("       herdr tab <subcommand> ...");
-        println!("       herdr notification <subcommand> ...");
-        println!("       herdr agent <subcommand> ...");
-        println!("       herdr pane <subcommand> ...");
-        println!("       herdr session <subcommand> ...");
-        println!("       herdr integration <subcommand> ...");
-        println!();
-        println!("Common commands:");
-        for (command, description) in [
-            ("herdr", "Launch or attach to the persistent session"),
-            (
-                "herdr status [server|client]",
-                "Show local client and running server status",
-            ),
-            ("herdr update", "Download and install the latest version"),
-            ("herdr completion zsh", "Generate shell completions for zsh"),
-            (
-                "herdr server stop",
-                "Stop the running server via the API socket",
-            ),
-            (
-                "herdr channel set <stable|preview>",
-                "Choose the stable or preview update channel",
-            ),
-            (
-                "herdr server reload-config",
-                "Reload config.toml in the running server",
-            ),
-            (
-                "herdr config reset-keys",
-                "Back up config.toml and remove custom keybindings",
-            ),
-            (
-                "herdr channel <subcommand>",
-                "Manage the stable or preview update channel",
-            ),
-            ("herdr machine <subcommand>", "Manage saved SSH machines"),
-            (
-                "herdr api <subcommand>",
-                "Inspect socket API metadata and live runtime state",
-            ),
-            (
-                "herdr workspace <subcommand>",
-                "Workspace helpers over the socket API",
-            ),
-            (
-                "herdr worktree <subcommand>",
-                "Git worktree helpers over the socket API",
-            ),
-            ("herdr tab <subcommand>", "Tab helpers over the socket API"),
-            (
-                "herdr notification <subcommand>",
-                "Notification helpers over the socket API",
-            ),
-            (
-                "herdr agent <subcommand>",
-                "Agent/terminal helpers over the socket API",
-            ),
-            (
-                "herdr pane <subcommand>",
-                "Pane control helpers over the socket API",
-            ),
-            (
-                "herdr session <subcommand>",
-                "Manage named persistent sessions",
-            ),
-            (
-                "herdr integration <subcommand>",
-                "Manage built-in agent integrations",
-            ),
-        ] {
-            println!("  {command:<32} {description}");
-        }
-        println!();
-        println!("Advanced commands:");
-        println!("  {:<32} Run as headless server", "herdr server");
-        println!();
-        println!("Options:");
-        println!("  --session <name>    Use or create a named persistent session");
-        println!("  --machine <label-or-id>  Run an API command on a saved SSH machine");
-        println!("  --remote <target>   Attach through SSH to a remote Herdr server");
-        println!("  --remote-keybindings <local|server>");
-        println!("                      Keybindings for --remote app attach (default: local)");
-        println!("  --handoff           Opt into live handoff for update or remote attach");
-        println!("  --default-config    Print default configuration and exit");
-        println!("  --skill             Print the agent skill file and exit");
-        println!("  --version, -V       Print version and exit");
-        println!("  --help, -h          Show this help");
-        println!();
-        println!("Config: {}", config::config_path().display());
-        println!("Logs:   {}", logging::help_log_paths_summary());
-        println!("Env:    HERDR_CONFIG_PATH overrides config file path");
-        println!("Home:   https://herdr.dev");
-        println!();
-        println!("{}", cli::AGENT_HELP_FOOTER);
+        print!("{}", root_help_text(crate::build_info::program_name()));
         return Ok(());
     }
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         platform::begin_cli_output();
-        println!("herdr {}", crate::build_info::version());
+        println!("{}", crate::build_info::version_output());
+        #[cfg(unix)]
+        if std::env::var_os(server::handoff::HANDOFF_FEATURES_ENV).is_some() {
+            println!("{}", server::handoff::HANDOFF_FEATURES);
+        }
         return Ok(());
     }
 
@@ -756,8 +1124,8 @@ fn main() -> io::Result<()> {
     for arg in &args[1..] {
         let arg_name = arg.split_once('=').map(|(name, _)| name).unwrap_or(arg);
         if arg.starts_with('-') && !known_flags.contains(&arg_name) {
-            eprintln!("unknown option: {arg}");
-            eprintln!("run 'herdr --help' for usage");
+            named_eprintln!("unknown option: {arg}");
+            named_eprintln!("run 'herdr --help' for usage");
             std::process::exit(2);
         }
         if !arg.starts_with('-')
@@ -778,16 +1146,38 @@ fn main() -> io::Result<()> {
             ]
             .contains(&arg.as_str())
         {
-            eprintln!("unknown command: {arg}");
-            eprintln!("run 'herdr --help' for usage");
+            named_eprintln!("unknown command: {arg}");
+            named_eprintln!("run 'herdr --help' for usage");
             std::process::exit(2);
         }
+    }
+
+    // `--remote core:<machine>`: the view server through Herdr Core's
+    // machine link (core-phase5 D6, D8); any other target is the old remote.
+    #[cfg(unix)]
+    if let Some(machine) = remote_launch
+        .as_ref()
+        .and_then(|launch| view::start::core_target(&launch.target))
+    {
+        let keybindings = remote_launch
+            .as_ref()
+            .map_or(remote::RemoteKeybindings::Local, |launch| {
+                launch.keybindings
+            });
+        let result = machine
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))
+            .and_then(|machine| view::start::run_view_client(&machine, keybindings));
+        if let Err(err) = result {
+            named_eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
     }
 
     if let Some(remote_launch) = remote_launch {
         let remote_target = remote_launch.target.clone();
         if let Err(err) = remote::run_remote(remote_launch) {
-            eprintln!("error: {err}");
+            named_eprintln!("error: {err}");
             remote::print_remote_error_hint(&err, &remote_target);
             std::process::exit(1);
         }
@@ -797,10 +1187,10 @@ fn main() -> io::Result<()> {
     let loaded_config = config::Config::load();
     exit_if_nested_disabled(&loaded_config.config);
 
-    let saved_federation =
-        client::endpoint::EndpointCatalog::load().is_ok_and(|catalog| catalog.has_enabled_ssh());
+    let saved_federation = client::endpoint::EndpointCatalog::load_with_core_machines()
+        .is_ok_and(|catalog| catalog.has_other_machines());
     if let Err(err) = server::autodetect::auto_detect_launch(saved_federation) {
-        eprintln!("herdr: {err}");
+        named_eprintln!("herdr: {err}");
         std::process::exit(1);
     }
     Ok(())
@@ -885,5 +1275,99 @@ mod tests {
             args_as_utf8(args).unwrap_err(),
             "argument 2 is not valid UTF-8"
         );
+    }
+
+    #[test]
+    fn default_config_documents_sidebar_overflow() {
+        assert!(DEFAULT_CONFIG.contains("# sidebar_overflow = \"both\""));
+        // Uncommented, the documented line parses to the default.
+        let toml = DEFAULT_CONFIG
+            .lines()
+            .find_map(|line| line.strip_prefix("# sidebar_overflow = "))
+            .expect("template line");
+        let config: crate::config::Config =
+            toml::from_str(&format!("[ui]\nsidebar_overflow = {toml}")).unwrap();
+        assert_eq!(
+            config.ui.sidebar_overflow,
+            crate::config::SidebarOverflowConfig::Both
+        );
+    }
+
+    /// Every `pub` field of `ExperimentalConfig` must appear in the
+    /// `[experimental]` section of DEFAULT_CONFIG. The names come from the
+    /// struct source, so a field added to the struct without a template line
+    /// fails here. `kitty_graphics` is a deprecated alias documented under
+    /// `[terminal]`, so it is exempt.
+    #[test]
+    fn default_config_documents_every_experimental_option() {
+        const MODEL_SRC: &str = include_str!("config/model.rs");
+        const EXEMPT: &[&str] = &["kitty_graphics"];
+
+        let body = MODEL_SRC
+            .split("pub struct ExperimentalConfig {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("ExperimentalConfig struct in config/model.rs");
+        let fields: Vec<&str> = body
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub "))
+            .filter_map(|rest| rest.split_once(':').map(|(name, _)| name.trim()))
+            .collect();
+        assert!(fields.len() > 10, "field scan found too few: {fields:?}");
+
+        let section = DEFAULT_CONFIG
+            .split("\n[experimental]\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n[").next())
+            .expect("[experimental] section in DEFAULT_CONFIG");
+        let missing: Vec<&&str> = fields
+            .iter()
+            .filter(|name| !EXEMPT.contains(*name))
+            .filter(|name| !section.contains(&format!("{name} = ")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "options missing from the --default-config [experimental] template: {missing:?}"
+        );
+    }
+
+    /// The `--default-config` template is a hand-maintained string that is
+    /// disjoint from `KeysConfig`, so it drifts every time a keybinding action
+    /// is added. Guard against that: every keybinding action of the real
+    /// `KeysConfig` must be documented as a `[keys]` entry in DEFAULT_CONFIG.
+    #[test]
+    fn default_config_documents_every_binding_action() {
+        let mut missing = Vec::new();
+        for name in crate::config::keybinding_action_names() {
+            // The template documents each action as `# <name> = ...`; the
+            // trailing " = " avoids matching a longer action that shares this
+            // name as a prefix (e.g. copy_mode vs copy_mode_page_up).
+            if !DEFAULT_CONFIG.contains(&format!("{name} = ")) {
+                missing.push(name);
+            }
+        }
+
+        assert!(
+            missing.is_empty(),
+            "keybinding actions missing from the --default-config [keys] template: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn help_names_herdr_max_on_the_max_channel_and_herdr_otherwise() {
+        let max = root_help_text("herdr-max");
+        assert!(max.starts_with("herdr-max — terminal workspace manager"));
+        assert!(max.contains("Usage: herdr-max [options]"));
+        assert!(max.contains("herdr-max update [--handoff]"));
+        assert!(max.contains("herdr-max server stop"));
+        assert!(max.contains("run: herdr-max --skill"));
+        // No line still names the bare program (paths, URLs and `Herdr` stay).
+        assert!(!max.contains("herdr "), "{max}");
+        assert!(max.contains("https://herdr.dev"));
+
+        let stable = root_help_text("herdr");
+        assert!(stable.starts_with("herdr — terminal workspace manager"));
+        assert!(stable.contains("Usage: herdr [options]"));
+        assert!(!stable.contains("herdr-max"));
     }
 }

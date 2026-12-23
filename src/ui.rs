@@ -1,13 +1,19 @@
 use ratatui::layout::Rect;
 
+mod inactive_dim;
 mod onboarding;
+mod pane_todo_indicator;
 mod panes;
+pub(crate) use pane_todo_indicator::{
+    paint_pane_todo_indicator, pane_todo_indicator_for_rect, todo_priority_color,
+    TodoDisplaySummary,
+};
 mod release_notes;
 mod scrollbar;
 mod sidebar;
 mod status;
 mod tab_surface;
-mod text;
+pub(crate) mod text;
 mod widgets;
 
 pub(crate) use self::onboarding::{
@@ -38,7 +44,10 @@ pub(crate) use self::sidebar::{
     ResolvedToken, ResolvedTokenKind, SpaceTokenContext,
 };
 use self::status::copy_feedback_rect;
-pub(crate) use self::status::{render_config_diagnostic_buffer, render_copy_feedback_buffer};
+pub(crate) use self::status::{
+    clear_ring, outer_ring, render_config_diagnostic_buffer, render_copy_feedback_buffer,
+    render_copy_feedback_buffer_for_source,
+};
 pub(crate) use self::tab_surface::{
     compute_tab_surface, compute_tab_surface_for, render_tab_surface, resize_tab_surface,
     tab_surface_cursor, tab_surface_hyperlinks, TabSurfaceLayout, TabSurfaceTarget, TabSurfaceView,

@@ -3,11 +3,13 @@ use std::path::PathBuf;
 use ratatui::layout::Direction;
 
 use crate::api::schema::{
-    EventData, EventEnvelope, EventKind, LayoutApplyParams, LayoutDescription, LayoutExportParams,
-    LayoutNode, LayoutPane, LayoutSetSplitRatioParams, ResponseResult, SplitDirection,
+    AppliedLayoutPreset, EventData, EventEnvelope, EventKind, LayoutApplyParams,
+    LayoutApplyPresetParams, LayoutBalanceParams, LayoutDescription, LayoutExportParams,
+    LayoutNode, LayoutPane, LayoutPreset, LayoutSetPresetParams, LayoutSetSplitRatioParams,
+    ResponseResult, SplitDirection,
 };
 use crate::app::{App, Mode};
-use crate::layout::{Node, PaneId};
+use crate::layout::{LayoutPreset as CoreLayoutPreset, Node, PaneId};
 use crate::workspace::NewPane;
 
 use super::responses::{encode_error, encode_success};
@@ -246,7 +248,13 @@ impl App {
             .workspaces
             .get_mut(ws_idx)
             .and_then(|ws| ws.tabs.get_mut(tab_idx))
-            .is_some_and(|tab| tab.layout.set_ratio_at(&params.path, params.ratio));
+            .is_some_and(|tab| {
+                if params.proportional {
+                    tab.layout.drag_border_at(&params.path, params.ratio)
+                } else {
+                    tab.layout.set_ratio_at(&params.path, params.ratio)
+                }
+            });
         if !changed {
             return encode_error(id, "split_not_found", "split path not found");
         }
@@ -257,6 +265,90 @@ impl App {
         };
         self.emit_layout_updated_event(ws_idx, tab_idx);
         encode_success(id, ResponseResult::LayoutSplitRatioSet { layout })
+    }
+
+    pub(super) fn handle_layout_balance(
+        &mut self,
+        id: String,
+        params: LayoutBalanceParams,
+    ) -> String {
+        let Some((ws_idx, tab_idx)) = self.resolve_layout_export_target(&LayoutExportParams {
+            tab_id: params.tab_id,
+            pane_id: params.pane_id,
+        }) else {
+            return encode_error(id, "layout_not_found", "layout target not found");
+        };
+
+        let changed = self
+            .state
+            .workspaces
+            .get_mut(ws_idx)
+            .and_then(|ws| ws.tabs.get_mut(tab_idx))
+            .is_some_and(|tab| tab.layout.balance());
+        if changed {
+            self.schedule_session_save();
+        }
+
+        let Some(layout) = self.layout_description(ws_idx, tab_idx) else {
+            return encode_error(id, "layout_not_found", "layout unavailable");
+        };
+        encode_success(id, ResponseResult::LayoutBalanced { layout })
+    }
+
+    pub(super) fn handle_layout_set_preset(
+        &mut self,
+        id: String,
+        params: LayoutSetPresetParams,
+    ) -> String {
+        let preset = match params.preset {
+            LayoutPreset::EvenHorizontal => CoreLayoutPreset::EvenHorizontal,
+            LayoutPreset::EvenVertical => CoreLayoutPreset::EvenVertical,
+            LayoutPreset::Tiled => CoreLayoutPreset::Tiled,
+        };
+        self.apply_layout_preset(id, params.tab_id, params.pane_id, preset)
+    }
+
+    pub(super) fn handle_layout_apply_preset(
+        &mut self,
+        id: String,
+        params: LayoutApplyPresetParams,
+    ) -> String {
+        let preset = match params.preset {
+            AppliedLayoutPreset::EvenHorizontal => CoreLayoutPreset::EvenHorizontal,
+            AppliedLayoutPreset::EvenVertical => CoreLayoutPreset::EvenVertical,
+            AppliedLayoutPreset::Tiled => CoreLayoutPreset::Tiled,
+            AppliedLayoutPreset::MainVertical => CoreLayoutPreset::MainVertical,
+        };
+        self.apply_layout_preset(id, params.tab_id, params.pane_id, preset)
+    }
+
+    fn apply_layout_preset(
+        &mut self,
+        id: String,
+        tab_id: Option<String>,
+        pane_id: Option<String>,
+        preset: CoreLayoutPreset,
+    ) -> String {
+        let Some((ws_idx, tab_idx)) =
+            self.resolve_layout_export_target(&LayoutExportParams { tab_id, pane_id })
+        else {
+            return encode_error(id, "layout_not_found", "layout target not found");
+        };
+
+        let changed = self
+            .state
+            .workspaces
+            .get_mut(ws_idx)
+            .and_then(|ws| ws.tabs.get_mut(tab_idx))
+            .is_some_and(|tab| tab.layout.apply_preset(preset));
+        if changed {
+            self.schedule_session_save();
+        }
+
+        let Some(layout) = self.layout_description(ws_idx, tab_idx) else {
+            return encode_error(id, "layout_not_found", "layout unavailable");
+        };
+        encode_success(id, ResponseResult::LayoutPresetApplied { layout })
     }
 
     fn resolve_layout_export_target(&self, params: &LayoutExportParams) -> Option<(usize, usize)> {
@@ -738,6 +830,7 @@ mod tests {
                 pane_id: None,
                 path: vec![],
                 ratio: 0.72,
+                proportional: false,
             },
         );
 
@@ -768,11 +861,112 @@ mod tests {
                 pane_id: None,
                 path: vec![],
                 ratio: 0.72,
+                proportional: false,
             },
         );
 
         let error: ErrorResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(error.error.code, "split_not_found");
+    }
+
+    #[test]
+    fn layout_balance_equalizes_split_ratios() {
+        let mut app = app_with_workspace();
+        app.state.workspaces[0].test_split(Direction::Horizontal);
+        // Skew the split, then balance it back to even.
+        app.state.workspaces[0].tabs[0]
+            .layout
+            .set_ratio_at(&[], 0.8);
+
+        let response = app.handle_layout_balance("req".into(), LayoutBalanceParams::default());
+
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::LayoutBalanced { layout } = success.result else {
+            panic!("expected layout balanced response");
+        };
+        let LayoutNode::Split { ratio, .. } = layout.root else {
+            panic!("expected split layout root");
+        };
+        assert!((ratio - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn layout_set_preset_rebuilds_into_requested_preset() {
+        let mut app = app_with_workspace();
+        // Two panes split vertically; even-horizontal must rebuild to a horizontal
+        // (side-by-side) split.
+        app.state.workspaces[0].test_split(Direction::Vertical);
+
+        let response = app.handle_layout_set_preset(
+            "req".into(),
+            LayoutSetPresetParams {
+                tab_id: None,
+                pane_id: None,
+                preset: LayoutPreset::EvenHorizontal,
+            },
+        );
+
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::LayoutPresetApplied { layout } = success.result else {
+            panic!("expected layout preset applied response");
+        };
+        let LayoutNode::Split {
+            direction, ratio, ..
+        } = layout.root
+        else {
+            panic!("expected split layout root");
+        };
+        assert_eq!(direction, SplitDirection::Right); // horizontal row
+        assert!((ratio - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn layout_apply_preset_handles_public_request_and_preserves_focus() {
+        let mut app = app_with_workspace();
+        app.state.workspaces[0].test_split(Direction::Vertical);
+        app.state.workspaces[0].test_split(Direction::Horizontal);
+        app.state.ensure_test_terminals();
+        let focused = app.state.workspaces[0].tabs[0].layout.focused();
+        let focus_id = app.public_pane_id(0, focused).unwrap();
+        let request = crate::api::schema::Request {
+            id: "main".into(),
+            method: crate::api::schema::Method::LayoutApplyPreset(
+                crate::api::schema::LayoutApplyPresetParams {
+                    tab_id: Some(app.public_tab_id(0, 0).unwrap()),
+                    pane_id: None,
+                    preset: crate::api::schema::AppliedLayoutPreset::MainVertical,
+                },
+            ),
+        };
+        let response = app.handle_api_request(request);
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::LayoutPresetApplied { layout } = success.result else {
+            panic!("expected applied preset");
+        };
+        assert_eq!(layout.focused_pane_id, focus_id);
+        let LayoutNode::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } = layout.root
+        else {
+            panic!("root split");
+        };
+        assert_eq!(direction, SplitDirection::Right);
+        assert_eq!(ratio, 0.5);
+        assert!(
+            matches!(*first, LayoutNode::Pane { pane } if pane.pane_id.as_deref() == Some(&focus_id))
+        );
+        assert!(matches!(
+            *second,
+            LayoutNode::Split {
+                direction: SplitDirection::Down,
+                ratio: 0.5,
+                ..
+            }
+        ));
+        assert_eq!(app.state.workspaces[0].tabs[0].layout.focused(), focused);
     }
 
     #[tokio::test]

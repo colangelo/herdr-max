@@ -31,7 +31,8 @@ pub(super) const CONNECTION_POLL_INTERVAL: Duration = Duration::from_millis(100)
 pub(super) const APP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 const INITIAL_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_INITIAL_REQUEST_BYTES: usize = 1024 * 1024;
+/// The longest request line the API reads, its newline aside.
+pub(crate) const MAX_INITIAL_REQUEST_BYTES: usize = 1024 * 1024;
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 
 pub struct ServerHandle {
@@ -75,6 +76,7 @@ fn default_capabilities() -> Option<ServerCapabilities> {
         surface_interest: true,
         health_check: true,
         ssh_agent_registration: false,
+        spawn_on_machine: cfg!(unix),
     })
 }
 
@@ -325,6 +327,36 @@ fn handle_connection(
     )
 }
 
+/// The answer to a request line that does not parse as a `Request`: an
+/// unknown method (`invalid_request`, "unknown variant `<method>`, expected
+/// one of ..."), or `unknown_method` for a retired one. A view reads this
+/// shape from an older far herdr as a missing verb (core-phase5 E.3).
+pub(crate) fn unparsed_request_response(
+    line: &str,
+    request_error: &serde_json::Error,
+) -> ErrorResponse {
+    // Recover correlation without relaxing typed request validation or accepting
+    // ambiguous duplicate IDs. Invalid JSON and non-string IDs stay uncorrelated.
+    #[derive(serde::Deserialize)]
+    struct RequestId {
+        id: String,
+    }
+    let id = if line.starts_with('{') {
+        serde_json::from_str::<RequestId>(line)
+            .map(|request| request.id)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    retired_pane_graphics_method_error(line, &id).unwrap_or_else(|| ErrorResponse {
+        id,
+        error: ErrorBody {
+            code: "invalid_request".into(),
+            message: format!("invalid request: {request_error}"),
+        },
+    })
+}
+
 fn handle_connection_with_stop(
     mut stream: LocalStream,
     api_tx: &ApiRequestSender,
@@ -350,27 +382,7 @@ fn handle_connection_with_stop(
     let request = match serde_json::from_str::<Request>(line) {
         Ok(request) => request,
         Err(request_error) => {
-            // Recover correlation without relaxing typed request validation or accepting
-            // ambiguous duplicate IDs. Invalid JSON and non-string IDs stay uncorrelated.
-            #[derive(serde::Deserialize)]
-            struct RequestId {
-                id: String,
-            }
-            let id = if line.starts_with('{') {
-                serde_json::from_str::<RequestId>(line)
-                    .map(|request| request.id)
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            let response =
-                retired_pane_graphics_method_error(line, &id).unwrap_or_else(|| ErrorResponse {
-                    id,
-                    error: ErrorBody {
-                        code: "invalid_request".into(),
-                        message: format!("invalid request: {request_error}"),
-                    },
-                });
+            let response = unparsed_request_response(line, &request_error);
             write_json_line_allow_disconnect(&mut stream, &response)?;
             return Ok(());
         }
@@ -487,9 +499,12 @@ fn handle_connection_with_stop(
         }
         method_body => {
             let (response_write_tx, response_write_rx) = std::sync::mpsc::channel();
-            let stop_caller = matches!(method_body, Method::ServerStop(_))
-                .then(|| crate::platform::local_stream_peer_description(&stream))
-                .flatten();
+            let stop_caller = matches!(
+                method_body,
+                Method::ServerStop(_) | Method::ServerStopForRestart(_)
+            )
+            .then(|| crate::platform::local_stream_peer_description(&stream))
+            .flatten();
             let response = handle_request(
                 Request {
                     id: request_id.clone(),
@@ -563,6 +578,12 @@ fn handle_request(
                 version: crate::build_info::version(),
                 protocol: crate::protocol::PROTOCOL_VERSION,
                 capabilities,
+                hostname: crate::platform::short_hostname(),
+                exe: std::env::current_exe()
+                    .ok()
+                    .map(|path| path.display().to_string()),
+                macos_services: crate::platform::macos_services().map(Into::into),
+                core: crate::pane::core_gave_up().then(|| "gave_up".to_string()),
             },
         })
         .unwrap_or_else(|_| {
@@ -579,11 +600,22 @@ fn handle_request(
         );
     }
 
-    if matches!(&request.method, Method::ServerStop(_)) {
+    if matches!(
+        &request.method,
+        Method::ServerStop(_) | Method::ServerStopForRestart(_)
+    ) {
         if let Some(server_stop) = server_stop {
-            server_stop.request(ShutdownReason::ApiStop {
-                caller: stop_caller,
-            });
+            server_stop.request(
+                if matches!(&request.method, Method::ServerStopForRestart(_)) {
+                    ShutdownReason::ApiRestart {
+                        caller: stop_caller,
+                    }
+                } else {
+                    ShutdownReason::ApiStop {
+                        caller: stop_caller,
+                    }
+                },
+            );
             return serde_json::to_string(&SuccessResponse {
                 id: request.id,
                 result: ResponseResult::Ok {},
@@ -1144,6 +1176,16 @@ mod tests {
             cwd: None,
             foreground_cwd: None,
             restore_error: None,
+            suspended: false,
+            core_waiting: false,
+            core_unreachable_since: None,
+            core_waiting_cause: None,
+            machine: None,
+            core_address: None,
+            core_session: None,
+            machine_address: None,
+            machine_core_session: None,
+            suspend_cause: None,
             label: None,
             agent: Some("pi".into()),
             title: None,
@@ -1151,9 +1193,17 @@ mod tests {
             terminal_title_stripped: None,
             display_agent: None,
             agent_status,
+            pinned: false,
+            synced: false,
+            blocked_reason: None,
+            blocked_since: None,
             state_labels: HashMap::new(),
             tokens: HashMap::new(),
             agent_session: None,
+            last_input_at_unix: None,
+            last_human_input_at_unix: None,
+            pane_key: None,
+            run_id: None,
             scroll: None,
             revision: 0,
         }
@@ -1379,8 +1429,9 @@ mod tests {
         assert_eq!(response["result"]["type"], "pong");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn ping_request_returns_pong() {
+    fn ping_reports_the_servers_macos_services() {
         let (tx, _rx) = mpsc::unbounded_channel();
         let response = handle_request(
             Request {
@@ -1388,24 +1439,80 @@ mod tests {
                 method: Method::Ping(crate::api::schema::PingParams::default()),
             },
             &tx,
-            Some(ServerCapabilities {
-                live_handoff: true,
-                detached_server_daemon: true,
-                endpoint_protocol_generation: Some(
-                    crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
-                ),
-                surface_interest: true,
-                health_check: true,
-                ssh_agent_registration: false,
-            }),
+            None,
             None,
             None,
             None,
         );
-
         let parsed: SuccessResponse = serde_json::from_str(&response).unwrap();
-        assert_eq!(parsed.id, "req_1");
-        assert!(matches!(parsed.result, ResponseResult::Pong { .. }));
+        let ResponseResult::Pong { macos_services, .. } = parsed.result else {
+            panic!("expected pong");
+        };
+        let services = macos_services.expect("macOS servers report their services");
+        assert!(services.reachable, "a test process reaches libinfo");
+        assert!(["user", "session"].contains(&services.context.as_str()));
+    }
+
+    fn ping_core_field() -> Option<String> {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let response = handle_request(
+            Request {
+                id: "req_core".into(),
+                method: Method::Ping(crate::api::schema::PingParams::default()),
+            },
+            &tx,
+            None,
+            None,
+            None,
+            None,
+        );
+        let parsed: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::Pong { core, .. } = parsed.result else {
+            panic!("expected pong");
+        };
+        core
+    }
+
+    // V36 (core-phase3 D3a): a server whose core loss guard gave up says
+    // `core: gave_up`; a reload clears it, and a server that never gave up
+    // (a new one, after a handoff) leaves the field out.
+    #[cfg(unix)]
+    #[test]
+    fn ping_says_when_the_server_gave_up_on_core() {
+        assert_eq!(ping_core_field(), None, "a new server has not given up");
+        let start = std::time::Instant::now();
+        for burst in 0..3 {
+            crate::pane::note_core_loss(start + std::time::Duration::from_secs(10 * burst));
+        }
+        assert_eq!(ping_core_field().as_deref(), Some("gave_up"));
+        crate::pane::reset_core_loss_guard();
+        assert_eq!(ping_core_field(), None, "a reload starts afresh");
+    }
+
+    #[test]
+    fn stop_for_restart_is_a_stop_whose_clients_follow() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let stop = ServerStop::default();
+        let response = handle_request(
+            Request {
+                id: "restart".into(),
+                method: Method::ServerStopForRestart(crate::api::schema::EmptyParams::default()),
+            },
+            &tx,
+            None,
+            Some(&stop),
+            Some("pid 42 (herdr)".into()),
+            None,
+        );
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["result"]["type"], "ok");
+        assert_eq!(
+            stop.take_reason(),
+            Some(ShutdownReason::ApiRestart {
+                caller: Some("pid 42 (herdr)".into())
+            })
+        );
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

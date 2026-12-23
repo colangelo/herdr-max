@@ -13,6 +13,35 @@ pub(crate) enum ClientShellKeybindingSource {
 }
 
 pub(crate) struct ClientShellConfig {
+    pub(super) show_host: bool,
+    pub(super) notification_center_position: crate::config::NotificationCenterPositionConfig,
+    pub(super) display_panes_duration: std::time::Duration,
+    /// `ui.repeat_time_ms`: how long a prefix pane move keeps its keys live. Zero is off.
+    pub(super) repeat_time: std::time::Duration,
+    pub(super) show_pane_todos: bool,
+    /// `ui.pane_todo_color`: one colour for every open todo's mark instead of
+    /// the priority colours.
+    pub(super) todo_color: Option<ratatui::style::Color>,
+    pub(super) follow_workspace: bool,
+    pub(super) follow_agent: bool,
+    pub(super) host_background: Option<crate::terminal_theme::RgbColor>,
+    pub(super) sidebar_overflow: crate::config::SidebarOverflowConfig,
+    pub(super) sidebar_fog: [u32; crate::config::SIDEBAR_FOG_ROWS],
+    pub(super) sidebar_fog_tint: u32,
+    pub(super) sidebar_fade: [u32; crate::config::SIDEBAR_FOG_ROWS],
+    pub(super) sidebar_fog_style: crate::config::SidebarFogStyle,
+
+    pub(super) sidebar_style: crate::config::SidebarStyleConfig,
+    pub(super) sidebar_active_border: crate::config::SidebarActiveBorderConfig,
+    pub(super) sidebar_border_style: crate::config::PaneBorderActiveStyleConfig,
+    pub(super) sidebar_border_color: Option<ratatui::style::Color>,
+    pub(super) show_workspace_numbers: bool,
+    pub(super) show_agent_numbers: bool,
+    pub(super) workspace_number_color: Option<ratatui::style::Color>,
+    pub(super) agent_number_color: Option<ratatui::style::Color>,
+    pub(super) workspace_number_prefix: String,
+    pub(super) agent_number_prefix: String,
+
     pub(super) sidebar_width: u16,
     pub(super) sidebar_min_width: u16,
     pub(super) sidebar_max_width: u16,
@@ -24,10 +53,24 @@ pub(crate) struct ClientShellConfig {
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
+    pub(super) agent_panel_order: crate::config::StatusOrder,
+    /// `ui.spaces_grouping`: one group per machine or one merged list (fork issue 420).
+    pub(super) spaces_grouping: crate::config::SpacesGroupingConfig,
+    /// `ui.workspace_sort`, which the merged spaces list sorts under.
+    pub(super) workspace_sort: crate::config::WorkspaceSortConfig,
+    pub(super) state_presentation: super::state_presentation::StatePresentation,
+    pub(super) status_spinner: crate::config::StatusSpinnerConfig,
+    pub(super) status_spinner_interval: std::time::Duration,
+    pub(super) spinner_frame: u8,
+    /// Bubble motion of the priority-sorted sidebar lists, advanced only by
+    /// `tick_sort_motion`.
+    pub(super) sort_motion: super::sort_motion::SortMotion,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
     pub(super) sound_enabled: bool,
+    pub(super) show_agent_labels_on_pane_borders: bool,
     pub(super) toast_delivery: crate::config::ToastDelivery,
     pub(super) toast_delay_seconds: u64,
+    pub(super) herdr_toast: crate::config::HerdrToastConfig,
     pub(super) toast_position: crate::config::ToastHerdrPosition,
     pub(super) copy_on_select: bool,
     pub(super) clipboard_toast_enabled: bool,
@@ -41,8 +84,11 @@ pub(crate) struct ClientShellConfig {
     pub(super) prompt_new_tab_name: bool,
     pub(super) prompt_new_workspace_name: bool,
     pub(super) confirm_close: bool,
+    pub(super) palette_send_default_mode: crate::config::PaletteSendMode,
+    pub(super) palette_send_busy: crate::config::PaletteBusyPolicy,
     pub(super) mouse_capture: bool,
     pub(super) mouse_scroll_lines: usize,
+    pub(super) smooth_scroll: bool,
     pub(super) right_click_passthrough_modifiers: Option<crossterm::event::KeyModifiers>,
     pub(super) redraw_on_focus_gained: bool,
     pub(super) switch_ascii_input_source_in_prefix: bool,
@@ -83,6 +129,17 @@ pub(super) enum ClientMobileTarget {
 
 #[derive(Default)]
 pub(super) struct ShellHitMap {
+    pub(super) pin_markers: Vec<(Rect, ClientEndpointId, crate::api::schema::Method)>,
+    /// The floating notification indicator, when chrome draws one; the
+    /// bottom-right notification center opens above it.
+    pub(super) notification_indicator: Rect,
+    /// The `notification` chip in the tab bar, when it is drawn (fork issue 509).
+    pub(super) notification_chip: Rect,
+    pub(super) todo_board: Rect,
+    /// The tab bar's work count, which opens the work panel.
+    pub(super) work_count: Rect,
+    pub(super) pane_todos: Vec<(Rect, String)>,
+    pub(super) overflow_edges: Vec<(Rect, bool, bool, usize)>,
     pub(super) machines: Vec<MachineHit>,
     pub(super) workspaces: Vec<WorkspaceHit>,
     pub(super) workspace_body: Rect,
@@ -100,6 +157,8 @@ pub(super) struct ShellHitMap {
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) agent_max_scroll: usize,
     pub(super) agent_sort_toggle: Rect,
+    /// The `AGENTS (n)` label: held down, it shows the pane labels.
+    pub(super) agent_header: Rect,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
@@ -115,6 +174,13 @@ pub(super) struct ShellHitMap {
     pub(super) notification_toast: Rect,
     pub(super) global_menu_rows: Vec<(Rect, usize)>,
     pub(super) context_menu_rows: Vec<(Rect, usize)>,
+    pub(super) notification_center: Option<super::notification_center::NotificationCenterLayout>,
+    pub(super) todo_panel: Option<super::todo_panel::TodoPanelLayout>,
+    pub(super) todo_edit: Option<super::todo_edit::TodoEditLayout>,
+    pub(super) move_picker: Option<super::move_picker::MovePickerLayout>,
+    pub(super) palette: Option<super::palette::PaletteLayout>,
+    pub(super) todo_board_layout: Option<super::todo_board::TodoBoardLayout>,
+    pub(super) work_panel: Option<super::work_panel::WorkPanelLayout>,
     pub(super) overlay_primary: Rect,
     pub(super) overlay_clear: Rect,
     pub(super) overlay_cancel: Rect,
@@ -189,6 +255,9 @@ pub(super) struct ClientTabPress {
 pub(super) enum ClientChromeDrag {
     SidebarWidth,
     SidebarSection,
+    /// The left button is held on the `AGENTS` label: the pane labels show
+    /// until it is released, with no linger.
+    PaneLabelPeek,
     WorkspaceScrollbar {
         grab_row_offset: u16,
     },
@@ -241,10 +310,17 @@ pub(super) struct WorkspaceHit {
 
 #[derive(Debug)]
 pub(crate) enum ClientShellAction {
+    CancelQueuedEndpoint {
+        endpoint_id: ClientEndpointId,
+        request_id: String,
+    },
     Endpoint {
         endpoint_id: ClientEndpointId,
         boot_id: String,
         request: Box<crate::api::schema::Request>,
+        /// To a view that checks it: what the window showed when the person
+        /// acted (fork issue 317 M2, M3).
+        view: Option<crate::protocol::endpoint::EndpointViewAction>,
     },
     ClipboardWrite(Vec<u8>),
     OpenSafeWebUrl(String),
@@ -274,6 +350,7 @@ pub(super) enum ClientShellMode {
     Navigate,
     Resize,
     Copy,
+    Scroll,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,6 +368,13 @@ pub(super) enum ClientShellOverlayKind {
     ContextMenu,
     GlobalMenu,
     Settings,
+    NotificationCenter,
+    TodoPanel,
+    TodoEdit,
+    TodoBoard,
+    MovePicker,
+    Palette,
+    WorkPanel,
 }
 
 #[derive(Debug)]
@@ -345,6 +429,17 @@ pub(super) enum ClientNavigatorTarget {
         endpoint_id: ClientEndpointId,
         pane_id: String,
     },
+    /// The link picker's "no link" row.
+    ClearLink,
+}
+
+/// What the navigator is open for: going to a pane, or choosing the pane a
+/// todo links to (fork bc502abd).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ClientNavigatorPurpose {
+    #[default]
+    Goto,
+    TodoLink,
 }
 
 #[derive(Clone, Debug)]
@@ -353,20 +448,27 @@ pub(super) struct ClientNavigatorRow {
     pub(super) label: String,
     pub(super) meta: String,
     pub(super) detail: String,
-    pub(super) agent: Option<String>,
     pub(super) status: Option<crate::api::schema::AgentStatus>,
+    /// A pane row's status column: "{agent} · {state}" or "shell".
+    pub(super) status_text: String,
     pub(super) stale: bool,
     pub(super) current: bool,
     pub(super) target: ClientNavigatorTarget,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct ClientNavigatorOverlay {
     pub(super) query: TextEditor,
     pub(super) search_focused: bool,
     pub(super) selected: Option<ClientNavigatorTarget>,
     pub(super) scroll: usize,
     pub(super) filter: Option<ClientNavigatorFilter>,
+    pub(super) purpose: ClientNavigatorPurpose,
+    /// The todo editor the link picker was opened from, restored on close.
+    pub(super) suspended_todo_edit: Option<Box<super::todo_edit::ClientTodoEditOverlay>>,
+    /// Measured once at open over every row, so a query never resizes the box.
+    pub(super) content_width: u16,
+    pub(super) status_width: u16,
 }
 
 #[derive(Debug)]
@@ -387,6 +489,7 @@ pub(super) enum ClientSettingsSection {
     Indicators,
     Sound,
     Toast,
+    PaneLabels,
     Integrations,
 }
 
@@ -396,6 +499,7 @@ impl ClientSettingsSection {
         Self::Indicators,
         Self::Sound,
         Self::Toast,
+        Self::PaneLabels,
         Self::Integrations,
     ];
 
@@ -405,6 +509,7 @@ impl ClientSettingsSection {
             Self::Indicators => "indicators",
             Self::Sound => "sound",
             Self::Toast => "toasts",
+            Self::PaneLabels => "pane labels",
             Self::Integrations => "integrations",
         }
     }
@@ -511,6 +616,7 @@ pub(super) struct ClientWorktreeRemoveOverlay {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClientContextMenuAction {
+    TogglePin,
     Rename,
     Close,
     NewWorktree,
@@ -526,21 +632,42 @@ pub(super) enum ClientContextMenuAction {
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
+    MarkSpaceRead,
+    MarkAllRead,
+    /// Split right with the new pane on the n-th core machine of the
+    /// target's list (core-phase5 C.5).
+    SplitOnMachine(usize),
 }
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
     Workspace {
         workspace_id: String,
+        pinned: Option<bool>,
         is_git: bool,
         is_linked_worktree: bool,
         has_worktree_children: bool,
         close_group: bool,
         collapsed: bool,
+        /// The space has an unread pane and the endpoint can clear it.
+        space_unread: bool,
+        /// Any pane is unread and the endpoint can clear it.
+        any_unread: bool,
     },
     Tab {
         tab_id: String,
         workspace_id: String,
+    },
+    Agent {
+        pane_id: String,
+        workspace_id: String,
+        pinned: Option<bool>,
+        /// Any pane is unread and the endpoint can clear it.
+        any_unread: bool,
+        /// "Rename pane" is offered. Not in a view for a pane outside the
+        /// window's current tab: a view acts only on a pane of that tab
+        /// (core-phase5 D7, fork issue 316), so it would be refused.
+        rename: bool,
     },
     Pane {
         pane_id: String,
@@ -548,6 +675,10 @@ pub(super) enum ClientContextMenuTarget {
         source_pane_id: Option<String>,
         has_manual_label: bool,
         right_click_passthrough: bool,
+        /// Core machines a split may start on, with their gate (`open`,
+        /// `dormant`, a closed class): the Local endpoint's, when it
+        /// advertises `spawn_on_machine` (core-phase5 C.5).
+        machines: Vec<(String, String)>,
     },
 }
 
@@ -560,7 +691,7 @@ pub(super) struct ClientContextMenuOverlay {
 }
 
 pub(super) struct ClientContextMenuItem {
-    pub(super) label: &'static str,
+    pub(super) label: std::borrow::Cow<'static, str>,
     pub(super) action: ClientContextMenuAction,
 }
 
@@ -571,11 +702,47 @@ pub(super) struct ClientTabCloseConfirmation {
     pub(super) workspace: WorkspaceNavigationTarget,
 }
 
+/// A close or respawn the server refused without `force` because it would drop
+/// open todos or stop a running process. Accepting the confirmation resends
+/// exactly this target with `force`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ClientForceTarget {
+    PaneClose {
+        pane_id: String,
+    },
+    TabClose {
+        tab_id: String,
+    },
+    WorkspaceClose {
+        workspace_id: String,
+        close_group: bool,
+    },
+    PaneRespawn {
+        pane_id: String,
+    },
+}
+
+#[derive(Debug)]
+pub(super) struct ClientForceConfirmation {
+    pub(super) target: ClientForceTarget,
+    pub(super) boot_id: String,
+    /// The id of the refused request this answers: a view takes the forced
+    /// close only as the answer to it (fork issue 317 M3).
+    pub(super) confirms: String,
+    /// The refusal said the pane is suspended and its old program may still
+    /// run: the confirmation then offers the forced respawn as its own choice
+    /// and warns that two copies may run (fork issue 424).
+    pub(super) waits_for_old_program: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct ClientConfirmCloseOverlay {
     pub(super) workspace_id: String,
     pub(super) close_group: bool,
     pub(super) tab_target: Option<ClientTabCloseConfirmation>,
+    /// Set when this confirmation answers a server refusal; accepting resends
+    /// the refused request with `force` instead of a plain close.
+    pub(super) force: Option<ClientForceConfirmation>,
     pub(super) title: String,
     pub(super) detail: String,
 }
@@ -595,6 +762,14 @@ pub(super) enum ClientShellOverlay {
     ContextMenu(ClientContextMenuOverlay),
     GlobalMenu(ClientGlobalMenuOverlay),
     Settings(ClientSettingsOverlay),
+    NotificationCenter(super::notification_center::ClientNotificationCenterOverlay),
+    TodoPanel(super::todo_panel::ClientTodoPanelOverlay),
+    TodoEdit(super::todo_edit::ClientTodoEditOverlay),
+    TodoBoard(super::todo_board::ClientTodoBoardOverlay),
+    MovePicker(super::move_picker::ClientMovePickerOverlay),
+    Palette(super::palette::ClientPaletteOverlay),
+    /// Boxed: its feeds make it the largest overlay by far.
+    WorkPanel(Box<super::work_panel::ClientWorkPanelOverlay>),
 }
 
 impl ClientShellOverlay {
@@ -613,13 +788,26 @@ impl ClientShellOverlay {
             Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
             Self::GlobalMenu(_) => ClientShellOverlayKind::GlobalMenu,
             Self::Settings(_) => ClientShellOverlayKind::Settings,
+            Self::NotificationCenter(_) => ClientShellOverlayKind::NotificationCenter,
+            Self::TodoPanel(_) => ClientShellOverlayKind::TodoPanel,
+            Self::TodoEdit(_) => ClientShellOverlayKind::TodoEdit,
+            Self::TodoBoard(_) => ClientShellOverlayKind::TodoBoard,
+            Self::MovePicker(_) => ClientShellOverlayKind::MovePicker,
+            Self::Palette(_) => ClientShellOverlayKind::Palette,
+            Self::WorkPanel(_) => ClientShellOverlayKind::WorkPanel,
         }
     }
 }
 
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
+    ApplicationScroll {
+        generation: u64,
+    },
     Generic,
+    LayoutPreset {
+        name: &'static str,
+    },
     ProductAnnouncementDismiss {
         version: String,
         id: String,
@@ -643,7 +831,9 @@ pub(super) enum PendingEndpointKind {
     WorktreeRemove {
         forced: bool,
     },
-    SelectionCopy,
+    SelectionCopy {
+        endpoint_id: ClientEndpointId,
+    },
     PaneScroll {
         pane_id: String,
         serial: u64,
@@ -666,6 +856,45 @@ pub(super) enum PendingEndpointKind {
         origin: crate::api::schema::PaneTextPoint,
         session_generation: u64,
     },
+    NotificationList {
+        summary: (usize, usize, u64),
+    },
+    NotificationMutation,
+    TodoList {
+        pane_id: String,
+        revision: Option<u64>,
+        panes: u64,
+    },
+    /// `todo.list` with no pane: every pane's todos, for the board. `key` is
+    /// the snapshot's todo state the request was made against.
+    TodoBoardList {
+        key: u64,
+    },
+    /// The work panel's three lists: `issue.list`, `task.list`, `ask.list`.
+    WorkIssues {
+        offset: u32,
+    },
+    /// The pane's repo's issues, for "this repo".
+    WorkRepoIssues,
+    WorkTasks,
+    WorkAsks,
+    /// The `ask.answer_task` a done or not-doing key sent: what to say when it ends.
+    WorkAskAnswer {
+        title: String,
+        answer: crate::api::schema::AskTaskAnswer,
+        take_back: bool,
+    },
+    TodoMutation {
+        pane_id: String,
+    },
+    TodoSave {
+        pane_id: String,
+        todo_id: Option<u64>,
+        follow: Option<String>,
+    },
+    PaneMove,
+    /// `agent.message` from the command bar.
+    AgentMessage,
     CopySearch {
         pane_id: String,
         origin: crate::api::schema::PaneTextPoint,
@@ -681,6 +910,7 @@ pub(super) struct PendingEndpointRequest {
     pub(super) boot_id: String,
     pub(super) method_name: String,
     pub(super) confirmation_workspace_id: Option<String>,
+    pub(super) force_target: Option<ClientForceTarget>,
     pub(super) kind: PendingEndpointKind,
 }
 
@@ -747,7 +977,7 @@ pub(super) struct ClientPendingNotification {
 pub(super) struct ClientVisibleNotification {
     pub(super) endpoint_id: ClientEndpointId,
     pub(super) event: SemanticNotification,
-    pub(super) deadline: std::time::Instant,
+    pub(super) deadline: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -759,6 +989,8 @@ pub(super) enum ClientInputTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ClientInputContext {
     pub(super) mode: ClientShellMode,
+    pub(super) copy_pane_id: Option<String>,
+    pub(super) application_scroll_generation: Option<u64>,
     pub(super) overlay: Option<ClientShellOverlayKind>,
     pub(super) popup_terminal_id: Option<String>,
     pub(super) popup_pending: bool,
@@ -858,6 +1090,26 @@ pub(super) struct ClientCopyModeState {
 }
 
 pub(crate) struct ClientShellState {
+    /// The core machines of this Mac's Herdr Core that herdr links, with
+    /// their gates, offered for a split when Local advertises
+    /// `spawn_on_machine` (core-phase5 C.5).
+    pub(super) local_core_machines: Vec<(String, String)>,
+    /// Endpoints that advertised `spawn_on_machine`.
+    pub(super) spawn_on_machine_endpoints: HashSet<ClientEndpointId>,
+    /// Ephemeral presentation cursor for the next-layout action; presets mutate server state.
+    pub(super) layout_cycle_index: usize,
+    pub(super) application_scroll: Option<super::application_scroll::ClientApplicationScroll>,
+    pub(super) next_application_scroll_generation: u64,
+    pub(super) retired_scroll_keys: HashSet<crate::input::InputLeaseKey<u8>>,
+    pub(super) pending_application_scroll_cancellations: Vec<(ClientEndpointId, String)>,
+    pub(super) endpoint_versions: HashMap<ClientEndpointId, String>,
+    pub(super) pane_labels_until: Option<std::time::Instant>,
+    /// Deadline of the open repeat window after a prefix pane move; client-only.
+    pub(super) repeat_until: Option<std::time::Instant>,
+    pub(super) pane_labels_explicit: bool,
+    /// The pane a digit just focused in resize mode, until the server's snapshot shows the
+    /// focus moved: the next resize key must act on it, not on the focus the snapshot still has.
+    pub(super) resize_focus: Option<String>,
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
     pub(super) config: ClientShellConfig,
     pub(super) snapshot: Option<Box<ClientShellSnapshot>>,
@@ -895,6 +1147,7 @@ pub(crate) struct ClientShellState {
     pub(super) last_tab_bar_width: Option<u16>,
     pub(super) last_composed_size: Option<(u16, u16)>,
     pub(super) last_composed_at: Option<std::time::Instant>,
+    pub(super) activity_deadline: Option<std::time::Instant>,
     pub(super) selection_repaint_deadline: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
@@ -923,6 +1176,10 @@ pub(crate) struct ClientShellState {
     pub(super) last_pane_click: Option<ClientPaneClick>,
     pub(super) selection_autoscroll: Option<ClientSelectionAutoscroll>,
     pub(super) selection_autoscroll_deadline: Option<std::time::Instant>,
+    /// Wheel rows `ui.smooth_scroll` still has to send, and when the next
+    /// step is due.
+    pub(super) wheel_glide: Option<super::wheel_glide::ClientWheelGlide>,
+    pub(super) wheel_glide_deadline: Option<std::time::Instant>,
     pub(super) selection_highlight_clear_deadline: Option<std::time::Instant>,
     pub(super) word_selection_gesture: Option<ClientWordSelection>,
     pub(super) word_selection_generation: u64,
@@ -935,10 +1192,23 @@ pub(crate) struct ClientShellState {
     pub(super) pane_scroll_in_flight: HashMap<String, u64>,
     pub(super) pane_scroll_queued: HashMap<String, usize>,
     pub(super) pane_scroll_targets: HashMap<String, usize>,
-    pub(super) copy_feedback: Option<crate::app::state::CopyFeedback>,
+    pub(super) copy_feedback: Option<super::feedback::ClientCopyFeedback>,
+    pub(super) clipboard_origins: HashMap<
+        ClientEndpointId,
+        (
+            Option<u64>,
+            crate::protocol::endpoint::EndpointClipboardOrigin,
+        ),
+    >,
     pub(super) copy_feedback_deadline: Option<std::time::Instant>,
+    /// The pane a selection copy came from, held until the clipboard write it
+    /// asked for has run, so the toast is anchored to it only once the write
+    /// went through.
+    pub(super) pending_copy_source: Option<(String, ClientEndpointId)>,
     pub(super) host_mouse_pixels: Option<crate::input::mouse::HostPixels>,
     pub(super) input_leases: ClientInputLeases,
+    pub(super) scroll_entry_repeats:
+        HashMap<crate::input::InputLeaseKey<u8>, crate::input::KeybindAction>,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
     pub(super) next_request_id: u64,
@@ -988,9 +1258,17 @@ pub(super) fn release_notes_state(
 
 #[derive(Clone, Copy)]
 pub(super) struct WorkspaceEntry {
+    pub(super) pin_rank: Option<usize>,
+    pub(super) visible_index: usize,
+    pub(super) group_collapsed: Option<bool>,
     pub(super) index: usize,
     pub(super) indented: bool,
     pub(super) last_child: bool,
+}
+
+impl WorkspaceEntry {
+    /// The `visible_index` of a row that has no jump number.
+    pub(super) const UNNUMBERED: usize = usize::MAX;
 }
 
 impl ClientShellState {
@@ -1031,7 +1309,12 @@ impl ClientShellState {
                 .extend(saved.collapsed_groups);
         }
         Self {
+            layout_cycle_index: 0,
             machine_diagnostics: Default::default(),
+            application_scroll: None,
+            next_application_scroll_generation: 0,
+            retired_scroll_keys: HashSet::new(),
+            pending_application_scroll_cancellations: Vec::new(),
             config,
             snapshot: None,
             active_snapshot_generation: None,
@@ -1069,10 +1352,18 @@ impl ClientShellState {
             last_tab_bar_width: None,
             last_composed_size: None,
             last_composed_at: None,
+            endpoint_versions: HashMap::new(),
+            pane_labels_until: None,
+            repeat_until: None,
+            pane_labels_explicit: false,
+            resize_focus: None,
+            activity_deadline: None,
             selection_repaint_deadline: None,
             hits: ShellHitMap::default(),
             endpoints: vec![local_endpoint()],
             active_endpoint_id: ClientEndpointId::Local,
+            local_core_machines: Vec::new(),
+            spawn_on_machine_endpoints: HashSet::new(),
             collapsed_endpoints: HashSet::new(),
             mode: ClientShellMode::Terminal,
             navigate_workspace_id: None,
@@ -1091,6 +1382,8 @@ impl ClientShellState {
             last_pane_click: None,
             selection_autoscroll: None,
             selection_autoscroll_deadline: None,
+            wheel_glide: None,
+            wheel_glide_deadline: None,
             selection_highlight_clear_deadline: None,
             word_selection_gesture: None,
             word_selection_generation: 0,
@@ -1104,9 +1397,12 @@ impl ClientShellState {
             pane_scroll_queued: HashMap::new(),
             pane_scroll_targets: HashMap::new(),
             copy_feedback: None,
+            clipboard_origins: HashMap::new(),
             copy_feedback_deadline: None,
+            pending_copy_source: None,
             host_mouse_pixels: None,
             input_leases: ClientInputLeases::default(),
+            scroll_entry_repeats: HashMap::new(),
             popup_pending: false,
             popup_pending_deadline: None,
             next_request_id: 1,
@@ -1190,12 +1486,17 @@ impl ClientShellState {
     ) -> Vec<WorkspaceEntry> {
         let empty_collapsed_groups = HashSet::new();
         if self.mobile_layout_active() {
-            render::workspace_entries(snapshot, &empty_collapsed_groups)
+            render::workspace_entries(
+                snapshot,
+                &empty_collapsed_groups,
+                Some(&self.config.sort_motion),
+            )
         } else {
             render::workspace_entries(
                 snapshot,
                 self.collapsed_groups_for_endpoint(&self.active_endpoint_id)
                     .unwrap_or(&empty_collapsed_groups),
+                Some(&self.config.sort_motion),
             )
         }
     }
@@ -1209,11 +1510,21 @@ impl ClientShellState {
         {
             return;
         }
-        let target = self.snapshot.as_deref().and_then(|snapshot| {
-            self.navigation_workspace_entries(snapshot)
+        let target = if self.merged_spaces_active() {
+            self.merged_spaces(self.mobile_layout_active())
+                .rows
                 .iter()
-                .position(|entry| snapshot.workspaces[entry.index].workspace_id == workspace_id)
-        });
+                .position(|row| {
+                    row.endpoint.endpoint_id == &self.active_endpoint_id
+                        && row.workspace().workspace_id == workspace_id
+                })
+        } else {
+            self.snapshot.as_deref().and_then(|snapshot| {
+                self.navigation_workspace_entries(snapshot)
+                    .iter()
+                    .position(|entry| snapshot.workspaces[entry.index].workspace_id == workspace_id)
+            })
+        };
         if let Some(target) = target {
             self.workspace_scroll = target.min(self.hits.workspace_max_scroll);
         }
@@ -1238,16 +1549,24 @@ impl ClientShellState {
     }
 
     pub(super) fn reset_endpoint_projection(&mut self) {
+        self.end_application_scroll_projection();
+        self.scroll_entry_repeats.clear();
+        if self.mode == ClientShellMode::Scroll {
+            self.mode = ClientShellMode::Terminal;
+        }
         self.hits = ShellHitMap::default();
         self.pane_surface = None;
         self.pending_pane_surface = None;
         self.input_leases = ClientInputLeases::default();
+        self.restore_retired_scroll_leases();
         self.popup_terminal_id = None;
         self.chrome_drag = None;
         self.workspace_press = None;
         self.tab_press = None;
         self.workspace_scroll = 0;
         self.agent_scroll = 0;
+        self.config.follow_agent = true;
+        self.config.follow_workspace = true;
         self.tab_scroll = 0;
         self.mobile_switcher_scroll = 0;
         self.reveal_focused_workspace = true;
@@ -1284,6 +1603,7 @@ impl ClientShellState {
         self.last_pane_click = None;
         self.selection_autoscroll = None;
         self.selection_autoscroll_deadline = None;
+        self.stop_wheel_glide();
         self.selection_highlight_clear_deadline = None;
         self.word_selection_gesture = None;
         self.copy_mode = None;
@@ -1292,6 +1612,7 @@ impl ClientShellState {
         }
         self.reset_copy_pipeline();
         self.copy_feedback = None;
+        self.clipboard_origins.clear();
         self.copy_feedback_deadline = None;
         self.host_mouse_pixels = None;
         self.dismissed_product_announcement = None;
@@ -1325,6 +1646,14 @@ impl ClientShellState {
         // content comparisons, but retire speculative frames from the old connection.
         if generation_changed {
             self.pending_pane_surface = None;
+        }
+        // A digit's focus holds until the server shows it, or its pane is gone. An older focus
+        // change arriving first (2 then 3, fast) must not drop the newer pick.
+        if self.resize_focus.as_ref().is_some_and(|pane_id| {
+            snapshot.focused_pane_id.as_ref() == Some(pane_id)
+                || !snapshot.panes.iter().any(|pane| &pane.pane_id == pane_id)
+        }) {
+            self.resize_focus = None;
         }
         self.active_snapshot_generation = generation;
         self.graphics.set_scope(&graphics_scope);
@@ -1362,9 +1691,10 @@ impl ClientShellState {
             }
             ClientShellKeybindingSource::RemoteLocal => false,
         };
+        let endpoint_diagnostic = super::config::endpoint_diagnostic(&snapshot);
         self.config_diagnostic = super::config::merged_config_diagnostic(
             self.local_config_diagnostic.as_deref(),
-            snapshot.config_diagnostic.as_deref(),
+            endpoint_diagnostic.as_deref(),
         );
         let boot_changed = endpoint_boot_changed
             || self
@@ -1430,6 +1760,15 @@ impl ClientShellState {
             != snapshot.focused_workspace_id.as_deref()
         {
             self.reveal_focused_workspace = true;
+            self.config.follow_workspace = true;
+        }
+        if self
+            .snapshot
+            .as_deref()
+            .and_then(|current| current.focused_pane_id.as_deref())
+            != snapshot.focused_pane_id.as_deref()
+        {
+            self.config.follow_agent = true;
         }
         if tab_layout_changed
             || self
@@ -1587,6 +1926,7 @@ impl ClientShellState {
             }
         }
         self.snapshot = Some(snapshot);
+        self.reconcile_application_scroll_projection();
         self.reconcile_pending_workspace_highlight();
         let pending_surface = self.pending_pane_surface.take();
         if let Some(surface) = pending_surface {
@@ -1805,6 +2145,7 @@ impl ClientShellState {
             .set_scene(std::mem::take(&mut surface.graphics));
         self.pane_surface = Some(surface);
         self.pane_surface_generation = self.active_snapshot_generation;
+        self.reconcile_application_scroll_projection();
         self.invalidate_link_hover();
         self.resume_mobile_switcher_if_ready();
         self.reconcile_input_source();
@@ -1820,15 +2161,9 @@ impl ClientShellState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn show_copy_feedback(&mut self, now: std::time::Instant) -> bool {
-        if !self.config.clipboard_toast_enabled {
-            return false;
-        }
-        self.copy_feedback = Some(crate::app::state::CopyFeedback {
-            message: "copied to clipboard".to_owned(),
-        });
-        self.copy_feedback_deadline = Some(now + std::time::Duration::from_secs(2));
-        true
+        self.show_copy_feedback_for(None, None, now)
     }
 
     pub(crate) fn tick_copy_feedback(&mut self, now: std::time::Instant) -> bool {
@@ -1883,7 +2218,12 @@ impl ClientShellState {
         let default = std::time::Duration::from_millis(100);
         self.selection_autoscroll_deadline
             .into_iter()
+            .chain(self.wheel_glide_deadline)
             .chain(self.selection_repaint_deadline)
+            .chain(self.activity_deadline)
+            .chain(self.config.sort_motion.deadline)
+            .chain(self.pane_labels_until)
+            .chain(self.repeat_until)
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)

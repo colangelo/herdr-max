@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: replace @HOME@ and @REPO@ (see INSTALL.md in this folder). Not installed by the repo. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.herdr-rex</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/uv</string>
+    <string>run</string>
+    <string>--script</string>
+    <string>@REPO@/integrations/rex-viewer/herdr_rex.py</string>
+    <string>run</string>
+    <!-- canary: to mirror only some workspaces, add one pair of strings per workspace here:
+         the flag workspace with two leading dashes, then the workspace label (see INSTALL.md) -->
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@HOME@/.local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Kill switch: run only while ~/.config/herdr-rex/off does not exist. `herdr-rex off` writes that
+       file, stops the adapter and closes its Rex sessions; launchd then leaves it stopped until
+       `herdr-rex on` removes the file. A crash or a refusal (exit 4, Rex API changed) is restarted
+       after ThrottleInterval seconds. -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>PathState</key>
+    <dict>
+      <key>@HOME@/.config/herdr-rex/off</key>
+      <false/>
+    </dict>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>StandardOutPath</key>
+  <string>@HOME@/.local/state/herdr-rex/adapter.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/.local/state/herdr-rex/adapter.err.log</string>
+</dict>
+</plist>

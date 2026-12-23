@@ -27,8 +27,8 @@ fn unique_test_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    PathBuf::from(format!(
-        "/tmp/herdr-multi-client-{}-{nanos}",
+    support::test_tmp_dir(&format!(
+        "herdr-multi-client-{}-{nanos}",
         std::process::id()
     ))
 }
@@ -64,15 +64,8 @@ fn test_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|p| p.into_inner())
 }
 
-fn wait_for_socket(path: &Path, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if path.exists() && UnixStream::connect(path).is_ok() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    panic!("socket did not appear at {}", path.display());
+fn wait_for_socket(path: &Path) {
+    support::wait_for_socket(path);
 }
 
 fn spawn_server(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
@@ -90,6 +83,7 @@ fn spawn_server(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
         .unwrap();
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config);
     cmd.env("XDG_RUNTIME_DIR", runtime);
@@ -97,6 +91,8 @@ fn spawn_server(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
     cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
+    // Read the server's terminal so a chatty server never blocks on a full pty buffer.
+    crate::support::PtyTail::drain(pair.master.try_clone_reader().unwrap());
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
     drop(pair.slave);
@@ -118,6 +114,7 @@ fn spawn_client(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
         .unwrap();
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.arg("client");
     cmd.env("HERDR_DISABLE_SOUND", "1");
     cmd.env("XDG_CONFIG_HOME", config);
@@ -275,8 +272,8 @@ fn same_tab_geometry_follows_meaningful_client_activity() {
     let api = runtime.join("herdr.sock");
     let clients = runtime.join("herdr-client.sock");
     let server = spawn_server(&config, &runtime, &api);
-    wait_for_socket(&api, Duration::from_secs(10));
-    wait_for_socket(&clients, Duration::from_secs(10));
+    wait_for_socket(&api);
+    wait_for_socket(&clients);
     let pane = create_pane(&api, "effective-size");
     let _large = shell(&clients, 120, 40);
     let mut small = shell(&clients, 80, 24);
@@ -308,8 +305,8 @@ fn api_pane_output_is_fanned_out_as_pane_surface_updates() {
     let api = runtime.join("herdr.sock");
     let clients = runtime.join("herdr-client.sock");
     let server = spawn_server(&config, &runtime, &api);
-    wait_for_socket(&api, Duration::from_secs(10));
-    wait_for_socket(&clients, Duration::from_secs(10));
+    wait_for_socket(&api);
+    wait_for_socket(&clients);
     let pane = create_pane(&api, "fanout");
     let mut a = shell(&clients, 100, 30);
     let mut b = shell(&clients, 100, 30);
@@ -342,13 +339,31 @@ fn crashed_client_shell_does_not_affect_survivor() {
     let api = runtime.join("herdr.sock");
     let clients = runtime.join("herdr-client.sock");
     let server = spawn_server(&config, &runtime, &api);
-    wait_for_socket(&api, Duration::from_secs(10));
-    wait_for_socket(&clients, Duration::from_secs(10));
+    wait_for_socket(&api);
+    wait_for_socket(&clients);
     let mut survivor = shell(&clients, 100, 30);
     let crashed = spawn_client(&config, &runtime, &api);
-    // Give the supported client process time to complete its ClientShell hello;
-    // the point of this test is a connected peer dying, not a failed launch.
-    thread::sleep(Duration::from_secs(1));
+    // The point of this test is a connected peer dying, not a failed launch:
+    // kill only once the server lists the second shell client (the survivor
+    // and the spawned client), which means its ClientShell hello completed.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let listed = api_request(
+            &api,
+            r#"{"id":"clients","method":"client.list","params":{}}"#,
+        );
+        let count = listed["result"]["clients"]
+            .as_array()
+            .map_or(0, |clients| clients.len());
+        if count >= 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the spawned client never appeared in client.list: {listed}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
     let pid = crashed.child.process_id().unwrap();
     unsafe {
         libc::kill(pid as libc::pid_t, libc::SIGKILL);
@@ -375,8 +390,8 @@ fn rapid_client_shell_connect_disconnect_remains_healthy() {
     let api = runtime.join("herdr.sock");
     let clients = runtime.join("herdr-client.sock");
     let server = spawn_server(&config, &runtime, &api);
-    wait_for_socket(&api, Duration::from_secs(10));
-    wait_for_socket(&clients, Duration::from_secs(10));
+    wait_for_socket(&api);
+    wait_for_socket(&clients);
     for i in 0..10 {
         let mut client = shell(&clients, 80 + i, 24);
         send_detach(&mut client).unwrap();

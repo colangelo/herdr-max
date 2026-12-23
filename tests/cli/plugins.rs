@@ -23,14 +23,8 @@ fn named_sessions_share_live_plugin_registry() {
 
     let alpha = spawn_named_server(&config_home, &runtime_dir, "alpha");
     let beta = spawn_named_server(&config_home, &runtime_dir, "beta");
-    wait_for_socket(
-        &named_session_socket(&config_home, "alpha"),
-        Duration::from_secs(5),
-    );
-    wait_for_socket(
-        &named_session_socket(&config_home, "beta"),
-        Duration::from_secs(5),
-    );
+    wait_for_socket(&named_session_socket(&config_home, "alpha"));
+    wait_for_socket(&named_session_socket(&config_home, "beta"));
 
     std::thread::scope(|scope| {
         let first = scope.spawn(|| {
@@ -203,10 +197,7 @@ platforms = ["linux", "macos", "windows"]
     .unwrap();
 
     let alpha = spawn_named_server(&config_home, &runtime_dir, "alpha");
-    wait_for_socket(
-        &named_session_socket(&config_home, "alpha"),
-        Duration::from_secs(5),
-    );
+    wait_for_socket(&named_session_socket(&config_home, "alpha"));
     let install = run_named_cli_with_env(
         &config_home,
         &runtime_dir,
@@ -301,10 +292,7 @@ fn plugin_update_refreshes_selected_then_all_github_plugins() {
     }
 
     let server = spawn_named_server(&config_home, &runtime_dir, "updates");
-    wait_for_socket(
-        &named_session_socket(&config_home, "updates"),
-        Duration::from_secs(5),
-    );
+    wait_for_socket(&named_session_socket(&config_home, "updates"));
     run_named_cli_json(
         &config_home,
         &runtime_dir,
@@ -527,10 +515,7 @@ fn plugin_update_does_not_resurrect_a_plugin_unlinked_during_build() {
     assert!(installed.status.success());
 
     let server = spawn_named_server(&config_home, &runtime_dir, "race");
-    wait_for_socket(
-        &named_session_socket(&config_home, "race"),
-        Duration::from_secs(5),
-    );
+    wait_for_socket(&named_session_socket(&config_home, "race"));
     let listed = run_named_cli_json(
         &config_home,
         &runtime_dir,
@@ -692,10 +677,7 @@ mv "$HERDR_PLUGIN_ROOT/result-$kind.tmp" "$HERDR_PLUGIN_ROOT/result-$kind"
     let alpha = spawn_named_server(&config_home, &runtime_dir, "alpha");
     let beta = spawn_named_server(&config_home, &runtime_dir, "beta");
     for name in ["alpha", "beta"] {
-        wait_for_socket(
-            &named_session_socket(&config_home, name),
-            Duration::from_secs(5),
-        );
+        wait_for_socket(&named_session_socket(&config_home, name));
     }
     let socket = named_session_socket(&config_home, "alpha");
     run_cli_json(
@@ -870,7 +852,7 @@ command = ["sh", "-c", "sleep 5"]
     .unwrap();
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     let workspace = run_cli_json(
         &socket_path,
         &[

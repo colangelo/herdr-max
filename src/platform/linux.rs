@@ -27,6 +27,8 @@ mod clipboard_tests;
 #[cfg(test)]
 mod config_file_tests;
 
+mod host_stats;
+pub(crate) use host_stats::{cpu_sample, load_average, memory_usage, uptime_seconds};
 mod shutdown;
 pub(crate) use shutdown::monitor_host_shutdown;
 mod power;
@@ -345,8 +347,16 @@ fn shell_quote(value: &str) -> String {
 }
 
 /// Collect the foreground terminal job for a given child PID.
-pub(crate) fn available_pane_shell(child_pid: u32) -> Option<String> {
-    super::available_pane_shell_from_job(child_pid, foreground_job(child_pid)?)
+pub(crate) fn available_pane_shell(
+    child_pid: u32,
+    is_wrapper: impl Fn(&super::ForegroundProcess) -> bool,
+) -> Option<String> {
+    super::available_pane_shell_behind_wrapper(
+        child_pid,
+        foreground_job(child_pid)?,
+        is_wrapper,
+        nested_foreground_job_with_owner,
+    )
 }
 
 pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
@@ -356,6 +366,85 @@ pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
             .flatten()
     })?;
     foreground_job_for_group(child_pid, process_group_id)
+}
+
+/// The foreground job of the PTY this process owns, or `None` when it owns no
+/// PTY of its own.
+pub fn nested_foreground_job(pid: u32) -> Option<ForegroundJob> {
+    nested_foreground_job_with_owner(pid).map(|(_, job)| job)
+}
+
+/// `nested_foreground_job`, also naming the child that owns the nested PTY.
+pub fn nested_foreground_job_with_owner(pid: u32) -> Option<(u32, ForegroundJob)> {
+    if pid == 0 {
+        return None;
+    }
+
+    let parent_terminal = controlling_terminal(pid)?;
+    let mut budget = ForegroundScanBudget::for_probe();
+    let children = process_task_ids(pid, &mut budget)
+        .into_iter()
+        .flat_map(|tid| process_task_children(pid, tid, &mut budget))
+        .map(|child| (child, controlling_terminal(child)));
+    super::nested_foreground_job_from_children(parent_terminal, children, foreground_job)
+}
+
+/// Device id of a process's controlling terminal, or `None` when it has none.
+fn controlling_terminal(pid: u32) -> Option<u64> {
+    controlling_terminal_from_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// The device id of `pid`'s controlling terminal, from `/proc` alone.
+pub(super) fn controlling_terminal_id(pid: u32) -> Option<u64> {
+    controlling_terminal(pid)
+}
+
+/// The controlling terminal of `pid` and its device id, found among the
+/// program's standard streams (openspec/changes/core-status-mirror, D4).
+pub(super) fn controlling_terminal_device(pid: u32) -> Option<(std::path::PathBuf, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let device = controlling_terminal(pid)?;
+    (0..3).find_map(|fd| {
+        let path = std::fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok()?;
+        let meta = std::fs::metadata(&path).ok()?;
+        (meta.rdev() == device).then_some((path, device))
+    })
+}
+
+/// When a process started, in unix ms.
+pub fn process_started_at_ms(pid: u32) -> Option<i64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let boot = std::fs::read_to_string("/proc/stat").ok()?;
+    let ticks_per_sec = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    started_at_ms_from_stat(&stat, &boot, i64::from(i32::try_from(ticks_per_sec).ok()?))
+}
+
+fn started_at_ms_from_stat(stat: &str, proc_stat: &str, ticks_per_sec: i64) -> Option<i64> {
+    // After (comm): state(0) ... starttime(19), in clock ticks since boot.
+    let rest = stat.get(stat.rfind(')')? + 2..)?;
+    let ticks: i64 = rest.split_whitespace().nth(19)?.parse().ok()?;
+    let boot_secs: i64 = proc_stat
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    if ticks_per_sec <= 0 {
+        return None;
+    }
+    Some(
+        boot_secs
+            .saturating_mul(1000)
+            .saturating_add(ticks.saturating_mul(1000) / ticks_per_sec),
+    )
+}
+
+fn controlling_terminal_from_stat(stat: &str) -> Option<u64> {
+    // After (comm): state(0) ppid(1) pgrp(2) session(3) tty_nr(4). The kernel
+    // reports "no controlling terminal" as 0.
+    let rest = stat.get(stat.rfind(')')? + 2..)?;
+    let tty_nr: i32 = rest.split_whitespace().nth(4)?.parse().ok()?;
+    (tty_nr != 0).then_some(u64::from(tty_nr as u32))
 }
 
 fn foreground_job_for_group(child_pid: u32, process_group_id: u32) -> Option<ForegroundJob> {
@@ -673,6 +762,25 @@ pub fn process_start_token(pid: u32) -> Option<u64> {
     process_job_stat(pid).map(|stat| stat.start_time)
 }
 
+/// `pid`'s start token, or `NoSuchProcess` only when `/proc` has no such
+/// process; a read or parse failure is `Unknown`.
+pub fn process_start(pid: u32) -> super::ProcessStart {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => process_job_stat_from_stat(&stat)
+            .map_or(super::ProcessStart::Unknown, |stat| {
+                super::ProcessStart::Started(stat.start_time)
+            }),
+        Err(err)
+            if pid > 0
+                && (err.kind() == std::io::ErrorKind::NotFound
+                    || err.raw_os_error() == Some(libc::ESRCH)) =>
+        {
+            super::ProcessStart::NoSuchProcess
+        }
+        Err(_) => super::ProcessStart::Unknown,
+    }
+}
+
 /// Process group of `pid` while that same process, matched by its start
 /// token, is alive in the terminal session of the pane shell `shell_pid`.
 /// A stopped or backgrounded job still counts.
@@ -697,6 +805,23 @@ struct ProcessJobStat {
 fn process_job_stat(pid: u32) -> Option<ProcessJobStat> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     process_job_stat_from_stat(&stat)
+}
+
+/// When `pid` started, in unix seconds: its start in clock ticks after
+/// boot, plus the boot time; `None` when it does not run or a read fails.
+pub fn process_started_at(pid: u32) -> Option<f64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let ticks = process_job_stat_from_stat(&stat)?.start_time;
+    let boot: f64 = std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    // SAFETY: sysconf reads a constant.
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    (hz > 0).then(|| boot + ticks as f64 / hz as f64)
 }
 
 fn process_job_stat_from_stat(stat: &str) -> Option<ProcessJobStat> {
@@ -724,6 +849,41 @@ pub(super) fn socket_peer_pid(fd: RawFd) -> Option<u32> {
         )
     };
     (result == 0 && cred.pid > 0).then_some(cred.pid as u32)
+}
+
+/// Fills `buf` from the OS random source.
+pub(super) fn fill_random(buf: &mut [u8]) -> std::io::Result<()> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let rest = &mut buf[filled..];
+        // SAFETY: writes at most `rest.len()` bytes into `rest`.
+        let read = unsafe { libc::getrandom(rest.as_mut_ptr().cast(), rest.len(), 0) };
+        if read >= 0 {
+            filled += read as usize;
+            continue;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+/// The effective uid of the process on the other end of a Unix socket.
+pub(super) fn socket_peer_uid(fd: RawFd) -> Option<u32> {
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (result == 0).then_some(cred.uid)
 }
 
 pub(super) fn process_name_and_parent(pid: u32) -> Option<(String, u32)> {
@@ -798,6 +958,19 @@ pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
     super::parse_agent_env_hint(&environ)
 }
 
+/// The value of one environment variable of a process.
+pub fn process_env_var(pid: u32, name: &str) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let (_, comm, state) = process_pgrp_comm_and_state(pid)?;
+    if !process_allows_remote_memory_read(state, &comm, running_inside_wsl()) {
+        return None;
+    }
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    super::env_block_value(&environ, name)
+}
+
 pub fn session_processes(child_pid: u32) -> Vec<u32> {
     let Some(session_id) = process_session_id(child_pid) else {
         return Vec::new();
@@ -823,20 +996,125 @@ pub fn session_processes(child_pid: u32) -> Vec<u32> {
     pids
 }
 
-pub fn signal_processes(pids: &[u32], signal: Signal) {
-    let sig = match signal {
+fn signal_number(signal: Signal) -> libc::c_int {
+    match signal {
         Signal::Hangup => libc::SIGHUP,
         Signal::Terminate => libc::SIGTERM,
         Signal::Kill => libc::SIGKILL,
-    };
+    }
+}
+
+pub fn signal_processes(pids: &[u32], signal: Signal) {
+    let sig = signal_number(signal);
 
     for &pid in pids {
-        if pid == 0 {
+        // 1 is init or launchd; above i32::MAX a pid_t is negative, which
+        // kill reads as a process group.
+        if pid <= 1 || pid > i32::MAX as u32 {
             continue;
         }
         unsafe {
             libc::kill(pid as i32, sig);
         }
+    }
+}
+
+/// Whether `pid` still runs: it exists and is not a zombie that its parent
+/// has yet to reap. A process that exited is gone for a caller waiting on it,
+/// even while its parent holds its exit status.
+pub fn process_running(pid: u32) -> bool {
+    process_exists(pid)
+        && !matches!(process_job_stat(pid), Some(stat) if matches!(stat.state, 'Z' | 'X'))
+}
+
+/// Signals `process` only while its pid is still that process (fork issue
+/// 409). A pidfd names the process that had the pid when it was opened, so
+/// the start token read after the open tells whether that is the listed
+/// process, and a signal sent through the pidfd reaches no later process
+/// with the pid. Where pidfds are missing (a kernel before 5.3, or a filter
+/// that refuses the call), the token is checked right before `kill`.
+pub fn signal_listed_process(process: super::ProgramIdentity, signal: Signal) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let pid = process.pid;
+    // 1 is init; above i32::MAX a pid_t is negative, which kill reads as a
+    // process group.
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return;
+    }
+    let is_listed = || process_start(pid) == super::ProcessStart::Started(process.started);
+    let flags: libc::c_uint = 0;
+    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor,
+    // or -1 with errno set.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, flags) };
+    if fd < 0 {
+        let no_such_process = std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if !no_such_process && is_listed() {
+            signal_processes(&[pid], signal);
+        }
+        return;
+    }
+    // SAFETY: `fd` is the descriptor pidfd_open just returned; nothing else
+    // owns it, and it is closed when `pidfd` drops.
+    let pidfd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
+    if !is_listed() {
+        return;
+    }
+    // SAFETY: a null siginfo and no flags send the signal as kill would, to
+    // the pidfd's process only.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            pidfd.as_raw_fd(),
+            signal_number(signal),
+            std::ptr::null::<libc::siginfo_t>(),
+            flags,
+        )
+    };
+    // A filter can allow pidfd_open and still refuse pidfd_send_signal; then
+    // the signal goes by kill, checked right before it as on macOS.
+    if sent < 0 {
+        let refused = matches!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENOSYS | libc::EPERM)
+        );
+        if refused && is_listed() {
+            signal_processes(&[pid], signal);
+        }
+    }
+}
+
+/// Moves `source` to `destination` unless a file is already there
+/// (renameat2 with RENAME_NOREPLACE). An error of kind `AlreadyExists` means
+/// `destination` was kept; `Unsupported` means the filesystem or kernel has
+/// no such rename.
+pub(crate) fn rename_no_replace(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
+    let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and live across the call.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            destination.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => {
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, err))
+        }
+        _ => Err(err),
     }
 }
 
@@ -1679,6 +1957,36 @@ mod tests {
         for state in ['R', 'S', 'I', 'T', 't'] {
             assert!(process_state_allows_remote_memory_read(state));
         }
+    }
+
+    #[test]
+    fn proc_stat_parsing_reads_the_controlling_terminal() {
+        // "pid (comm) state ppid pgrp session tty_nr tpgid ...", with a comm
+        // that contains both a space and a close paren.
+        assert_eq!(
+            controlling_terminal_from_stat("123 (name with ) paren) S 1 456 789 34816 456"),
+            Some(34816)
+        );
+    }
+
+    #[test]
+    fn proc_stat_parsing_reads_the_start_time() {
+        // starttime is the 22nd field: 250 ticks at 100 per second is 2.5 s
+        // after a boot at unix second 1000.
+        let stat = "7 (co) dex) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 250 0 0";
+        assert_eq!(
+            started_at_ms_from_stat(stat, "cpu 1 2 3\nbtime 1000\nprocesses 9\n", 100),
+            Some(1_002_500)
+        );
+        assert_eq!(started_at_ms_from_stat(stat, "cpu 1 2 3\n", 100), None);
+    }
+
+    #[test]
+    fn proc_stat_parsing_reports_no_controlling_terminal_as_none() {
+        assert_eq!(
+            controlling_terminal_from_stat("123 (daemon) S 1 456 789 0 -1"),
+            None
+        );
     }
 
     #[test]

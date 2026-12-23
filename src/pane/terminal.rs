@@ -200,6 +200,10 @@ pub(crate) struct GhosttyPaneTerminal {
     pending_pty_responses: Arc<Mutex<Vec<Bytes>>>,
 }
 
+/// How long an open synchronized update (DEC mode 2026) may hold a client's
+/// frame before herdr draws the pane as it is (fork issue 126).
+pub(crate) const SYNC_HOLD_MAX: Duration = Duration::from_millis(200);
+
 pub(crate) struct GhosttyPaneCore {
     #[cfg(test)]
     pub dirty_collection_hook: Option<Box<dyn FnOnce() + Send>>,
@@ -223,6 +227,8 @@ pub(crate) struct GhosttyPaneCore {
     decscusr_tracker: DecscusrTracker,
     cursor_settle_state: CursorPositionSettleState,
     windows_powershell_prompt_cwd_reporting: bool,
+    /// When the open synchronized update began; `None` outside one.
+    sync_began_at: Option<Instant>,
 }
 
 pub(crate) type ProgramStatusReport = (Instant, Option<ProgramStatus>);
@@ -233,23 +239,70 @@ struct ProgramStatusInbox {
     latest: Option<ProgramStatusReport>,
 }
 
+/// What the screen detector last published for a pane, readable off the app
+/// thread. `AppState` learns the same facts only by applying an
+/// `AppEvent::StateChanged` on the app thread, so a loop that runs there (the
+/// pieces of `agent message`) can never see a change in `AppState`; this is the
+/// copy it can read (fork issue 514).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DetectedVerdict {
+    /// False until the detector publishes its first verdict.
+    pub published: bool,
+    pub agent: Option<crate::detect::Agent>,
+    /// The detector's state is blocked, or it sees a blocking prompt on screen.
+    pub blocked: bool,
+}
+
 pub(crate) struct PaneTerminal {
     pub(crate) ghostty: GhosttyPaneTerminal,
+    detected_verdict: Mutex<DetectedVerdict>,
     program_status: Mutex<ProgramStatusInbox>,
     pub(super) program_status_ready: Notify,
+    /// Set for a pane that shows a herdr-core terminal: core's stream carries
+    /// the OSC 7501 record herdr itself mirrors into it, and a viewer's far
+    /// herdr does the same, so printed status there is never a program's
+    /// report (fork: core-status-mirror D5, security review M3).
+    program_status_ignored: std::sync::atomic::AtomicBool,
 }
 
 impl PaneTerminal {
+    /// Records the verdict the detector is about to publish as a
+    /// `StateChanged` event. Called from the detection task, before the send.
+    pub(crate) fn publish_detected_verdict(&self, verdict: DetectedVerdict) {
+        *self
+            .detected_verdict
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = verdict;
+    }
+
+    pub(crate) fn detected_verdict(&self) -> DetectedVerdict {
+        *self
+            .detected_verdict
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub(crate) fn new(ghostty: GhosttyPaneTerminal) -> Self {
         Self {
             ghostty,
+            detected_verdict: Mutex::default(),
             program_status: Mutex::default(),
             program_status_ready: Notify::new(),
+            program_status_ignored: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
+    pub(super) fn ignore_program_status(&self) {
+        self.program_status_ignored
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     pub(super) fn queue_program_status_reports(&self, reports: Vec<Option<ProgramStatus>>) {
-        if reports.is_empty() {
+        if reports.is_empty()
+            || self
+                .program_status_ignored
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
             return;
         }
         let mut inbox = self
@@ -342,6 +395,10 @@ impl PaneTerminal {
 
     pub fn clear_screen(&self) -> Result<(), String> {
         self.ghostty.clear_screen()
+    }
+
+    pub fn clear_scrollback(&self) {
+        self.ghostty.clear_scrollback();
     }
 
     pub fn set_scroll_offset_from_bottom(&self, lines: usize) {
@@ -542,6 +599,13 @@ impl PaneTerminal {
         self.ghostty.alternate_screen_active()
     }
 
+    /// Whether the shell's input line is empty, from OSC 133 marks; `None`
+    /// when the terminal cannot tell. Computed on demand, never per byte.
+    pub fn input_line_empty(&self) -> Option<bool> {
+        let core = self.ghostty.core.lock().ok()?;
+        core.terminal.input_line_empty().ok().flatten()
+    }
+
     pub fn wheel_routing(&self) -> Option<crate::pane::WheelRouting> {
         self.ghostty.wheel_routing()
     }
@@ -597,6 +661,11 @@ impl PaneTerminal {
             .try_compress_incremental_if_activity(expected_activity)
     }
 
+    /// The detection buffer with its styling, for a read that drops faint cells.
+    pub fn detection_ansi(&self) -> String {
+        self.ghostty.detection_ansi()
+    }
+
     pub(crate) fn recent_text_snapshot(&self, lines: usize) -> TerminalReadSnapshot {
         self.ghostty.recent_text_snapshot(lines)
     }
@@ -611,6 +680,11 @@ impl PaneTerminal {
 
     pub fn recent_unwrapped_ansi(&self, lines: usize) -> String {
         self.ghostty.recent_unwrapped_ansi(lines)
+    }
+
+    #[cfg(unix)]
+    pub fn handoff_cursor_tail(&self) -> String {
+        self.ghostty.handoff_cursor_tail()
     }
 
     pub(crate) fn recent_unwrapped_ansi_snapshot(&self, lines: usize) -> TerminalReadSnapshot {
@@ -722,6 +796,14 @@ impl PaneTerminal {
 
     pub fn encode_terminal_key(&self, key: crate::input::TerminalKey) -> Vec<u8> {
         self.ghostty.encode_terminal_key(key)
+    }
+
+    pub(crate) fn encode_application_scroll(
+        &self,
+        intent: crate::api::schema::PaneApplicationScrollIntent,
+        count: u16,
+    ) -> Option<Vec<u8>> {
+        self.ghostty.encode_application_scroll(intent, count)
     }
 
     pub(crate) fn encode_mouse_button(
@@ -1281,6 +1363,7 @@ impl GhosttyPaneTerminal {
                 decscusr_tracker: DecscusrTracker::default(),
                 cursor_settle_state: CursorPositionSettleState::default(),
                 windows_powershell_prompt_cwd_reporting: false,
+                sync_began_at: None,
             }),
             key_encoder: Mutex::new(key_encoder),
             pending_pty_responses,
@@ -1540,6 +1623,8 @@ impl GhosttyPaneTerminal {
         if synchronized_output != synchronized_output_before {
             core.synchronized_output_epoch = core.synchronized_output_epoch.wrapping_add(1);
         }
+        let synchronized_output_began =
+            observe_synchronized_output(&mut core, synchronized_output, bytes);
         // Intermediate synchronized-frame positions must not become settled cursors.
         if CURSOR_POSITION_SETTLE_ENABLED && !synchronized_output {
             let cursor_started = crate::render_prof::timer();
@@ -1558,6 +1643,7 @@ impl GhosttyPaneTerminal {
         let request_render = !synchronized_output;
         let render_delay = render_delay_after_pty_write(
             synchronized_output,
+            synchronized_output_began,
             has_kitty_graphics_sequence,
             core.cursor_settle_state.render_delay(),
             CURSOR_POSITION_SETTLE_ENABLED,
@@ -1683,6 +1769,23 @@ impl GhosttyPaneTerminal {
         if let Ok(mut key_encoder) = self.key_encoder.lock() {
             configure_key_encoder(&mut key_encoder, &core.terminal);
         }
+    }
+
+    /// Scrolls the screen's rows down to the cursor's into the scrollback,
+    /// so a repaint that clears the screen keeps them: a core pane's first
+    /// paint starts with `ESC[2J` (core-phase3 D8, D9).
+    pub fn push_screen_into_history(&self) {
+        let Ok(mut core) = self.core.lock() else {
+            return;
+        };
+        let (Ok(rows), Ok(cursor_y)) = (core.terminal.rows(), core.terminal.cursor_y()) else {
+            return;
+        };
+        // A line feed on the bottom row moves the top row into the
+        // scrollback; the cursor's row goes too, as it may hold text.
+        let mut scroll = format!("\x1b[{rows};1H");
+        scroll.push_str(&"\n".repeat(usize::from(cursor_y) + 1));
+        core.terminal.write(scroll.as_bytes());
     }
 
     #[cfg(unix)]
@@ -1899,6 +2002,17 @@ impl GhosttyPaneTerminal {
         Ok(())
     }
 
+    /// Purge the saved scrollback by feeding `CSI 3J` straight to the
+    /// emulator. This intentionally bypasses `process_pty_bytes`, so the
+    /// droid-compat `CSI 3J` strip never applies to herdr-originated clears.
+    /// The visible screen and emulator modes are untouched; a no-op when
+    /// scrollback is already empty.
+    pub fn clear_scrollback(&self) {
+        if let Ok(mut core) = self.core.lock() {
+            core.terminal.write(b"\x1b[3J");
+        }
+    }
+
     pub fn set_scroll_offset_from_bottom(&self, lines: usize) {
         if let Ok(mut core) = self.core.lock() {
             #[cfg(windows)]
@@ -2111,16 +2225,31 @@ impl GhosttyPaneTerminal {
             .unwrap_or(false)
     }
 
+    /// Whether a surface must not show this pane, and the epoch that changes
+    /// whenever a synchronized update begins or ends. A frame that read the
+    /// epoch before it was built and reads another one after was torn.
+    ///
+    /// The pane is held only while its synchronized update is younger than
+    /// [`SYNC_HOLD_MAX`] (fork issue 126): an app that never ends its block
+    /// must not freeze the screen. The block's begin schedules a render at
+    /// that deadline. One lock, no allocation.
     pub(crate) fn synchronized_output_state(&self) -> (bool, u64) {
+        self.synchronized_output_state_at(Instant::now())
+    }
+
+    fn synchronized_output_state_at(&self, now: Instant) -> (bool, u64) {
         self.core
             .lock()
             .map(|core| {
-                (
-                    core.terminal
-                        .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
-                        .unwrap_or(false),
-                    core.synchronized_output_epoch,
-                )
+                let active = core
+                    .terminal
+                    .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
+                    .unwrap_or(false);
+                let held = active
+                    && core
+                        .sync_began_at
+                        .is_none_or(|began| now < began + SYNC_HOLD_MAX);
+                (held, core.synchronized_output_epoch)
             })
             .unwrap_or((true, 0))
     }
@@ -2166,6 +2295,98 @@ impl GhosttyPaneTerminal {
         drop(encoder);
         drop(core);
         bytes
+    }
+
+    /// Validate the alternate screen and encode complete application scroll
+    /// taps atomically. PTY mode changes cannot split a press from its release.
+    pub(crate) fn encode_application_scroll(
+        &self,
+        intent: crate::api::schema::PaneApplicationScrollIntent,
+        count: u16,
+    ) -> Option<Vec<u8>> {
+        use crate::api::schema::PaneApplicationScrollIntent as Intent;
+        use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
+        if !(1..=64).contains(&count) {
+            return None;
+        }
+        let core = self.core.lock().ok()?;
+        if core.terminal.active_screen().ok()? != crate::ghostty::ActiveScreen::Alternate {
+            return Some(Vec::new());
+        }
+        let wheel = match intent {
+            Intent::WheelUp => Some(MouseEventKind::ScrollUp),
+            Intent::WheelDown => Some(MouseEventKind::ScrollDown),
+            _ => None,
+        };
+        let mut bytes = Vec::new();
+        let (code, modifiers) = if let Some(kind) = wheel {
+            let reporting = core.terminal.mode_get(MODE_MOUSE_ANY_MOTION).ok()?
+                || core.terminal.mode_get(MODE_MOUSE_BUTTON_MOTION).ok()?
+                || core.terminal.mode_get(MODE_MOUSE_PRESS_RELEASE).ok()?
+                || core.terminal.mode_get(MODE_MOUSE_X10).ok()?;
+            if reporting {
+                let position = crate::input::mouse::Position::Cell {
+                    column: core.terminal.cols().ok()? / 2,
+                    row: core.terminal.rows().ok()? / 2,
+                };
+                let (mut encoder, (x, y)) =
+                    ghostty_mouse_encoder_for_terminal(&core.terminal, position)?;
+                let mut event =
+                    ghostty_mouse_event_from_wheel_kind(kind, 0, 0, KeyModifiers::empty())?;
+                event.set_position(x, y);
+                for _ in 0..count {
+                    bytes.extend(encoder.encode(&event).ok()?);
+                }
+                return Some(bytes);
+            }
+            if !core
+                .terminal
+                .mode_get(crate::ghostty::MODE_MOUSE_ALTERNATE_SCROLL)
+                .ok()?
+            {
+                return Some(bytes);
+            }
+            (
+                if kind == MouseEventKind::ScrollUp {
+                    KeyCode::Up
+                } else {
+                    KeyCode::Down
+                },
+                KeyModifiers::empty(),
+            )
+        } else {
+            match intent {
+                Intent::PageUp => (KeyCode::PageUp, KeyModifiers::empty()),
+                Intent::PageDown => (KeyCode::PageDown, KeyModifiers::empty()),
+                Intent::Home => (KeyCode::Home, KeyModifiers::empty()),
+                Intent::End => (KeyCode::End, KeyModifiers::empty()),
+                Intent::CtrlHome => (KeyCode::Home, KeyModifiers::CONTROL),
+                Intent::CtrlEnd => (KeyCode::End, KeyModifiers::CONTROL),
+                Intent::WheelUp | Intent::WheelDown => return Some(bytes),
+            }
+        };
+        let report_release = crate::input::KeyboardProtocol::from_kitty_flags(
+            core.terminal.kitty_keyboard_flags().ok()? as u16,
+        )
+        .reports_event_types();
+        let negotiated_nothing = keyboard_negotiated_nothing(&core.terminal);
+        let mut encoder = self.key_encoder.lock().ok()?;
+        let press = crate::input::TerminalKey::new(code, modifiers);
+        for _ in 0..count {
+            bytes.extend(encode_key_with(
+                &mut encoder,
+                negotiated_nothing,
+                press.clone(),
+            ));
+            if report_release {
+                bytes.extend(encode_key_with(
+                    &mut encoder,
+                    negotiated_nothing,
+                    press.clone().with_kind(KeyEventKind::Release),
+                ));
+            }
+        }
+        Some(bytes)
     }
 
     #[cfg(test)]
@@ -2314,6 +2535,22 @@ impl GhosttyPaneTerminal {
             .map(TerminalCompressionStep::Compressed)
     }
 
+    pub fn detection_ansi(&self) -> String {
+        self.core
+            .lock()
+            .ok()
+            .and_then(|mut core| {
+                let lines = core
+                    .terminal
+                    .rows()
+                    .ok()
+                    .map(|rows| usize::from(rows).max(1))
+                    .unwrap_or(DEFAULT_DETECTION_ROWS);
+                ghostty_recent_ansi(&mut core, lines, false).ok()
+            })
+            .unwrap_or_default()
+    }
+
     #[cfg(test)]
     pub fn recent_text(&self, lines: usize) -> String {
         self.recent_text_snapshot(lines).text
@@ -2355,6 +2592,19 @@ impl GhosttyPaneTerminal {
 
     pub fn recent_unwrapped_ansi(&self, lines: usize) -> String {
         self.recent_unwrapped_ansi_snapshot(lines).text
+    }
+
+    /// What to write after the text dump of [`Self::recent_unwrapped_ansi`] so a terminal seeded with it
+    /// has its cursor where this one does. The dump drops the blank rows under the last line, so a cursor
+    /// waiting on the fresh row after a full line (the usual state of a printing pane) would come back at
+    /// the end of that line and the next output would join it (fork issue 180).
+    #[cfg(unix)]
+    pub fn handoff_cursor_tail(&self) -> String {
+        self.core
+            .lock()
+            .ok()
+            .and_then(|core| handoff_cursor_tail_for_terminal(&core.terminal).ok())
+            .unwrap_or_default()
     }
 
     pub(crate) fn recent_unwrapped_ansi_snapshot(&self, lines: usize) -> TerminalReadSnapshot {
@@ -2642,14 +2892,40 @@ fn effective_cursor_state(
         .reported_cursor(current, Instant::now())
 }
 
+/// Tracks when this pane's open synchronized update began. A begin and its end
+/// inside one write are atomic under the core lock and change nothing; an end
+/// followed by a new begin in one write starts the hold clock again. Returns
+/// whether a block began, so the write can ask for a render at
+/// [`SYNC_HOLD_MAX`]: a stuck block stops holding with no input.
+fn observe_synchronized_output(core: &mut GhosttyPaneCore, active: bool, bytes: &[u8]) -> bool {
+    let began = match (core.sync_began_at.is_some(), active) {
+        (false, true) => true,
+        (true, true) => contains_synchronized_output_begin(bytes),
+        (true, false) => {
+            core.sync_began_at = None;
+            return false;
+        }
+        (false, false) => false,
+    };
+    if began {
+        core.sync_began_at = Some(Instant::now());
+    }
+    began
+}
+
+fn contains_synchronized_output_begin(bytes: &[u8]) -> bool {
+    bytes.windows(8).any(|window| window == b"\x1b[?2026h")
+}
+
 fn render_delay_after_pty_write(
     synchronized_output: bool,
+    synchronized_output_began: bool,
     has_kitty_graphics_sequence: bool,
     cursor_position_settle_delay: Option<Duration>,
     cursor_position_settle_enabled: bool,
 ) -> Option<Duration> {
     if synchronized_output {
-        None
+        synchronized_output_began.then_some(SYNC_HOLD_MAX)
     } else {
         let cursor_delay = cursor_position_settle_enabled
             .then_some(cursor_position_settle_delay)
@@ -3128,6 +3404,41 @@ fn ghostty_recent_ansi_for_terminal(
         false,
         unwrap,
     )
+}
+
+#[cfg(unix)]
+fn handoff_cursor_tail_for_terminal(
+    terminal: &crate::ghostty::Terminal,
+) -> Result<String, crate::ghostty::Error> {
+    if terminal.active_screen()? != crate::ghostty::ActiveScreen::Primary {
+        return Ok(String::new());
+    }
+    let total_rows = terminal.total_rows()?;
+    let rows = usize::from(terminal.rows()?);
+    if total_rows == 0 || rows == 0 {
+        return Ok(String::new());
+    }
+    let viewport_start = total_rows.saturating_sub(rows);
+    let cursor_row = viewport_start
+        .saturating_add(usize::from(terminal.cursor_y()?))
+        .min(total_rows.saturating_sub(1));
+    let mut last_content_row = None;
+    for row in (viewport_start..total_rows).rev() {
+        if !ghostty_screen_row(terminal, row as u32)?.trim().is_empty() {
+            last_content_row = Some(row);
+            break;
+        }
+    }
+    // An empty screen was not dumped, and a cursor on the last line already sits where the dump ends.
+    let Some(last_content_row) = last_content_row.filter(|last| cursor_row > *last) else {
+        return Ok(String::new());
+    };
+    let mut tail = "\r\n".repeat(cursor_row - last_content_row);
+    let column = terminal.cursor_x()?;
+    if column > 0 {
+        tail.push_str(&format!("\x1b[{}G", u32::from(column) + 1));
+    }
+    Ok(tail)
 }
 
 fn ghostty_recent_read_range(
@@ -3760,6 +4071,83 @@ pub(crate) fn test_encode_key_for_app(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn application_scroll_completes_generated_taps_for_event_reporting() {
+        use crate::api::schema::PaneApplicationScrollIntent as Intent;
+        use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+        for flags in [0, 1, 2, 3, 31] {
+            let (tx, _rx) = tokio::sync::mpsc::channel(4);
+            let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+            terminal.write(format!("\x1b[?1049h\x1b[>{flags}u").as_bytes());
+            let pane = super::GhosttyPaneTerminal::new(terminal, tx).unwrap();
+            for (intent, code, modifiers) in [
+                (Intent::PageUp, KeyCode::PageUp, KeyModifiers::empty()),
+                (Intent::PageDown, KeyCode::PageDown, KeyModifiers::empty()),
+                (Intent::Home, KeyCode::Home, KeyModifiers::empty()),
+                (Intent::End, KeyCode::End, KeyModifiers::empty()),
+                (Intent::CtrlHome, KeyCode::Home, KeyModifiers::CONTROL),
+                (Intent::CtrlEnd, KeyCode::End, KeyModifiers::CONTROL),
+            ] {
+                let key = crate::input::TerminalKey::new(code, modifiers);
+                let mut tap = pane.encode_terminal_key(key.clone());
+                if flags & 2 != 0 {
+                    tap.extend(pane.encode_terminal_key(key.with_kind(KeyEventKind::Release)));
+                }
+                assert_eq!(
+                    pane.encode_application_scroll(intent, 2).unwrap(),
+                    tap.repeat(2),
+                    "{flags}: {intent:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn application_scroll_ticks_use_current_wheel_modes_and_drop_after_screen_loss() {
+        use crate::api::schema::PaneApplicationScrollIntent as Intent;
+        use crossterm::event::{KeyCode, KeyModifiers, MouseEventKind};
+        for modes in ["\x1b[?1007l", "\x1b[?1007h", "\x1b[?1000h\x1b[?1006h"] {
+            let (tx, _rx) = tokio::sync::mpsc::channel(4);
+            let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+            terminal.write(format!("\x1b[?1049h{modes}").as_bytes());
+            let pane = super::GhosttyPaneTerminal::new(terminal, tx).unwrap();
+            let expected = match modes {
+                "\x1b[?1007l" => Vec::new(),
+                "\x1b[?1007h" => pane.encode_terminal_key(crate::input::TerminalKey::new(
+                    KeyCode::Up,
+                    KeyModifiers::empty(),
+                )),
+                _ => pane
+                    .encode_mouse_wheel(
+                        MouseEventKind::ScrollUp,
+                        crate::input::mouse::Position::Cell {
+                            column: 40,
+                            row: 12,
+                        },
+                        KeyModifiers::empty(),
+                    )
+                    .unwrap(),
+            };
+            assert_eq!(
+                pane.encode_application_scroll(Intent::WheelUp, 1).unwrap(),
+                expected
+            );
+            pane.core.lock().unwrap().terminal.write(b"\x1b[?1049l");
+            for intent in [
+                Intent::WheelUp,
+                Intent::WheelDown,
+                Intent::PageUp,
+                Intent::CtrlEnd,
+            ] {
+                assert!(pane
+                    .encode_application_scroll(intent, 1)
+                    .unwrap()
+                    .is_empty());
+            }
+            assert!(pane.encode_application_scroll(Intent::PageUp, 0).is_none());
+            assert!(pane.encode_application_scroll(Intent::PageUp, 65).is_none());
+        }
+    }
     use super::*;
     use ratatui::{layout::Rect, style::Color};
     use tokio::sync::mpsc;
@@ -4628,14 +5016,16 @@ mod tests {
                 .observe(Some(previous), now - Duration::from_millis(200));
         }
 
-        for bytes in [
-            b"\x1b[?2026h\x1b[15;4Hx\x1b[13;1H".as_slice(),
-            b"\x1b[0 q\x1b[13;1H \x1b[15;5H",
-            b"\x1b[?25h",
+        // Fork issue 126: the frame that opens a synchronized block schedules
+        // the SYNC_HOLD_MAX fallback render; the frames inside it do not.
+        for (bytes, opens_block) in [
+            (b"\x1b[?2026h\x1b[15;4Hx\x1b[13;1H".as_slice(), true),
+            (b"\x1b[0 q\x1b[13;1H \x1b[15;5H", false),
+            (b"\x1b[?25h", false),
         ] {
             let result = pane.process_pty_bytes(pane_id, 0, bytes, &tx);
             assert!(!result.request_render);
-            assert_eq!(result.render_delay, None);
+            assert_eq!(result.render_delay, opens_block.then_some(SYNC_HOLD_MAX));
             assert_eq!(pane.cursor_state(), Some(previous));
             assert!(pane.core.lock().unwrap().cursor_settle_state.pending());
         }
@@ -4711,21 +5101,28 @@ mod tests {
     fn cursor_settle_policy_controls_render_delay() {
         let delay = Some(CURSOR_POSITION_SETTLE);
         assert_eq!(
-            render_delay_after_pty_write(false, false, delay, true),
+            render_delay_after_pty_write(false, false, false, delay, true),
             delay
         );
         assert_eq!(
-            render_delay_after_pty_write(false, false, delay, false),
+            render_delay_after_pty_write(false, false, false, delay, false),
             None
         );
         assert_eq!(
-            render_delay_after_pty_write(false, true, delay, false),
+            render_delay_after_pty_write(false, false, true, delay, false),
             Some(KITTY_GRAPHICS_REDRAW_SETTLE)
         );
-        assert_eq!(render_delay_after_pty_write(true, false, delay, true), None);
+        assert_eq!(
+            render_delay_after_pty_write(true, false, false, delay, true),
+            None
+        );
+        assert_eq!(
+            render_delay_after_pty_write(true, true, false, delay, true),
+            Some(SYNC_HOLD_MAX)
+        );
         let jump_delay = Some(Duration::from_millis(100));
         assert_eq!(
-            render_delay_after_pty_write(false, true, jump_delay, true),
+            render_delay_after_pty_write(false, false, true, jump_delay, true),
             jump_delay
         );
     }
@@ -5433,6 +5830,93 @@ mod tests {
     }
 
     #[test]
+    fn clear_scrollback_purges_saved_lines_and_preserves_screen() {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(80, 5, 1_000_000).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let pane_id = PaneId::from_raw(1);
+        let lines = (0..20)
+            .map(|i| format!("line {i:02}\r\n"))
+            .collect::<String>();
+        pane.process_pty_bytes(pane_id, 0, lines.as_bytes(), &tx);
+
+        let before = pane.scroll_metrics().expect("metrics");
+        assert!(
+            before.max_offset_from_bottom > 0,
+            "expected saved scrollback"
+        );
+        let visible_before = pane.visible_text();
+
+        pane.clear_scrollback();
+
+        let after = pane.scroll_metrics().expect("metrics");
+        assert_eq!(
+            after.max_offset_from_bottom, 0,
+            "scrollback should be purged"
+        );
+        assert_eq!(
+            pane.visible_text(),
+            visible_before,
+            "visible screen must be preserved"
+        );
+    }
+
+    #[test]
+    fn clear_scrollback_is_a_safe_noop_on_empty_scrollback_and_alt_screen() {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(80, 5, 1_000_000).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let pane_id = PaneId::from_raw(1);
+
+        // Empty scrollback: nothing to purge, nothing disturbed.
+        pane.process_pty_bytes(pane_id, 0, b"prompt", &tx);
+        let visible_before = pane.visible_text();
+        pane.clear_scrollback();
+        assert_eq!(
+            pane.scroll_metrics()
+                .expect("metrics")
+                .max_offset_from_bottom,
+            0
+        );
+        assert_eq!(pane.visible_text(), visible_before);
+
+        // Alternate screen: the visible alt content must stay intact.
+        pane.process_pty_bytes(pane_id, 0, b"\x1b[?1049halt content", &tx);
+        let alt_visible = pane.visible_text();
+        pane.clear_scrollback();
+        assert_eq!(pane.visible_text(), alt_visible);
+    }
+
+    #[test]
+    fn herdr_clear_scrollback_purges_scrollback() {
+        // The herdr-originated clear feeds the emulator directly and purges
+        // the scrollback.
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(80, 5, 1_000_000).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let pane_id = PaneId::from_raw(1);
+        let lines = (0..20)
+            .map(|i| format!("line {i:02}\r\n"))
+            .collect::<String>();
+        pane.process_pty_bytes(pane_id, 0, lines.as_bytes(), &tx);
+        assert!(
+            pane.scroll_metrics()
+                .expect("metrics")
+                .max_offset_from_bottom
+                > 0
+        );
+
+        pane.clear_scrollback();
+
+        assert_eq!(
+            pane.scroll_metrics()
+                .expect("metrics")
+                .max_offset_from_bottom,
+            0
+        );
+    }
+
+    #[test]
     fn ghostty_kitty_pane_encodes_shift_enter_as_csi_u() {
         let (tx, _rx) = mpsc::channel(4);
         let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
@@ -6086,6 +6570,31 @@ mod tests {
         assert!(ansi.contains("\x1b["));
     }
 
+    /// Fork issue 146: a real faint cell (Claude Code's grey suggestion) is
+    /// dropped from every source, detection included, and typed text stays.
+    #[test]
+    fn dim_runs_are_dropped_from_the_real_snapshots_of_every_source() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut terminal = crate::ghostty::Terminal::new(30, 3, 100).unwrap();
+        terminal.write(b"\x1b[1m\xe2\x9d\xaf\x1b[0m typed \x1b[2mA/B as is\x1b[0m");
+        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
+        let drop = |ansi: String| crate::api::dim::drop_dim_runs(&ansi, false);
+
+        for text in [
+            drop(pane.visible_ansi()),
+            drop(pane.recent_ansi_snapshot(3).text),
+            drop(pane.detection_ansi()),
+        ] {
+            assert!(text.contains("typed"), "{text:?}");
+            assert!(!text.contains("A/B"), "{text:?}");
+            assert!(!text.contains('\x1b'), "{text:?}");
+        }
+        assert!(
+            pane.detection_text().contains("A/B as is"),
+            "plain keeps it"
+        );
+    }
+
     #[test]
     fn recent_ansi_can_read_styled_scrollback() {
         let (tx, _rx) = mpsc::channel(4);
@@ -6310,6 +6819,47 @@ mod tests {
         let end = pane_terminal.process_pty_bytes(pane_id, 0, b"\x1b[?2026l", &tx);
         assert!(end.request_render);
         assert_eq!(pane_terminal.synchronized_output_state(), (false, 2));
+    }
+
+    // Fork issue 126: the hold state a surface capture reads.
+    #[test]
+    fn synchronized_output_holds_until_it_ends_or_times_out() {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        let pane_terminal = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let pane_id = PaneId::from_raw(1);
+        assert_eq!(
+            pane_terminal.synchronized_output_state_at(Instant::now()),
+            (false, 0)
+        );
+
+        let begin = pane_terminal.process_pty_bytes(pane_id, 0, b"\x1b[?2026h", &tx);
+        assert_eq!(begin.render_delay, Some(SYNC_HOLD_MAX), "timeout render");
+        let now = Instant::now();
+        assert_eq!(pane_terminal.synchronized_output_state_at(now), (true, 1));
+        assert_eq!(
+            pane_terminal.synchronized_output_state_at(now + SYNC_HOLD_MAX),
+            (false, 1),
+            "a stuck block stops holding"
+        );
+
+        let body = pane_terminal.process_pty_bytes(pane_id, 0, b"hello", &tx);
+        assert_eq!(body.render_delay, None, "one timeout render per block");
+
+        pane_terminal.process_pty_bytes(pane_id, 0, b"\x1b[?2026l", &tx);
+        assert_eq!(
+            pane_terminal.synchronized_output_state_at(now),
+            (false, 2),
+            "the end releases the hold and changes the epoch"
+        );
+
+        pane_terminal.process_pty_bytes(pane_id, 0, b"plain output", &tx);
+        pane_terminal.process_pty_bytes(pane_id, 0, b"\x1b[?2026hwhole\x1b[?2026l", &tx);
+        assert_eq!(
+            pane_terminal.synchronized_output_state_at(Instant::now()),
+            (false, 2),
+            "a block inside one write is atomic"
+        );
     }
 
     #[test]
@@ -7322,6 +7872,22 @@ mod tests {
             ]
         );
         assert!(result.program_status_reports.is_empty());
+    }
+
+    // Fork: a core pane's stream carries the 7501 record herdr mirrors into it
+    // (core-status-mirror D5), so its printed status is never a program report.
+    #[tokio::test]
+    async fn an_ignored_pane_queues_no_program_status() {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+        let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal, tx).unwrap());
+        pane.ignore_program_status();
+        pane.queue_program_status_reports(vec![Some(ProgramStatus {
+            state: crate::detect::AgentState::Working,
+            agent: None,
+        })]);
+        assert!(pane.take_program_status_reports().is_empty());
+        assert!(pane.latest_program_status_report().is_none());
     }
 
     #[tokio::test]

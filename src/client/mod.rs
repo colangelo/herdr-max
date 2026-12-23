@@ -21,16 +21,22 @@ mod config_reload;
 mod direct_graphics;
 pub(crate) mod endpoint;
 mod endpoint_commands;
+#[cfg(unix)]
+pub(crate) use endpoint_commands::ENDPOINT_COMMAND_TIMEOUT;
 mod errors;
 mod events;
 mod frame_output;
 #[cfg(test)]
 mod frame_output_tests;
+mod handoff;
 mod handshake;
 mod image_files;
 mod input;
 mod loop_config;
 mod notifications;
+mod quiet_reconnect;
+mod reexec;
+mod rex_resume;
 mod shell;
 mod shell_runtime;
 mod startup;
@@ -49,12 +55,15 @@ use config_reload::reload_local_client_config;
 use config_reload::{apply_reload, init_logging};
 use events::ClientLoopEvent;
 use loop_config::ClientLoopConfig;
+use quiet_reconnect::*;
 use shell_runtime::*;
 use state::ClientState;
 #[cfg(unix)]
 use state::RetiredDirectGraphicsMatch;
 use transport::*;
 
+pub use rex_resume::capture_token_from_env as capture_rex_resume_token;
+pub(crate) use rex_resume::report_remote_launch as report_remote_resume;
 #[cfg(test)]
 pub(crate) use shell::{ClientShellConfig, ClientShellState};
 pub use startup::{run_client, run_terminal_attach};
@@ -78,6 +87,90 @@ use terminal_setup::{
     effective_mouse_capture, effective_sgr_pixel_mouse, set_mouse_capture,
     setup_direct_attach_terminal, setup_terminal, should_draw_host_cursor, TerminalGuard,
 };
+
+/// Keys, text, paste or mouse: input from the person at this client.
+#[cfg(unix)]
+fn events_are_user_input(events: &[crate::raw_input::RawInputEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            crate::raw_input::RawInputEvent::Key(_)
+                | crate::raw_input::RawInputEvent::Text(_)
+                | crate::raw_input::RawInputEvent::Paste(_)
+                | crate::raw_input::RawInputEvent::Mouse(_)
+        )
+    })
+}
+
+/// Input, or the host terminal's focus coming back: the person is likely
+/// about to type, so a dormant link starts its reconnect now and is usually
+/// back before the first key (fork issue 337).
+#[cfg(unix)]
+fn events_wake_remotes(events: &[crate::raw_input::RawInputEvent]) -> bool {
+    events_are_user_input(events)
+        || events
+            .iter()
+            .any(|event| matches!(event, crate::raw_input::RawInputEvent::OuterFocusGained))
+}
+
+/// A person's act among the events, for a core machine lease (core-phase5
+/// D3, review M7): a key, text, a paste, a click, a drag or a scroll; a bare
+/// pointer motion is none (mouse capture reports it whenever the pointer
+/// crosses the window).
+#[cfg(unix)]
+fn events_are_person_acts(events: &[crate::raw_input::RawInputEvent]) -> bool {
+    events.iter().any(|event| match event {
+        crate::raw_input::RawInputEvent::Key(_)
+        | crate::raw_input::RawInputEvent::Text(_)
+        | crate::raw_input::RawInputEvent::Paste(_) => true,
+        crate::raw_input::RawInputEvent::Mouse(mouse) => {
+            mouse.kind != crossterm::event::MouseEventKind::Moved
+        }
+        _ => false,
+    })
+}
+
+/// Whether SGR mouse reports (`ESC [ < b ; x ; y M`) hold a person's act:
+/// any report but a bare motion (motion bit 32 with no button, b & 3 == 3,
+/// and no wheel bit 64). Bytes that are no such report count as an act.
+#[cfg(unix)]
+fn sgr_mouse_is_person_act(data: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(data);
+    let reports: Vec<&str> = text.split("\x1b[<").skip(1).collect();
+    if reports.is_empty() {
+        return true;
+    }
+    reports.iter().any(|report| {
+        match report.split(';').next().and_then(|b| b.parse::<u32>().ok()) {
+            Some(b) => !(b & 32 != 0 && b & 3 == 3 && b & 64 == 0),
+            None => true,
+        }
+    })
+}
+
+/// User input restarts the dormancy wait; the first input after dormancy probes
+/// live remotes and retries waiting reconnects at once (fork issue 260). A
+/// person's act in it (`person`: not a bare pointer motion, review M7) renews
+/// this client's core machine lease, at most once a minute and off this
+/// thread (core-phase5 D3).
+#[cfg(unix)]
+fn wake_remotes_on_input(
+    input_clock: &mut endpoint::InputClock,
+    presence: &mut crate::core_machine::presence::ClientPresence,
+    supervisors: &mut endpoint::EndpointSupervisors,
+    write_stream: &mut endpoint::EndpointRegistry,
+    now: std::time::Instant,
+    person: bool,
+) {
+    if person {
+        presence.input(now);
+    }
+    if input_clock.input(now) == endpoint::Dormancy::Woke {
+        info!("input after dormancy: probing remote endpoints and retrying reconnects");
+        supervisors.set_remotes_dormant(false, now);
+        write_stream.set_remotes_dormant(false, now);
+    }
+}
 
 fn refresh_host_mouse_capture(enabled: bool, sgr_pixels: bool) {
     if let Err(err) = set_mouse_capture(enabled, sgr_pixels) {
@@ -176,7 +269,8 @@ fn run_client_with_mode(
     attach_request: Option<(String, bool)>,
     attach_escape: Option<AttachEscapeState>,
     log_message: &'static str,
-) -> io::Result<()> {
+    reconnecting: bool,
+) -> io::Result<handoff::ClientExit> {
     init_logging();
 
     let loaded_config = crate::config::Config::load();
@@ -194,6 +288,13 @@ fn run_client_with_mode(
         } else {
             crate::config::config_diagnostic_summary(&loaded_config.diagnostics)
         };
+    let startup_config_diagnostic = reexec::with_update_notice(startup_config_diagnostic);
+    #[cfg(unix)]
+    crate::platform::daemon_reaper::adopt_inherited(
+        std::env::var(crate::platform::daemon_reaper::SPAWNED_DAEMONS_ENV_VAR)
+            .ok()
+            .as_deref(),
+    );
     let shell_config = client_rendered_shell.then(|| {
         shell::ClientShellConfig::from_config(&loaded_config.config)
             .with_startup_config_diagnostic(startup_config_diagnostic)
@@ -233,14 +334,14 @@ fn run_client_with_mode(
     info!(path = %socket_path.display(), "{log_message}");
 
     let endpoint_catalog = if client_rendered_shell && !is_remote_client_process() {
-        endpoint::EndpointCatalog::load().unwrap_or_else(|error| {
+        endpoint::EndpointCatalog::load_with_core_machines().unwrap_or_else(|error| {
             warn!(%error, "saved SSH endpoint catalog is unavailable");
             endpoint::EndpointCatalog::default()
         })
     } else {
         endpoint::EndpointCatalog::default()
     };
-    let federated = endpoint_catalog.has_enabled_ssh();
+    let federated = endpoint_catalog.has_other_machines();
 
     let initial_stream = match crate::ipc::connect_local_stream(&socket_path) {
         Ok(stream) => Some(stream),
@@ -248,6 +349,8 @@ fn run_client_with_mode(
             warn!(%error, "Local is unavailable; keeping saved machines available");
             None
         }
+        // Mid-handoff the socket may be gone or not yet the new server's.
+        Err(_) if reconnecting => return Ok(handoff::ClientExit::Retry),
         Err(error) => {
             return Err(io::Error::other(
                 ClientError::ConnectionFailed(error).to_string(),
@@ -298,7 +401,7 @@ fn run_client_with_mode(
                 !is_remote_client_process(),
                 &AtomicBool::new(false),
             )
-            .map_err(|error| io::Error::other(error.to_string()))?;
+            .map_err(io::Error::other)?;
             if federated
                 && !endpoint::EndpointNegotiation::new(
                     handshake.endpoint_methods.clone().unwrap_or_default(),
@@ -329,6 +432,13 @@ fn run_client_with_mode(
             warn!(%error, "Local handshake failed; keeping saved machines available");
             None
         }
+        // Still the old server, refusing, or the new one not ready yet.
+        Err(error) if reconnecting && handoff::is_transient_attach_failure(&error) => {
+            return Ok(handoff::ClientExit::Retry);
+        }
+        Err(error) if client_rendered_shell && handoff::is_live_handoff_attach_failure(&error) => {
+            return Ok(handoff::ClientExit::HandedOff);
+        }
         Err(error) => return Err(error),
     };
 
@@ -340,22 +450,20 @@ fn run_client_with_mode(
         original_hook(info);
     }));
 
+    // Tell a terminal that can resume programs how to reattach this client.
+    // The client a `--remote` launcher starts stays silent; the launcher reports.
+    if client_rendered_shell {
+        rex_resume::report_attach(&mut io::stdout());
+    }
+
     // Create the tokio runtime.
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(io::Error::other)?;
 
-    let should_quit = Arc::new(AtomicBool::new(false));
-
-    // ctrlc's "termination" feature also catches SIGTERM/SIGHUP so direct
-    // termination signals still run the quit path and TerminalGuard::Drop.
-    let quit_flag = should_quit.clone();
-    if let Err(err) = ctrlc::set_handler(move || {
-        quit_flag.store(true, Ordering::Release);
-    }) {
-        warn!(%err, "failed to install termination handler; terminal restore relies on TerminalGuard::Drop and the panic hook");
-    }
+    let should_quit = handoff::new_session_quit_flag();
+    let session_quit = should_quit.clone();
 
     let result = rt.block_on(async {
         run_client_loop(
@@ -374,10 +482,21 @@ fn run_client_with_mode(
         .await
     });
 
+    // Stop the reader threads this session started; a reattached session
+    // starts its own.
+    session_quit.store(true, Ordering::Release);
+
     // Restore the terminal before printing any final status message.
     let terminal_restore_failed = terminal_guard.restore().is_err();
+    rex_resume::finish(&mut io::stdout());
 
     if let Err(err) = result {
+        // An app client follows its session to the server that took over. A
+        // direct terminal attach has no session to follow, so it exits.
+        if handoff::follows_handoff(&err, client_rendered_shell) {
+            rt.shutdown_timeout(Duration::from_millis(100));
+            return Ok(handoff::ClientExit::HandedOff);
+        }
         let _ = writeln!(io::stderr(), "herdr: {err}");
         rt.shutdown_timeout(Duration::from_millis(100));
         crate::logging::shutdown("client");
@@ -391,7 +510,7 @@ fn run_client_with_mode(
         let connection_lost_during_terminal_hangup =
             terminal_restore_failed && matches!(&err, ClientError::ConnectionLost(_));
         if detached || connection_lost_during_terminal_hangup {
-            return Ok(());
+            return Ok(handoff::ClientExit::Done);
         }
 
         std::process::exit(1);
@@ -399,7 +518,7 @@ fn run_client_with_mode(
 
     rt.shutdown_timeout(Duration::from_millis(100));
     crate::logging::shutdown("client");
-    Ok(())
+    Ok(handoff::ClientExit::Done)
 }
 
 // This guards server-supplied paths only. Client-owned temporary files generated
@@ -425,6 +544,43 @@ fn graphics_owner_is_active(
             .shell
             .as_ref()
             .is_some_and(|shell| shell.endpoint_is_active(owner))
+}
+
+/// How often a remote viewer looks at this machine's install (fork issue 486).
+#[cfg(unix)]
+const INSTALLED_BUILD_POLL: Duration = Duration::from_secs(30);
+
+/// A remote viewer runs this machine's binary, and no handoff here reaches it:
+/// it is attached to another machine's server. This thread watches the install
+/// and tells the loop once per new build, which leaves the session for the
+/// reconnect loop's follow. It ends with the session (the channel closes).
+#[cfg(unix)]
+fn spawn_installed_build_watch(event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>) {
+    let watch = move || loop {
+        std::thread::sleep(INSTALLED_BUILD_POLL);
+        if event_tx.is_closed() {
+            return;
+        }
+        let Some((target, installed)) = reexec::installed_build_to_follow() else {
+            continue;
+        };
+        if !reexec::first_notice_of_install(&target) {
+            continue;
+        }
+        info!(%installed, target = %target.display(), "remote viewer: another build is installed here");
+        if event_tx
+            .blocking_send(ClientLoopEvent::InstalledBuildChanged)
+            .is_err()
+        {
+            return;
+        }
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("herdr-install-watch".into())
+        .spawn(watch)
+    {
+        warn!(%error, "remote viewer: could not start the install watch");
+    }
 }
 
 /// The main client event loop.
@@ -489,16 +645,49 @@ async fn run_client_loop(
         repaint_pending: false,
         presentation_frozen: false,
         deferred_local_activation: None,
+        quiet_links: endpoint::QuietLinks::default(),
         draw_host_cursor,
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
     };
-    let mut federated = endpoint_catalog.has_enabled_ssh();
+    let mut federated = endpoint_catalog.has_other_machines();
     if let Some(shell) = state.shell.as_mut() {
         shell.set_host_reports_key_releases(config.host_escape_disambiguation_active);
         shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
         shell.set_graphics_cell_size(initial_cell_width_px, initial_cell_height_px);
         shell.set_endpoint_catalog(&endpoint_catalog.ssh);
+        shell.set_endpoint_spawn_on_machine(
+            &endpoint::ClientEndpointId::Local,
+            initial
+                .as_ref()
+                .and_then(|(_, handshake)| handshake.endpoint_capabilities.as_ref())
+                .is_some_and(|capabilities| {
+                    capabilities.iter().any(|capability| {
+                        capability == crate::protocol::endpoint::SPAWN_ON_MACHINE_CAPABILITY
+                    })
+                }),
+        );
+        #[cfg(unix)]
+        {
+            shell.set_core_endpoints(&endpoint_catalog.core_names());
+            shell.set_local_core_machines(
+                endpoint_catalog
+                    .core
+                    .iter()
+                    .map(|machine| (machine.name.to_string(), machine.gate.clone()))
+                    .collect(),
+            );
+            // D8: one notice per run for a Mac reached both ways; both stay.
+            for (label, machine) in endpoint_catalog.machines_on_two_paths() {
+                shell.notice_machine_on_two_paths(&label, &machine);
+            }
+        }
+        shell.set_endpoint_server_version(
+            &endpoint::ClientEndpointId::Local,
+            initial
+                .as_ref()
+                .and_then(|(_, handshake)| handshake.server_version.clone()),
+        );
         shell.set_endpoint_methods_for(
             &endpoint::ClientEndpointId::Local,
             initial
@@ -538,6 +727,10 @@ async fn run_client_loop(
     let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<ClientLoopEvent>(256);
     #[cfg(unix)]
     let stdin_tx = event_tx.clone();
+    #[cfg(unix)]
+    if is_remote_client {
+        spawn_installed_build_watch(event_tx.clone());
+    }
 
     let mut endpoint_commands = endpoint_commands::EndpointCommands::default();
 
@@ -612,6 +805,13 @@ async fn run_client_loop(
         );
     });
 
+    #[cfg(unix)]
+    if rex_resume::active() && state.attach_escape.is_none() {
+        let continue_tx = event_tx.clone();
+        let continue_quit = should_quit.clone();
+        std::thread::spawn(move || rex_resume::watch_continue(continue_tx, continue_quit));
+    }
+
     let mut write_stream = if let Some((stream, handshake)) = initial {
         let max_frame_size = if state.kitty_graphics_enabled {
             MAX_GRAPHICS_FRAME_SIZE
@@ -621,7 +821,8 @@ async fn run_client_loop(
         let negotiation = endpoint::EndpointNegotiation::new(
             handshake.endpoint_methods.unwrap_or_default(),
             handshake.endpoint_capabilities.unwrap_or_default(),
-        );
+        )
+        .with_server_version(handshake.server_version);
         let surface_decoder = negotiated_surface_decoder(&negotiation);
         let transport = start_endpoint_transport(
             stream,
@@ -642,6 +843,26 @@ async fn run_client_loop(
     };
     let mut supervisors =
         endpoint::EndpointSupervisors::new(&endpoint_catalog.ssh, std::time::Instant::now());
+    #[cfg(unix)]
+    supervisors.reconcile_core(&endpoint_catalog.core_names(), std::time::Instant::now());
+    // `herdr --remote` runs this client over a forwarded socket: its local
+    // endpoint reaches the remote machine (fork issue 260).
+    supervisors.set_local_is_remote(is_remote_client);
+    // A `herdr --remote` client can reconnect Local through its launcher's
+    // forwarded socket when the far server takes a fresh surface: that keeps a
+    // link that closed while dormant from ending the tab (fork issue 337).
+    let remote_local_path = (is_remote_client
+        && state.shell.is_some()
+        && write_stream
+            .connection(&endpoint::ClientEndpointId::Local)
+            .is_some_and(|connection| connection.negotiation.supports_surface_interest()))
+    .then(client_socket_path);
+    #[cfg(unix)]
+    let mut input_clock = endpoint::InputClock::new(std::time::Instant::now());
+    #[cfg(unix)]
+    let mut presence = crate::core_machine::presence::ClientPresence::start();
+    // Local shut down for a live handoff and has not come back online since.
+    let mut local_handed_off = false;
     if federated {
         supervisors.add_local(
             client_socket_path(),
@@ -666,6 +887,12 @@ async fn run_client_loop(
     let mut pending_catalog: Option<Result<Vec<endpoint::SavedSshEndpoint>, String>> = None;
     if state.shell.is_some() && !is_remote_client && state.attach_escape.is_none() {
         catalog_reload::watch_profiles(event_tx.clone(), should_quit.clone());
+        #[cfg(unix)]
+        catalog_reload::watch_core_machines(
+            event_tx.clone(),
+            should_quit.clone(),
+            endpoint_catalog.core.clone(),
+        );
     }
 
     // This (foreground) client owns the prefix ASCII input-source switch
@@ -781,6 +1008,11 @@ async fn run_client_loop(
                 supervisors.retry_now(&endpoint_id, now);
             }
         }
+        settle_quiet_links(
+            &mut state,
+            &mut write_stream,
+            pending_activation.is_some() || scheduled_activation.is_some(),
+        );
         if let Some(shell) = state.shell.as_ref() {
             supervisors.spawn_due(
                 now,
@@ -848,8 +1080,58 @@ async fn run_client_loop(
                 }
             }
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
+            // A core machine listed after the client started, or one no
+            // longer listed (PR D's second read, item 3).
             #[cfg(unix)]
-            ClientLoopEvent::StdinInput(data) => {
+            ClientLoopEvent::CoreMachines(machines) => {
+                let now = std::time::Instant::now();
+                endpoint_catalog.core = machines;
+                let names = endpoint_catalog.core_names();
+                if !federated && !names.is_empty() {
+                    federated = true;
+                    supervisors.add_local(
+                        client_socket_path(),
+                        write_stream
+                            .connection(&endpoint::ClientEndpointId::Local)
+                            .map(|connection| connection.generation),
+                        now,
+                    );
+                }
+                for endpoint_id in supervisors.reconcile_core(&names, now) {
+                    write_stream.disconnect(&endpoint_id);
+                    let cancelled = endpoint_commands.disconnect(&endpoint_id);
+                    state.forget_endpoint_graphics(&endpoint_id);
+                    if let Some(shell) = state.shell.as_mut() {
+                        for request_id in cancelled {
+                            shell.cancel_endpoint_request(&request_id);
+                        }
+                        shell.retire_endpoint(&endpoint_id);
+                    }
+                }
+                if let Some(shell) = state.shell.as_mut() {
+                    shell.set_core_endpoints(&names);
+                    shell.set_local_core_machines(
+                        endpoint_catalog
+                            .core
+                            .iter()
+                            .map(|machine| (machine.name.to_string(), machine.gate.clone()))
+                            .collect(),
+                    );
+                }
+                let (cols, rows) = state.reported_size;
+                if let Some(frame) = state
+                    .shell
+                    .as_mut()
+                    .and_then(|shell| shell.compose(cols, rows))
+                {
+                    state.present_frame(frame);
+                }
+            }
+            #[cfg(unix)]
+            ClientLoopEvent::StdinInput {
+                data,
+                alt_from_held_escape,
+            } => {
                 let image_bridge_active = endpoint_accepts_local_images(
                     is_remote_client,
                     write_stream.active_id(),
@@ -898,17 +1180,32 @@ async fn run_client_loop(
                             continue;
                         }
                     }
-                    let events = crate::raw_input::parse_framed_input(&data);
-                    if events.iter().any(|event| {
-                        matches!(
-                            event,
-                            crate::raw_input::RawInputEvent::Key(_)
-                                | crate::raw_input::RawInputEvent::Text(_)
-                                | crate::raw_input::RawInputEvent::Paste(_)
-                                | crate::raw_input::RawInputEvent::Mouse(_)
-                        )
-                    }) {
+                    let mut events = crate::raw_input::parse_framed_input(&data);
+                    if alt_from_held_escape {
+                        crate::raw_input::mark_alt_from_held_escape(&mut events);
+                    }
+                    if events_are_user_input(&events) {
                         supervisors.user_activity(now);
+                    }
+                    if events_wake_remotes(&events) {
+                        wake_remotes(
+                            &mut state,
+                            &mut write_stream,
+                            &mut endpoint_commands,
+                            &mut supervisors,
+                            &mut pending_activation,
+                            &mut input_clock,
+                            &mut presence,
+                            now,
+                            events_are_person_acts(&events),
+                            DormantLinkPolicy {
+                                dormant: true,
+                                federated,
+                                remote_local: remote_local_path.as_deref(),
+                            },
+                            &host_mouse_capture_active,
+                            &host_sgr_pixels_active,
+                        )?;
                     }
                     if crate::raw_input::events_require_host_mode_refresh(&events) {
                         refresh_host_mouse_capture(
@@ -990,6 +1287,26 @@ async fn run_client_loop(
                     }
                 } else {
                     let events = crate::raw_input::parse_framed_input(&data);
+                    if events_wake_remotes(&events) {
+                        wake_remotes(
+                            &mut state,
+                            &mut write_stream,
+                            &mut endpoint_commands,
+                            &mut supervisors,
+                            &mut pending_activation,
+                            &mut input_clock,
+                            &mut presence,
+                            now,
+                            events_are_person_acts(&events),
+                            DormantLinkPolicy {
+                                dormant: true,
+                                federated,
+                                remote_local: remote_local_path.as_deref(),
+                            },
+                            &host_mouse_capture_active,
+                            &host_sgr_pixels_active,
+                        )?;
+                    }
                     if crate::raw_input::events_require_host_surface_redraw(
                         &events,
                         state.redraw_on_focus_gained,
@@ -1114,6 +1431,14 @@ async fn run_client_loop(
             ClientLoopEvent::PixelMouse(data, geometry) => {
                 if state.shell.is_some() {
                     supervisors.user_activity(now);
+                    wake_remotes_on_input(
+                        &mut input_clock,
+                        &mut presence,
+                        &mut supervisors,
+                        &mut write_stream,
+                        now,
+                        sgr_mouse_is_person_act(&data),
+                    );
                     let (outcome, frame) = {
                         let shell = state.shell.as_mut().expect("checked shell mode");
                         let outcome = shell.handle_pixel_mouse(&data, geometry);
@@ -1273,6 +1598,17 @@ async fn run_client_loop(
                     }
                 }
             }
+            #[cfg(unix)]
+            ClientLoopEvent::TerminalRegained => {
+                rex_resume::report_attach(&mut io::stdout());
+            }
+            // The reconnect loop's follow execs the installed build and
+            // reattaches to the same server (fork issue 486).
+            #[cfg(unix)]
+            ClientLoopEvent::InstalledBuildChanged => {
+                info!("this machine installed another build; the remote viewer follows it");
+                return Err(handoff::federated_handoff_exit());
+            }
             ClientLoopEvent::TerminalUnavailable(err) => {
                 info!(err = %err, "client terminal unavailable; detaching");
                 let _ = write_to_server(&mut write_stream, &ClientMessage::Detach);
@@ -1360,13 +1696,17 @@ async fn run_client_loop(
                     status,
                     message,
                 } => {
-                    if !supervisors.record_status(&endpoint_id, generation, status, now) {
-                        continue;
-                    }
-                    if status == endpoint::ClientEndpointStatus::Attention {
-                        warn!(endpoint = %endpoint_id.storage_key(), generation, error = %message, "endpoint needs attention");
-                    }
-                    present_endpoint_connection_failure(&mut state, &endpoint_id, status, message);
+                    handle_endpoint_status(
+                        &mut state,
+                        &mut supervisors,
+                        endpoint_id,
+                        generation,
+                        status,
+                        message,
+                        now,
+                        federated,
+                        local_handed_off,
+                    )?;
                 }
                 endpoint::EndpointSupervisorEvent::Connected {
                     endpoint_id,
@@ -1383,11 +1723,36 @@ async fn run_client_loop(
                     ) {
                         continue;
                     }
+                    if endpoint_id.is_local() {
+                        let follow = handoff::federated_local_follows_build(
+                            true,
+                            local_handed_off,
+                            &crate::build_info::version(),
+                            negotiation.server_version(),
+                            std::env::var(reexec::REEXEC_ENV_VAR).ok().as_deref(),
+                        );
+                        local_handed_off = false;
+                        if follow {
+                            info!(
+                                server_version = negotiation.server_version().unwrap_or("unknown"),
+                                "Local came back on another build after a live handoff; following it"
+                            );
+                            return Err(handoff::federated_handoff_exit());
+                        }
+                    }
                     let surface_decoder = negotiated_surface_decoder(&negotiation);
                     let agent_view_projection_supported = negotiation.supports_capability(
                         crate::protocol::endpoint::AGENT_VIEW_PROJECTION_CAPABILITY,
                     );
+                    let spawn_on_machine = negotiation.supports_capability(
+                        crate::protocol::endpoint::SPAWN_ON_MACHINE_CAPABILITY,
+                    );
                     let frame = state.shell.as_mut().and_then(|shell| {
+                        shell.set_endpoint_spawn_on_machine(&endpoint_id, spawn_on_machine);
+                        shell.set_endpoint_server_version(
+                            &endpoint_id,
+                            negotiation.server_version().map(str::to_owned),
+                        );
                         shell.set_endpoint_methods_for(&endpoint_id, Some(negotiation.methods()));
                         shell.set_endpoint_agent_view_projection_supported(
                             &endpoint_id,
@@ -1432,6 +1797,11 @@ async fn run_client_loop(
                 }
                 if let Err(error) = endpoint_catalog.store_selection() {
                     warn!(%error, "failed to persist desired endpoint selection");
+                }
+                if hold_activation_for_quiet_link(&mut state, &write_stream, &endpoint_id, &target)
+                {
+                    // Selected: it is activated on this target once its link is back.
+                    continue;
                 }
                 begin_endpoint_activation(
                     &mut state,
@@ -1804,6 +2174,12 @@ async fn run_client_loop(
                         if !federated && endpoint_id.is_local() {
                             return Err(ClientError::ServerShutdown { reason });
                         }
+                        if endpoint_id.is_local()
+                            && reason.as_deref()
+                                == Some(crate::protocol::LIVE_HANDOFF_SHUTDOWN_REASON)
+                        {
+                            local_handed_off = true;
+                        }
                         write_stream.fail(
                             &endpoint_id,
                             io::Error::new(
@@ -2011,7 +2387,7 @@ async fn run_client_loop(
                             let (width, height) = state.reported_size;
                             let frame = state.shell.as_mut().and_then(|shell| {
                                 shell
-                                    .show_copy_feedback(std::time::Instant::now())
+                                    .show_forwarded_copy_feedback(&data, std::time::Instant::now())
                                     .then(|| shell.compose(width, height))
                                     .flatten()
                             });
@@ -2113,6 +2489,16 @@ async fn run_client_loop(
                             continue;
                         }
                         let snapshot = match endpoint::decode_endpoint_control(&kind, &data) {
+                            Ok(endpoint::EndpointControlMessage::ClipboardOrigin(origin)) => {
+                                if let Some(shell) = state.shell.as_mut() {
+                                    shell.cache_clipboard_origin(
+                                        &endpoint_id,
+                                        Some(generation),
+                                        origin,
+                                    );
+                                }
+                                continue;
+                            }
                             Ok(endpoint::EndpointControlMessage::HealthPong) => continue,
                             Ok(endpoint::EndpointControlMessage::AgentViewProjection(
                                 projection,
@@ -2215,26 +2601,13 @@ async fn run_client_loop(
                             .map_or(endpoint::ClientEndpointId::Local, |profile_id| {
                                 endpoint::ClientEndpointId::Ssh(profile_id.clone())
                             });
-                        let activation_ready = state.shell.as_ref().is_some_and(|shell| {
-                            shell.endpoint_has_snapshot(&selected_endpoint)
-                                && (!write_stream
-                                    .connection(write_stream.active_id())
-                                    .is_some_and(|connection| connection.surface_active)
-                                    || shell.endpoint_boot_id(write_stream.active_id()).is_some())
-                        });
-                        let needs_surface = write_stream
-                            .connection(&selected_endpoint)
-                            .is_some_and(|connection| !connection.surface_active);
-                        if activation_ready
-                            && needs_surface
-                            && pending_activation.is_none()
-                            && state.deferred_local_activation.is_none()
-                        {
-                            scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
-                                endpoint_id: selected_endpoint,
-                                target: None,
-                                force: false,
-                            });
+                        if let Some(event) = selected_endpoint_activation(
+                            &mut state,
+                            &write_stream,
+                            selected_endpoint,
+                            pending_activation.is_none(),
+                        ) {
+                            scheduled_activation = Some(event);
                         }
                     }
                     ServerMessage::Welcome { .. } => {
@@ -2263,42 +2636,28 @@ async fn run_client_loop(
                 state
                     .detached_process_children
                     .retain_mut(|child| child.try_wait().ok().flatten().is_none());
+                #[cfg(unix)]
+                tick_remote_dormancy(&mut input_clock, &mut supervisors, &mut write_stream, now);
                 write_stream.tick_health(now);
-                for failure in write_stream.take_failures() {
-                    if write_stream.connection(&failure.endpoint_id).is_some()
-                        && !write_stream.accepts(&failure.endpoint_id, failure.generation)
-                    {
-                        continue;
-                    }
-                    warn!(
-                        endpoint = %failure.endpoint_id.storage_key(),
-                        error = %failure.message,
-                        "endpoint transport failed"
-                    );
-                    if !federated && failure.endpoint_id.is_local() {
-                        return Err(ClientError::ConnectionLost(io::Error::new(
-                            failure.kind,
-                            failure.message,
-                        )));
-                    }
-                    if handle_endpoint_disconnect(
-                        &mut state,
-                        &mut write_stream,
-                        &mut endpoint_commands,
-                        &mut supervisors,
-                        &mut pending_activation,
-                        &failure.endpoint_id,
-                        failure.generation,
-                        now,
-                        &format!("{}; reconnecting", failure.message),
-                    ) {
-                        clear_endpoint_host_effects(
-                            &mut state,
-                            &host_mouse_capture_active,
-                            &host_sgr_pixels_active,
-                        );
-                    }
-                }
+                #[cfg(unix)]
+                let remotes_dormant = input_clock.is_dormant();
+                #[cfg(not(unix))]
+                let remotes_dormant = false;
+                handle_transport_failures(
+                    &mut state,
+                    &mut write_stream,
+                    &mut endpoint_commands,
+                    &mut supervisors,
+                    &mut pending_activation,
+                    now,
+                    &DormantLinkPolicy {
+                        dormant: remotes_dormant,
+                        federated,
+                        remote_local: remote_local_path.as_deref(),
+                    },
+                    &host_mouse_capture_active,
+                    &host_sgr_pixels_active,
+                )?;
                 // A revoked transport changes the safe rollback destination. Handle those
                 // failures before applying a timeout to the remaining activation phase.
                 if pending_activation
@@ -2333,6 +2692,13 @@ async fn run_client_loop(
                     let (effects, outcome, frame) = {
                         let shell = state.shell.as_mut().expect("checked shell mode");
                         let mut outcome = shell.tick_selection_autoscroll(now);
+                        shell.tick_wheel_glide(now, &mut outcome);
+                        shell.tick_todo_panel(&mut outcome);
+                        shell.tick_notification_center(&mut outcome);
+                        shell.tick_todo_editor(&mut outcome);
+                        shell.tick_move_picker(&mut outcome);
+                        shell.tick_todo_board(&mut outcome);
+                        shell.tick_work_panel(&mut outcome);
                         for expired in expired_endpoints {
                             if !shell.endpoint_is_active(&expired.endpoint_id) {
                                 continue;
@@ -2349,7 +2715,11 @@ async fn run_client_loop(
                         outcome.repaint |= notification_repaint
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
-                            | shell.tick_endpoint_error(now);
+                            | shell.tick_endpoint_error(now)
+                            | shell.tick_activity(now)
+                            | shell.tick_sort_motion(now)
+                            | shell.tick_pane_labels(now)
+                            | shell.tick_repeat_window(now);
                         let frame = outcome
                             .repaint
                             .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
@@ -2389,3 +2759,48 @@ async fn run_client_loop(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod person_act_tests {
+    use super::{events_are_person_acts, sgr_mouse_is_person_act};
+    use crate::raw_input::RawInputEvent;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    fn mouse(kind: MouseEventKind) -> RawInputEvent {
+        RawInputEvent::Mouse(MouseEvent {
+            kind,
+            column: 3,
+            row: 4,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
+    // M7 (core-phase5 D3): a bare pointer motion over the window renews no
+    // core machine lease; a click, a drag, a scroll or a paste does.
+    #[test]
+    fn a_pointer_motion_is_no_persons_act_for_a_lease() {
+        assert!(!events_are_person_acts(&[mouse(MouseEventKind::Moved)]));
+        assert!(!events_are_person_acts(&[
+            mouse(MouseEventKind::Moved),
+            mouse(MouseEventKind::Moved)
+        ]));
+        assert!(events_are_person_acts(&[mouse(MouseEventKind::Down(
+            MouseButton::Left
+        ))]));
+        assert!(events_are_person_acts(&[mouse(MouseEventKind::Drag(
+            MouseButton::Left
+        ))]));
+        assert!(events_are_person_acts(&[mouse(MouseEventKind::ScrollUp)]));
+        assert!(events_are_person_acts(&[RawInputEvent::Paste("x".into())]));
+        assert!(!events_are_person_acts(&[RawInputEvent::OuterFocusGained]));
+        // SGR pixel reports: 35 is a motion with no button, 32 a left drag,
+        // 0 a press, 64 a wheel.
+        assert!(!sgr_mouse_is_person_act(b"\x1b[<35;120;40M"));
+        assert!(!sgr_mouse_is_person_act(
+            b"\x1b[<35;120;40M\x1b[<35;121;40M"
+        ));
+        assert!(sgr_mouse_is_person_act(b"\x1b[<32;120;40M"));
+        assert!(sgr_mouse_is_person_act(b"\x1b[<0;120;40M"));
+        assert!(sgr_mouse_is_person_act(b"\x1b[<64;120;40M"));
+    }
+}

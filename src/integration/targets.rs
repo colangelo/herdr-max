@@ -1161,6 +1161,7 @@ fn ensure_letta_session_hook(hooks: &mut Map<String, Value>, command: String) ->
 
 pub(crate) fn install_letta() -> io::Result<LettaInstallPaths> {
     let dir = letta_dir()?;
+    check_config_targets(&dir, &["settings.json"])?;
     if !dir.is_dir() {
         return Err(io::Error::other(format!(
             "letta code config directory not found at {}. install letta code first",
@@ -1197,44 +1198,28 @@ pub(crate) fn install_letta() -> io::Result<LettaInstallPaths> {
     let settings_contents = serde_json::to_string_pretty(&settings)?;
     let (hook_staged, hook_backup) =
         prepare_letta_install_file(&hook_path, LETTA_HOOK_ASSET.as_bytes(), true, false)?;
-    let (settings_staged, settings_backup) =
-        match prepare_letta_install_file(&settings_path, settings_contents.as_bytes(), false, true)
-        {
-            Ok(paths) => paths,
-            Err(err) => {
-                cleanup_letta_install_artifact(&hook_staged);
-                return Err(err);
-            }
-        };
 
     let hook_had_original = match publish_letta_install_file(&hook_path, &hook_staged, &hook_backup)
     {
         Ok(had_original) => had_original,
         Err(err) => {
             cleanup_letta_install_artifact(&hook_staged);
-            cleanup_letta_install_artifact(&settings_staged);
             return Err(err);
         }
     };
 
-    let settings_had_original =
-        match publish_letta_install_file(&settings_path, &settings_staged, &settings_backup) {
-            Ok(had_original) => had_original,
-            Err(err) => {
-                let err = combine_letta_install_errors(
-                    err,
-                    rollback_letta_install_file(&hook_path, &hook_backup, hook_had_original),
-                );
-                cleanup_letta_install_artifact(&settings_staged);
-                return Err(err);
-            }
-        };
+    // settings.json is user-owned config: write it through the protected writer so
+    // a symlinked file keeps its link and its target is updated in place.
+    if let Err(err) = write_config(&settings_path, settings_contents) {
+        let err = combine_letta_install_errors(
+            err,
+            rollback_letta_install_file(&hook_path, &hook_backup, hook_had_original),
+        );
+        return Err(err);
+    }
 
     if hook_had_original {
         cleanup_letta_install_artifact(&hook_backup);
-    }
-    if settings_had_original {
-        cleanup_letta_install_artifact(&settings_backup);
     }
 
     Ok(LettaInstallPaths {
@@ -1390,6 +1375,7 @@ pub(crate) fn uninstall_qwen() -> io::Result<QwenUninstallResult> {
 
 pub(crate) fn uninstall_letta() -> io::Result<LettaUninstallResult> {
     let dir = letta_dir()?;
+    check_config_targets(&dir, &["settings.json"])?;
     let hook_path = dir.join("hooks").join(LETTA_HOOK_INSTALL_NAME);
     let settings_path = dir.join("settings.json");
     let mut updated_settings = false;
@@ -1414,7 +1400,7 @@ pub(crate) fn uninstall_letta() -> io::Result<LettaUninstallResult> {
         }
 
         if updated_settings {
-            fs::write(&settings_path, serde_json::to_string_pretty(&settings)?)?;
+            write_config(&settings_path, serde_json::to_string_pretty(&settings)?)?;
         }
     }
 

@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::io;
 use std::path::Path;
 use std::sync::{
@@ -21,18 +20,67 @@ use tracing::{error, info, warn};
 use crate::detect::{Agent, AgentState};
 use crate::events::AppEvent;
 use crate::layout::PaneId;
-use crate::pty::actor::{PtyIoActor, PtyIoActorConfig, PtyIoActorHandle, PtyReadResult};
 use crate::render_signal::RenderSignal;
+pub(crate) use input_activity::InputActivity;
+pub use input_activity::InputSource;
+#[cfg(unix)]
+pub(crate) use runtime_io::core_machines;
+pub(crate) use runtime_io::core_session_name;
+pub(crate) use runtime_io::set_preferred_runtime;
+pub(crate) use runtime_io::CoreProgramRun;
+pub(crate) use runtime_io::CoreRunCheck;
+pub(crate) use runtime_io::CoreTerminalLink;
+pub(crate) use runtime_io::GuardedEndRefusal;
+use runtime_io::PaneIo;
+use runtime_io::PtyReadResult;
+pub(crate) use runtime_io::PtyReason;
+pub(crate) use runtime_io::UnconfirmedKill;
+#[cfg(unix)]
+pub(crate) use runtime_io::{
+    core_attach_failure, find_pane_core_terminals, CoreAttachFailure, PaneCoreSearch,
+};
+pub(crate) use runtime_io::{
+    core_gave_up, core_session_answers, herdr_session_label, note_core_loss, orphan_core_terminals,
+    primary_core_answers, reset_core_loss_guard, set_core_events, set_core_pty_panes, stable_name,
+    starts_on_core, unclaimed_core_terminals, RuntimeChoice, UnclaimedCoreTerminal,
+    UnendedCoreProgram,
+};
+#[cfg(unix)]
+pub(crate) use runtime_io::{end_orphan_core_terminal, orphan_core_link};
+#[cfg(not(test))]
+pub(crate) use runtime_io::{publish_core_extras, publish_core_spaces};
+#[cfg(unix)]
+pub(crate) use runtime_io::{set_core_label_sync, write_core_label};
+#[cfg(unix)]
+pub(crate) use runtime_io::{view_connector, view_link, CoreConnector};
+#[cfg(unix)]
+pub(crate) use runtime_io::{
+    CoreAddress, CoreFact, CoreSize, CoreViewerFact, CoreViewerInput, LabelWrite, Observed,
+    ViewerDraft,
+};
+pub(crate) use runtime_io::{CoreStatusApp, CoreStatusRecord, CoreStatusWord};
+#[cfg(all(test, unix))]
+pub(crate) use runtime_io::{FakeConfig, FakeCore, FAKE_CORE_PID};
 
 mod agent_detection;
 mod background_agent;
 mod cursor;
 mod input;
+mod input_activity;
 mod kitty_keyboard;
 mod osc;
+mod runtime_io;
+pub(crate) use runtime_io::{SubmitGate, SUBMIT_GATE_REFUSED};
 mod state;
 mod terminal;
 mod xtgettcap;
+
+// Pins the PTY-backed runtime before the backend seam (openspec/changes/runtime-seam).
+#[cfg(all(test, unix))]
+mod runtime_characterization_tests;
+// Live checks of the herdr-core backend (openspec/changes/core-backend).
+#[cfg(all(test, unix))]
+mod core_backend_live_tests;
 
 use self::agent_detection::{
     codex_prompt_ready, decide_detection_screen_read, decide_screen_detection_publish,
@@ -41,16 +89,22 @@ use self::agent_detection::{
     DetectionScreenReadInput, DetectionTextCache, PendingIdleConfirmation,
     ScreenDetectionPublishInput, AGENT_PENDING_IDLE_RECHECK, AGENT_STARTUP_GRACE_WINDOW,
 };
+#[cfg(unix)]
+#[cfg(unix)]
+use self::agent_detection::{should_hold_seeded_detection, BasicDetectionSeedInit};
 use self::background_agent::{AgentJobStatus, AgentJobTracker};
 #[cfg(test)]
 pub(crate) use self::terminal::test_encode_key_for_app;
 #[cfg(unix)]
 pub use self::terminal::InputState;
-use self::terminal::{GhosttyPaneTerminal, PaneTerminal};
+#[cfg(test)]
+pub(crate) use self::terminal::SYNC_HOLD_MAX;
 pub(crate) use self::terminal::{
-    TerminalCompressionStep, TerminalDirtyPatch, TerminalDirtyPatchOutcome, TerminalReadSnapshot,
-    TerminalSearchDirection, TerminalSearchWindow, TerminalTextPoint, TerminalWordMotion,
+    DetectedVerdict, TerminalCompressionStep, TerminalDirtyPatch, TerminalDirtyPatchOutcome,
+    TerminalReadSnapshot, TerminalSearchDirection, TerminalSearchWindow, TerminalTextPoint,
+    TerminalWordMotion,
 };
+use self::terminal::{GhosttyPaneTerminal, PaneTerminal};
 pub use self::{
     state::PaneState,
     terminal::{ScrollMetrics, TerminalCursorState},
@@ -120,28 +174,89 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
         cmd.env(FISH_HANDLE_REFLOW_ENV_VAR, "0");
     }
     // Host handles refer to the outer terminal, never to this pane.
-    for key in [
-        "ITERM_SESSION_ID",
-        "LC_TERMINAL",
-        "LC_TERMINAL_VERSION",
-        "WEZTERM_PANE",
-        "KITTY_WINDOW_ID",
-        "WT_SESSION",
-        "TMUX",
-        "TMUX_PANE",
-        "STY",
-        "ZELLIJ",
-        "ZELLIJ_SESSION_NAME",
-        "ZELLIJ_PANE_ID",
-    ] {
+    for key in HOST_TERMINAL_HANDLE_ENV_VARS {
         cmd.env_remove(key);
     }
 }
+
+/// Host handles that name the outer terminal or multiplexer, never this pane.
+const HOST_TERMINAL_HANDLE_ENV_VARS: [&str; 12] = [
+    "ITERM_SESSION_ID",
+    "LC_TERMINAL",
+    "LC_TERMINAL_VERSION",
+    "WEZTERM_PANE",
+    "KITTY_WINDOW_ID",
+    "WT_SESSION",
+    "TMUX",
+    "TMUX_PANE",
+    "STY",
+    "ZELLIJ",
+    "ZELLIJ_SESSION_NAME",
+    "ZELLIJ_PANE_ID",
+];
+
+/// Identity of an agent session the server was started from. A new pane is not
+/// its child; explicit launch env can opt back in.
+const OUTER_AGENT_ENV_VARS: [&str; 6] = [
+    "CODEX_THREAD_ID",
+    "OMPCODE",
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PaneLaunchEnv {
     extra: Vec<(String, String)>,
     identity: PaneLaunchIdentity,
+    /// The core machine the pane runs on, instead of this Mac
+    /// (core-phase5 D5).
+    #[cfg(unix)]
+    on: Option<MachineTarget>,
+}
+
+/// What a request adds to a new pane's launch: its variables and, on Unix,
+/// the core machine it runs on (core-phase5 D5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct LaunchExtra {
+    pub env: Vec<(String, String)>,
+    #[cfg(unix)]
+    pub on: Option<MachineTarget>,
+}
+
+impl From<Vec<(String, String)>> for LaunchExtra {
+    fn from(env: Vec<(String, String)>) -> Self {
+        // A literal per target: Windows has no `on`, and a rest pattern
+        // there is a needless update under `-D warnings`.
+        #[cfg(unix)]
+        {
+            Self { env, on: None }
+        }
+        #[cfg(not(unix))]
+        {
+            Self { env }
+        }
+    }
+}
+
+impl LaunchExtra {
+    pub(crate) fn is_empty(&self) -> bool {
+        #[cfg(unix)]
+        if self.on.is_some() {
+            return false;
+        }
+        self.env.is_empty()
+    }
+}
+
+/// A core machine a new pane runs on, and the folder there the request
+/// named (none of this Mac's folders goes; core-phase5 D5).
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MachineTarget {
+    pub machine: crate::core_machine::MachineName,
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -157,11 +272,28 @@ enum PaneLaunchIdentity {
 }
 
 impl PaneLaunchEnv {
-    pub(crate) fn from_extra(extra: Vec<(String, String)>) -> Self {
+    pub(crate) fn from_extra(extra: impl Into<LaunchExtra>) -> Self {
+        let extra = extra.into();
         Self {
-            extra,
+            extra: extra.env,
             identity: PaneLaunchIdentity::Inherit,
+            #[cfg(unix)]
+            on: extra.on,
         }
+    }
+
+    /// The spawn of `program` on the pane's machine, when it has one.
+    #[cfg(unix)]
+    fn machine_spawn(
+        &self,
+        program: runtime_io::MachineProgram,
+    ) -> Option<runtime_io::MachineSpawn> {
+        self.on.as_ref().map(|target| runtime_io::MachineSpawn {
+            machine: target.machine.clone(),
+            program,
+            cwd: target.cwd.clone(),
+            env: self.extra.clone(),
+        })
     }
 
     pub(crate) fn with_identity(
@@ -184,20 +316,40 @@ impl PaneLaunchEnv {
     }
 }
 
+/// Connection vars describing the ssh session a herdr process was launched from.
+///
+/// The server outlives that session: it daemonizes, keeps running after the ssh
+/// connection closes, and survives handoffs, so by the time a pane spawns these
+/// usually describe a connection that no longer exists. They never described the
+/// pane's own client either, since any number of local or remote clients may be
+/// attached. A pane that inherits them looks remote to every prompt, shell rc,
+/// and tool that branches on ssh. Absent is more accurate than stale.
+const STALE_SSH_CONNECTION_ENV_VARS: [&str; 3] = ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"];
+
+/// Atuin's PTY proxy marks the shell it wrapped, so a shell that re-runs its rc
+/// inside the proxy does not wrap itself again.
+///
+/// Same staleness as the ssh vars above: the value describes a proxy between
+/// some *other* shell and its terminal, not one between this pane's shell and
+/// this pane's PTY. A pane that inherits it skips wrapping, and Atuin's OSC 133
+/// output capture silently stops working there — the failure reports nothing,
+/// it just never records. Clearing them lets each pane's shell decide for
+/// itself, which is what Atuin already does per tmux pane.
+const STALE_PTY_PROXY_ENV_VARS: [&str; 2] = ["ATUIN_PTY_PROXY_ACTIVE", "ATUIN_PTY_PROXY_TMUX"];
+
 fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     #[cfg(unix)]
     crate::platform::ssh_agent::apply_pane_env(cmd);
     // A new pane is not a child agent of the process that started the server.
     // Explicit launch env below can opt back into an intentional child session.
-    for key in [
-        "CODEX_THREAD_ID",
-        "OMPCODE",
-        "CLAUDECODE",
-        "CLAUDE_CODE_CHILD_SESSION",
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_CODE_MESSAGING_TOKEN",
-    ] {
+    for key in OUTER_AGENT_ENV_VARS {
         cmd.env_remove(key);
+    }
+    for var in STALE_SSH_CONNECTION_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    for var in STALE_PTY_PROXY_ENV_VARS {
+        cmd.env_remove(var);
     }
     for (key, value) in &launch_env.extra {
         cmd.env(key, value);
@@ -228,6 +380,74 @@ struct PendingAgentRelease {
     until: std::time::Instant,
 }
 
+/// What a new pane runtime shows: a program it starts, or one an earlier
+/// server left running in herdr-core (core-backend D10).
+enum PaneLaunch {
+    Command {
+        cmd: CommandBuilder,
+        spawn_error_message: &'static str,
+        /// Which backend the program starts on (core-phase3 D13).
+        runtime: RuntimeChoice,
+        /// The core machine it starts on instead (core-phase5 D5).
+        #[cfg(unix)]
+        machine: Option<runtime_io::MachineSpawn>,
+    },
+    #[cfg(unix)]
+    ReattachCore {
+        link: CoreTerminalLink,
+        /// The pane's public id, which the terminal's labels must name.
+        public_pane_id: Option<String>,
+    },
+    /// A view server's pane on a far terminal (core-phase5 D6).
+    #[cfg(unix)]
+    ViewCore { address: String },
+}
+
+impl PaneLaunch {
+    /// Whether all of the pane's output comes from another host: a program
+    /// on a core machine (core-phase5 D5, security review M1). Such output
+    /// gets inline graphics only, no clipboard writes, and its reported
+    /// folder is the far host's, never this Mac's.
+    fn far_output(&self) -> bool {
+        #[cfg(unix)]
+        {
+            match self {
+                PaneLaunch::Command { machine, .. } => machine.is_some(),
+                PaneLaunch::ReattachCore { link, .. } => link.machine().is_some(),
+                // A view's pane shows a far herdr's terminal, its replayed
+                // history included: all of it is far data (core-phase5 D6).
+                PaneLaunch::ViewCore { .. } => true,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    /// The folder on the far host the program runs in, as the request or
+    /// the saved link named it: far metadata for the save, never this
+    /// Mac's cwd.
+    fn far_cwd(&self) -> Option<std::path::PathBuf> {
+        #[cfg(unix)]
+        {
+            match self {
+                PaneLaunch::Command { machine, .. } => machine
+                    .as_ref()
+                    .and_then(|machine| machine.cwd.as_ref())
+                    .map(std::path::PathBuf::from),
+                PaneLaunch::ReattachCore { link, .. } => link.machine_cwd.clone(),
+                // The far herdr saves its own pane's folder; a view saves none.
+                PaneLaunch::ViewCore { .. } => None,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct SpawnInitialState<'a> {
     detected_agent: Option<Agent>,
@@ -239,6 +459,29 @@ struct SpawnInitialState<'a> {
 pub(crate) enum AgentDetection {
     Enabled,
     Disabled,
+}
+
+/// A managed `agent start` settles for a few seconds before it may report ready. An agent identified
+/// in that window is probed at the fast acquisition cadence, because a process that swaps itself in
+/// place (a script that execs the real agent keeps its pid and group) is otherwise only seen again
+/// after `PROCESS_RECHECK_IDENTIFIED`, longer than the settle, and the start would report the stale kind.
+/// fork issue 183
+fn probe_acquisition_age(
+    now: std::time::Instant,
+    managed_start_probe_until: Option<std::time::Instant>,
+    acquisition_age: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    if managed_start_probe_until.is_some_and(|until| now < until) {
+        Some(std::time::Duration::ZERO)
+    } else {
+        acquisition_age
+    }
+}
+
+fn managed_start_probe_until(
+    window: &Mutex<Option<std::time::Instant>>,
+) -> Option<std::time::Instant> {
+    window.lock().ok().and_then(|until| *until)
 }
 
 fn active_pending_release(
@@ -263,6 +506,8 @@ async fn publish_state_changed_event(
     state: AgentState,
     visible_blocker: bool,
     visible_working: bool,
+    background_work: bool,
+    blocked_reason: Option<crate::detect::BlockedReason>,
     process_exited: bool,
     observed_at: std::time::Instant,
 ) {
@@ -276,6 +521,8 @@ async fn publish_state_changed_event(
             state,
             visible_blocker,
             visible_working,
+            background_work,
+            blocked_reason,
             process_exited,
             observed_at,
         })
@@ -294,12 +541,14 @@ async fn publish_agent_process_detected_event(
     pane_id: PaneId,
     agent: Agent,
     observed_at: std::time::Instant,
+    replaced_process: bool,
 ) {
     if let Err(e) = state_events
         .send(AppEvent::AgentProcessDetected {
             pane_id,
             agent,
             observed_at,
+            replaced_process,
         })
         .await
     {
@@ -336,13 +585,128 @@ async fn publish_codex_prompt_observation(
     }
 }
 
+/// Publishes the number of background items a Claude screen lists whenever it
+/// changes (fork issue 172). `last` starts at `u8::MAX` so the first look at a
+/// new agent always publishes, which also clears a count a previous agent left.
+async fn publish_background_count_observation(
+    state_events: &mpsc::Sender<AppEvent>,
+    pane_id: PaneId,
+    agent: Option<Agent>,
+    content: &str,
+    process_exited: bool,
+    last: &mut u8,
+) {
+    let count = if process_exited {
+        0
+    } else {
+        crate::detect::background_count(agent, content)
+    };
+    if count == *last {
+        return;
+    }
+    *last = count;
+    if let Err(err) = state_events
+        .send(AppEvent::BackgroundCountObserved { pane_id, count })
+        .await
+    {
+        warn!(pane = pane_id.raw(), %err, "failed to deliver background count observation");
+    }
+}
+
+/// Reads the command line of the agent a probe identified, once per agent
+/// process: on its first sighting, and for an agent already running when this
+/// task started (a live handoff or restore carries the agent over without a
+/// new sighting). `read_for` remembers which process was read.
+async fn publish_agent_launch_once(
+    state_events: &mpsc::Sender<AppEvent>,
+    pane_id: PaneId,
+    pane_pid: u32,
+    agent: Option<Agent>,
+    agent_process_group: Option<(Agent, u32)>,
+    read_for: &mut Option<(Agent, Option<(Agent, u32)>)>,
+) {
+    let Some(agent) = agent else {
+        return;
+    };
+    if pane_pid == 0 || *read_for == Some((agent, agent_process_group)) {
+        return;
+    }
+    *read_for = Some((agent, agent_process_group));
+    let launch = crate::detect::agent_launch(pane_pid, agent);
+    if let Err(e) = state_events
+        .send(AppEvent::AgentLaunchObserved {
+            pane_id,
+            agent,
+            launch,
+        })
+        .await
+    {
+        warn!(
+            pane = pane_id.raw(),
+            err = %e,
+            "failed to deliver AgentLaunchObserved event"
+        );
+    }
+}
+
+/// How often a Claude pane's session is read from Claude Code's registry
+/// (fork issue 511). Off the render path; one small file per Claude pane.
+const CLAUDE_REGISTRY_READ_INTERVAL: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Reads the session Claude Code's registry names for the Claude process in
+/// the pane, at most every [`CLAUDE_REGISTRY_READ_INTERVAL`], and hands it to
+/// the app, which takes it only for a pane with no session (fork issue 511).
+async fn publish_claude_registry_session(
+    state_events: &mpsc::Sender<AppEvent>,
+    pane_id: PaneId,
+    pane_pid: u32,
+    agent: Option<Agent>,
+    now: std::time::Instant,
+    next_read: &mut Option<std::time::Instant>,
+) {
+    if agent != Some(Agent::Claude) || pane_pid == 0 {
+        *next_read = None;
+        return;
+    }
+    if next_read.is_some_and(|at| now < at) {
+        return;
+    }
+    *next_read = Some(now + CLAUDE_REGISTRY_READ_INTERVAL);
+    let Some(session_id) = crate::detect::claude_registry_session(pane_pid) else {
+        return;
+    };
+    if let Err(err) = state_events
+        .send(AppEvent::ClaudeRegistrySessionObserved {
+            pane_id,
+            session_id,
+        })
+        .await
+    {
+        warn!(pane = pane_id.raw(), %err, "failed to deliver Claude registry session");
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct AgentDetectionPublishUpdate {
     state: AgentState,
     visible_idle: bool,
     visible_blocker: bool,
     visible_working: bool,
+    background_work: bool,
+    blocked_reason: Option<crate::detect::BlockedReason>,
     process_exited: bool,
+}
+
+/// The per-detection-task "last published" trackers that a publish update
+/// mutates together, bundled so `apply_agent_detection_publish_update` stays
+/// under clippy's argument-count lint.
+struct DetectionPublishTrackers<'a> {
+    last_visible_idle: &'a mut bool,
+    last_visible_blocker: &'a mut bool,
+    last_visible_working: &'a mut bool,
+    last_background_work: &'a mut bool,
+    last_blocked_reason: &'a mut Option<crate::detect::BlockedReason>,
+    last_visible_signal_refresh: &'a mut Option<std::time::Instant>,
 }
 
 async fn apply_agent_detection_publish_update(
@@ -352,17 +716,16 @@ async fn apply_agent_detection_publish_update(
     update: AgentDetectionPublishUpdate,
     observed_at: std::time::Instant,
     state: &mut AgentState,
-    last_visible_idle: &mut bool,
-    last_visible_blocker: &mut bool,
-    last_visible_working: &mut bool,
-    last_visible_signal_refresh: &mut Option<std::time::Instant>,
+    trackers: DetectionPublishTrackers<'_>,
     foreground_shell_exit_reported: &mut bool,
 ) {
     *state = update.state;
-    *last_visible_idle = update.visible_idle;
-    *last_visible_blocker = update.visible_blocker;
-    *last_visible_working = update.visible_working;
-    *last_visible_signal_refresh = if update.visible_blocker || update.visible_working {
+    *trackers.last_visible_idle = update.visible_idle;
+    *trackers.last_visible_blocker = update.visible_blocker;
+    *trackers.last_visible_working = update.visible_working;
+    *trackers.last_background_work = update.background_work;
+    *trackers.last_blocked_reason = update.blocked_reason;
+    *trackers.last_visible_signal_refresh = if update.visible_blocker || update.visible_working {
         Some(observed_at)
     } else {
         None
@@ -377,6 +740,8 @@ async fn apply_agent_detection_publish_update(
         update.state,
         update.visible_blocker,
         update.visible_working,
+        update.background_work,
+        update.blocked_reason,
         update.process_exited,
         observed_at,
     )
@@ -463,12 +828,10 @@ struct AgentDetectionPresence {
     consecutive_misses: u8,
 }
 
-#[cfg(unix)]
 fn absolute_process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     crate::platform::process_cwd(pid).filter(|cwd| cwd.is_absolute())
 }
 
-#[cfg(unix)]
 fn usable_process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     absolute_process_cwd(pid).filter(|cwd| cwd.is_dir())
 }
@@ -491,6 +854,112 @@ fn foreground_member_cwd_different_from_shell(
         }
     }
     None
+}
+
+/// The directory of the shell a pane's user is interacting with.
+///
+/// The pane's own child answers this only when it *is* that shell. A wrapper -
+/// `atuin`, a container shim, an agent runner - re-runs the shell inside a PTY
+/// of its own and then never leaves the directory it was launched in, so the
+/// nested job is consulted first and the direct child is the fallback.
+///
+/// Takes its lookups so the ordering is testable without a real process tree.
+fn resolved_pane_cwd(
+    child_pid: u32,
+    nested_job: impl FnOnce(u32) -> Option<crate::platform::ForegroundJob>,
+    mut cwd_of: impl FnMut(u32) -> Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    if child_pid == 0 {
+        return None;
+    }
+    let Some(job) = nested_job(child_pid) else {
+        return cwd_of(child_pid);
+    };
+    // An agent below the wrapper is the process the user sits in front of. Its
+    // MCP servers, language servers and runtimes share its job and may sit in
+    // other directories, so no member may stand in for it, and neither may the
+    // wrapper's launch directory: when the agent cannot answer (its directory
+    // was removed, say) the pane keeps the last directory it knew.
+    if let Some((_, _, agent_pid)) = crate::detect::identify_agent_process_in_job(&job) {
+        return cwd_of(agent_pid);
+    }
+    foreground_job_cwd(&job, &mut cwd_of).or_else(|| cwd_of(child_pid))
+}
+
+/// `resolved_pane_cwd` against the real process table. `nested_foreground_job`
+/// is a no-op where no wrapper can present a nested PTY, so this degrades to the
+/// direct child's directory rather than needing a platform branch here.
+fn resolved_pane_cwd_now(child_pid: u32) -> Option<std::path::PathBuf> {
+    resolved_pane_cwd(
+        child_pid,
+        crate::platform::nested_foreground_job,
+        usable_process_cwd,
+    )
+}
+
+/// How often a pane re-resolves its working directory.
+///
+/// Deliberately its own cadence rather than the agent probe's: `cd` is a shell
+/// builtin, so it changes no process group and would never trigger a probe. A
+/// pane that is `cd`-ed and then left alone still has to report where it is.
+const RESOLVED_CWD_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Re-resolve the pane's directory when the interval has elapsed, so `cwd` can
+/// stay a lock-and-clone on the render path.
+///
+/// `resolve` runs before the lock is taken: the process walk must never be held
+/// across it. A resolution that comes back empty leaves the last known
+/// directory in place rather than blanking a pane mid-command.
+fn refresh_resolved_cwd(
+    resolve: impl FnOnce() -> Option<std::path::PathBuf>,
+    resolved_cwd: &Arc<Mutex<Option<std::path::PathBuf>>>,
+    last_refresh: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+) {
+    if last_refresh
+        .is_some_and(|last| now.saturating_duration_since(last) < RESOLVED_CWD_REFRESH_INTERVAL)
+    {
+        return;
+    }
+    *last_refresh = Some(now);
+
+    let Some(resolved) = resolve() else {
+        return;
+    };
+    if let Ok(mut current) = resolved_cwd.lock() {
+        if current.as_ref() != Some(&resolved) {
+            *current = Some(resolved);
+        }
+    }
+}
+
+/// `refresh_resolved_cwd` against the real process table.
+fn refresh_resolved_cwd_now(
+    child_pid: u32,
+    resolved_cwd: &Arc<Mutex<Option<std::path::PathBuf>>>,
+    last_refresh: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+) {
+    refresh_resolved_cwd(
+        || resolved_pane_cwd_now(child_pid),
+        resolved_cwd,
+        last_refresh,
+        now,
+    );
+}
+
+/// The job's directory: its leader's, falling back to any member that can
+/// answer. The leader is the process the user is actually sitting in front of,
+/// so a member that merely inherited a different directory must not win.
+fn foreground_job_cwd(
+    job: &crate::platform::ForegroundJob,
+    mut cwd_of: impl FnMut(u32) -> Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    job.processes
+        .iter()
+        .filter(|process| process.pid == job.process_group_id)
+        .chain(job.processes.iter())
+        .find_map(|process| cwd_of(process.pid))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -681,6 +1150,17 @@ fn observe_foreground_agent(
     (action, changed)
 }
 
+fn detected_verdict_unless_program_authority(
+    terminal: &PaneTerminal,
+    authority: &AtomicU8,
+) -> terminal::DetectedVerdict {
+    if authority.load(Ordering::Acquire) == DetectionAuthority::Program as u8 {
+        terminal::DetectedVerdict::default()
+    } else {
+        terminal.detected_verdict()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetectionAuthority {
     Process,
@@ -840,11 +1320,86 @@ fn sync_content_change_acquisition(
 #[derive(Debug, Clone)]
 struct ProcessProbeResult {
     process_group_id: Option<u32>,
+    /// The process group the agent was identified in, when that was a PTY
+    /// below the pane's own. `None` for every pane that identified normally,
+    /// which is what keeps the reported facts of an unwrapped pane unchanged.
+    /// Unix-only: no Windows wrapper presents a nested PTY to descend into.
+    #[cfg(unix)]
+    nested_process_group_id: Option<u32>,
+    /// The shell a recognised PTY wrapper hosts, when the pane's own job is
+    /// that wrapper. The wrapper keeps the pane's foreground group fixed, so
+    /// the hosted shell's foreground group is the only sign a command started.
+    #[cfg(unix)]
+    wrapped_shell: Option<WrappedShell>,
     foreground_is_pane_shell: bool,
     agent: Option<Agent>,
     /// The process that identified as `agent`, which need not lead its job.
     agent_pid: Option<u32>,
     process_name: Option<String>,
+}
+
+impl ProcessProbeResult {
+    /// The identified agent and the process group it runs in: the nested job
+    /// behind a PTY wrapper, whose own group never changes, else the pane's.
+    fn agent_process_group(&self) -> Option<(Agent, u32)> {
+        #[cfg(unix)]
+        let group = self.nested_process_group_id.or(self.process_group_id);
+        #[cfg(not(unix))]
+        let group = self.process_group_id;
+        self.agent.zip(group)
+    }
+}
+
+/// The shell a PTY wrapper hosts, and its PTY's foreground group when probed.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WrappedShell {
+    pid: u32,
+    foreground_pgid: u32,
+}
+
+/// Watches the foreground group of the shell a PTY wrapper hosts.
+///
+/// An unwrapped pane notices a command starting because its own foreground
+/// group changes. A wrapped pane's foreground group is the wrapper's for good,
+/// so without this an agent launched there is found only if a content-driven
+/// acquisition window happens to cover its start. `poll` costs one foreground
+/// group lookup per tick, and only for a pane whose last probe found a wrapper.
+#[cfg(unix)]
+#[derive(Debug, Default)]
+struct WrappedShellWatch {
+    shell: Option<WrappedShell>,
+}
+
+#[cfg(unix)]
+impl WrappedShellWatch {
+    /// Take the wrapped shell a fresh probe saw, and the group it saw in front.
+    fn observe(&mut self, probed: Option<WrappedShell>) {
+        self.shell = probed;
+    }
+
+    /// Whether the wrapped shell's foreground group moved since it was last
+    /// seen. A shell that is gone reads as a change, so the pane re-probes.
+    fn poll(&mut self, foreground_pgid: impl FnOnce(u32) -> Option<u32>) -> bool {
+        let Some(shell) = self.shell.as_mut() else {
+            return false;
+        };
+        match foreground_pgid(shell.pid) {
+            Some(pgid) if pgid == shell.foreground_pgid => false,
+            Some(pgid) => {
+                shell.foreground_pgid = pgid;
+                true
+            }
+            None => {
+                self.shell = None;
+                true
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.shell = None;
+    }
 }
 
 fn agent_hint_for_foreground_job_members(
@@ -887,9 +1442,51 @@ fn process_probe_result(
 ) -> ProcessProbeResult {
     ProcessProbeResult {
         process_group_id: Some(job.process_group_id),
+        #[cfg(unix)]
+        nested_process_group_id: None,
+        #[cfg(unix)]
+        wrapped_shell: None,
         foreground_is_pane_shell: job.processes.iter().any(|process| process.pid == pid),
         agent: Some(agent),
         agent_pid: Some(agent_pid),
+        process_name: Some(process_name),
+    }
+}
+
+/// Result for an agent identified behind a recognised PTY wrapper.
+///
+/// The agent, its pid, its process name and — through `foreground_is_pane_shell` — which
+/// process holds the foreground come from `nested_job`, the job the agent was
+/// actually identified in, and `nested_process_group_id` carries that job on so
+/// the working directory the pane reports follows it too.
+///
+/// The tracked process group stays the pane's own: the nested group never
+/// appears on the pane's PTY, so tracking it would read as a foreground change
+/// on every tick and re-probe the pane continuously.
+fn nested_process_probe_result(
+    job: &crate::platform::ForegroundJob,
+    shell_pid: u32,
+    nested_job: &crate::platform::ForegroundJob,
+    pid: u32,
+    (agent, process_name, agent_pid): (Agent, String, u32),
+) -> ProcessProbeResult {
+    #[cfg(not(unix))]
+    let _ = shell_pid;
+    ProcessProbeResult {
+        agent_pid: Some(agent_pid),
+        process_group_id: Some(job.process_group_id),
+        #[cfg(unix)]
+        nested_process_group_id: Some(nested_job.process_group_id),
+        #[cfg(unix)]
+        wrapped_shell: Some(WrappedShell {
+            pid: shell_pid,
+            foreground_pgid: nested_job.process_group_id,
+        }),
+        foreground_is_pane_shell: nested_job
+            .processes
+            .iter()
+            .any(|process| process.pid == pid),
+        agent: Some(agent),
         process_name: Some(process_name),
     }
 }
@@ -915,6 +1512,7 @@ fn probe_foreground_process_from_jobs(
     foreground_pgid: Option<u32>,
     leader_job: Option<crate::platform::ForegroundJob>,
     foreground_job: impl FnOnce() -> Option<crate::platform::ForegroundJob>,
+    nested_foreground_job: impl FnOnce(u32) -> Option<(u32, crate::platform::ForegroundJob)>,
     read_hint: impl Fn(u32) -> Option<Agent> + Copy,
 ) -> ProcessProbeResult {
     if let Some(job) = leader_job.as_ref() {
@@ -940,8 +1538,38 @@ fn probe_foreground_process_from_jobs(
         if let Some(identified) = crate::detect::identify_agent_process_in_job(job) {
             return process_probe_result(job, pid, identified);
         }
+        #[cfg_attr(not(unix), allow(unused_mut))] // only unix records the wrapped shell
+        let mut wrapped_shell = None;
+        {
+            // Only now, with the pane's own job exhausted, is it worth asking
+            // whether a recognised wrapper is hiding the agent one PTY down.
+            if let Some((shell_pid, nested_job)) =
+                crate::detect::wrapped_shell_job(job, nested_foreground_job)
+            {
+                if let Some(identified) = crate::detect::identify_agent_process_in_job(&nested_job)
+                {
+                    return nested_process_probe_result(
+                        job,
+                        shell_pid,
+                        &nested_job,
+                        pid,
+                        identified,
+                    );
+                }
+                wrapped_shell = Some((shell_pid, nested_job.process_group_id));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = wrapped_shell;
         return ProcessProbeResult {
             process_group_id: Some(job.process_group_id),
+            #[cfg(unix)]
+            nested_process_group_id: None,
+            #[cfg(unix)]
+            wrapped_shell: wrapped_shell.map(|(pid, foreground_pgid)| WrappedShell {
+                pid,
+                foreground_pgid,
+            }),
             foreground_is_pane_shell: job.processes.iter().any(|process| process.pid == pid),
             agent: None,
             agent_pid: None,
@@ -951,6 +1579,10 @@ fn probe_foreground_process_from_jobs(
 
     ProcessProbeResult {
         process_group_id: foreground_pgid,
+        #[cfg(unix)]
+        nested_process_group_id: None,
+        #[cfg(unix)]
+        wrapped_shell: None,
         foreground_is_pane_shell: false,
         agent: None,
         agent_pid: None,
@@ -964,8 +1596,39 @@ fn probe_foreground_process(pid: u32, foreground_pgid: Option<u32>) -> ProcessPr
         foreground_pgid,
         foreground_pgid.and_then(crate::detect::foreground_group_leader_job),
         || crate::detect::foreground_job(pid),
+        crate::platform::nested_foreground_job_with_owner,
         crate::platform::process_agent_hint,
     )
+}
+
+/// Publishes the agent process detection holds, for the dead-program check
+/// before a resume (core-phase3 D2). Locks only when it changed.
+fn publish_agent_program(
+    cell: &Mutex<Option<crate::platform::ProgramIdentity>>,
+    last: &mut Option<crate::platform::ProgramIdentity>,
+    agent_job: &AgentJobTracker,
+) {
+    let now = agent_job
+        .process()
+        .map(|(pid, started)| crate::platform::ProgramIdentity { pid, started });
+    if now != *last {
+        *last = now;
+        if let Ok(mut cell) = cell.lock() {
+            *cell = now;
+        }
+    }
+}
+
+/// Publish the process group an agent was identified in below the pane's own
+/// PTY, so the working directory the pane reports follows that job instead of
+/// the wrapper's. Zero means the pane identified from its own foreground job,
+/// or identified nothing.
+#[cfg(unix)]
+fn publish_nested_agent_process_group(cell: &AtomicU32, probe: &ProcessProbeResult) {
+    cell.store(
+        probe.nested_process_group_id.unwrap_or(0),
+        Ordering::Relaxed,
+    );
 }
 
 #[cfg(unix)]
@@ -974,12 +1637,17 @@ fn probe_foreground_process(pid: u32, foreground_pgid: Option<u32>) -> ProcessPr
 fn spawn_basic_detection_task(
     pane_id: PaneId,
     child_pid: Arc<AtomicU32>,
+    nested_agent_process_group_id: Arc<AtomicU32>,
+    resolved_cwd: Arc<Mutex<Option<std::path::PathBuf>>>,
     terminal: Arc<PaneTerminal>,
     content_seq: Arc<AtomicU64>,
     detection_content_seq: Arc<AtomicU64>,
     detection_authority: Arc<AtomicU8>,
     self_reported_agent_active: Arc<AtomicBool>,
+    managed_start_probe_window: Arc<Mutex<Option<std::time::Instant>>>,
+    agent_program: Arc<Mutex<Option<crate::platform::ProgramIdentity>>>,
     state_events: mpsc::Sender<AppEvent>,
+    agent_seed: Option<(Agent, AgentState)>,
 ) -> (
     tokio::task::AbortHandle,
     Arc<Notify>,
@@ -991,14 +1659,24 @@ fn spawn_basic_detection_task(
     let pending_release_for_task = pending_release.clone();
 
     let handle = tokio::spawn(async move {
-        let mut agent_presence = AgentDetectionPresence::from_agent(None);
-        let mut state = AgentState::Unknown;
-        let mut last_visible_idle = false;
-        let mut last_visible_blocker = false;
-        let mut last_visible_working = false;
+        // Seeding the pre-handoff agent keeps the first process probe from
+        // treating the surviving agent as newly identified, which would
+        // publish Idle over the state restored from the handoff manifest.
+        let seed = BasicDetectionSeedInit::from_agent_seed(agent_seed);
+        let mut agent_presence = AgentDetectionPresence::from_agent(seed.agent);
+        let mut state = seed.state;
+        let mut last_visible_idle = seed.last_visible_idle;
+        let mut last_visible_blocker = seed.last_visible_blocker;
+        let mut last_visible_working = seed.last_visible_working;
+        let mut last_background_work = seed.last_background_work;
+        let mut last_blocked_reason = None;
+        let mut seeded_hold = seed.agent.is_some();
         let mut last_visible_signal_refresh = None;
         let mut last_process_check = std::time::Instant::now();
         let mut last_foreground_pgid = None;
+        let mut launch_read_for: Option<(Agent, Option<(Agent, u32)>)> = None;
+        let mut claude_registry_next_read: Option<std::time::Instant> = None;
+        let mut wrapped_shell_watch = WrappedShellWatch::default();
         let mut has_process_probe = false;
         let mut acquisition_started_at = None;
         let mut last_content_change_at = None;
@@ -1010,8 +1688,11 @@ fn spawn_basic_detection_task(
         let mut agent_startup_grace_until = None;
         let mut pending_idle = PendingIdleConfirmation::default();
         let mut last_codex_prompt_ready = false;
+        let mut last_background_count = u8::MAX;
         let mut last_self_reported_shell_check = None;
         let mut agent_job = AgentJobTracker::default();
+        let mut last_agent_program = None;
+        let mut last_resolved_cwd_refresh = None;
 
         loop {
             let sleep_duration = if pending_idle.active() {
@@ -1040,12 +1721,16 @@ fn spawn_basic_detection_task(
                 .await;
                 agent_presence = AgentDetectionPresence::from_agent(None);
                 state = AgentState::Unknown;
+                seeded_hold = false;
                 last_visible_idle = false;
                 last_visible_blocker = false;
                 last_visible_working = false;
+                last_background_work = false;
+                last_blocked_reason = None;
                 last_visible_signal_refresh = None;
                 last_process_check = std::time::Instant::now();
                 last_foreground_pgid = None;
+                wrapped_shell_watch.clear();
                 has_process_probe = false;
                 acquisition_started_at = None;
                 last_content_change_at = None;
@@ -1068,6 +1753,7 @@ fn spawn_basic_detection_task(
             }
             release_was_active = suppressed_agent.is_some();
             let pid = child_pid.load(Ordering::Acquire);
+            refresh_resolved_cwd_now(pid, &resolved_cwd, &mut last_resolved_cwd_refresh, now);
             let mut agent_changed = false;
             let mut agent = agent_presence.current_agent();
             let authority = detection_authority.load(Ordering::Acquire);
@@ -1087,8 +1773,11 @@ fn spawn_basic_detection_task(
             let foreground_pgid = (pid > 0)
                 .then(|| crate::detect::foreground_process_group_id(pid))
                 .flatten();
+            let wrapped_shell_changed =
+                pid > 0 && wrapped_shell_watch.poll(crate::detect::foreground_process_group_id);
             let process_group_changed =
-                foreground_group_changed(foreground_pgid, last_foreground_pgid);
+                foreground_group_changed(foreground_pgid, last_foreground_pgid)
+                    || wrapped_shell_changed;
             let should_check_process = pid > 0 && {
                 let process_probe_input = ProcessProbeInput {
                     current_agent: agent,
@@ -1096,17 +1785,21 @@ fn spawn_basic_detection_task(
                     foreground_pgid,
                     last_foreground_pgid,
                     has_process_probe,
-                    acquisition_age: acquisition_started_at
-                        .map(|started| now.duration_since(started)),
+                    acquisition_age: probe_acquisition_age(
+                        now,
+                        managed_start_probe_until(&managed_start_probe_window),
+                        acquisition_started_at.map(|started| now.duration_since(started)),
+                    ),
                     pending_foreground_shell_clear,
                     pending_restore_probe: false,
                     elapsed_since_process_check: now.duration_since(last_process_check),
                 };
-                should_check_foreground_process(
-                    lifecycle_authority_active,
-                    agent_job.in_background(),
-                    process_probe_input,
-                )
+                wrapped_shell_changed
+                    || should_check_foreground_process(
+                        lifecycle_authority_active,
+                        agent_job.in_background(),
+                        process_probe_input,
+                    )
             };
 
             if should_check_process {
@@ -1114,6 +1807,8 @@ fn spawn_basic_detection_task(
                 let had_process_probe = has_process_probe;
                 has_process_probe = true;
                 let probe = probe_foreground_process(pid, foreground_pgid);
+                publish_nested_agent_process_group(&nested_agent_process_group_id, &probe);
+                wrapped_shell_watch.observe(probe.wrapped_shell);
                 let process_group_id = probe.process_group_id;
                 let tracked_process_group_id =
                     process_group_for_change_tracking(foreground_pgid, process_group_id);
@@ -1142,6 +1837,7 @@ fn spawn_basic_detection_task(
                     &PlatformAgentProcesses,
                     pane_id,
                 );
+                publish_agent_program(&agent_program, &mut last_agent_program, &agent_job);
                 last_foreground_pgid = tracked_process_group_id;
                 if new_agent.is_some() {
                     acquisition_started_at = None;
@@ -1160,6 +1856,7 @@ fn spawn_basic_detection_task(
                     if agent_changed {
                         pending_idle.clear();
                         last_codex_prompt_ready = false;
+                        last_background_count = u8::MAX;
                         last_screen_scan_detection_content_seq = None;
                         // A replacement agent must not inherit OSC evidence
                         // from the previous process; a first acquisition keeps
@@ -1171,12 +1868,15 @@ fn spawn_basic_detection_task(
                             last_visible_idle = false;
                             last_visible_blocker = false;
                             last_visible_working = false;
+                            last_blocked_reason = None;
                             last_visible_signal_refresh = None;
                             publish_agent_process_detected_event(
                                 state_events.clone(),
                                 pane_id,
                                 agent,
                                 now,
+                                foreground_action
+                                    == ForegroundShellAgentAction::ReportReplacementProcess,
                             )
                             .await;
                         } else {
@@ -1184,7 +1884,27 @@ fn spawn_basic_detection_task(
                         }
                     }
                 }
+                let agent_process_group = new_agent.and(probe.agent_process_group());
+                publish_agent_launch_once(
+                    &state_events,
+                    pane_id,
+                    pid,
+                    new_agent.filter(|probed| agent == Some(*probed)),
+                    agent_process_group,
+                    &mut launch_read_for,
+                )
+                .await;
             }
+
+            publish_claude_registry_session(
+                &state_events,
+                pane_id,
+                pid,
+                agent,
+                now,
+                &mut claude_registry_next_read,
+            )
+            .await;
 
             let process_exited = pending_foreground_shell_clear
                 && agent.is_some()
@@ -1254,7 +1974,23 @@ fn spawn_basic_detection_task(
                 &mut last_codex_prompt_ready,
             )
             .await;
+            publish_background_count_observation(
+                &state_events,
+                pane_id,
+                agent,
+                content,
+                process_exited,
+                &mut last_background_count,
+            )
+            .await;
             let Some(screen_detection) = screen_detection else {
+                if seeded_hold {
+                    if !process_exited && should_hold_seeded_detection(true, content) {
+                        pending_idle.clear();
+                        continue;
+                    }
+                    seeded_hold = false;
+                }
                 pending_idle.clear();
                 continue;
             };
@@ -1274,6 +2010,8 @@ fn spawn_basic_detection_task(
                     last_visible_idle,
                     last_visible_blocker,
                     last_visible_working,
+                    last_background_work,
+                    last_blocked_reason,
                     last_visible_signal_refresh,
                     process_exited,
                     agent_changed,
@@ -1287,8 +2025,15 @@ fn spawn_basic_detection_task(
                     visible_idle,
                     visible_blocker,
                     visible_working,
+                    background_work,
+                    blocked_reason,
                     process_exited: publish_process_exited,
                 } => {
+                    terminal.publish_detected_verdict(terminal::DetectedVerdict {
+                        published: true,
+                        agent,
+                        blocked: new_state == AgentState::Blocked || visible_blocker,
+                    });
                     apply_agent_detection_publish_update(
                         state_events.clone(),
                         pane_id,
@@ -1298,14 +2043,20 @@ fn spawn_basic_detection_task(
                             visible_idle,
                             visible_blocker,
                             visible_working,
+                            background_work,
+                            blocked_reason,
                             process_exited: publish_process_exited,
                         },
                         now,
                         &mut state,
-                        &mut last_visible_idle,
-                        &mut last_visible_blocker,
-                        &mut last_visible_working,
-                        &mut last_visible_signal_refresh,
+                        DetectionPublishTrackers {
+                            last_visible_idle: &mut last_visible_idle,
+                            last_visible_blocker: &mut last_visible_blocker,
+                            last_visible_working: &mut last_visible_working,
+                            last_background_work: &mut last_background_work,
+                            last_blocked_reason: &mut last_blocked_reason,
+                            last_visible_signal_refresh: &mut last_visible_signal_refresh,
+                        },
                         &mut foreground_shell_exit_reported,
                     )
                     .await;
@@ -1553,18 +2304,101 @@ async fn run_terminal_compression_task(
     }
 }
 
+/// The grid size a pane last took (rows, cols, cell width and height px),
+/// shared with a core pane's parser thread, which resizes the grid where
+/// core's stream says the size changed (fork issue 523).
+#[derive(Clone)]
+struct GridSize(Arc<Mutex<(u16, u16, u32, u32)>>);
+
+impl GridSize {
+    fn new(size: (u16, u16, u32, u32)) -> Self {
+        Self(Arc::new(Mutex::new(size)))
+    }
+
+    fn get(&self) -> (u16, u16, u32, u32) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn set(&self, size: (u16, u16, u32, u32)) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = size;
+    }
+}
+
+/// The parts of a pane that resize its grid, from the server thread (the
+/// layout) or a core pane's parser thread (core's stream, fork issue 523).
+struct GridResizer<'a> {
+    size: &'a GridSize,
+    terminal: &'a PaneTerminal,
+    content_write_lock: &'a Mutex<()>,
+    content_seq: &'a AtomicU64,
+    detection_content_seq: &'a AtomicU64,
+}
+
+impl GridResizer<'_> {
+    /// Resizes the grid to `size` unless it has it already; the terminal's
+    /// answers to the resize, `None` when nothing changed. The check is
+    /// repeated under the content lock, so two threads resizing at once end
+    /// with the grid at the size recorded last.
+    fn resize(&self, size: (u16, u16, u32, u32)) -> Option<Vec<Bytes>> {
+        if self.size.get() == size {
+            return None;
+        }
+        let _content_write_guard = match self.content_write_lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if self.size.get() == size {
+            return None;
+        }
+        self.size.set(size);
+        self.content_seq.fetch_add(1, Ordering::AcqRel);
+        let (rows, cols, cell_width_px, cell_height_px) = size;
+        let terminal_responses = self
+            .terminal
+            .resize(rows, cols, cell_width_px, cell_height_px);
+        self.content_seq.fetch_add(1, Ordering::Release);
+        drop(_content_write_guard);
+        mark_detection_content_changed(self.detection_content_seq);
+        Some(terminal_responses)
+    }
+}
+
 /// PTY runtime for a pane. Owns the terminal, I/O channels, and background tasks.
 /// Dropping this aborts async tasks and closes the PTY. An already-running bounded
 /// compression step may finish before releasing its terminal reference.
 pub struct PaneRuntime {
     pane_id: PaneId,
     terminal: Arc<PaneTerminal>,
-    io: PaneRuntimeIo,
-    current_size: Cell<(u16, u16, u32, u32)>,
+    io: PaneIo,
+    current_size: GridSize,
     child_pid: Arc<AtomicU32>,
+    /// The program as it was right after it started (core-phase3 D2).
+    program: Option<crate::platform::ProgramIdentity>,
+    /// The agent process detection holds in this pane, published by the
+    /// detection task (core-phase3 D2).
+    agent_program: Arc<Mutex<Option<crate::platform::ProgramIdentity>>>,
+    /// Process group an agent was identified in one PTY below this pane's own,
+    /// published by the detection task. Zero when the pane identified normally.
+    /// Unix-only: no Windows wrapper presents a nested PTY to descend into.
+    #[cfg(unix)]
+    nested_agent_process_group_id: Arc<AtomicU32>,
     reported_cwd: Arc<Mutex<Option<std::path::PathBuf>>>,
-    persistence_cwd: Mutex<Option<std::path::PathBuf>>,
+    /// The folder last seen for a save, not for this Mac's own cwd facts:
+    /// a process lookup, or what a program on a core machine reports there
+    /// (security review M1).
+    persistence_cwd: Arc<Mutex<Option<std::path::PathBuf>>>,
     cwd_process_exited: Arc<AtomicBool>,
+    /// Directory of the shell the user is interacting with, published by the
+    /// per-pane detection task. Keeps `cwd` a lock-and-clone: resolving it walks
+    /// the pane's children to cross a wrapper's nested PTY, which has no place
+    /// on a path the sidebar runs per pane per render.
+    resolved_cwd: Arc<Mutex<Option<std::path::PathBuf>>>,
     child_wait_completed: Option<Arc<AtomicBool>>,
     kitty_keyboard_flags: Arc<AtomicU16>,
     content_seq: Arc<AtomicU64>,
@@ -1572,182 +2406,29 @@ pub struct PaneRuntime {
     detection_content_seq: Arc<AtomicU64>,
     detection_authority: Arc<AtomicU8>,
     self_reported_agent_active: Arc<AtomicBool>,
+    managed_start_probe_window: Arc<Mutex<Option<std::time::Instant>>>,
     detect_reset_notify: Arc<Notify>,
     pending_release: Arc<Mutex<Option<PendingAgentRelease>>>,
     preserve_processes_on_drop: bool,
+    /// When input from a user or caller last reached the pane, and whether a
+    /// queued Submit is still pending. Automatic writes (terminal replies,
+    /// the history harvest, restore launches) leave it alone.
+    input: Arc<InputActivity>,
     // Task handles for deterministic shutdown
     compression: TerminalCompressionTask,
     detect_handle: Option<tokio::task::AbortHandle>,
 }
 
-enum PaneRuntimeIo {
-    Actor(PtyIoActorHandle),
-    #[cfg(test)]
-    TestChannel {
-        sender: mpsc::Sender<Bytes>,
-        resize_tx: watch::Sender<(u16, u16, u32, u32)>,
-    },
-}
+#[derive(Clone)]
+pub(crate) struct PaneRuntimeInputIdentity(std::sync::Weak<PaneTerminal>);
 
-impl PaneRuntimeIo {
-    fn shutdown(&self) {
-        match self {
-            PaneRuntimeIo::Actor(actor) => actor.shutdown(),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => {}
-        }
+impl PaneRuntime {
+    pub(crate) fn input_terminal_identity(&self) -> PaneRuntimeInputIdentity {
+        PaneRuntimeInputIdentity(Arc::downgrade(&self.terminal))
     }
 
-    #[cfg(unix)]
-    fn duplicate_handoff_fd(&self) -> std::io::Result<std::os::fd::RawFd> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => actor.duplicate_for_handoff(),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => {
-                Err(std::io::Error::other("test runtime has no PTY master fd"))
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    fn foreground_process_group_id(&self) -> Option<u32> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => actor.foreground_process_group_id(),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => None,
-        }
-    }
-
-    #[cfg(unix)]
-    fn begin_handoff(&self, timeout: std::time::Duration) -> std::io::Result<()> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => actor.begin_handoff(timeout),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => Ok(()),
-        }
-    }
-
-    #[cfg(unix)]
-    fn set_handoff_paused(&self, paused: bool) -> std::io::Result<()> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => {
-                if paused {
-                    actor.begin_handoff(std::time::Duration::from_secs(1))
-                } else {
-                    actor.rollback_handoff()
-                }
-            }
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => Ok(()),
-        }
-    }
-
-    #[cfg(unix)]
-    fn release_after_commit(&self) -> std::io::Result<()> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => actor.release_after_commit(),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => Ok(()),
-        }
-    }
-
-    fn resize(
-        &self,
-        rows: u16,
-        cols: u16,
-        cell_width_px: u32,
-        cell_height_px: u32,
-        terminal_responses: Vec<Bytes>,
-    ) {
-        match self {
-            PaneRuntimeIo::Actor(actor) => {
-                actor.resize(
-                    rows,
-                    cols,
-                    cell_width_px,
-                    cell_height_px,
-                    terminal_responses,
-                );
-            }
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { resize_tx, .. } => {
-                let _ = resize_tx.send((rows, cols, cell_width_px, cell_height_px));
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    fn nudge_child_redraw_after_handoff(
-        &self,
-        rows: u16,
-        cols: u16,
-        cell_width_px: u32,
-        cell_height_px: u32,
-    ) {
-        match self {
-            PaneRuntimeIo::Actor(actor) => {
-                actor.nudge_child_redraw_after_handoff(rows, cols, cell_width_px, cell_height_px);
-            }
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => {}
-        }
-    }
-
-    fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => actor.try_write_user_input(bytes),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { sender, .. } => sender.try_send(bytes),
-        }
-    }
-
-    fn write_terminal_response(&self, response: impl FnOnce() -> Option<Bytes>) {
-        match self {
-            PaneRuntimeIo::Actor(actor) => actor.write_terminal_response(response),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { sender, .. } => {
-                if let Some(bytes) = response() {
-                    let _ = sender.try_send(bytes);
-                }
-            }
-        }
-    }
-
-    fn queue_user_input_submission(
-        &self,
-        text: Bytes,
-        enter: Bytes,
-        delay: std::time::Duration,
-        deadline: Option<std::time::Instant>,
-    ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => {
-                #[cfg(windows)]
-                return actor.queue_user_input_submission(text, enter, delay, deadline);
-                #[cfg(unix)]
-                {
-                    let _ = deadline;
-                    actor.queue_user_input_submission(text, enter, delay)
-                }
-            }
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { sender, .. } => {
-                let _ = deadline;
-                let sender = sender.clone();
-                let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let result = sender
-                        .try_send(text)
-                        .map_err(std::io::Error::other)
-                        .and_then(|()| {
-                            std::thread::sleep(delay);
-                            sender.try_send(enter).map_err(std::io::Error::other)
-                        });
-                    let _ = reply_tx.send(result);
-                });
-                Ok(reply_rx)
-            }
-        }
+    pub(crate) fn has_input_identity(&self, identity: &PaneRuntimeInputIdentity) -> bool {
+        std::sync::Weak::ptr_eq(&Arc::downgrade(&self.terminal), &identity.0)
     }
 }
 
@@ -1768,102 +2449,13 @@ impl Drop for PaneRuntime {
         self.compression.abort();
         self.io.shutdown();
         if !self.preserve_processes_on_drop {
-            shutdown_pane_processes(
+            let _ = self.io.terminate_session(
                 self.pane_id,
                 self.child_pid.load(Ordering::Acquire),
                 self.child_wait_completed.as_deref(),
             );
         }
     }
-}
-
-fn process_alive_for_shutdown(
-    pid: u32,
-    child_pid: u32,
-    child_wait_completed: bool,
-    process_exists: impl FnOnce(u32) -> bool,
-) -> bool {
-    if pid == child_pid && child_wait_completed {
-        return false;
-    }
-    process_exists(pid)
-}
-
-fn wait_for_processes_to_exit(
-    pids: &[u32],
-    child_pid: u32,
-    child_wait_completed: Option<&AtomicBool>,
-    timeout: std::time::Duration,
-) -> bool {
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        let child_wait_completed =
-            child_wait_completed.is_some_and(|flag| flag.load(Ordering::Acquire));
-        if pids.iter().all(|pid| {
-            !process_alive_for_shutdown(
-                *pid,
-                child_pid,
-                child_wait_completed,
-                crate::platform::process_exists,
-            )
-        }) {
-            return true;
-        }
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
-fn shutdown_pane_processes(
-    pane_id: PaneId,
-    child_pid: u32,
-    child_wait_completed: Option<&AtomicBool>,
-) {
-    if child_pid == 0 {
-        return;
-    }
-
-    let mut pids = crate::platform::session_processes(child_pid);
-    if pids.is_empty() {
-        pids.push(child_pid);
-    }
-    pids.sort_unstable();
-    pids.dedup();
-
-    for (signal, grace) in [
-        (
-            crate::platform::Signal::Hangup,
-            std::time::Duration::from_millis(250),
-        ),
-        (
-            crate::platform::Signal::Terminate,
-            std::time::Duration::from_millis(250),
-        ),
-        (
-            crate::platform::Signal::Kill,
-            std::time::Duration::from_millis(250),
-        ),
-    ] {
-        crate::platform::signal_processes(&pids, signal);
-        if wait_for_processes_to_exit(&pids, child_pid, child_wait_completed, grace) {
-            info!(
-                pane = pane_id.raw(),
-                pid = child_pid,
-                ?signal,
-                "pane session terminated"
-            );
-            return;
-        }
-    }
-
-    warn!(
-        pane = pane_id.raw(),
-        pid = child_pid,
-        pids = ?pids,
-        "pane session still alive after forced shutdown"
-    );
 }
 
 #[cfg(unix)]
@@ -2247,8 +2839,74 @@ fn is_powershell_shell(shell: &str) -> bool {
     )
 }
 
+/// The Kitty graphics transports a pane's terminal accepts: inline data
+/// only for output from another host (security review M1).
+fn kitty_media(far_output: bool) -> crate::ghostty::KittyMedia {
+    if far_output {
+        crate::ghostty::KittyMedia::InlineOnly
+    } else {
+        crate::ghostty::KittyMedia::All
+    }
+}
+
 fn usable_reported_cwd(cwd: std::path::PathBuf) -> Option<std::path::PathBuf> {
     (cwd.is_absolute() && cwd.is_dir()).then_some(cwd)
+}
+
+/// What a chunk of a pane's output asks of this host besides its screen.
+struct OutputRequests {
+    /// The folder the program reported (OSC 7).
+    reported_cwd: Option<std::path::PathBuf>,
+    /// Programmatic clipboard writes (OSC 52).
+    clipboard_writes: Vec<Vec<u8>>,
+}
+
+/// Hands a pane's output requests to the server. Output from another host
+/// (security review M1) sets no clipboard, and its folder is the far
+/// host's: kept for the save only, never this Mac's cwd, the root of a git
+/// lookup, the workspace's identity or the folder of the next local split.
+fn publish_output_requests(
+    pane_id: PaneId,
+    far_output: bool,
+    requests: OutputRequests,
+    reported_cwd: &Arc<Mutex<Option<std::path::PathBuf>>>,
+    persistence_cwd: &Arc<Mutex<Option<std::path::PathBuf>>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let OutputRequests {
+        reported_cwd: cwd,
+        clipboard_writes,
+    } = requests;
+    if far_output {
+        if let Some(cwd) = cwd.filter(|cwd| cwd.is_absolute()) {
+            if let Ok(mut known) = persistence_cwd.lock() {
+                *known = Some(cwd);
+            }
+        }
+        if !clipboard_writes.is_empty() {
+            tracing::debug!(
+                pane = pane_id.raw(),
+                writes = clipboard_writes.len(),
+                "dropped clipboard writes from a program on another host"
+            );
+        }
+        return;
+    }
+    if let Some(cwd) = cwd {
+        publish_reported_cwd(pane_id, cwd, reported_cwd, events);
+    }
+    for content in clipboard_writes {
+        if let Err(err) = events.try_send(AppEvent::ClipboardWrite {
+            content,
+            source_pane: Some(pane_id),
+        }) {
+            warn!(
+                pane = pane_id.raw(),
+                err = %err,
+                "failed to send OSC 52 clipboard write"
+            );
+        }
+    }
 }
 
 fn publish_terminal_bells(pane_id: PaneId, count: u16, events: &mpsc::Sender<AppEvent>) {
@@ -2290,18 +2948,31 @@ fn publish_reported_cwd(
 }
 
 impl PaneRuntime {
-    pub fn shutdown(mut self) {
+    /// Stops the pane and ends its program. `Some` names a herdr-core
+    /// program core did not confirm ended (fork issue 347).
+    pub fn shutdown(mut self) -> Option<UnendedCoreProgram> {
         if let Some(handle) = self.detect_handle.take() {
             handle.abort();
         }
         self.compression.abort();
         self.io.shutdown();
-        shutdown_pane_processes(
+        let unended = self.io.terminate_session(
             self.pane_id,
             self.child_pid.load(Ordering::Acquire),
             self.child_wait_completed.as_deref(),
         );
         self.preserve_processes_on_drop = true;
+        unended
+    }
+
+    /// Ends the program for the idle move (core-phase3 D9), keeping the
+    /// pane's I/O; `Err` says why core did not confirm the end.
+    pub fn end_program_for_move(&self) -> Result<(), UnconfirmedKill> {
+        self.io.end_program_for_move(
+            self.pane_id,
+            self.child_pid.load(Ordering::Acquire),
+            self.child_wait_completed.as_deref(),
+        )
     }
 
     #[cfg(unix)]
@@ -2328,6 +2999,7 @@ impl PaneRuntime {
     #[cfg(unix)]
     pub fn assume_handoff_ownership(&mut self) {
         self.preserve_processes_on_drop = false;
+        self.io.set_keep_core_terminal(false);
     }
 
     #[cfg(unix)]
@@ -2370,6 +3042,12 @@ impl PaneRuntime {
             terminal_title: self.terminal_title(),
             initial_history_ansi: None,
             agent_state: None,
+            // Filled in by the server from app-level terminal state; the pane
+            // runtime does not know the detected agent.
+            agent: None,
+            hook_agent_state: None,
+            unseen: false,
+            pane_job: crate::platform::pane_job_link(child_pid),
             program_status: None,
         }
     }
@@ -2385,7 +3063,14 @@ impl PaneRuntime {
             return None;
         }
         self.snapshot_history().map(|history| {
-            truncate_handoff_history(history, crate::server::handoff::MAX_REPLAY_BYTES_PER_PANE)
+            let mut history = truncate_handoff_history(
+                history,
+                crate::server::handoff::MAX_REPLAY_BYTES_PER_PANE,
+            );
+            if !history.is_empty() {
+                history.push_str(&self.terminal.handoff_cursor_tail());
+            }
+            history
         })
     }
 
@@ -2413,6 +3098,7 @@ impl PaneRuntime {
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
         shell_config: PaneShellConfig<'_>,
         launch_env: &PaneLaunchEnv,
+        runtime: RuntimeChoice,
         events: mpsc::Sender<AppEvent>,
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
@@ -2428,12 +3114,17 @@ impl PaneRuntime {
             shell_config,
             launch_env,
             None,
+            runtime,
             events,
             render_notify,
             render_dirty,
         )
     }
 
+    /// A shell seeded with saved history: a restored pane's fresh program,
+    /// on core when `runtime` says so (core-phase3 D8; a restored core pane
+    /// whose program runs reattaches through `reattach_core` instead,
+    /// core-backend D10).
     // Runtime construction needs to thread PTY size, environment, theme, and render hooks together.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_with_initial_history(
@@ -2447,6 +3138,7 @@ impl PaneRuntime {
         shell_config: PaneShellConfig<'_>,
         launch_env: &PaneLaunchEnv,
         initial_history_ansi: Option<&str>,
+        runtime: RuntimeChoice,
         events: mpsc::Sender<AppEvent>,
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
@@ -2467,8 +3159,13 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
-            "failed to spawn shell",
+            PaneLaunch::Command {
+                cmd,
+                spawn_error_message: "failed to spawn shell",
+                runtime,
+                #[cfg(unix)]
+                machine: launch_env.machine_spawn(runtime_io::MachineProgram::Shell),
+            },
             SpawnInitialState {
                 detected_agent: None,
                 history_ansi: initial_history_ansi,
@@ -2488,6 +3185,7 @@ impl PaneRuntime {
         command: &str,
         launch_env: &PaneLaunchEnv,
         agent_detection: AgentDetection,
+        runtime: RuntimeChoice,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -2509,8 +3207,14 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
-            "failed to spawn command pane",
+            PaneLaunch::Command {
+                cmd,
+                spawn_error_message: "failed to spawn command pane",
+                runtime,
+                #[cfg(unix)]
+                machine: launch_env
+                    .machine_spawn(runtime_io::MachineProgram::Line(command.to_string())),
+            },
             SpawnInitialState::default(),
             agent_detection,
         )
@@ -2526,6 +3230,7 @@ impl PaneRuntime {
         argv: &[String],
         launch_env: &PaneLaunchEnv,
         agent_detection: AgentDetection,
+        runtime: RuntimeChoice,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -2556,11 +3261,200 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
-            "failed to spawn argv command pane",
+            PaneLaunch::Command {
+                cmd,
+                spawn_error_message: "failed to spawn argv command pane",
+                runtime,
+                #[cfg(unix)]
+                machine: launch_env.machine_spawn(runtime_io::MachineProgram::Argv(argv.to_vec())),
+            },
             SpawnInitialState::default(),
             agent_detection,
         )
+    }
+
+    /// A pane on a program an earlier server left running in herdr-core
+    /// (core-backend D10 "Arriving"). Its screen and scrollback come from
+    /// core's first paint; nothing is typed into the program (roundtable R6).
+    /// Fails, leaving the terminal alone, when it is not this pane's.
+    #[cfg(unix)]
+    // Runtime construction threads PTY geometry, host context and render hooks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reattach_core(
+        pane_id: PaneId,
+        rows: u16,
+        cols: u16,
+        link: CoreTerminalLink,
+        public_pane_id: Option<String>,
+        scrollback_limit_bytes: usize,
+        host_terminal_theme: crate::terminal_theme::TerminalTheme,
+        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
+        events: mpsc::Sender<AppEvent>,
+        render_notify: Arc<Notify>,
+        render_dirty: Arc<RenderSignal>,
+    ) -> std::io::Result<Self> {
+        Self::spawn_command_builder(
+            pane_id,
+            rows,
+            cols,
+            scrollback_limit_bytes,
+            host_terminal_theme,
+            host_terminal_appearance,
+            events,
+            render_notify,
+            render_dirty,
+            PaneLaunch::ReattachCore {
+                link,
+                public_pane_id,
+            },
+            SpawnInitialState::default(),
+            AgentDetection::Enabled,
+        )
+    }
+
+    /// A view server's pane (core-phase5 D6): attached to the far terminal
+    /// `address` (`<machine>/t7`) at its far size, which the pane's grid
+    /// keeps whatever its rect; no agent detection (the far herdr's status
+    /// comes from core) and nothing that could end the far program.
+    #[cfg(unix)]
+    pub fn view_core(
+        pane_id: PaneId,
+        address: String,
+        scrollback_limit_bytes: usize,
+        events: mpsc::Sender<AppEvent>,
+        render_notify: Arc<Notify>,
+        render_dirty: Arc<RenderSignal>,
+    ) -> std::io::Result<Self> {
+        let (rows, cols) = PaneIo::view_far_size(&address)?;
+        let runtime = Self::spawn_command_builder(
+            pane_id,
+            rows,
+            cols,
+            scrollback_limit_bytes,
+            crate::terminal_theme::TerminalTheme::default(),
+            None,
+            events,
+            render_notify,
+            render_dirty,
+            PaneLaunch::ViewCore { address },
+            SpawnInitialState::default(),
+            AgentDetection::Disabled,
+        )?;
+        runtime.current_size.set((rows, cols, 0, 0));
+        Ok(runtime)
+    }
+
+    /// A view server's pane: the far terminal's size (rows, cols), which its
+    /// grid keeps (core-phase5 D6). `None` for every other pane.
+    #[cfg(unix)]
+    pub(crate) fn view_size(&self) -> Option<(u16, u16)> {
+        self.io.view_size()
+    }
+
+    /// A view server's pane that cannot type (core's path takes no
+    /// automatic input).
+    #[cfg(unix)]
+    pub(crate) fn view_read_only(&self) -> bool {
+        self.io.view_read_only()
+    }
+
+    /// A view server's pane whose far address holds another terminal than
+    /// the one it attached to (security review M3).
+    #[cfg(unix)]
+    pub(crate) fn view_replaced(&self) -> bool {
+        self.io.view_replaced()
+    }
+
+    /// The far program a view server's pane is bound to (security review
+    /// M3). `None` for every other pane.
+    #[cfg(unix)]
+    pub(crate) fn view_instance(&self) -> Option<crate::view::instance::FarInstance> {
+        self.io.view_instance()
+    }
+
+    /// A view server's pane learned the far terminal's new size from core
+    /// (core-phase5 D6, R8): its grid follows it, and the view echoes it
+    /// once as RESIZE when it differs from the last one it sent.
+    /// The far size is checked against the view's grid budget first, and an
+    /// over-budget one leaves the pane as it was (security review M4); the
+    /// RESIZE carries the far size, never the grid's minimum (2x4).
+    #[cfg(unix)]
+    pub(crate) fn follow_view_size(&self, rows: u16, cols: u16) -> bool {
+        if !self.io.follow_far_size(rows, cols) {
+            return false;
+        }
+        let (_, _, cell_width_px, cell_height_px) = self.current_size.get();
+        self.resize_grid(rows, cols, cell_width_px, cell_height_px);
+        true
+    }
+
+    /// The herdr-core terminal this pane shows, saved with the pane (D10).
+    /// With the agent detection holds in it, so a save keeps both
+    /// (security review M3, Sol H6).
+    pub fn core_terminal(&self) -> Option<CoreTerminalLink> {
+        let mut link = self.io.core_terminal()?;
+        link.agent = self.agent_program.lock().ok().and_then(|agent| *agent);
+        // A machine's folder, as its program last reported it (or as the
+        // request or the saved link named it), goes with the link only.
+        if link.machine().is_some() {
+            link.machine_cwd = self.persistence_cwd.lock().ok().and_then(|cwd| cwd.clone());
+        }
+        Some(link)
+    }
+
+    /// The run of the core program this pane shows: its terminal's
+    /// `herdr.launch` label and its pid (core-phase5 D7, #316). `None` for
+    /// a pane not in herdr-core.
+    pub(crate) fn core_run(&self) -> Option<CoreProgramRun> {
+        self.io.core_run()
+    }
+
+    /// Whether core shows this pane's program live now as `check` names it,
+    /// read on its current connection (core-phase5 D7, fork issue 317 M1).
+    pub(crate) fn check_core_run(&self, check: CoreRunCheck<'_>) -> Result<(), String> {
+        self.io.check_core_run(check)
+    }
+
+    /// A guarded close's end of this pane's program, before the pane
+    /// leaves its layout (fork issues 317 M1 and 321): `Err` leaves the pane
+    /// and its program as they were, or says core did not confirm the end.
+    pub(crate) fn end_checked_core_program(
+        &self,
+        check: CoreRunCheck<'_>,
+    ) -> Result<(), GuardedEndRefusal> {
+        self.io.end_checked_core_program(
+            self.pane_id,
+            self.child_pid.load(Ordering::Acquire),
+            self.child_wait_completed.as_deref(),
+            check,
+        )
+    }
+
+    /// The core machine this pane's program runs on, `None` on this Mac
+    /// (core-phase5 D5).
+    #[cfg(unix)]
+    pub(crate) fn core_machine(&self) -> Option<&crate::core_machine::MachineName> {
+        self.io.core_machine()
+    }
+
+    /// Whether a core pane's program outlives this runtime, for the next
+    /// server (`herdr server restart`, a handoff not yet committed; D10). No
+    /// effect on a PTY pane.
+    pub fn set_keep_core_terminal(&self, keep: bool) {
+        self.io.set_keep_core_terminal(keep);
+    }
+
+    /// Labels a core pane's terminal for the pane's public id now, as a
+    /// move to another workspace changes it (fork issue 347). No effect on a
+    /// PTY pane.
+    pub fn relabel_core_pane_id(&self, public_pane_id: &str) {
+        self.io.relabel_core_pane_id(public_pane_id);
+    }
+
+    /// Mirrors herdr's agent status into a core pane's terminal as OSC 7501
+    /// (openspec/changes/core-status-mirror). No effect on a PTY pane.
+    pub fn mirror_core_status(&self, record: CoreStatusRecord) {
+        self.io.mirror_core_status(record);
     }
 
     #[cfg(unix)]
@@ -2574,6 +3468,7 @@ impl PaneRuntime {
         render_dirty: Arc<RenderSignal>,
     ) -> std::io::Result<Self> {
         let crate::handoff_runtime::ImportedHandoffRuntime { master_fd, state } = import;
+        let agent_seed = state.agent_seed();
         let crate::handoff_runtime::HandoffRuntimeState {
             pane_id,
             child_pid,
@@ -2587,6 +3482,10 @@ impl PaneRuntime {
             terminal_title,
             initial_history_ansi,
             agent_state: _,
+            agent: _,
+            hook_agent_state: _,
+            unseen: _,
+            pane_job,
             program_status,
         } = state;
         let pane_id = PaneId::from_raw(pane_id);
@@ -2608,7 +3507,16 @@ impl PaneRuntime {
         let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;
         pane_terminal.apply_host_terminal_theme(host_terminal_theme);
         let _ = pane_terminal.apply_host_terminal_appearance(host_terminal_appearance);
+        // A seeded title arrives without a PTY title-change event, so nothing
+        // else registers this pane as a title source. Without this the value
+        // sits in the runtime and never reaches app-level terminal state — and
+        // so never the sidebar — until the child happens to re-emit OSC 0/2,
+        // which an idle agent may not do for hours.
+        let seeded_terminal_title = terminal_title.is_some();
         pane_terminal.seed_terminal_title(terminal_title);
+        if seeded_terminal_title {
+            render_dirty.request_terminal_title(pane_id);
+        }
         if let Some(input_state) = input_state {
             pane_terminal.seed_handoff_input_state(input_state);
         }
@@ -2623,12 +3531,18 @@ impl PaneRuntime {
         let terminal = Arc::new(PaneTerminal::new(pane_terminal));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let child_pid = Arc::new(AtomicU32::new(child_pid));
+        let nested_agent_process_group_id = Arc::new(AtomicU32::new(0));
         let reported_cwd = Arc::new(Mutex::new(None));
         let cwd_process_exited = Arc::new(AtomicBool::new(false));
+        let resolved_cwd: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
         let kitty_keyboard_flags = Arc::new(AtomicU16::new(keyboard_protocol_flags));
         let content_seq = Arc::new(AtomicU64::new(0));
         let content_write_lock = Arc::new(Mutex::new(()));
         let detection_content_seq = Arc::new(AtomicU64::new(0));
+        let job_exit = pane_job.and_then(|link| {
+            crate::platform::adopt_pane_job(link, child_pid.load(Ordering::Acquire))
+        });
+        let adopted_pid = child_pid.load(Ordering::Acquire);
 
         let io = {
             let terminal = terminal.clone();
@@ -2679,7 +3593,10 @@ impl PaneRuntime {
                     publish_reported_cwd(pane_id, cwd, &reported_cwd, &read_events);
                 }
                 for content in result.clipboard_writes {
-                    if let Err(err) = read_events.try_send(AppEvent::ClipboardWrite { content }) {
+                    if let Err(err) = read_events.try_send(AppEvent::ClipboardWrite {
+                        content,
+                        source_pane: Some(pane_id),
+                    }) {
                         warn!(
                             pane = pane_id.raw(),
                             err = %err,
@@ -2693,23 +3610,30 @@ impl PaneRuntime {
             });
             let exit_events = events.clone();
             let cwd_process_exited = cwd_process_exited.clone();
-            let on_reader_exit = Box::new(move || {
-                cwd_process_exited.store(true, Ordering::Release);
-                // Imported handoff panes have no child wait handle, so their exit cause is
-                // unknowable. Checkpoint conservatively; normal autosave settles clean exits.
-                let _ = rt.block_on(exit_events.send(AppEvent::PaneDied {
-                    pane_id,
-                    exit_reason: crate::platform::ChildExitReason::Handoff,
-                }));
-                debug!(pane = pane_id.raw(), "handoff PTY actor exiting");
-            });
-            PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
-                pane_id: pane_id.raw(),
+            let on_exit: Box<dyn FnOnce(crate::platform::ChildExitReason) + Send> =
+                Box::new(move |exit_reason| {
+                    cwd_process_exited.store(true, Ordering::Release);
+                    // Imported handoff panes have no child wait handle, so their exit cause is
+                    // unknowable (the backend reports `Handoff`). Checkpoint conservatively;
+                    // normal autosave settles clean exits.
+                    let _ = rt.block_on(exit_events.send(AppEvent::PaneDied {
+                        pane_id,
+                        exit_reason,
+                    }));
+                    debug!(pane = pane_id.raw(), "handoff PTY actor exiting");
+                });
+            PaneIo::adopt_handoff_fd(
+                pane_id,
                 master_fd,
-                initially_quiesced: true,
-                on_read,
-                on_reader_exit: Some(on_reader_exit),
-            })?)
+                runtime_io::PaneIoSink {
+                    on_read,
+                    on_core_resize: Box::new(|_, _| {}),
+                    on_exit,
+                    on_core_unreachable: Box::new(|_| {}),
+                },
+                job_exit,
+                adopted_pid,
+            )?
         };
 
         let authority = if program_status.is_some() {
@@ -2719,26 +3643,41 @@ impl PaneRuntime {
         };
         let detection_authority = Arc::new(AtomicU8::new(authority as u8));
         let self_reported_agent_active = Arc::new(AtomicBool::new(program_status.is_some()));
+        let managed_start_probe_window = Arc::new(Mutex::new(None));
+        let agent_program = Arc::new(Mutex::new(None));
         let (detect_handle, detect_reset_notify, pending_release) = spawn_basic_detection_task(
             pane_id,
             child_pid.clone(),
+            nested_agent_process_group_id.clone(),
+            resolved_cwd.clone(),
             terminal.clone(),
             content_seq.clone(),
             detection_content_seq.clone(),
             detection_authority.clone(),
             self_reported_agent_active.clone(),
+            managed_start_probe_window.clone(),
+            agent_program.clone(),
             events,
+            agent_seed,
+        );
+        let program = crate::platform::ProgramIdentity::of(
+            child_pid.load(Ordering::Acquire),
+            crate::platform::process_start,
         );
 
         Ok(Self {
             pane_id,
             terminal,
             io,
-            current_size: Cell::new((rows, cols, cell_width_px, cell_height_px)),
+            current_size: GridSize::new((rows, cols, cell_width_px, cell_height_px)),
             child_pid,
+            program,
+            agent_program,
+            nested_agent_process_group_id,
             reported_cwd,
-            persistence_cwd: Mutex::new(None),
+            persistence_cwd: Arc::new(Mutex::new(None)),
             cwd_process_exited,
+            resolved_cwd,
             child_wait_completed: None,
             kitty_keyboard_flags,
             content_seq,
@@ -2746,10 +3685,12 @@ impl PaneRuntime {
             detection_content_seq,
             detection_authority,
             self_reported_agent_active,
+            managed_start_probe_window,
             detect_reset_notify,
             pending_release,
             preserve_processes_on_drop: true,
             compression,
+            input: Arc::default(),
             detect_handle: Some(detect_handle),
         })
     }
@@ -2766,19 +3707,29 @@ impl PaneRuntime {
         events: mpsc::Sender<AppEvent>,
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
-        cmd: CommandBuilder,
-        spawn_error_message: &'static str,
+        launch: PaneLaunch,
         initial_state: SpawnInitialState<'_>,
         agent_detection: AgentDetection,
     ) -> std::io::Result<Self> {
+        // A view server only shows the far side's programs (core-phase5 D6):
+        // a split, a tab or a workspace made in a view starts nothing here.
+        #[cfg(unix)]
+        if let (Some(machine), PaneLaunch::Command { .. }) =
+            (crate::view::viewed_machine(), &launch)
+        {
+            return Err(std::io::Error::other(format!(
+                "this is a view of {machine}: it starts no program here; act in {machine}'s own herdr"
+            )));
+        }
         crate::logging::pane_spawn_started(pane_id.raw(), rows, cols, scrollback_limit_bytes);
 
         let (response_tx, _response_rx) = mpsc::channel::<Bytes>(1);
+        let far_output = launch.far_output();
         let mut terminal = crate::ghostty::Terminal::new(cols, rows, scrollback_limit_bytes)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         if crate::kitty_graphics::is_enabled() {
             terminal
-                .enable_kitty_graphics()
+                .enable_kitty_graphics_with(kitty_media(far_output))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
         }
         let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;
@@ -2787,60 +3738,64 @@ impl PaneRuntime {
         pane_terminal.set_windows_powershell_prompt_cwd_reporting(
             initial_state.windows_powershell_prompt_cwd_reporting,
         );
-        if let Some(ansi) = initial_state.history_ansi {
+        if let Some(ansi) = initial_state.history_ansi.filter(|ansi| !ansi.is_empty()) {
             pane_terminal.seed_history_ansi(ansi);
+            // Core's first paint clears the screen, so the seeded lines on it
+            // go to the scrollback first (core-phase3 D8, D9).
+            let tries_core = match &launch {
+                PaneLaunch::Command { runtime, .. } => runtime_io::starts_on_core(*runtime),
+                #[cfg(unix)]
+                PaneLaunch::ReattachCore { .. } | PaneLaunch::ViewCore { .. } => false,
+            };
+            if tries_core {
+                pane_terminal.push_screen_into_history();
+            }
         }
         let terminal = Arc::new(PaneTerminal::new(pane_terminal));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let kitty_keyboard_flags = Arc::new(AtomicU16::new(0));
         let content_write_lock = Arc::new(Mutex::new(()));
 
-        let spawned = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
-            .inspect_err(|err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"))?;
-
         // --- Child watcher task ---
         let child_pid = Arc::new(AtomicU32::new(0));
+        #[cfg(unix)]
+        let nested_agent_process_group_id = Arc::new(AtomicU32::new(0));
         let reported_cwd = Arc::new(Mutex::new(None));
+        let persistence_cwd = Arc::new(Mutex::new(launch.far_cwd()));
+        let resolved_cwd: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
         let child_wait_completed = Arc::new(AtomicBool::new(false));
         let content_seq = Arc::new(AtomicU64::new(0));
         let detection_content_seq = Arc::new(AtomicU64::new(0));
         let detection_authority = Arc::new(AtomicU8::new(DetectionAuthority::Process as u8));
         let self_reported_agent_active = Arc::new(AtomicBool::new(false));
-        {
-            let child_pid = child_pid.clone();
-            let child_wait_completed = child_wait_completed.clone();
+        let managed_start_probe_window = Arc::new(Mutex::new(None));
+        let on_exit: Box<dyn FnOnce(crate::platform::ChildExitReason) + Send> = {
             let events = events.clone();
-            let child = spawned.child;
-            if let Some(pid) = child.process_id() {
-                child_pid.store(pid, Ordering::Release);
-                crate::logging::pane_spawned(pane_id.raw(), pid);
-            }
-            tokio::spawn(async move {
-                let exit_reason = match crate::pty::backend::wait_for_child(child).await {
-                    Ok(status) => {
-                        let exit_reason = crate::platform::classify_child_exit(&status);
-                        let status_text = format!("{status:?}");
-                        crate::logging::pane_exited(pane_id.raw(), &status_text);
-                        exit_reason
+            let rt = tokio::runtime::Handle::current();
+            Box::new(move |exit_reason| {
+                // PaneDied is critical and must not be dropped. A task awaits
+                // the send, so a caller on a runtime worker (the PTY child
+                // wait, upstream #6107) never blocks it and a caller on its
+                // own thread needs no blocking-pool slot.
+                rt.spawn(async move {
+                    if let Err(e) = events
+                        .send(AppEvent::PaneDied {
+                            pane_id,
+                            exit_reason,
+                        })
+                        .await
+                    {
+                        error!(pane = pane_id.raw(), err = %e, "failed to send PaneDied event");
                     }
-                    Err(e) => {
-                        crate::logging::pane_exit_failed(pane_id.raw(), &e.to_string());
-                        crate::platform::ChildExitReason::WaitFailed
-                    }
-                };
-                child_wait_completed.store(true, Ordering::Release);
-                if let Err(e) = events
-                    .send(AppEvent::PaneDied {
-                        pane_id,
-                        exit_reason,
-                    })
-                    .await
-                {
-                    error!(pane = pane_id.raw(), err = %e, "failed to send PaneDied event");
-                }
-            });
-        }
+                });
+            })
+        };
 
+        let spawn_child_pid = Arc::clone(&child_pid);
+        let agent_program = Arc::new(Mutex::new(None));
+        let unavailable_events = events.clone();
+        let current_size = GridSize::new((rows, cols, 0, 0));
+        let unreachable_events = events.clone();
         let io = {
             let terminal = terminal.clone();
             let response_writer = response_tx.clone();
@@ -2852,8 +3807,47 @@ impl PaneRuntime {
             let child_pid = child_pid.clone();
             let events = events.clone();
             let reported_cwd = reported_cwd.clone();
+            let persistence_cwd = persistence_cwd.clone();
             let compression_wake = compression.notifier();
             let rt = tokio::runtime::Handle::current();
+            // Fork issue 523: a size core sends in the stream resizes the
+            // grid here, before the repaint that follows it is parsed.
+            let on_core_resize: Box<dyn FnMut(u16, u16) + Send> = {
+                let current_size = current_size.clone();
+                let terminal = terminal.clone();
+                let content_write_lock = content_write_lock.clone();
+                let content_seq = content_seq.clone();
+                let detection_content_seq = detection_content_seq.clone();
+                let compression_wake = compression.notifier();
+                let render_notify = render_notify.clone();
+                let render_dirty = render_dirty.clone();
+                let sized_events = events.clone();
+                Box::new(move |rows, cols| {
+                    let (_, _, cell_width_px, cell_height_px) = current_size.get();
+                    let resizer = GridResizer {
+                        size: &current_size,
+                        terminal: &terminal,
+                        content_write_lock: &content_write_lock,
+                        content_seq: &content_seq,
+                        detection_content_seq: &detection_content_seq,
+                    };
+                    let size = (
+                        rows.max(MIN_PANE_ROWS),
+                        cols.max(MIN_PANE_COLS),
+                        cell_width_px,
+                        cell_height_px,
+                    );
+                    // Core has the size: the terminal's answers are not sent.
+                    if resizer.resize(size).is_none() {
+                        return;
+                    }
+                    compression_wake.wake();
+                    if render_dirty.request_pty(pane_id) {
+                        render_notify.notify_one();
+                    }
+                    let _ = sized_events.try_send(AppEvent::CoreGridSized { pane_id });
+                })
+            };
             let on_read = Box::new(move |bytes: &[u8]| {
                 let _content_write_guard = match content_write_lock.lock() {
                     Ok(guard) => guard,
@@ -2887,33 +3881,90 @@ impl PaneRuntime {
                         }
                     });
                 }
-                if let Some(cwd) = result.reported_cwd.clone() {
-                    publish_reported_cwd(pane_id, cwd, &reported_cwd, &events);
-                }
-                for content in result.clipboard_writes {
-                    if let Err(err) = events.try_send(AppEvent::ClipboardWrite { content }) {
-                        warn!(
-                            pane = pane_id.raw(),
-                            err = %err,
-                            "failed to send OSC 52 clipboard write"
-                        );
-                    }
-                }
+                publish_output_requests(
+                    pane_id,
+                    far_output,
+                    OutputRequests {
+                        reported_cwd: result.reported_cwd.clone(),
+                        clipboard_writes: result.clipboard_writes,
+                    },
+                    &reported_cwd,
+                    &persistence_cwd,
+                    &events,
+                );
                 PtyReadResult {
                     terminal_responses: result.terminal_responses,
                 }
             });
-            PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
-                pane_id: pane_id.raw(),
-                #[cfg(unix)]
-                master_fd: spawned.master_fd,
-                #[cfg(windows)]
-                master: spawned.master,
-                initially_quiesced: false,
+            let on_core_unreachable: Box<dyn FnMut(Option<u64>) + Send> = Box::new(move |since| {
+                let _ =
+                    unreachable_events.blocking_send(AppEvent::CoreUnreachable { pane_id, since });
+            });
+            let sink = runtime_io::PaneIoSink {
                 on_read,
-                on_reader_exit: None,
-            })?)
+                on_core_resize,
+                on_exit,
+                on_core_unreachable,
+            };
+            match launch {
+                PaneLaunch::Command {
+                    cmd,
+                    spawn_error_message,
+                    runtime,
+                    #[cfg(unix)]
+                    machine,
+                } => {
+                    let spec = runtime_io::SpawnSpec {
+                        rows,
+                        cols,
+                        command: cmd,
+                        spawn_error_message,
+                        #[cfg(unix)]
+                        machine,
+                    };
+                    PaneIo::spawn_preferred(
+                        pane_id,
+                        runtime,
+                        spec,
+                        sink,
+                        &spawn_child_pid,
+                        child_wait_completed.clone(),
+                        move |reason| {
+                            let _ =
+                                unavailable_events.try_send(AppEvent::CoreUnavailable { reason });
+                        },
+                    )?
+                }
+                #[cfg(unix)]
+                PaneLaunch::ReattachCore {
+                    link,
+                    public_pane_id,
+                } => PaneIo::reattach_core(
+                    pane_id,
+                    &link,
+                    public_pane_id.as_deref(),
+                    rows,
+                    cols,
+                    sink,
+                    &spawn_child_pid,
+                    child_wait_completed.clone(),
+                )?,
+                #[cfg(unix)]
+                PaneLaunch::ViewCore { address } => PaneIo::view_core(
+                    pane_id,
+                    &address,
+                    (rows, cols),
+                    sink,
+                    child_wait_completed.clone(),
+                )?,
+            }
         };
+        if io.is_core_backed() {
+            terminal.ignore_program_status();
+        }
+        if let Some(reason) = crate::platform::take_pane_jobs_unavailable() {
+            let _ = events.try_send(AppEvent::PaneJobsUnavailable { reason });
+        }
 
         // --- Detection task ---
         let (detect_handle, detect_reset_notify, pending_release) = if agent_detection
@@ -2927,18 +3978,23 @@ impl PaneRuntime {
             const TICK_PENDING_RELEASE: Duration = Duration::from_millis(50);
 
             let child_pid = child_pid.clone();
+            #[cfg(unix)]
+            let nested_agent_process_group_id_for_task = nested_agent_process_group_id.clone();
             let terminal = terminal.clone();
             let state_events = events.clone();
             let text_content_seq = content_seq.clone();
             let detection_content_seq = detection_content_seq.clone();
             let detection_authority_for_task = detection_authority.clone();
             let self_reported_agent_active_for_task = self_reported_agent_active.clone();
+            let managed_start_probe_window_for_task = managed_start_probe_window.clone();
             let render_notify = render_notify.clone();
             let render_dirty = render_dirty.clone();
             let detect_reset_notify = Arc::new(Notify::new());
             let detect_reset = detect_reset_notify.clone();
             let pending_release = Arc::new(Mutex::new(None));
             let pending_release_for_task = pending_release.clone();
+            let resolved_cwd_for_task = resolved_cwd.clone();
+            let agent_program_for_task = agent_program.clone();
 
             let handle = tokio::spawn(async move {
                 let mut agent_presence =
@@ -2949,6 +4005,10 @@ impl PaneRuntime {
                 #[cfg(windows)]
                 let mut last_observation = (Instant::now(), Some(0));
                 let mut last_foreground_pgid = None;
+                let mut launch_read_for: Option<(Agent, Option<(Agent, u32)>)> = None;
+                let mut claude_registry_next_read: Option<std::time::Instant> = None;
+                #[cfg(unix)]
+                let mut wrapped_shell_watch = WrappedShellWatch::default();
                 let mut has_process_probe = false;
                 let mut acquisition_started_at = None;
                 let mut last_content_change_at = None;
@@ -2958,14 +4018,19 @@ impl PaneRuntime {
                 let mut pending_restore_probe = initial_state.detected_agent.is_some();
                 let mut last_visible_blocker = false;
                 let mut last_visible_working = false;
+                let mut last_background_work = false;
+                let mut last_blocked_reason = None;
                 let mut last_visible_signal_refresh = None;
                 let mut last_detection_text = DetectionTextCache::default();
                 let mut last_screen_scan_detection_content_seq = None;
                 let mut agent_startup_grace_until = None;
                 let mut pending_idle = PendingIdleConfirmation::default();
                 let mut last_codex_prompt_ready = false;
+                let mut last_background_count = u8::MAX;
                 let mut last_self_reported_shell_check = None;
                 let mut agent_job = AgentJobTracker::default();
+                let mut last_agent_program = None;
+                let mut last_resolved_cwd_refresh = None;
 
                 tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -3006,6 +4071,8 @@ impl PaneRuntime {
                         state = AgentState::Unknown;
                         last_visible_idle = false;
                         last_foreground_pgid = None;
+                        #[cfg(unix)]
+                        wrapped_shell_watch.clear();
                         has_process_probe = false;
                         acquisition_started_at = None;
                         last_content_change_at = None;
@@ -3015,6 +4082,8 @@ impl PaneRuntime {
                         pending_restore_probe = false;
                         last_visible_blocker = false;
                         last_visible_working = false;
+                        last_background_work = false;
+                        last_blocked_reason = None;
                         last_visible_signal_refresh = None;
                         last_detection_text.clear();
                         last_screen_scan_detection_content_seq = None;
@@ -3032,6 +4101,12 @@ impl PaneRuntime {
                     }
                     release_was_active = suppressed_agent.is_some();
                     let pid = child_pid.load(Ordering::Acquire);
+                    refresh_resolved_cwd_now(
+                        pid,
+                        &resolved_cwd_for_task,
+                        &mut last_resolved_cwd_refresh,
+                        now,
+                    );
                     let mut agent = agent_presence.current_agent();
                     let authority = detection_authority_for_task.load(Ordering::Acquire);
                     report_self_reported_agent_shell_return(
@@ -3060,8 +4135,11 @@ impl PaneRuntime {
                         foreground_pgid: last_foreground_pgid,
                         last_foreground_pgid,
                         has_process_probe,
-                        acquisition_age: acquisition_started_at
-                            .map(|started| now.duration_since(started)),
+                        acquisition_age: probe_acquisition_age(
+                            now,
+                            managed_start_probe_until(&managed_start_probe_window_for_task),
+                            acquisition_started_at.map(|started| now.duration_since(started)),
+                        ),
                         pending_foreground_shell_clear,
                         pending_restore_probe,
                         elapsed_since_process_check: now.duration_since(last_process_check),
@@ -3092,18 +4170,25 @@ impl PaneRuntime {
                             last_content_seq.is_some() && last_content_seq != Some(content_seq);
                         last_observation = (now, (!retry).then_some(content_seq));
                     }
+                    #[cfg(unix)]
+                    let wrapped_shell_changed =
+                        pid > 0 && wrapped_shell_watch.poll(detect::foreground_process_group_id);
+                    #[cfg(not(unix))]
+                    let wrapped_shell_changed = false;
                     let process_group_changed =
-                        foreground_group_changed(foreground_pgid, last_foreground_pgid);
+                        foreground_group_changed(foreground_pgid, last_foreground_pgid)
+                            || wrapped_shell_changed;
                     let should_check_process = pid > 0 && {
                         let process_probe_input = ProcessProbeInput {
                             foreground_pgid,
                             ..process_probe_input
                         };
-                        should_check_foreground_process(
-                            lifecycle_authority_active,
-                            agent_job.in_background(),
-                            process_probe_input,
-                        )
+                        wrapped_shell_changed
+                            || should_check_foreground_process(
+                                lifecycle_authority_active,
+                                agent_job.in_background(),
+                                process_probe_input,
+                            )
                     };
 
                     let mut agent_changed = false;
@@ -3113,6 +4198,14 @@ impl PaneRuntime {
                         has_process_probe = true;
                         if pid > 0 {
                             let probe = probe_foreground_process(pid, foreground_pgid);
+                            #[cfg(unix)]
+                            publish_nested_agent_process_group(
+                                &nested_agent_process_group_id_for_task,
+                                &probe,
+                            );
+                            #[cfg(unix)]
+                            wrapped_shell_watch.observe(probe.wrapped_shell);
+                            let probed_agent_process_group = probe.agent_process_group();
                             let process_name = probe.process_name;
                             let process_group_id = probe.process_group_id;
                             let tracked_process_group_id = process_group_for_change_tracking(
@@ -3148,6 +4241,11 @@ impl PaneRuntime {
                                 &PlatformAgentProcesses,
                                 pane_id,
                             );
+                            publish_agent_program(
+                                &agent_program_for_task,
+                                &mut last_agent_program,
+                                &agent_job,
+                            );
                             last_foreground_pgid = tracked_process_group_id;
                             if new_agent.is_some() {
                                 acquisition_started_at = None;
@@ -3167,6 +4265,7 @@ impl PaneRuntime {
                                 {
                                     pending_idle.clear();
                                     last_codex_prompt_ready = false;
+                                    last_background_count = u8::MAX;
                                     last_screen_scan_detection_content_seq = None;
                                     // A replacement agent must not inherit OSC
                                     // evidence from the previous process; a first
@@ -3183,12 +4282,14 @@ impl PaneRuntime {
                                         last_visible_idle = false;
                                         last_visible_blocker = false;
                                         last_visible_working = false;
+                                        last_blocked_reason = None;
                                         last_visible_signal_refresh = None;
                                         publish_agent_process_detected_event(
                                             state_events.clone(),
                                             pane_id,
                                             agent,
                                             now,
+                                            foreground_action == ForegroundShellAgentAction::ReportReplacementProcess,
                                         )
                                         .await;
                                     } else {
@@ -3215,8 +4316,28 @@ impl PaneRuntime {
                                 }
                                 agent_changed = true;
                             }
+                            let agent_process_group = new_agent.and(probed_agent_process_group);
+                            publish_agent_launch_once(
+                                &state_events,
+                                pane_id,
+                                pid,
+                                new_agent.filter(|probed| agent == Some(*probed)),
+                                agent_process_group,
+                                &mut launch_read_for,
+                            )
+                            .await;
                         }
                     }
+
+                    publish_claude_registry_session(
+                        &state_events,
+                        pane_id,
+                        pid,
+                        agent,
+                        now,
+                        &mut claude_registry_next_read,
+                    )
+                    .await;
 
                     let process_exited = pending_foreground_shell_clear
                         && agent.is_some()
@@ -3289,6 +4410,15 @@ impl PaneRuntime {
                         &mut last_codex_prompt_ready,
                     )
                     .await;
+                    publish_background_count_observation(
+                        &state_events,
+                        pane_id,
+                        agent,
+                        content,
+                        process_exited,
+                        &mut last_background_count,
+                    )
+                    .await;
                     let Some(screen_detection) = screen_detection else {
                         pending_idle.clear();
                         continue;
@@ -3309,6 +4439,8 @@ impl PaneRuntime {
                             last_visible_idle,
                             last_visible_blocker,
                             last_visible_working,
+                            last_background_work,
+                            last_blocked_reason,
                             last_visible_signal_refresh,
                             process_exited,
                             agent_changed,
@@ -3322,8 +4454,15 @@ impl PaneRuntime {
                             visible_idle,
                             visible_blocker,
                             visible_working,
+                            background_work,
+                            blocked_reason,
                             process_exited: publish_process_exited,
                         } => {
+                            terminal.publish_detected_verdict(terminal::DetectedVerdict {
+                                published: true,
+                                agent,
+                                blocked: new_state == AgentState::Blocked || visible_blocker,
+                            });
                             apply_agent_detection_publish_update(
                                 state_events.clone(),
                                 pane_id,
@@ -3333,14 +4472,20 @@ impl PaneRuntime {
                                     visible_idle,
                                     visible_blocker,
                                     visible_working,
+                                    background_work,
+                                    blocked_reason,
                                     process_exited: publish_process_exited,
                                 },
                                 now,
                                 &mut state,
-                                &mut last_visible_idle,
-                                &mut last_visible_blocker,
-                                &mut last_visible_working,
-                                &mut last_visible_signal_refresh,
+                                DetectionPublishTrackers {
+                                    last_visible_idle: &mut last_visible_idle,
+                                    last_visible_blocker: &mut last_visible_blocker,
+                                    last_visible_working: &mut last_visible_working,
+                                    last_background_work: &mut last_background_work,
+                                    last_blocked_reason: &mut last_blocked_reason,
+                                    last_visible_signal_refresh: &mut last_visible_signal_refresh,
+                                },
                                 &mut foreground_shell_exit_reported,
                             )
                             .await;
@@ -3357,15 +4502,24 @@ impl PaneRuntime {
             (None, Arc::new(Notify::new()), Arc::new(Mutex::new(None)))
         };
 
+        let program = crate::platform::ProgramIdentity::of(
+            child_pid.load(Ordering::Acquire),
+            crate::platform::process_start,
+        );
         Ok(Self {
             pane_id,
             terminal,
             io,
-            current_size: Cell::new((rows, cols, 0, 0)),
+            current_size,
             child_pid,
+            program,
+            agent_program,
+            #[cfg(unix)]
+            nested_agent_process_group_id,
             reported_cwd,
-            persistence_cwd: Mutex::new(None),
+            persistence_cwd,
             cwd_process_exited: child_wait_completed.clone(),
+            resolved_cwd,
             child_wait_completed: Some(child_wait_completed),
             kitty_keyboard_flags,
             content_seq,
@@ -3373,10 +4527,12 @@ impl PaneRuntime {
             detection_content_seq,
             detection_authority,
             self_reported_agent_active,
+            managed_start_probe_window,
             detect_reset_notify,
             pending_release,
             preserve_processes_on_drop: false,
             compression,
+            input: Arc::default(),
             detect_handle,
         })
     }
@@ -3405,6 +4561,13 @@ impl PaneRuntime {
             .store(active, Ordering::Release);
     }
 
+    /// Probe an identified agent at the fast cadence until `until` (a managed `agent start` settling).
+    pub fn probe_fast_until(&self, until: std::time::Instant) {
+        if let Ok(mut window) = self.managed_start_probe_window.lock() {
+            *window = Some(until);
+        }
+    }
+
     pub(crate) fn set_detection_authority(&self, authority: DetectionAuthority) {
         let previous = self
             .detection_authority
@@ -3430,34 +4593,87 @@ impl PaneRuntime {
         self.content_seq.load(Ordering::Acquire)
     }
 
-    /// Resize if the dimensions actually changed.
+    /// Resize if the dimensions actually changed. A view server's pane keeps
+    /// the far terminal's size whatever its rect (core-phase5 D6): the pane
+    /// draws that grid cropped or padded, and never resizes the far side.
     pub fn resize(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {
+        #[cfg(unix)]
+        let (rows, cols) = self.io.view_size().unwrap_or((rows, cols));
+        // A core pane another viewer sized keeps that size while herdr's rect
+        // is unchanged (rex-viewer D3).
+        #[cfg(unix)]
+        let (rows, cols) = self
+            .io
+            .grid_size_for_rect(rows.max(MIN_PANE_ROWS), cols.max(MIN_PANE_COLS));
+        self.resize_grid(rows, cols, cell_width_px, cell_height_px);
+    }
+
+    /// Core reported typing through another viewer of this core pane
+    /// (rex-viewer D7).
+    #[cfg(unix)]
+    pub(crate) fn note_viewer_input(&self, draft: bool, at_ms: u64, draft_len: Option<u32>) {
+        self.io.note_viewer_input(draft, at_ms, draft_len);
+    }
+
+    /// Whether a typed send to this core pane may go now, given the draft a
+    /// person left in it through another viewer (rex-viewer D7). Asked once
+    /// per send.
+    #[cfg(unix)]
+    pub(crate) fn viewer_draft(&self) -> ViewerDraft {
+        self.io.viewer_draft()
+    }
+
+    /// A core pane learned that another viewer (a Rex block running
+    /// `hc attach`, say) sized its terminal: the grid follows, so detection
+    /// and `pane read` see the screen the program draws, and nothing is sent
+    /// back (rex-viewer D3). Herdr sizes the terminal again when its own rect
+    /// changes. False for a view, a PTY pane or a size over the grid budget.
+    #[cfg(unix)]
+    pub(crate) fn follow_core_size(&self, rows: u16, cols: u16) -> bool {
+        let Some((rows, cols)) = self.io.follow_core_size(rows, cols) else {
+            return false;
+        };
+        let (_, _, cell_width_px, cell_height_px) = self.current_size.get();
+        self.resize_grid_to(rows, cols, cell_width_px, cell_height_px, false);
+        true
+    }
+
+    fn resize_grid(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {
+        self.resize_grid_to(rows, cols, cell_width_px, cell_height_px, true);
+    }
+
+    /// `tell_io` false keeps the size off the runtime: core already has it.
+    fn resize_grid_to(
+        &self,
+        rows: u16,
+        cols: u16,
+        cell_width_px: u32,
+        cell_height_px: u32,
+        tell_io: bool,
+    ) {
         let rows = rows.max(MIN_PANE_ROWS);
         let cols = cols.max(MIN_PANE_COLS);
-        let size = (rows, cols, cell_width_px, cell_height_px);
-        if self.current_size.get() == size {
-            return;
-        }
-        self.current_size.set(size);
-        let _content_write_guard = match self.content_write_lock.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
+        let resizer = GridResizer {
+            size: &self.current_size,
+            terminal: &self.terminal,
+            content_write_lock: &self.content_write_lock,
+            content_seq: &self.content_seq,
+            detection_content_seq: &self.detection_content_seq,
         };
-        self.content_seq.fetch_add(1, Ordering::AcqRel);
-        let terminal_responses = self
-            .terminal
-            .resize(rows, cols, cell_width_px, cell_height_px);
-        self.content_seq.fetch_add(1, Ordering::Release);
-        drop(_content_write_guard);
+        let Some(terminal_responses) = resizer.resize((rows, cols, cell_width_px, cell_height_px))
+        else {
+            return;
+        };
         self.compression.wake();
-        mark_detection_content_changed(&self.detection_content_seq);
-        self.io.resize(
-            rows,
-            cols,
-            cell_width_px,
-            cell_height_px,
-            terminal_responses,
-        );
+        if tell_io {
+            self.io.resize(
+                rows,
+                cols,
+                cell_width_px,
+                cell_height_px,
+                terminal_responses,
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -3465,6 +4681,25 @@ impl PaneRuntime {
         let (rows, cols, cell_width_px, cell_height_px) = self.current_size.get();
         self.io
             .nudge_child_redraw_after_handoff(rows, cols, cell_width_px, cell_height_px);
+    }
+
+    /// Makes the program redraw at herdr's size, on request (fork issue
+    /// 522): a core terminal another viewer sized takes herdr's size back
+    /// first, then the terminal shrinks by a row and returns, so the program
+    /// repaints for the SIGWINCH. Nothing is typed into the pane.
+    #[cfg(unix)]
+    pub fn redraw_child(&self) {
+        self.take_back_own_size();
+        let (rows, cols, cell_width_px, cell_height_px) = self.current_size.get();
+        self.io
+            .nudge_child_redraw(rows, cols, cell_width_px, cell_height_px);
+    }
+
+    /// Force the next detection tick to re-read the screen even when the
+    /// idle-scan throttle would skip it (used by the post-handoff sweep).
+    #[cfg(unix)]
+    pub fn force_detection_rescan(&self) {
+        mark_detection_content_changed(&self.detection_content_seq);
     }
 
     /// Scroll up by N lines (into scrollback history).
@@ -3497,6 +4732,24 @@ impl PaneRuntime {
     pub fn scroll_reset(&self) {
         self.terminal.scroll_reset();
         self.compression.wake();
+        self.compression.wake();
+    }
+
+    /// Purge the pane's saved scrollback (tmux `clear-history` semantics),
+    /// leaving the visible screen and running process untouched.
+    pub fn clear_scrollback(&self) {
+        // Announced like any other terminal writer, so cached detection text
+        // is not reused across the purge.
+        let guard = match self.content_write_lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        self.content_seq.fetch_add(1, Ordering::AcqRel);
+        self.terminal.clear_scrollback();
+        self.content_seq.fetch_add(1, Ordering::Release);
+        drop(guard);
+        self.compression.wake();
+        mark_detection_content_changed(&self.detection_content_seq);
     }
 
     /// Set scrollback offset measured from the live bottom of the terminal.
@@ -3587,6 +4840,10 @@ impl PaneRuntime {
         self.terminal.alternate_screen_active()
     }
 
+    pub fn input_line_empty(&self) -> Option<bool> {
+        self.terminal.input_line_empty()
+    }
+
     pub fn cursor_state(&self, area: Rect, show_cursor: bool) -> Option<TerminalCursorState> {
         if !show_cursor {
             return None;
@@ -3621,6 +4878,10 @@ impl PaneRuntime {
 
     pub fn detection_text(&self) -> String {
         self.terminal.detection_text()
+    }
+
+    pub fn detection_ansi(&self) -> String {
+        self.terminal.detection_ansi()
     }
 
     pub fn terminal_title(&self) -> Option<String> {
@@ -3763,25 +5024,79 @@ impl PaneRuntime {
         self.terminal.encode_terminal_key(key)
     }
 
+    pub(crate) fn encode_application_scroll(
+        &self,
+        intent: crate::api::schema::PaneApplicationScrollIntent,
+        count: u16,
+    ) -> Option<Vec<u8>> {
+        self.terminal.encode_application_scroll(intent, count)
+    }
+
+    /// When input from a user or caller last reached the PTY, in unix ms.
+    pub fn last_input_at_ms(&self) -> Option<i64> {
+        self.input.last_at_ms()
+    }
+
+    /// The pane's input record, for a path that delivers input elsewhere
+    /// (an `agent.message` note).
+    pub(crate) fn input_activity(&self) -> Arc<InputActivity> {
+        Arc::clone(&self.input)
+    }
+
+    /// When a keystroke or paste typed in an attached client last reached
+    /// the PTY, in unix ms. An API write never moves it.
+    pub fn last_human_input_at_ms(&self) -> Option<i64> {
+        self.input.last_human_at_ms()
+    }
+
+    /// A write on behalf of a caller (an API method or an agent command).
     pub fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        self.try_send_bytes_from(bytes, InputSource::Caller)
+    }
+
+    pub fn try_send_bytes_from(
+        &self,
+        bytes: Bytes,
+        source: InputSource,
+    ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        self.take_back_own_size();
+        let sent = self.io.try_send_bytes(bytes);
+        if sent.is_ok() {
+            self.input.stamp_from(source);
+        }
+        sent
+    }
+
+    /// `try_send_bytes` for automatic writes that are not activity: the
+    /// history harvest behind a read, and restore or resume launches.
+    pub fn try_send_bytes_untracked(
+        &self,
+        bytes: Bytes,
+    ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        self.take_back_own_size();
         self.io.try_send_bytes(bytes)
+    }
+
+    /// Herdr's input makes core size a terminal another viewer sized back
+    /// to herdr's size, and the program repaints for it at once. The grid
+    /// takes that size first, so the repaint lands in a grid of its width
+    /// instead of wrapping in the other viewer's narrower one, where it
+    /// would stay after the grid grows (fork issue 513).
+    fn take_back_own_size(&self) {
+        #[cfg(unix)]
+        if let Some((rows, cols)) = self.io.own_size_while_following() {
+            let (_, _, cell_width_px, cell_height_px) = self.current_size.get();
+            self.resize_grid_to(rows, cols, cell_width_px, cell_height_px, true);
+        }
     }
 
     /// Preflight a complete API command without changing input queue semantics.
     pub(crate) fn validate_input_submission(&self, bytes: &[u8]) -> std::io::Result<()> {
-        match &self.io {
-            #[cfg(unix)]
-            PaneRuntimeIo::Actor(actor) => actor.validate_input_submission(bytes),
-            #[cfg(windows)]
-            PaneRuntimeIo::Actor(_) => {
-                let _ = bytes;
-                Ok(())
-            }
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => Ok(()),
-        }
+        self.io.validate_input_submission(bytes)
     }
 
+    /// Queues a Submit. It counts as input from now until the writer
+    /// answers (core-phase3 D9), so a forwarder waits for that answer.
     pub fn queue_user_input_submission(
         &self,
         text: Bytes,
@@ -3789,12 +5104,80 @@ impl PaneRuntime {
         delay: std::time::Duration,
         deadline: Option<std::time::Instant>,
     ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
-        self.io
-            .queue_user_input_submission(text, enter, delay, deadline)
+        self.queue_user_input_submission_gated(text, enter, delay, deadline, None)
     }
 
-    pub fn try_send_paste(&self, text: String) -> Result<(), mpsc::error::TrySendError<Bytes>> {
-        self.try_send_bytes(self.paste_payload(text))
+    /// A writer of the detector's verdict that a test can hand to another
+    /// thread, to play the detection task.
+    #[cfg(test)]
+    pub(crate) fn test_verdict_publisher(
+        &self,
+    ) -> impl Fn(terminal::DetectedVerdict) + Send + Sync + 'static {
+        let terminal = Arc::clone(&self.terminal);
+        move |verdict| terminal.publish_detected_verdict(verdict)
+    }
+
+    /// A reader of what the screen detector last published for this pane,
+    /// that outlives the borrow of the runtime, for a check that runs on
+    /// another thread (fork issue 514). A pane whose program reports its own
+    /// status (`DetectionAuthority::Program`) has no detector verdict: the
+    /// task publishes nothing there, so what it left behind could be stale
+    /// and must not refuse a send.
+    pub(crate) fn detected_verdict_reader(
+        &self,
+    ) -> impl Fn() -> terminal::DetectedVerdict + Send + Sync + 'static {
+        let terminal = Arc::clone(&self.terminal);
+        let authority = Arc::clone(&self.detection_authority);
+        move || detected_verdict_unless_program_authority(&terminal, &authority)
+    }
+
+    /// As `queue_user_input_submission`, with a check the writer runs right
+    /// before the Enter; an `Err` from it skips the Enter and answers the
+    /// submission with that error (fork issue 514).
+    pub(crate) fn queue_user_input_submission_gated(
+        &self,
+        text: Bytes,
+        enter: Bytes,
+        delay: std::time::Duration,
+        deadline: Option<std::time::Instant>,
+        gate: Option<SubmitGate>,
+    ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
+        self.take_back_own_size();
+        let delivered = self
+            .io
+            .queue_user_input_submission_gated(text, enter, delay, deadline, gate)?;
+        self.input.submit_queued();
+        let input = Arc::clone(&self.input);
+        let (forward, answer) = std::sync::mpsc::channel();
+        let spawned = crate::thread_spawn::spawn_named_with(
+            "herdr-submit-input",
+            (delivered, forward),
+            move |(delivered, forward)| {
+                let result = delivered.recv();
+                input.submit_settled();
+                if let Ok(result) = result {
+                    let _ = forward.send(result);
+                }
+            },
+        );
+        match spawned {
+            Ok(()) => Ok(answer),
+            // No forwarder: the caller waits on the writer itself, and the
+            // Submit counts only as the input it stamped.
+            Err(((delivered, _), err)) => {
+                tracing::warn!(err = %err, "could not watch a queued submit");
+                self.input.submit_settled();
+                Ok(delivered)
+            }
+        }
+    }
+
+    pub fn try_send_paste_from(
+        &self,
+        text: String,
+        source: InputSource,
+    ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        self.try_send_bytes_from(self.paste_payload(text), source)
     }
 
     fn paste_payload(&self, text: String) -> Bytes {
@@ -3810,6 +5193,12 @@ impl PaneRuntime {
 
     pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent) -> bool {
         if !self.focus_reporting_enabled() {
+            return false;
+        }
+        // A view sends no focus reports: the far herdr's focus is the
+        // program's (core-phase5 D6).
+        #[cfg(unix)]
+        if self.io.view_size().is_some() {
             return false;
         }
 
@@ -3907,8 +5296,28 @@ impl PaneRuntime {
             return Some(cwd);
         }
 
+        // What the detection task last resolved, which sees the shell a wrapper
+        // runs one PTY below. A lock and a clone: the walk that produced it
+        // happened on the pane's own cadence, not here.
+        if let Some(cwd) = self
+            .resolved_cwd
+            .lock()
+            .ok()
+            .and_then(|resolved_cwd| resolved_cwd.clone())
+        {
+            return Some(cwd);
+        }
+
         let pid = self.child_pid.load(Ordering::Relaxed);
         crate::platform::pane_process_cwd(pid)
+    }
+
+    /// The directory `cwd` would answer from what the pane already knows (the
+    /// shell's own report, or what detection last resolved). Two locks and a
+    /// clone: no process lookup, so it is fit for a poll.
+    pub fn cached_cwd(&self) -> Option<std::path::PathBuf> {
+        let reported = self.reported_cwd.lock().ok().and_then(|cwd| cwd.clone());
+        reported.or_else(|| self.resolved_cwd.lock().ok().and_then(|cwd| cwd.clone()))
     }
 
     pub fn cwd_for_persistence(&self) -> Option<std::path::PathBuf> {
@@ -3932,19 +5341,63 @@ impl PaneRuntime {
             .or_else(|| self.reported_cwd.lock().ok().and_then(|cwd| cwd.clone()))
     }
 
+    /// The pane's program as it was right after it started, and the agent
+    /// detection holds in it, for the dead-program check before a resume
+    /// (core-phase3 D2). A core pane's program is the one core named.
+    pub fn program_identities(
+        &self,
+    ) -> (
+        Option<crate::platform::ProgramIdentity>,
+        Option<crate::platform::ProgramIdentity>,
+    ) {
+        let program = self
+            .io
+            .core_terminal()
+            .map_or(self.program, |link| link.program);
+        let agent = self.agent_program.lock().ok().and_then(|agent| *agent);
+        (program, agent)
+    }
+
+    /// Whether this runtime's program has reported its exit.
+    pub fn exit_reported(&self) -> bool {
+        self.cwd_process_exited.load(Ordering::Acquire)
+    }
+
     pub fn child_pid(&self) -> Option<u32> {
         let pid = self.child_pid.load(Ordering::Acquire);
         (pid > 0).then_some(pid)
     }
 
+    /// The foreground process group whose facts this pane reports.
+    ///
+    /// Its own, unless the detection probe identified an agent one PTY below —
+    /// behind a recognised wrapper — in which case the group that agent was
+    /// identified in. Reading the wrapper's group instead would have the pane
+    /// advertise a directory its session has never been in.
+    #[cfg(unix)]
+    fn reported_foreground_process_group_id(&self) -> Option<u32> {
+        let nested = self.nested_agent_process_group_id.load(Ordering::Relaxed);
+        if nested > 0 {
+            return Some(nested);
+        }
+        self.io.foreground_process_group_id()
+    }
+
+    /// The directory a pane created from this one should start in: the running
+    /// foreground command's, or the pane's own when nothing is running.
     pub fn follow_cwd(&self) -> Option<std::path::PathBuf> {
         #[cfg(unix)]
         {
-            let leader_cwd = self
-                .io
-                .foreground_process_group_id()
-                .and_then(usable_process_cwd);
-            leader_cwd.or_else(|| self.cwd())
+            let child_pid = self.child_pid.load(Ordering::Acquire);
+            let leader = self.reported_foreground_process_group_id();
+            // A leader that *is* the pane's own child is not a command to
+            // follow - it is the shell at its prompt, or a wrapper whose
+            // directory is frozen at launch. Either way `cwd` has the better
+            // answer, because it sees the shell a wrapper runs one PTY below.
+            if leader.is_none_or(|leader| leader == child_pid) {
+                return self.cwd();
+            }
+            leader.and_then(usable_process_cwd).or_else(|| self.cwd())
         }
 
         #[cfg(not(unix))]
@@ -3960,8 +5413,7 @@ impl PaneRuntime {
             let pid = self.child_pid.load(Ordering::Acquire);
             let shell_cwd = absolute_process_cwd(pid);
             let foreground_pgid = self
-                .io
-                .foreground_process_group_id()
+                .reported_foreground_process_group_id()
                 .or_else(|| crate::platform::foreground_process_group_id(pid));
             let leader_cwd = foreground_pgid.and_then(absolute_process_cwd);
 
@@ -3982,6 +5434,12 @@ impl PaneRuntime {
 
 #[cfg(test)]
 impl PaneRuntime {
+    /// The agent process detection would publish (core-phase3 D2, D9).
+    #[cfg(unix)]
+    pub(crate) fn test_set_agent_program(&self, agent: Option<crate::platform::ProgramIdentity>) {
+        *self.agent_program.lock().unwrap() = agent;
+    }
+
     #[cfg(unix)]
     pub(crate) fn test_enable_kitty_source_forwarding(&self) {
         let mut core = self.terminal.ghostty.core.lock().unwrap();
@@ -3991,13 +5449,6 @@ impl PaneRuntime {
 
     pub(crate) fn test_with_channel(cols: u16, rows: u16) -> (Self, mpsc::Receiver<Bytes>) {
         Self::test_with_channel_and_scrollback_bytes(cols, rows, 0, &[], 4)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn test_with_actor(actor: PtyIoActorHandle) -> Self {
-        let (mut runtime, _) = Self::test_with_channel(80, 24);
-        runtime.io = PaneRuntimeIo::Actor(actor);
-        runtime
     }
 
     pub(crate) fn test_with_channel_capacity(
@@ -4021,12 +5472,17 @@ impl PaneRuntime {
         let (handle, reset, release) = spawn_basic_detection_task(
             self.pane_id,
             self.child_pid.clone(),
+            self.nested_agent_process_group_id.clone(),
+            self.resolved_cwd.clone(),
             self.terminal.clone(),
             self.content_seq.clone(),
             self.detection_content_seq.clone(),
             self.detection_authority.clone(),
             self.self_reported_agent_active.clone(),
+            self.managed_start_probe_window.clone(),
+            self.agent_program.clone(),
             events,
+            None,
         );
         self.detect_handle = Some(handle);
         self.detect_reset_notify = reset;
@@ -4158,15 +5614,20 @@ impl PaneRuntime {
             Self {
                 pane_id,
                 terminal,
-                io: PaneRuntimeIo::TestChannel {
+                io: PaneIo::TestChannel {
                     sender: tx,
                     resize_tx,
                 },
-                current_size: Cell::new((rows, cols, 0, 0)),
+                current_size: GridSize::new((rows, cols, 0, 0)),
                 child_pid: Arc::new(AtomicU32::new(0)),
+                program: None,
+                agent_program: Arc::new(Mutex::new(None)),
+                #[cfg(unix)]
+                nested_agent_process_group_id: Arc::new(AtomicU32::new(0)),
                 reported_cwd: Arc::new(Mutex::new(None)),
-                persistence_cwd: Mutex::new(None),
+                persistence_cwd: Arc::new(Mutex::new(None)),
                 cwd_process_exited: Arc::new(AtomicBool::new(false)),
+                resolved_cwd: Arc::new(Mutex::new(None)),
                 child_wait_completed: None,
                 kitty_keyboard_flags: Arc::new(AtomicU16::new(0)),
                 content_seq: Arc::new(AtomicU64::new(0)),
@@ -4174,10 +5635,12 @@ impl PaneRuntime {
                 detection_content_seq: Arc::new(AtomicU64::new(0)),
                 detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
                 self_reported_agent_active: Arc::new(AtomicBool::new(false)),
+                managed_start_probe_window: Arc::new(Mutex::new(None)),
                 detect_reset_notify: Arc::new(Notify::new()),
                 pending_release: Arc::new(Mutex::new(None)),
                 preserve_processes_on_drop: true,
                 compression,
+                input: Arc::default(),
                 detect_handle: Some(tokio::spawn(async {}).abort_handle()),
             },
             rx,
@@ -4188,7 +5651,66 @@ impl PaneRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::ffi::OsStr;
+
+    // core-status-mirror D5: the record herdr mirrors comes back in the pane's
+    // own output. It must not change what herdr shows or detects.
+    #[tokio::test]
+    async fn a_mirrored_status_record_in_the_output_changes_nothing_herdr_reads() {
+        let runtime = PaneRuntime::test_with_screen_bytes(
+            40,
+            4,
+            b"\xe2\x9c\xbb Thinking\x1b[0m\r\n> waiting for input",
+        );
+        let (visible, detection) = (runtime.visible_text(), runtime.detection_text());
+        for word in [
+            CoreStatusWord::Working,
+            CoreStatusWord::Blocked,
+            CoreStatusWord::Done,
+            CoreStatusWord::Idle,
+        ] {
+            let record = CoreStatusRecord::Report {
+                word,
+                app: CoreStatusApp::parse("claude"),
+            };
+            let replies = runtime.test_process_pty_bytes(&record.encode());
+            assert!(replies.is_empty(), "{word:?}: no reply to the program");
+        }
+        let replies = runtime.test_process_pty_bytes(&CoreStatusRecord::Clear.encode());
+        assert!(replies.is_empty());
+        assert_eq!(runtime.visible_text(), visible);
+        assert_eq!(runtime.detection_text(), detection);
+    }
+
+    #[tokio::test]
+    async fn clear_scrollback_invalidates_the_unidentified_text_cache() {
+        let runtime = PaneRuntime::test_with_scrollback_bytes(
+            12,
+            3,
+            100_000,
+            b"old1\r\nold2\r\nold3\r\nold4\r\nprompt",
+        );
+        let mut cache = DetectionTextCache::default();
+        let reads = Cell::new(0);
+        let refresh = |cache: &mut DetectionTextCache| {
+            cache.refresh(None, &runtime.content_seq, || {
+                reads.set(reads.get() + 1);
+                runtime.terminal.detection_text_for_cache()
+            })
+        };
+        refresh(&mut cache);
+        assert!(!refresh(&mut cache));
+        assert_eq!(reads.get(), 1);
+        runtime.clear_scrollback();
+        refresh(&mut cache);
+        assert_eq!(
+            reads.get(),
+            2,
+            "a scrollback purge must not reuse text cached before it"
+        );
+        assert_eq!(cache.text, runtime.detection_text());
+    }
 
     #[tokio::test]
     async fn unidentified_text_cache_tracks_runtime_mutations_not_viewport_scroll() {
@@ -4290,6 +5812,7 @@ mod tests {
             "printf 'cache-ready'; exec sleep 30",
             &PaneLaunchEnv::default(),
             AgentDetection::Enabled,
+            RuntimeChoice::Preferred,
             0,
             crate::terminal_theme::TerminalTheme::default(),
             None,
@@ -4587,6 +6110,76 @@ mod tests {
         assert_eq!(runtime.cwd(), Some(cwd));
     }
 
+    // Security review M1 (core-phase5 D5): a program on a core machine
+    // reports a folder of its own host, here one this Mac also has, and
+    // writes to the clipboard. The folder is kept for the save only: it is
+    // not this Mac's cwd, so no git lookup, workspace identity or next
+    // split starts from it, and no clipboard write reaches a client. The
+    // same output from a program on this Mac does both.
+    #[tokio::test]
+    async fn far_output_sets_no_clipboard_and_its_folder_stays_save_metadata() {
+        let here = std::env::temp_dir();
+        let requests = || OutputRequests {
+            reported_cwd: Some(here.clone()),
+            clipboard_writes: vec![b"from far".to_vec()],
+        };
+        let (runtime, _rx) = PaneRuntime::test_with_channel(80, 24);
+        let (events, mut event_rx) = mpsc::channel(8);
+        publish_output_requests(
+            runtime.pane_id,
+            true,
+            requests(),
+            &runtime.reported_cwd,
+            &runtime.persistence_cwd,
+            &events,
+        );
+        assert!(
+            event_rx.try_recv().is_err(),
+            "no clipboard write, no cwd report"
+        );
+        assert_eq!(runtime.cwd(), None);
+        assert_eq!(runtime.cached_cwd(), None);
+        assert_eq!(runtime.follow_cwd(), None);
+        assert_eq!(runtime.cwd_for_persistence(), Some(here.clone()));
+
+        let (local, _rx) = PaneRuntime::test_with_channel(80, 24);
+        publish_output_requests(
+            local.pane_id,
+            false,
+            requests(),
+            &local.reported_cwd,
+            &local.persistence_cwd,
+            &events,
+        );
+        assert!(matches!(
+            event_rx.try_recv(),
+            Ok(AppEvent::TerminalCwdReported { .. })
+        ));
+        assert!(matches!(
+            event_rx.try_recv(),
+            Ok(AppEvent::ClipboardWrite { .. })
+        ));
+        assert_eq!(local.cwd(), Some(here));
+    }
+
+    // H1 (core-phase5 D6): a view's pane shows another Mac's terminal, its
+    // replayed history included, so its output is far data: inline Kitty
+    // graphics only, no clipboard write (OSC 52) and no folder of this Mac
+    // (OSC 7), as for a pane on a machine.
+    #[cfg(unix)]
+    #[test]
+    fn a_view_panes_output_is_far_data() {
+        let launch = PaneLaunch::ViewCore {
+            address: "view-far/t1".into(),
+        };
+        assert!(launch.far_output());
+        assert_eq!(launch.far_cwd(), None);
+        assert_eq!(
+            kitty_media(launch.far_output()),
+            crate::ghostty::KittyMedia::InlineOnly
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn process_cwd_does_not_require_traversing_the_directory_path() {
@@ -4642,24 +6235,49 @@ mod tests {
         assert_eq!(runtime.follow_cwd(), Some(cwd));
     }
 
-    #[test]
-    fn shutdown_liveness_treats_reaped_direct_child_as_gone() {
-        assert!(!process_alive_for_shutdown(42, 42, true, |_| true));
-    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wrapped_pane_reports_the_working_directory_of_the_identified_job() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock should be after unix epoch")
+            .as_nanos();
+        let nested_cwd = std::env::temp_dir().join(format!(
+            "herdr-nested-agent-cwd-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&nested_cwd).expect("create nested agent cwd");
+        let expected_cwd = nested_cwd
+            .canonicalize()
+            .expect("canonical nested agent cwd");
+        let mut agent = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .current_dir(&nested_cwd)
+            .spawn()
+            .expect("spawn stand-in agent in the nested cwd");
 
-    #[test]
-    fn shutdown_liveness_keeps_unreaped_direct_child_alive() {
-        assert!(process_alive_for_shutdown(42, 42, false, |_| true));
-    }
+        // The wrapper's own directory, which the pane reported before the
+        // descent existed.
+        let (runtime, _rx) = PaneRuntime::test_with_channel(80, 24);
+        let wrapper_cwd = std::env::temp_dir();
+        *runtime.reported_cwd.lock().unwrap() = Some(wrapper_cwd.clone());
 
-    #[test]
-    fn shutdown_liveness_keeps_other_session_processes_alive() {
-        assert!(process_alive_for_shutdown(43, 42, true, |_| true));
-    }
+        let unwrapped = runtime.follow_cwd();
+        runtime
+            .nested_agent_process_group_id
+            .store(agent.id(), Ordering::Relaxed);
+        let wrapped = runtime.follow_cwd();
 
-    #[test]
-    fn shutdown_liveness_treats_missing_process_as_gone() {
-        assert!(!process_alive_for_shutdown(43, 42, false, |_| false));
+        let _ = agent.kill();
+        let _ = agent.wait();
+        let _ = std::fs::remove_dir(&nested_cwd);
+
+        assert_eq!(
+            unwrapped,
+            Some(wrapper_cwd),
+            "a pane with no nested identification reports its own facts"
+        );
+        assert_eq!(wrapped, Some(expected_cwd));
     }
 
     #[cfg(unix)]
@@ -5321,6 +6939,57 @@ mod tests {
         assert!(history.contains("handoff-primary-history"));
     }
 
+    /// The history is a text dump that drops the blank row the cursor waits on after a full line, so
+    /// the next output joined the last line: `tick 25tick 26`.
+    /// fork issue 180
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn handoff_history_keeps_the_line_break_before_the_cursor() {
+        let old = PaneRuntime::test_with_scrollback_bytes(40, 6, 4096, b"tick 24\r\ntick 25\r\n");
+        let history = old.handoff_history_ansi().unwrap();
+
+        let mut replayed = history.into_bytes();
+        replayed.extend_from_slice(b"tick 26\r\n");
+        let new = PaneRuntime::test_with_scrollback_bytes(40, 6, 4096, &replayed);
+
+        assert_eq!(
+            new.terminal.recent_unwrapped_text_snapshot(10).text,
+            "tick 24\ntick 25\ntick 26"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn handoff_history_leaves_a_cursor_on_its_line_where_it_is() {
+        let old = PaneRuntime::test_with_scrollback_bytes(40, 6, 4096, b"one\r\n$ ");
+        let history = old.handoff_history_ansi().unwrap();
+
+        let mut replayed = history.into_bytes();
+        replayed.extend_from_slice(b"ls\r\n");
+        let new = PaneRuntime::test_with_scrollback_bytes(40, 6, 4096, &replayed);
+
+        assert_eq!(
+            new.terminal.recent_unwrapped_text_snapshot(10).text,
+            "one\n$ ls"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn handoff_history_keeps_a_cursor_that_is_several_blank_rows_down() {
+        let old = PaneRuntime::test_with_scrollback_bytes(40, 6, 4096, b"top\r\n\r\n\r\n");
+        let history = old.handoff_history_ansi().unwrap();
+
+        let mut replayed = history.into_bytes();
+        replayed.extend_from_slice(b"next");
+        let new = PaneRuntime::test_with_scrollback_bytes(40, 6, 4096, &replayed);
+
+        assert_eq!(
+            new.terminal.recent_unwrapped_text_snapshot(10).text,
+            "top\n\n\nnext"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn handoff_history_ansi_skips_alternate_screen() {
@@ -5495,6 +7164,119 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cwd_prefers_the_shell_s_own_report_then_the_resolved_directory() {
+        let (tx, _rx) = mpsc::channel(4);
+        let (resize_tx, _resize_rx) = watch::channel((80, 24, 0, 0));
+        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        let terminal = Arc::new(PaneTerminal::new(
+            GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap(),
+        ));
+        let compression = TerminalCompressionTask::spawn(PaneId::from_raw(0), terminal.clone());
+        let runtime = PaneRuntime {
+            self_reported_agent_active: Arc::new(AtomicBool::new(false)),
+            managed_start_probe_window: Arc::new(Mutex::new(None)),
+            pane_id: PaneId::from_raw(0),
+            terminal,
+            compression,
+            io: PaneIo::TestChannel {
+                sender: tx,
+                resize_tx,
+            },
+            current_size: GridSize::new((80, 24, 0, 0)),
+            // No child process, so the direct-child fallback cannot answer and
+            // the precedence being asserted is the only thing in play.
+            child_pid: Arc::new(AtomicU32::new(0)),
+            program: None,
+            agent_program: Arc::new(Mutex::new(None)),
+            #[cfg(unix)]
+            nested_agent_process_group_id: Arc::new(AtomicU32::new(0)),
+            reported_cwd: Arc::new(Mutex::new(None)),
+            persistence_cwd: Arc::new(Mutex::new(None)),
+            cwd_process_exited: Arc::new(AtomicBool::new(false)),
+            resolved_cwd: Arc::new(Mutex::new(None)),
+            child_wait_completed: None,
+            kitty_keyboard_flags: Arc::new(AtomicU16::new(0)),
+            content_seq: Arc::new(AtomicU64::new(0)),
+            content_write_lock: Arc::new(Mutex::new(())),
+            detection_content_seq: Arc::new(AtomicU64::new(0)),
+            detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
+            detect_reset_notify: Arc::new(Notify::new()),
+            pending_release: Arc::new(Mutex::new(None)),
+            preserve_processes_on_drop: true,
+            input: Arc::default(),
+            detect_handle: Some(tokio::spawn(async {}).abort_handle()),
+        };
+
+        assert_eq!(runtime.cwd(), None);
+
+        *runtime.resolved_cwd.lock().unwrap() = Some(std::path::PathBuf::from("/resolved"));
+        assert_eq!(
+            runtime.cwd(),
+            Some(std::path::PathBuf::from("/resolved")),
+            "the resolved directory answers when the shell has reported nothing"
+        );
+
+        *runtime.reported_cwd.lock().unwrap() = Some(std::path::PathBuf::from("/reported"));
+        assert_eq!(
+            runtime.cwd(),
+            Some(std::path::PathBuf::from("/reported")),
+            "the shell's own claim outranks anything inferred from the process table"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn follow_cwd_uses_the_pane_directory_when_its_own_child_holds_the_foreground() {
+        let (tx, _rx) = mpsc::channel(4);
+        let (resize_tx, _resize_rx) = watch::channel((80, 24, 0, 0));
+        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        let terminal = Arc::new(PaneTerminal::new(
+            GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap(),
+        ));
+        let compression = TerminalCompressionTask::spawn(PaneId::from_raw(0), terminal.clone());
+        let runtime = PaneRuntime {
+            program: None,
+            agent_program: Arc::new(Mutex::new(None)),
+            self_reported_agent_active: Arc::new(AtomicBool::new(false)),
+            managed_start_probe_window: Arc::new(Mutex::new(None)),
+            pane_id: PaneId::from_raw(0),
+            terminal,
+            compression,
+            io: PaneIo::TestChannel {
+                sender: tx,
+                resize_tx,
+            },
+            current_size: GridSize::new((80, 24, 0, 0)),
+            child_pid: Arc::new(AtomicU32::new(0)),
+            nested_agent_process_group_id: Arc::new(AtomicU32::new(0)),
+            reported_cwd: Arc::new(Mutex::new(None)),
+            persistence_cwd: Arc::new(Mutex::new(None)),
+            cwd_process_exited: Arc::new(AtomicBool::new(false)),
+            resolved_cwd: Arc::new(Mutex::new(Some(std::path::PathBuf::from("/resolved")))),
+            child_wait_completed: None,
+            kitty_keyboard_flags: Arc::new(AtomicU16::new(0)),
+            content_seq: Arc::new(AtomicU64::new(0)),
+            content_write_lock: Arc::new(Mutex::new(())),
+            detection_content_seq: Arc::new(AtomicU64::new(0)),
+            detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
+            detect_reset_notify: Arc::new(Notify::new()),
+            pending_release: Arc::new(Mutex::new(None)),
+            preserve_processes_on_drop: true,
+            input: Arc::default(),
+            detect_handle: Some(tokio::spawn(async {}).abort_handle()),
+        };
+
+        // A test runtime has no PTY, so no foreground group is reported: the
+        // "nothing is running in front" case, where a wrapper's own frozen
+        // directory must not outrank the resolved one.
+        assert_eq!(
+            runtime.follow_cwd(),
+            Some(std::path::PathBuf::from("/resolved")),
+            "a pane with nothing running seeds new panes from its own directory"
+        );
+    }
+
+    #[tokio::test]
     async fn focus_events_are_forwarded_when_enabled() {
         let (tx, mut rx) = mpsc::channel(4);
         let (resize_tx, _resize_rx) = watch::channel((80, 24, 0, 0));
@@ -5508,18 +7290,24 @@ mod tests {
         ));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let runtime = PaneRuntime {
+            program: None,
+            agent_program: Arc::new(Mutex::new(None)),
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
+            managed_start_probe_window: Arc::new(Mutex::new(None)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
-            persistence_cwd: Mutex::new(None),
+            persistence_cwd: Arc::new(Mutex::new(None)),
             pane_id,
             terminal,
-            io: PaneRuntimeIo::TestChannel {
+            io: PaneIo::TestChannel {
                 sender: tx,
                 resize_tx,
             },
-            current_size: Cell::new((80, 24, 0, 0)),
+            current_size: GridSize::new((80, 24, 0, 0)),
             child_pid: Arc::new(AtomicU32::new(0)),
+            #[cfg(unix)]
+            nested_agent_process_group_id: Arc::new(AtomicU32::new(0)),
             reported_cwd: Arc::new(Mutex::new(None)),
+            resolved_cwd: Arc::new(Mutex::new(None)),
             child_wait_completed: None,
             kitty_keyboard_flags: Arc::new(AtomicU16::new(0)),
             content_seq: Arc::new(AtomicU64::new(0)),
@@ -5530,6 +7318,7 @@ mod tests {
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
             compression,
+            input: Arc::default(),
             detect_handle: Some(tokio::spawn(async {}).abort_handle()),
         };
 
@@ -5548,18 +7337,24 @@ mod tests {
         ));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let runtime = PaneRuntime {
+            program: None,
+            agent_program: Arc::new(Mutex::new(None)),
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
+            managed_start_probe_window: Arc::new(Mutex::new(None)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
-            persistence_cwd: Mutex::new(None),
+            persistence_cwd: Arc::new(Mutex::new(None)),
             pane_id,
             terminal,
-            io: PaneRuntimeIo::TestChannel {
+            io: PaneIo::TestChannel {
                 sender: tx,
                 resize_tx,
             },
-            current_size: Cell::new((80, 24, 0, 0)),
+            current_size: GridSize::new((80, 24, 0, 0)),
             child_pid: Arc::new(AtomicU32::new(0)),
+            #[cfg(unix)]
+            nested_agent_process_group_id: Arc::new(AtomicU32::new(0)),
             reported_cwd: Arc::new(Mutex::new(None)),
+            resolved_cwd: Arc::new(Mutex::new(None)),
             child_wait_completed: None,
             kitty_keyboard_flags: Arc::new(AtomicU16::new(0)),
             content_seq: Arc::new(AtomicU64::new(0)),
@@ -5570,6 +7365,7 @@ mod tests {
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
             compression,
+            input: Arc::default(),
             detect_handle: Some(tokio::spawn(async {}).abort_handle()),
         };
 
@@ -5630,6 +7426,30 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn agent_process_group_follows_the_job_the_agent_was_found_in() {
+        let outer = crate::platform::ForegroundJob {
+            process_group_id: 100,
+            processes: vec![foreground_process(100, "atuin")],
+        };
+        let nested = crate::platform::ForegroundJob {
+            process_group_id: 200,
+            processes: vec![foreground_process(200, "claude")],
+        };
+        let wrapped = nested_process_probe_result(
+            &outer,
+            150,
+            &nested,
+            1,
+            (Agent::Claude, "claude".into(), 200),
+        );
+        assert_eq!(wrapped.agent_process_group(), Some((Agent::Claude, 200)));
+
+        let direct = process_probe_result(&nested, 1, (Agent::Claude, "claude".into(), 200));
+        assert_eq!(direct.agent_process_group(), Some((Agent::Claude, 200)));
+    }
+
     #[test]
     fn unknown_non_shell_foreground_job_is_not_immediate_clear_signal() {
         assert_eq!(
@@ -5642,6 +7462,20 @@ mod tests {
             ),
             ForegroundShellAgentAction::ObserveProbe
         );
+    }
+
+    #[tokio::test]
+    async fn first_agent_acquisition_keeps_osc_evidence_replacement_clears_it() {
+        let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
+        runtime.test_process_pty_bytes(b"\x1b]2;startup title\x1b\\\x1b]9;4;1;\x1b\\");
+
+        clear_osc_evidence_for_agent_transition(&runtime.terminal, None);
+        assert_eq!(runtime.agent_osc_title(), "startup title");
+        assert_eq!(runtime.agent_osc_progress(), "4;1;");
+
+        clear_osc_evidence_for_agent_transition(&runtime.terminal, Some(Agent::Claude));
+        assert_eq!(runtime.agent_osc_title(), "");
+        assert_eq!(runtime.agent_osc_progress(), "");
     }
 
     #[test]
@@ -5943,20 +7777,6 @@ mod tests {
         pane.assert_exit_reported_then_cleared();
     }
 
-    #[tokio::test]
-    async fn first_agent_acquisition_keeps_osc_evidence_replacement_clears_it() {
-        let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
-        runtime.test_process_pty_bytes(b"\x1b]2;startup title\x1b\\\x1b]9;4;1;\x1b\\");
-
-        clear_osc_evidence_for_agent_transition(&runtime.terminal, None);
-        assert_eq!(runtime.agent_osc_title(), "startup title");
-        assert_eq!(runtime.agent_osc_progress(), "4;1;");
-
-        clear_osc_evidence_for_agent_transition(&runtime.terminal, Some(Agent::Claude));
-        assert_eq!(runtime.agent_osc_title(), "");
-        assert_eq!(runtime.agent_osc_progress(), "");
-    }
-
     #[test]
     fn reported_process_exit_clears_before_unknown_foreground_probe() {
         assert_eq!(
@@ -5983,6 +7803,11 @@ mod tests {
             ),
             ForegroundShellAgentAction::ObserveProbe
         );
+    }
+
+    /// Nested lookup for a pane that is not behind a PTY wrapper.
+    fn no_nested_job(_pid: u32) -> Option<(u32, crate::platform::ForegroundJob)> {
+        None
     }
 
     fn foreground_process(pid: u32, name: &str) -> crate::platform::ForegroundProcess {
@@ -6040,6 +7865,7 @@ mod tests {
             Some(99),
             Some(job),
             || None,
+            no_nested_job,
             |pid| (pid == 99).then_some(Agent::Claude),
         );
 
@@ -6059,6 +7885,7 @@ mod tests {
             Some(99),
             None,
             || Some(job),
+            no_nested_job,
             |pid| (pid == 99).then_some(Agent::Claude),
         );
 
@@ -6081,6 +7908,7 @@ mod tests {
             Some(99),
             None,
             || Some(job),
+            no_nested_job,
             |pid| (pid == 100).then_some(Agent::Claude),
         );
 
@@ -6099,7 +7927,14 @@ mod tests {
             ],
         };
 
-        let result = probe_foreground_process_from_jobs(42, Some(99), None, || Some(job), |_| None);
+        let result = probe_foreground_process_from_jobs(
+            42,
+            Some(99),
+            None,
+            || Some(job),
+            no_nested_job,
+            |_| None,
+        );
 
         assert_eq!(result.agent, Some(Agent::Claude));
         assert_eq!(result.agent_pid, Some(100));
@@ -6121,11 +7956,342 @@ mod tests {
             Some(99),
             None,
             || Some(job),
+            no_nested_job,
             |pid| (pid == 100).then_some(Agent::Claude),
         );
 
         assert_eq!(result.agent, Some(Agent::Claude));
         assert_eq!(result.process_name.as_deref(), Some("claude"));
+    }
+
+    /// The wrapper's child that owns the nested PTY in `wrapped_pane_probe`.
+    const WRAPPED_SHELL_PID: u32 = 150;
+
+    /// A pane whose PTY carries only `leader_name`, with `nested` one PTY down.
+    fn wrapped_pane_probe(
+        leader_name: &str,
+        nested: Option<crate::platform::ForegroundJob>,
+        nested_lookups: &std::cell::Cell<u32>,
+    ) -> ProcessProbeResult {
+        let job = crate::platform::ForegroundJob {
+            process_group_id: 42,
+            processes: vec![foreground_process(42, leader_name)],
+        };
+
+        probe_foreground_process_from_jobs(
+            42,
+            Some(42),
+            None,
+            || Some(job),
+            |pid| {
+                nested_lookups.set(nested_lookups.get() + 1);
+                assert_eq!(pid, 42, "the descent starts from the process group leader");
+                nested.map(|job| (WRAPPED_SHELL_PID, job))
+            },
+            |_| None,
+        )
+    }
+
+    #[test]
+    fn recognized_wrapper_identifies_the_agent_in_the_pty_it_owns() {
+        let lookups = std::cell::Cell::new(0);
+        let nested = crate::platform::ForegroundJob {
+            process_group_id: 200,
+            processes: vec![foreground_process(200, "claude")],
+        };
+
+        let result = wrapped_pane_probe("atuin", Some(nested), &lookups);
+
+        assert_eq!(result.agent, Some(Agent::Claude));
+        assert_eq!(result.process_name.as_deref(), Some("claude"));
+        assert_eq!(lookups.get(), 1);
+        // The pane's own group stays the tracked one; the nested group never
+        // appears on the pane's PTY.
+        assert_eq!(result.process_group_id, Some(42));
+        assert!(!result.foreground_is_pane_shell);
+    }
+
+    // Fork issue 295: the idle move found no agent process behind atuin, so
+    // every wrapped agent pane was refused as foreign. The agent is the one
+    // named `claude`, not the MCP server or listener in its group, and not
+    // the version string macOS reports as its name.
+    #[test]
+    fn a_wrapped_agent_is_reported_by_its_own_pid() {
+        let lookups = std::cell::Cell::new(0);
+        let nested = crate::platform::ForegroundJob {
+            process_group_id: 1905,
+            processes: vec![
+                foreground_process(2460, "python3.13"),
+                foreground_process(2124, "node"),
+                crate::platform::ForegroundProcess {
+                    argv0: Some("claude".into()),
+                    ..foreground_process(1905, "2.1.330")
+                },
+            ],
+        };
+
+        let result = wrapped_pane_probe("atuin", Some(nested), &lookups);
+
+        assert_eq!(result.agent, Some(Agent::Claude));
+        assert_eq!(result.agent_pid, Some(1905));
+    }
+
+    #[test]
+    fn a_wrapped_pane_is_not_re_probed_on_every_tick() {
+        let lookups = std::cell::Cell::new(0);
+        let nested = crate::platform::ForegroundJob {
+            process_group_id: 200,
+            processes: vec![foreground_process(200, "claude")],
+        };
+
+        // What `tcgetpgrp` reports on the pane's own PTY. The nested group
+        // never appears there, so reporting it as the probed group would look
+        // like a foreground change on the very next tick and re-probe forever.
+        let observed = Some(42);
+        let result = wrapped_pane_probe("atuin", Some(nested), &lookups);
+        let tracked = process_group_for_change_tracking(observed, result.process_group_id);
+
+        assert_eq!(tracked, observed);
+        assert!(!foreground_group_changed(observed, tracked));
+    }
+
+    #[test]
+    fn unrecognized_wrapper_does_not_descend() {
+        let lookups = std::cell::Cell::new(0);
+        let nested = crate::platform::ForegroundJob {
+            process_group_id: 200,
+            processes: vec![foreground_process(200, "claude")],
+        };
+
+        let result = wrapped_pane_probe("script", Some(nested), &lookups);
+
+        assert_eq!(result.agent, None);
+        assert_eq!(lookups.get(), 0);
+    }
+
+    #[test]
+    fn recognized_wrapper_with_nothing_behind_it_reports_no_agent() {
+        let lookups = std::cell::Cell::new(0);
+
+        let result = wrapped_pane_probe("atuin", None, &lookups);
+
+        assert_eq!(result.agent, None);
+        assert_eq!(result.process_name, None);
+        assert_eq!(result.process_group_id, Some(42));
+        assert_eq!(lookups.get(), 1);
+    }
+
+    #[test]
+    fn recognized_wrapper_hiding_no_agent_reports_no_agent() {
+        let lookups = std::cell::Cell::new(0);
+        let nested = crate::platform::ForegroundJob {
+            process_group_id: 200,
+            processes: vec![foreground_process(200, "zsh")],
+        };
+
+        let result = wrapped_pane_probe("atuin", Some(nested), &lookups);
+
+        assert_eq!(result.agent, None);
+        assert_eq!(lookups.get(), 1);
+    }
+
+    #[test]
+    fn agent_in_the_pane_own_job_wins_and_skips_the_nested_lookup() {
+        let lookups = std::cell::Cell::new(0);
+        let nested = crate::platform::ForegroundJob {
+            process_group_id: 200,
+            processes: vec![foreground_process(200, "codex")],
+        };
+        let job = crate::platform::ForegroundJob {
+            process_group_id: 42,
+            processes: vec![
+                foreground_process(42, "atuin"),
+                foreground_process(43, "claude"),
+            ],
+        };
+
+        let result = probe_foreground_process_from_jobs(
+            42,
+            Some(42),
+            None,
+            || Some(job),
+            |_| {
+                lookups.set(lookups.get() + 1);
+                Some((WRAPPED_SHELL_PID, nested))
+            },
+            |_| None,
+        );
+
+        assert_eq!(result.agent, Some(Agent::Claude));
+        assert_eq!(lookups.get(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapped_pane_reports_the_nested_job_as_its_foreground_group() {
+        let lookups = std::cell::Cell::new(0);
+        let nested = crate::platform::ForegroundJob {
+            process_group_id: 200,
+            processes: vec![foreground_process(200, "claude")],
+        };
+
+        let result = wrapped_pane_probe("atuin", Some(nested), &lookups);
+
+        // The cwd surfaces read this group, so a wrapped pane stops reporting
+        // the wrapper's directory.
+        assert_eq!(result.nested_process_group_id, Some(200));
+        assert_eq!(result.process_name.as_deref(), Some("claude"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapped_pane_at_its_prompt_reports_the_shell_to_watch() {
+        let lookups = std::cell::Cell::new(0);
+        let nested = crate::platform::ForegroundJob {
+            process_group_id: WRAPPED_SHELL_PID,
+            processes: vec![foreground_process(WRAPPED_SHELL_PID, "zsh")],
+        };
+
+        let result = wrapped_pane_probe("atuin", Some(nested), &lookups);
+
+        assert_eq!(result.agent, None);
+        assert_eq!(
+            result.wrapped_shell,
+            Some(WrappedShell {
+                pid: WRAPPED_SHELL_PID,
+                foreground_pgid: WRAPPED_SHELL_PID,
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapped_pane_with_an_agent_keeps_watching_the_shell() {
+        let lookups = std::cell::Cell::new(0);
+        let nested = crate::platform::ForegroundJob {
+            process_group_id: 200,
+            processes: vec![foreground_process(200, "codex")],
+        };
+
+        let result = wrapped_pane_probe("atuin", Some(nested), &lookups);
+
+        assert_eq!(result.agent, Some(Agent::Codex));
+        assert_eq!(
+            result.wrapped_shell,
+            Some(WrappedShell {
+                pid: WRAPPED_SHELL_PID,
+                foreground_pgid: 200,
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unwrapped_pane_has_no_shell_to_watch() {
+        let lookups = std::cell::Cell::new(0);
+
+        let unrecognized = wrapped_pane_probe("script", None, &lookups);
+        let no_nested_pty = wrapped_pane_probe("atuin", None, &lookups);
+
+        assert_eq!(unrecognized.wrapped_shell, None);
+        assert_eq!(no_nested_pty.wrapped_shell, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapped_shell_watch_fires_when_the_hosted_shell_starts_a_command() {
+        let mut watch = WrappedShellWatch::default();
+        assert!(!watch.poll(|_| panic!("nothing to watch before a probe finds a wrapper")));
+
+        watch.observe(Some(WrappedShell {
+            pid: 150,
+            foreground_pgid: 150,
+        }));
+        assert!(!watch.poll(|pid| {
+            assert_eq!(pid, 150);
+            Some(150)
+        }));
+        assert!(watch.poll(|_| Some(300)), "a command took the foreground");
+        assert!(!watch.poll(|_| Some(300)), "one change fires once");
+        assert!(
+            watch.poll(|_| Some(150)),
+            "back at the prompt is a change too"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapped_shell_watch_fires_once_when_the_shell_is_gone() {
+        let mut watch = WrappedShellWatch::default();
+        watch.observe(Some(WrappedShell {
+            pid: 150,
+            foreground_pgid: 150,
+        }));
+
+        assert!(watch.poll(|_| None));
+        assert!(!watch.poll(|_| panic!("a vanished shell is not polled again")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapped_shell_watch_stops_after_a_probe_without_a_wrapper() {
+        let mut watch = WrappedShellWatch::default();
+        watch.observe(Some(WrappedShell {
+            pid: 150,
+            foreground_pgid: 150,
+        }));
+        watch.observe(None);
+
+        assert!(!watch.poll(|_| panic!("an unwrapped pane is not polled")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pane_without_nested_identification_reports_only_its_own_job() {
+        let lookups = std::cell::Cell::new(0);
+        let job = crate::platform::ForegroundJob {
+            process_group_id: 99,
+            processes: vec![foreground_process(99, "codex")],
+        };
+
+        let identified = probe_foreground_process_from_jobs(
+            42,
+            Some(99),
+            None,
+            || Some(job),
+            no_nested_job,
+            |_| None,
+        );
+        let unidentified = wrapped_pane_probe("atuin", None, &lookups);
+
+        assert_eq!(identified.nested_process_group_id, None);
+        assert_eq!(identified.process_group_id, Some(99));
+        assert_eq!(unidentified.nested_process_group_id, None);
+        assert_eq!(unidentified.process_group_id, Some(42));
+    }
+
+    #[test]
+    fn unwrapped_pane_performs_no_nested_lookup() {
+        let lookups = std::cell::Cell::new(0);
+        let job = crate::platform::ForegroundJob {
+            process_group_id: 99,
+            processes: vec![foreground_process(99, "vim")],
+        };
+
+        let result = probe_foreground_process_from_jobs(
+            42,
+            Some(99),
+            None,
+            || Some(job),
+            |_| {
+                lookups.set(lookups.get() + 1);
+                None
+            },
+            |_| None,
+        );
+
+        assert_eq!(result.agent, None);
+        assert_eq!(lookups.get(), 0);
     }
 
     fn process_probe_input() -> ProcessProbeInput {
@@ -6140,6 +8306,47 @@ mod tests {
             pending_restore_probe: false,
             elapsed_since_process_check: std::time::Duration::from_secs(1),
         }
+    }
+
+    #[test]
+    fn a_settling_managed_start_rechecks_an_identified_agent_fast_and_then_stops() {
+        // An identified agent whose process swapped itself in place (a script that execs the real
+        // thing keeps its pid and group) is only re-probed every PROCESS_RECHECK_IDENTIFIED, which
+        // is longer than an agent start settles. fork issue 183
+        let now = std::time::Instant::now();
+        let settling = Some(now + std::time::Duration::from_secs(3));
+        let identified = ProcessProbeInput {
+            current_agent: Some(Agent::Pi),
+            elapsed_since_process_check: std::time::Duration::from_millis(600),
+            ..process_probe_input()
+        };
+        let probe = |until, input: ProcessProbeInput| {
+            should_probe_foreground_job(ProcessProbeInput {
+                acquisition_age: probe_acquisition_age(now, until, input.acquisition_age),
+                ..input
+            })
+        };
+        assert!(
+            !probe(None, identified),
+            "without a managed start the 5 s cadence stands"
+        );
+        assert!(
+            probe(settling, identified),
+            "while settling, 600 ms since the last probe is due"
+        );
+        let fresh = ProcessProbeInput {
+            elapsed_since_process_check: std::time::Duration::from_millis(100),
+            ..identified
+        };
+        assert!(
+            !probe(settling, fresh),
+            "but not more often than the fast recheck"
+        );
+        let over = Some(now - std::time::Duration::from_millis(1));
+        assert!(
+            !probe(over, identified),
+            "the window is over, back to the normal cadence"
+        );
     }
 
     #[test]
@@ -6705,6 +8912,7 @@ mod tests {
             "printf '%s\\n' \"$fish_handle_reflow\" > out.txt",
             &PaneLaunchEnv::default(),
             AgentDetection::Disabled,
+            RuntimeChoice::Preferred,
             0,
             crate::terminal_theme::TerminalTheme::default(),
             None,
@@ -6746,6 +8954,7 @@ mod tests {
             "printf '\\a\\a'; sleep 0.05",
             &PaneLaunchEnv::default(),
             AgentDetection::Disabled,
+            RuntimeChoice::Preferred,
             0,
             crate::terminal_theme::TerminalTheme::default(),
             None,
@@ -6792,6 +9001,8 @@ mod tests {
             false,
             false,
             false,
+            None,
+            false,
             std::time::Instant::now(),
         );
         tokio::pin!(publish);
@@ -6829,6 +9040,8 @@ mod tests {
                 state: AgentState::Idle,
                 visible_blocker: false,
                 visible_working: false,
+                background_work: false,
+                blocked_reason: None,
                 process_exited: false,
                 observed_at: _,
             } if delivered_pane == pane_id
@@ -6845,6 +9058,8 @@ mod tests {
             visible_idle: false,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
         };
         let mut last_ready = false;
         let prompt = "› Ask Codex to do anything";
@@ -6933,5 +9148,348 @@ mod tests {
             rx.recv().await,
             Some(AppEvent::CodexPromptObserved { ready: true, .. })
         ));
+    }
+
+    /// Regression: a title carried across a live handoff must be registered as
+    /// a pending title source on import. `seed_terminal_title` only writes the
+    /// runtime's own fields, and the app-level `TerminalState.terminal_title`
+    /// the sidebar reads is refreshed solely from
+    /// `render_dirty.pending_terminal_title_sources()`. Without the
+    /// registration a seeded title is invisible until the child re-emits
+    /// OSC 0/2, so every idle agent's sidebar row goes blank after an upgrade.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn importing_a_handoff_pane_registers_its_seeded_title_for_sync() {
+        fn import(title: Option<&str>) -> (Arc<RenderSignal>, PaneId) {
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .expect("openpty");
+            let owned = runtime_io::test_dup_master_fd(&pair);
+            let pane_id = PaneId::alloc();
+            let state = crate::handoff_runtime::HandoffRuntimeState {
+                pane_id: pane_id.raw(),
+                child_pid: std::process::id(),
+                rows: 24,
+                cols: 80,
+                cell_width_px: 10,
+                cell_height_px: 20,
+                keyboard_protocol_flags: 0,
+                keyboard_protocol_ansi: None,
+                input_state: None,
+                terminal_title: title.map(str::to_string),
+                initial_history_ansi: None,
+                agent: None,
+                agent_state: None,
+                hook_agent_state: None,
+                unseen: false,
+                pane_job: None,
+                program_status: None,
+            };
+            let render_dirty = Arc::new(RenderSignal::new());
+            let (events, _event_rx) = mpsc::channel(8);
+            let runtime = PaneRuntime::from_handoff_fd(
+                crate::handoff_runtime::ImportedHandoffRuntime {
+                    master_fd: owned,
+                    state,
+                },
+                1024 * 1024,
+                crate::terminal_theme::TerminalTheme::default(),
+                None,
+                events,
+                Arc::new(Notify::new()),
+                Arc::clone(&render_dirty),
+            )
+            .expect("import handoff pane");
+            std::mem::forget(runtime);
+            drop(pair);
+            (render_dirty, pane_id)
+        }
+
+        let (with_title, pane_id) = import(Some("\u{2733} infra-relay"));
+        assert!(
+            with_title
+                .pending_terminal_title_sources()
+                .contains(&pane_id),
+            "a seeded title must register its pane so the first sync lifts it \
+             into app-level terminal state"
+        );
+
+        let (without_title, pane_id) = import(None);
+        assert!(
+            !without_title
+                .pending_terminal_title_sources()
+                .contains(&pane_id),
+            "an import with no title must not queue pointless title work"
+        );
+    }
+
+    fn test_foreground_job(process_group_id: u32, pids: &[u32]) -> crate::platform::ForegroundJob {
+        crate::platform::ForegroundJob {
+            process_group_id,
+            processes: pids
+                .iter()
+                .map(|pid| crate::platform::ForegroundProcess {
+                    pid: *pid,
+                    name: format!("p{pid}"),
+                    argv0: None,
+                    argv: None,
+                    cmdline: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn test_cwd(pid: u32) -> Option<std::path::PathBuf> {
+        Some(std::path::PathBuf::from(format!("/p{pid}")))
+    }
+
+    #[test]
+    fn foreground_job_cwd_falls_back_to_a_member_when_the_leader_cannot_answer() {
+        let job = test_foreground_job(20, &[10, 20]);
+
+        let cwd = foreground_job_cwd(&job, |pid| {
+            (pid != 20).then(|| std::path::PathBuf::from(format!("/p{pid}")))
+        });
+
+        assert_eq!(cwd, Some(std::path::PathBuf::from("/p10")));
+    }
+
+    #[test]
+    fn foreground_job_cwd_is_none_when_nothing_can_answer() {
+        let job = test_foreground_job(20, &[10, 20]);
+
+        assert_eq!(foreground_job_cwd(&job, |_| None), None);
+    }
+
+    #[test]
+    fn foreground_job_cwd_prefers_the_leader_over_an_earlier_member() {
+        let job = test_foreground_job(20, &[10, 20]);
+
+        let cwd = foreground_job_cwd(&job, |pid| {
+            Some(std::path::PathBuf::from(format!("/p{pid}")))
+        });
+
+        assert_eq!(cwd, Some(std::path::PathBuf::from("/p20")));
+    }
+
+    #[test]
+    fn pane_launch_env_removes_stale_pty_proxy_vars() {
+        let mut cmd = CommandBuilder::new("shell");
+        cmd.env("ATUIN_PTY_PROXY_ACTIVE", "1");
+        cmd.env("ATUIN_PTY_PROXY_TMUX", "");
+        cmd.env("ATUIN_SESSION", "019ffa9d6d347ca1bbe547421eef391f");
+
+        apply_pane_launch_env(&mut cmd, &PaneLaunchEnv::default());
+
+        for var in STALE_PTY_PROXY_ENV_VARS {
+            assert!(cmd.get_env(var).is_none(), "{var} should not reach panes");
+        }
+        assert_eq!(
+            cmd.get_env("ATUIN_SESSION"),
+            Some(std::ffi::OsStr::new("019ffa9d6d347ca1bbe547421eef391f")),
+            "only the proxy's own re-entry marks are stale, not the rest of atuin"
+        );
+    }
+
+    #[test]
+    fn pane_launch_env_removes_stale_ssh_connection_vars() {
+        fn launch() -> CommandBuilder {
+            let mut cmd = CommandBuilder::new("shell");
+            cmd.env("SSH_CLIENT", "192.0.2.1 51234 22");
+            cmd.env("SSH_CONNECTION", "192.0.2.1 51234 192.0.2.2 22");
+            cmd.env("SSH_TTY", "/dev/pts/0");
+            cmd.env("SSH_AUTH_SOCK", "/tmp/agent.sock");
+            apply_pane_launch_env(&mut cmd, &PaneLaunchEnv::default());
+            cmd
+        }
+        fn assert_connection_vars_removed(cmd: &CommandBuilder) {
+            for var in STALE_SSH_CONNECTION_ENV_VARS {
+                assert!(cmd.get_env(var).is_none(), "{var} should not reach panes");
+            }
+        }
+
+        // Forwarding goes through herdr's stable agent link when the session
+        // has one, and otherwise keeps the inherited socket. The test builds
+        // that session itself, so it does not depend on a herdr running on the
+        // machine that runs the tests.
+        #[cfg(unix)]
+        let host = crate::config::IsolatedHostEnv::new("pane-ssh-agent");
+        #[cfg(unix)]
+        let link = {
+            let link = crate::platform::ssh_agent::socket_path();
+            assert_eq!(link, host.dir().join("herdr.sock.agent"));
+            link
+        };
+
+        // No link in the session: the inherited agent socket stays.
+        let cmd = launch();
+        assert_connection_vars_removed(&cmd);
+        assert_eq!(
+            cmd.get_env("SSH_AUTH_SOCK"),
+            Some(OsStr::new("/tmp/agent.sock")),
+            "without a stable link, agent forwarding keeps the inherited socket"
+        );
+
+        // A link in the session: panes get it instead of the inherited socket.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/tmp/agent.sock", &link).unwrap();
+            let cmd = launch();
+            assert_connection_vars_removed(&cmd);
+            assert_eq!(
+                cmd.get_env("SSH_AUTH_SOCK"),
+                Some(link.as_os_str()),
+                "with a stable link, panes forward through it"
+            );
+        }
+    }
+
+    #[test]
+    fn resolved_cwd_refresh_holds_off_until_the_interval_elapses() {
+        let cell = Arc::new(Mutex::new(None));
+        let mut last = None;
+        let start = std::time::Instant::now();
+
+        refresh_resolved_cwd(
+            || Some(std::path::PathBuf::from("/first")),
+            &cell,
+            &mut last,
+            start,
+        );
+        assert_eq!(
+            cell.lock().unwrap().clone(),
+            Some(std::path::PathBuf::from("/first"))
+        );
+
+        refresh_resolved_cwd(
+            || panic!("a second refresh inside the interval must not resolve"),
+            &cell,
+            &mut last,
+            start + RESOLVED_CWD_REFRESH_INTERVAL / 2,
+        );
+
+        refresh_resolved_cwd(
+            || Some(std::path::PathBuf::from("/second")),
+            &cell,
+            &mut last,
+            start + RESOLVED_CWD_REFRESH_INTERVAL,
+        );
+        assert_eq!(
+            cell.lock().unwrap().clone(),
+            Some(std::path::PathBuf::from("/second")),
+            "the refresh runs on its own clock, not on a foreground group change"
+        );
+    }
+
+    #[test]
+    fn resolved_cwd_refresh_keeps_the_last_directory_when_resolution_fails() {
+        let cell = Arc::new(Mutex::new(Some(std::path::PathBuf::from("/known"))));
+        let mut last = None;
+
+        refresh_resolved_cwd(|| None, &cell, &mut last, std::time::Instant::now());
+
+        assert_eq!(
+            cell.lock().unwrap().clone(),
+            Some(std::path::PathBuf::from("/known")),
+            "a failed resolution must not blank a pane that has a known directory"
+        );
+    }
+
+    #[test]
+    fn resolved_pane_cwd_falls_back_to_the_child_when_the_nested_job_cannot_answer() {
+        let cwd = resolved_pane_cwd(
+            7,
+            |_| Some(test_foreground_job(20, &[20])),
+            |pid| (pid == 7).then(|| std::path::PathBuf::from("/p7")),
+        );
+
+        assert_eq!(cwd, Some(std::path::PathBuf::from("/p7")));
+    }
+
+    #[test]
+    fn resolved_pane_cwd_is_none_when_nothing_can_answer() {
+        assert_eq!(resolved_pane_cwd(7, |_| None, |_| None), None);
+    }
+
+    #[test]
+    fn resolved_pane_cwd_is_none_without_a_child_process() {
+        let cwd = resolved_pane_cwd(
+            0,
+            |_| panic!("a pane with no child must not be probed"),
+            test_cwd,
+        );
+
+        assert_eq!(cwd, None);
+    }
+
+    #[test]
+    fn resolved_pane_cwd_prefers_the_shell_below_a_nested_pty() {
+        let cwd = resolved_pane_cwd(7, |_| Some(test_foreground_job(20, &[20])), test_cwd);
+
+        assert_eq!(
+            cwd,
+            Some(std::path::PathBuf::from("/p20")),
+            "a wrapper's own directory must not outrank the shell it re-runs"
+        );
+    }
+
+    // Fork issue 304: behind atuin the pane reported the directory of a language
+    // server claude had started, and the space lost its branch line.
+    fn wrapped_claude_job() -> crate::platform::ForegroundJob {
+        crate::platform::ForegroundJob {
+            process_group_id: 1905,
+            processes: vec![
+                foreground_process(2460, "python3.13"),
+                foreground_process(2124, "node"),
+                foreground_process(2301, "pyright-langserver"),
+                crate::platform::ForegroundProcess {
+                    argv0: Some("claude".into()),
+                    ..foreground_process(1905, "2.1.330")
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn resolved_pane_cwd_of_a_wrapped_agent_is_the_agent_s_own() {
+        let cwd = resolved_pane_cwd(
+            7,
+            |_| Some(wrapped_claude_job()),
+            |pid| {
+                Some(std::path::PathBuf::from(match pid {
+                    1905 => "/repo",
+                    7 => "/atuin-launch",
+                    _ => "/pyright/dist",
+                }))
+            },
+        );
+
+        assert_eq!(cwd, Some(std::path::PathBuf::from("/repo")));
+    }
+
+    #[test]
+    fn resolved_pane_cwd_never_falls_to_a_helper_of_a_wrapped_agent() {
+        let cwd = resolved_pane_cwd(
+            7,
+            |_| Some(wrapped_claude_job()),
+            |pid| (pid != 1905).then(|| std::path::PathBuf::from(format!("/p{pid}"))),
+        );
+
+        assert_eq!(
+            cwd, None,
+            "a helper's or the wrapper's directory must not stand in for the agent's"
+        );
+    }
+
+    #[test]
+    fn resolved_pane_cwd_uses_the_direct_child_without_a_nested_pty() {
+        let cwd = resolved_pane_cwd(7, |_| None, test_cwd);
+
+        assert_eq!(cwd, Some(std::path::PathBuf::from("/p7")));
     }
 }

@@ -1,9 +1,6 @@
 use std::path::PathBuf;
 
-use super::{
-    api_helpers::{pane_agent_status, tab_attention_priority},
-    App, Mode,
-};
+use super::{api_helpers::pane_agent_status, App, Mode};
 use crate::api::schema::{EventData, EventEnvelope, EventKind};
 use crate::{config::NewTerminalCwdConfig, workspace::Workspace};
 
@@ -13,10 +10,10 @@ pub(crate) fn resolve_new_terminal_cwd(
 ) -> PathBuf {
     match policy {
         NewTerminalCwdConfig::Follow => follow_cwd
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .or_else(|| crate::config::home_env().map(PathBuf::from))
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/")),
-        NewTerminalCwdConfig::Home => std::env::var_os("HOME")
+        NewTerminalCwdConfig::Home => crate::config::home_env()
             .map(PathBuf::from)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/")),
@@ -127,7 +124,7 @@ impl App {
         &mut self,
         initial_cwd: PathBuf,
         focus: bool,
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
     ) -> std::io::Result<usize> {
         let (rows, cols) = self.state.new_pane_size(crate::ui::NewPanePlacement::Alone);
         let (ws, terminal, runtime) = Workspace::new_with_extra_env(
@@ -206,17 +203,7 @@ impl App {
     ) -> Option<crate::api::schema::TabInfo> {
         let ws = self.state.workspaces.get(ws_idx)?;
         let tab = ws.tabs.get(tab_idx)?;
-        let (agg_state, seen) = tab
-            .panes
-            .values()
-            .filter_map(|pane| {
-                self.state
-                    .terminals
-                    .get(&pane.attached_terminal_id)
-                    .map(|terminal| (terminal.state, pane.seen))
-            })
-            .max_by_key(|(state, seen)| tab_attention_priority(*state, *seen))
-            .unwrap_or((crate::detect::AgentState::Unknown, true));
+        let (agg_state, seen) = tab.display_state(&self.state.terminals);
         Some(crate::api::schema::TabInfo {
             tab_id: self.public_tab_id(ws_idx, tab_idx)?,
             workspace_id: self.public_workspace_id(ws_idx),
@@ -225,6 +212,7 @@ impl App {
             focused: self.state.active == Some(ws_idx) && ws.active_tab == tab_idx,
             pane_count: tab.panes.len(),
             agent_status: pane_agent_status(agg_state, seen),
+            sync: tab.is_syncing(),
         })
     }
 
@@ -310,15 +298,18 @@ impl App {
         pane_id: crate::layout::PaneId,
     ) -> Option<crate::api::schema::PaneInfo> {
         let mut pane = self.pane_metadata(ws_idx, pane_id)?;
-        pane.scroll = self
-            .state
-            .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
-            .and_then(|runtime| runtime.scroll_metrics())
-            .map(|metrics| crate::api::schema::PaneScrollInfo {
+        let runtime =
+            self.state
+                .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id);
+        pane.scroll = runtime.and_then(|runtime| {
+            let metrics = runtime.scroll_metrics()?;
+            Some(crate::api::schema::PaneScrollInfo {
                 offset_from_bottom: metrics.offset_from_bottom as u64,
                 max_offset_from_bottom: metrics.max_offset_from_bottom as u64,
                 viewport_rows: metrics.viewport_rows as u64,
-            });
+                alternate_screen: runtime.alternate_screen_active(),
+            })
+        });
         Some(pane)
     }
 
@@ -337,8 +328,15 @@ impl App {
                 .focused_pane_id()
                 .is_some_and(|focused| focused == pane_id);
         let presentation = terminal.effective_presentation();
+        let core_link = self
+            .terminal_runtimes
+            .get(&terminal.id)
+            .and_then(|runtime| runtime.core_terminal())
+            .or_else(|| terminal.core_waiting().map(|waiting| waiting.link.clone()));
         Some(crate::api::schema::PaneInfo {
             pane_id: self.public_pane_id(ws_idx, pane_id)?,
+            pane_key: Some(terminal.pane_key.clone()),
+            run_id: terminal.run_id.clone(),
             terminal_id: terminal.id.to_string(),
             workspace_id: self.public_workspace_id(ws_idx),
             tab_id: self.public_tab_id(ws_idx, tab_idx)?,
@@ -350,6 +348,22 @@ impl App {
                 .foreground_cwd_for_pane(pane_id, &self.terminal_runtimes)
                 .map(|cwd| cwd.display().to_string()),
             restore_error: terminal.restore_error.clone(),
+            suspended: terminal.is_suspended(),
+            core_waiting: terminal.core_waiting().is_some(),
+            core_unreachable_since: terminal.core_unreachable_since,
+            core_waiting_cause: terminal
+                .core_waiting()
+                .map(|waiting| waiting.why.as_str().to_string()),
+            machine: core_link.as_ref().and_then(|link| link.machine()),
+            machine_address: core_link.as_ref().and_then(|link| link.machine_address()),
+            machine_core_session: core_link
+                .as_ref()
+                .and_then(|link| link.machine_core_session()),
+            core_session: core_link.as_ref().map(|link| link.session.clone()),
+            core_address: core_link.map(|link| link.address),
+            suspend_cause: terminal
+                .suspension()
+                .map(|suspension| suspension.cause.as_str().to_string()),
             label: terminal.manual_label.clone(),
             agent: terminal.effective_agent_label().map(str::to_string),
             title: presentation.title,
@@ -357,9 +371,34 @@ impl App {
             terminal_title_stripped: terminal.terminal_title_stripped(),
             display_agent: presentation.display_agent,
             agent_status: pane_agent_status(terminal.state, pane.seen),
+            pinned: terminal.pin_order.is_some(),
+            synced: ws.tabs[tab_idx].pane_synced(pane_id),
+            blocked_reason: terminal.blocked_reason(),
+            blocked_since: terminal.blocked_since_unix_ms(),
             state_labels: presentation.state_labels,
             tokens: terminal.metadata_tokens.values(),
-            agent_session: terminal_agent_session_info(terminal),
+            agent_session: terminal_agent_session_info(
+                terminal,
+                (terminal.effective_agent_label() == Some("claude"))
+                    .then(|| self.terminal_runtimes.get(&terminal.id))
+                    .flatten()
+                    .map(|runtime| runtime.detection_text())
+                    .unwrap_or_default(),
+                &self.codex_app_server,
+                &ws.tabs[tab_idx]
+                    .cwd_for_pane(pane_id, &self.state.terminals, &self.terminal_runtimes)
+                    .unwrap_or_else(|| terminal.cwd.clone()),
+            ),
+            last_input_at_unix: crate::terminal::pane_last_input_at_ms(
+                terminal,
+                self.terminal_runtimes.get(&terminal.id),
+            )
+            .map(|stamp| stamp / 1000),
+            last_human_input_at_unix: crate::terminal::pane_last_human_input_at_ms(
+                terminal,
+                self.terminal_runtimes.get(&terminal.id),
+            )
+            .map(|stamp| stamp / 1000),
             scroll: None,
             revision: terminal.revision,
         })
@@ -387,7 +426,7 @@ impl App {
 
     pub(super) fn workspace_info(&self, index: usize) -> crate::api::schema::WorkspaceInfo {
         let ws = &self.state.workspaces[index];
-        let (agg_state, seen) = ws.aggregate_state(&self.state.terminals);
+        let (agg_state, seen) = ws.display_state(&self.state.terminals);
         crate::api::schema::WorkspaceInfo {
             workspace_id: self.public_workspace_id(index),
             number: index + 1,
@@ -409,13 +448,33 @@ impl App {
                     checkout_path: space.checkout_path.display().to_string(),
                     is_linked_worktree: space.is_linked_worktree,
                 }),
+            pinned: ws.pin_order.is_some(),
         }
     }
 }
 
+/// `footer` is the bottom of a Claude pane's buffer (fork issue 144): the
+/// model and effort it shows replace an older record's in the restore command.
+/// `restore_argv` is what a restore in `cwd` would type, built by the typing
+/// path's own function (fork issue 201).
 fn terminal_agent_session_info(
     terminal: &crate::terminal::TerminalState,
+    footer: String,
+    codex_app_server: &crate::codex_app_server::CodexAppServer,
+    cwd: &std::path::Path,
 ) -> Option<crate::api::schema::AgentSessionInfo> {
+    let restore_argv = terminal.restore_plan_preview().map(|plan| {
+        let plan = crate::agent_resume::AgentResumePlan {
+            argv: crate::agent_resume::argv_with_live_footer(&plan.agent, &plan.argv, &footer),
+            ..plan
+        };
+        super::agent_resume::typed_resume_argv(
+            &plan,
+            codex_app_server,
+            cwd,
+            terminal.agent_name.as_deref(),
+        )
+    });
     if let Some(authority) = terminal.hook_authority.as_ref() {
         if let Some(session_ref) = authority.session_ref.as_ref() {
             return Some(crate::api::schema::AgentSessionInfo {
@@ -423,6 +482,7 @@ fn terminal_agent_session_info(
                 agent: authority.agent_label.clone(),
                 kind: session_ref.kind,
                 value: session_ref.value.clone(),
+                restore_argv,
             });
         }
     }
@@ -435,5 +495,56 @@ fn terminal_agent_session_info(
             agent: session.agent.clone(),
             kind: session.session_ref.kind,
             value: session.session_ref.value.clone(),
+            restore_argv,
         })
+}
+
+// Unix-only: the codex app-server socket the test fakes is a unix path.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Fork issue 201: `agent_session.restore_argv` is the command a restore
+    /// types, daemon arguments included, built by the typing path itself.
+    #[test]
+    fn restore_argv_dry_run_is_what_a_codex_restore_types() {
+        let socket = std::env::temp_dir().join(format!("herdr-201-{}.sock", std::process::id()));
+        std::fs::write(&socket, b"").unwrap();
+        let on = crate::codex_app_server::CodexAppServer::from_config(
+            &crate::config::CodexAgentConfig {
+                app_server: true,
+                app_server_socket: socket.display().to_string(),
+                name_threads: false,
+            },
+        );
+        let cwd = std::path::Path::new("/repo");
+        for flags in [&["-m", "gpt-x"][..], &["-s", "read-only", "-m", "gpt-x"]] {
+            let mut terminal = crate::terminal::TerminalState::new(
+                crate::terminal::TerminalId::alloc(),
+                cwd.into(),
+            );
+            terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+                source: "herdr:codex".into(),
+                agent: "codex".into(),
+                session_ref: crate::agent_resume::AgentSessionRef::id("t1").unwrap(),
+            });
+            terminal.restore_agent_launch(crate::agent_resume::AgentLaunchFlags {
+                agent: "codex".into(),
+                flags: flags.iter().map(|flag| flag.to_string()).collect(),
+                started_at_ms: None,
+                env: Vec::new(),
+            });
+            let plan = terminal.restore_plan_preview().unwrap();
+            let typed = super::super::agent_resume::typed_resume_argv(&plan, &on, cwd, None);
+            let dry_run = terminal_agent_session_info(&terminal, String::new(), &on, cwd)
+                .and_then(|info| info.restore_argv);
+            assert_eq!(dry_run.as_ref(), Some(&typed), "{flags:?}");
+            assert_eq!(
+                typed.iter().any(|word| word == "--remote"),
+                !flags.contains(&"-s"),
+                "{typed:?}"
+            );
+        }
+        let _ = std::fs::remove_file(&socket);
+    }
 }

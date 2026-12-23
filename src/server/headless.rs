@@ -43,6 +43,7 @@ use crate::ipc::{
     bind_local_listener, remove_socket_file_if_owned, socket_file_identity, LocalListener,
     SocketFileIdentity,
 };
+use crate::pane::InputSource;
 use crate::protocol::{
     self, AttachScrollDirection, AttachScrollSource, FrameData, ServerMessage, MAX_FRAME_SIZE,
 };
@@ -74,7 +75,9 @@ use crate::server::socket_paths::{
 };
 use crate::server::terminal_attach::paste_payload_for_runtime;
 
+mod answer_scroll;
 mod bootstrap;
+mod client_list;
 mod client_views;
 mod endpoint_requests;
 mod lifecycle;
@@ -83,6 +86,7 @@ mod notifications;
 mod render;
 mod retained_surface;
 mod surface_interest;
+mod sync_input;
 
 // Producers can refill even a bounded channel while it is being drained.
 // Yield to scheduled work and rendering between batches; select! below
@@ -166,10 +170,27 @@ const SHUTDOWN_API_TIMEOUT: Duration = Duration::from_secs(5);
 /// avoid reintroducing the idle CPU spin.
 const CLIENT_ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Delay between per-pane repaint nudges in the post-handoff detection sweep,
+/// so re-adopted agent TUIs repaint one at a time instead of all at once.
+/// Effective spacing is bounded below by the main loop's wake cadence
+/// (`CLIENT_ACCEPT_POLL_INTERVAL`).
+#[cfg(unix)]
+const HANDOFF_DETECTION_SWEEP_STAGGER: Duration = Duration::from_millis(150);
+
+/// Ordered background sweep over imported panes after a live handoff commit.
+///
+/// Each step nudges one pane's child to repaint (SIGWINCH shrink/restore) and
+/// forces a detection rescan, so working agents resurface in the sidebar
+/// without any client attaching or the user visiting panes.
+#[cfg(unix)]
+struct HandoffDetectionSweep {
+    queue: std::collections::VecDeque<crate::terminal::TerminalId>,
+    next_at: Instant,
+}
+
 // Split shell redraws need several early updates; sustained output still coalesces.
 const INTERACTIVE_RENDER_BUDGET: u8 = 16;
 const INTERACTIVE_RENDER_WINDOW: Duration = Duration::from_millis(32);
-
 // ---------------------------------------------------------------------------
 // Headless server
 // ---------------------------------------------------------------------------
@@ -234,20 +255,31 @@ pub struct HeadlessServer {
     pending_alt_screen_reads: Vec<crate::server::alt_screen_read::PendingAltScreenRead>,
     /// Reads waiting for an alternate-screen traversal of the same terminal to finish.
     deferred_alt_screen_reads: Vec<api::ApiRequestMessage>,
+    /// `pane.scroll_to_last_answer` runs steering an agent's own view (fork issue 325).
+    pending_answer_scrolls: Vec<crate::server::answer_scroll::PendingAnswerScroll>,
     /// Monotonic activity counter used to pick the most recently active client.
     next_activity_stamp: u64,
-    /// Configured virtual terminal size used when no clients are connected.
-    headless_size: (u16, u16),
+    /// The size a live handoff carried from the previous server, used ahead
+    /// of the remembered client size and the configured headless size while
+    /// no client is attached. The first client to attach ends it.
+    handoff_client_size: Option<(u16, u16)>,
     /// Shared pane runtime size derived from the foreground client, or the
-    /// configured headless size when no clients are connected.
+    /// no-client size (`AppState::no_client_size`) when none is connected.
     effective_size: (u16, u16),
     /// Flag set when shutdown is initiated.
     shutting_down: bool,
+    /// The reason clients see when the server stops: a restart sends the live
+    /// handoff reason so they follow to the next server (fork issue 227).
+    client_shutdown_reason: &'static str,
     /// Flag set while exporting live PTYs to a replacement server.
     handoff_in_progress: bool,
-    /// Imported panes get one app-safe resize nudge after the first client attaches.
+    /// In-progress post-handoff detection sweep over imported panes.
     #[cfg(unix)]
-    pending_handoff_repaint_nudge: bool,
+    handoff_detection_sweep: Option<HandoffDetectionSweep>,
+    /// Set when a failed handoff could not restore the public sockets; the
+    /// loop retries, then stops the server (fork issue 415).
+    #[cfg(unix)]
+    socket_restore_retry: Option<lifecycle::SocketRestoreRetry>,
     /// Flag set by a stop signal or `server stop`; shares `server_stop`'s flag.
     should_quit: Arc<AtomicBool>,
     server_stop: ServerStop,
@@ -260,6 +292,17 @@ pub struct HeadlessServer {
     server_event_rx: mpsc::Receiver<ServerEvent>,
     /// Sender for server events (cloned for each client thread).
     server_event_tx: mpsc::Sender<ServerEvent>,
+    /// Set in a view server (core-phase5 D6): its clients and idle exit.
+    #[cfg(unix)]
+    view: Option<ViewServer>,
+}
+
+/// A view server's own lifetime (core-phase5 D6): it tells the watcher
+/// about its clients and input, and exits 10 min after its last client.
+#[cfg(unix)]
+struct ViewServer {
+    presence: Arc<crate::view::lifetime::ViewPresence>,
+    idle: crate::view::lifetime::IdleExit,
 }
 
 #[cfg(windows)]
@@ -324,8 +367,27 @@ impl HeadlessServer {
         api_server: Option<api::ServerHandle>,
         server_stop: ServerStop,
     ) -> io::Result<Self> {
+        Self::new_at(
+            app,
+            config_diagnostics,
+            api_tx,
+            api_server,
+            server_stop,
+            client_socket_path(),
+        )
+    }
+
+    /// As `new`, listening at `client_path`: a view server binds its own
+    /// (core-phase5 D6).
+    pub(crate) fn new_at(
+        app: app::App,
+        config_diagnostics: &[String],
+        api_tx: Option<api::ApiRequestSender>,
+        api_server: Option<api::ServerHandle>,
+        server_stop: ServerStop,
+        client_path: PathBuf,
+    ) -> io::Result<Self> {
         let should_quit = server_stop.flag().clone();
-        let client_path = client_socket_path();
         prepare_socket_path(&client_path)?;
 
         let listener = bind_local_listener(&client_path)?;
@@ -343,7 +405,9 @@ impl HeadlessServer {
         spawn_windows_client_accept_thread(listener, should_quit.clone(), server_event_tx.clone())?;
 
         let server_keybindings = app_keybindings(&app);
-        let headless_size = app.state.headless_size;
+        // No client has attached yet: panes restored from the session file
+        // come back at the size the last client had.
+        let no_client_size = app.state.no_client_size(None);
         let (server_config_diagnostic, server_config_diagnostic_without_keybindings) =
             server_config_diagnostic_summaries(config_diagnostics);
         #[cfg(not(unix))]
@@ -382,22 +446,53 @@ impl HeadlessServer {
             terminal_attach_owners: HashMap::new(),
             pending_alt_screen_reads: Vec::new(),
             deferred_alt_screen_reads: Vec::new(),
+            pending_answer_scrolls: Vec::new(),
             next_activity_stamp: 1,
-            headless_size,
-            effective_size: headless_size,
+            handoff_client_size: None,
+            effective_size: no_client_size,
             shutting_down: false,
+            client_shutdown_reason: "server is shutting down",
             host_shutdown_requested: Arc::new(AtomicBool::new(false)),
             host_shutdown_intent: Default::default(),
             #[cfg(test)]
             host_shutdown_probe: crate::platform::host_shutdown_in_progress,
             handoff_in_progress: false,
             #[cfg(unix)]
-            pending_handoff_repaint_nudge: false,
+            handoff_detection_sweep: None,
+            #[cfg(unix)]
+            socket_restore_retry: None,
             should_quit,
             server_stop,
             server_event_rx,
             server_event_tx,
+            #[cfg(unix)]
+            view: None,
         })
+    }
+
+    /// Makes this the view server's loop (core-phase5 D6): `presence` is the
+    /// watcher's view of its clients.
+    #[cfg(unix)]
+    pub(crate) fn serve_as_view(&mut self, presence: Arc<crate::view::lifetime::ViewPresence>) {
+        self.view = Some(ViewServer {
+            presence,
+            idle: crate::view::lifetime::IdleExit::default(),
+        });
+    }
+
+    /// A view server tells its watcher how many clients it has, and stops
+    /// 10 min after the last one left (D6 Lifetime).
+    #[cfg(unix)]
+    fn tick_view(&mut self, now: Instant) {
+        let clients = self.clients.len();
+        let Some(view) = self.view.as_mut() else {
+            return;
+        };
+        view.presence.set_clients(clients);
+        if view.idle.due(clients, now) {
+            info!("view server has had no client for 10 min; stopping");
+            self.app.state.should_quit = true;
+        }
     }
 
     /// Runs the headless server event loop until shutdown.
@@ -410,6 +505,7 @@ impl HeadlessServer {
     /// - Handles scheduled tasks (session save, metadata expiry, etc.)
     /// - Renders virtually and streams frames to clients
     pub async fn run(&mut self) -> io::Result<()> {
+        crate::platform::pane_anchor_serving();
         crate::logging::startup("server");
 
         let server_stop = self.server_stop.clone();
@@ -490,24 +586,39 @@ impl HeadlessServer {
                 continue;
             }
 
+            #[cfg(unix)]
+            self.tick_socket_restore(Instant::now());
             self.app.sync_focus_events();
             self.app.sync_session_save_schedule();
+            self.app.sync_core_spaces_schedule();
+            let view_changed = self.app.sync_core_view();
 
             // 4. Accept new client connections.
             self.accept_client_connections()?;
+            #[cfg(unix)]
+            self.tick_view(Instant::now());
 
             // 5. Drain server events from client threads.
-            if self.drain_server_events() {
+            let client_events = self.drain_server_events();
+            if client_events {
                 needs_render = true;
                 needs_full_render = true;
                 crate::render_prof::event("full_render_cause.server_events");
             }
+            #[cfg(unix)]
+            if view_changed || client_events {
+                self.look_core_labels();
+            }
+            #[cfg(not(unix))]
+            let _ = view_changed;
             if self.should_quit.load(Ordering::Acquire) {
                 continue;
             }
 
             // 6. Handle scheduled tasks.
             let now = Instant::now();
+            #[cfg(unix)]
+            self.advance_handoff_detection_sweep(now);
             if self.handle_scheduled_tasks_headless(now, needs_render) {
                 needs_render = true;
                 needs_full_render = true;
@@ -516,6 +627,7 @@ impl HeadlessServer {
             }
 
             self.poll_pending_alt_screen_reads(now);
+            self.poll_pending_answer_scrolls(now);
             if self.process_deferred_alt_screen_reads() {
                 needs_render = true;
                 needs_full_render = true;
@@ -620,6 +732,11 @@ impl HeadlessServer {
                 .pending_alt_screen_reads
                 .iter()
                 .map(|pending| pending.next_deadline())
+                .chain(
+                    self.pending_answer_scrolls
+                        .iter()
+                        .map(|pending| pending.next_deadline()),
+                )
                 .fold(next_deadline, |deadline, pending| {
                     Some(deadline.map_or(pending, |current| current.min(pending)))
                 });
@@ -787,11 +904,25 @@ impl HeadlessServer {
         }
     }
 
+    /// The size to lay panes out at: a live handoff's carried size until the
+    /// first client attaches, the remembered client size while detached, and
+    /// the effective (foreground client) size otherwise.
+    fn detached_size(&self) -> (u16, u16) {
+        if let Some(size) = self.handoff_client_size {
+            return size;
+        }
+        if self.clients.is_empty() {
+            return self.app.state.no_client_size(None);
+        }
+        self.effective_size
+    }
+
     fn sync_runtime_view_geometry(&mut self) {
+        let (cols, rows) = self.detached_size();
         crate::ui::compute_view_without_resizing_panes(
             &mut self.app.state,
             &self.app.terminal_runtimes,
-            Rect::new(0, 0, self.effective_size.0, self.effective_size.1),
+            Rect::new(0, 0, cols, rows),
         );
     }
 
@@ -802,7 +933,7 @@ impl HeadlessServer {
                 .is_some_and(|client| client.pixel_mouse)
         });
         let Some(client_id) = self.foreground_client_id else {
-            self.effective_size = self.headless_size;
+            self.effective_size = self.detached_size();
             self.app.state.outer_terminal_focus = None;
             self.app.state.host_cell_size = crate::kitty_graphics::HostCellSize::default();
             self.sync_runtime_view_geometry();
@@ -813,7 +944,7 @@ impl HeadlessServer {
         };
         let Some(client) = self.clients.get(&client_id) else {
             self.foreground_client_id = None;
-            self.effective_size = self.headless_size;
+            self.effective_size = self.detached_size();
             self.app.state.outer_terminal_focus = None;
             self.app.state.host_cell_size = crate::kitty_graphics::HostCellSize::default();
             self.sync_runtime_view_geometry();
@@ -824,6 +955,10 @@ impl HeadlessServer {
         };
 
         let terminal_size = client.terminal_size;
+        self.handoff_client_size = None;
+        self.app
+            .state
+            .remember_foreground_client_size(terminal_size);
         let host_cell_size = if self.app.state.kitty_graphics_enabled && client.cell_size.is_known()
         {
             client.cell_size
@@ -852,6 +987,22 @@ impl HeadlessServer {
         );
     }
 
+    /// The diagnostic a client shell is sent: the config summary and what
+    /// startup could not restore, one per line, neither replacing the other
+    /// (fork issue 417).
+    fn shell_config_diagnostic(&self, endpoint_keybindings: bool) -> Option<String> {
+        let config = if endpoint_keybindings {
+            self.server_config_diagnostic.clone()
+        } else {
+            self.server_config_diagnostic_without_keybindings.clone()
+        };
+        match (config, self.app.restore_notice.as_deref()) {
+            (Some(config), Some(notice)) => Some(format!("{config}\n{notice}")),
+            (config, None) => config,
+            (None, Some(notice)) => Some(notice.to_owned()),
+        }
+    }
+
     fn sync_visible_server_config_diagnostic(&mut self, uses_local_keybindings: bool) {
         let visible = if uses_local_keybindings {
             &self.server_config_diagnostic_without_keybindings
@@ -871,7 +1022,6 @@ impl HeadlessServer {
         let report = self.app.apply_config_from_disk(notify_success);
         self.app.take_config_reloaded_from_disk();
         self.server_keybindings = app_keybindings(&self.app);
-        self.headless_size = self.app.state.headless_size;
         let (server_config_diagnostic, server_config_diagnostic_without_keybindings) =
             server_config_diagnostic_summaries(&report.diagnostics);
         self.server_config_diagnostic = server_config_diagnostic;
@@ -963,11 +1113,18 @@ impl HeadlessServer {
         });
         let was_foreground = self.foreground_client_id == Some(client_id);
         let removed = self.clients.remove(&client_id);
+        self.forget_view_client(client_id);
         self.tab_geometry_controllers
             .retain(|_, controller_id| *controller_id != client_id);
         if let Some(mut removed) = removed {
             let held_inputs = removed.drain_shell_held_inputs();
             self.release_client_shell_inputs(client_id, held_inputs);
+            let held_sync = removed.sync_input_leases.drain().collect::<Vec<_>>();
+            // Releases only: nothing here counts as typing.
+            let mut typed_panes = Vec::new();
+            for held in held_sync {
+                self.deliver_captured_input(&held.recipients, &held.release, &mut typed_panes);
+            }
             crate::server::clipboard_image::remove_files(removed.staged_clipboard_files);
             if let ClientConnectionMode::TerminalAttach { terminal_id } = removed.mode {
                 self.terminal_attach_owners.remove(&terminal_id);
@@ -1182,7 +1339,9 @@ impl HeadlessServer {
                 };
                 if let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) {
                     let payload = paste_payload_for_runtime(runtime, &path);
-                    if let Err(err) = runtime.try_send_bytes(Bytes::from(payload)) {
+                    if let Err(err) =
+                        runtime.try_send_bytes_from(Bytes::from(payload), InputSource::Human)
+                    {
                         warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach clipboard image paste failed");
                     }
                 }
@@ -1719,9 +1878,7 @@ impl HeadlessServer {
             self.send_to_client(
                 client_id,
                 ServerMessage::ServerShutdown {
-                    reason: Some(
-                        "live update in progress; reconnect after handoff completes".to_owned(),
-                    ),
+                    reason: Some(crate::protocol::LIVE_HANDOFF_SHUTDOWN_REASON.to_owned()),
                 },
             );
             if let Some(client) = self.clients.get_mut(&client_id) {
@@ -1771,6 +1928,7 @@ impl HeadlessServer {
             .pending_alt_screen_reads
             .iter()
             .any(|pending| pending.terminal_id == real_terminal_id)
+            || self.answer_scroll_pending_for(real_terminal_id.as_str())
         {
             self.send_to_client(
                 client_id,
@@ -1894,6 +2052,7 @@ impl HeadlessServer {
                 );
                 connection.pixel_mouse = pixel_mouse;
                 self.clients.insert(client_id, connection);
+                self.app.request_suspended_pane_resume(Instant::now());
                 false
             }
             ServerEvent::ClientShellConnected {
@@ -1915,10 +2074,7 @@ impl HeadlessServer {
                 if self.handoff_in_progress {
                     if let Ok(message) =
                         Self::frame_server_message(&ServerMessage::ServerShutdown {
-                            reason: Some(
-                                "live update in progress; reconnect after handoff completes"
-                                    .to_owned(),
-                            ),
+                            reason: Some(crate::protocol::LIVE_HANDOFF_SHUTDOWN_REASON.to_owned()),
                         })
                     {
                         let _ = writer.control.send(message);
@@ -1961,11 +2117,8 @@ impl HeadlessServer {
                     .render_state
                     .enable_surface_scroll(surface_scroll);
                 connection.shell_projection_revision = 1;
-                let config_diagnostic = if endpoint_keybindings {
-                    self.server_config_diagnostic.as_deref()
-                } else {
-                    self.server_config_diagnostic_without_keybindings.as_deref()
-                };
+                let config_diagnostic = self.shell_config_diagnostic(endpoint_keybindings);
+                let config_diagnostic = config_diagnostic.as_deref();
                 let (seed_snapshot, completion_projection) = client_shell_snapshot(
                     &self.app,
                     &self.client_shell_boot_id,
@@ -2012,6 +2165,8 @@ impl HeadlessServer {
                 connection.shell_agent_completions = Some(completion_projection);
                 connection.shell_agent_view = agent_view;
                 self.clients.insert(client_id, connection);
+                self.note_view_client(client_id);
+                self.app.request_suspended_pane_resume(Instant::now());
                 if self.app.state.popup_pane.is_some() && self.popup_owner_tab_id.is_none() {
                     self.popup_owner_tab_id = self.shell_tab_id_for_client(client_id);
                 }
@@ -2028,7 +2183,6 @@ impl HeadlessServer {
                 }
                 self.sync_foreground_client_state();
                 self.claim_unowned_shell_tab_geometry(client_id, true);
-                self.nudge_handoff_panes_on_first_client_attach();
                 true
             }
             ServerEvent::GraphicsTransmissionResult {
@@ -2142,6 +2296,17 @@ impl HeadlessServer {
                 if !self.client_clipboard_image_target_is_valid(client_id, &target) {
                     return false;
                 }
+                // A view stages no file on this Mac, and the far program
+                // could not read its path (core-phase5 D6, review M2).
+                #[cfg(unix)]
+                if let Some(refusal) = self.app.view_refusal("an image paste") {
+                    self.send_to_client(
+                        client_id,
+                        ServerMessage::ClientShellError { message: refusal },
+                    );
+                    return false;
+                }
+                self.record_client_input(client_id);
                 match self.stage_client_clipboard_image(client_id, &extension, &data) {
                     Ok(staged) => {
                         let routed = self.paste_client_clipboard_image_path(
@@ -2362,104 +2527,23 @@ impl HeadlessServer {
                 pane_id,
                 events,
             } => {
-                if self.handoff_in_progress
-                    || !self
-                        .clients
-                        .get(&client_id)
-                        .is_some_and(ClientConnection::is_active_shell_client)
-                {
-                    return false;
-                }
-                let pixel_mouse = self.clients.get(&client_id).is_some_and(|client| {
-                    client.pixel_mouse && client.host_sgr_pixels_active == Some(true)
-                });
-                let mut events = events;
-                let Some((workspace_index, runtime_pane_id)) = self.app.parse_pane_id(&pane_id)
-                else {
-                    return false;
-                };
-                let Some(runtime) = self.app.state.runtime_for_pane_in_workspace(
-                    &self.app.terminal_runtimes,
-                    workspace_index,
-                    runtime_pane_id,
-                ) else {
-                    return false;
-                };
-                super::pane_input::downgrade_ineligible_pixel_mouse(
-                    &mut events,
-                    pixel_mouse,
-                    runtime.current_size(),
-                    runtime.pixel_size(),
-                );
-                let popup_blocks_input = self.app.state.popup_pane.is_some()
-                    && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
-                if popup_blocks_input
-                    || !self.shell_client_views_pane(client_id, workspace_index, runtime_pane_id)
-                {
-                    let Some(runtime) = self.app.state.runtime_for_pane_in_workspace(
-                        &self.app.terminal_runtimes,
-                        workspace_index,
-                        runtime_pane_id,
-                    ) else {
-                        return false;
-                    };
-                    let releases = events
-                        .into_iter()
-                        .filter(client_pane_input_releases_press)
-                        .collect::<Vec<_>>();
-                    if releases.is_empty() {
-                        return false;
+                self.record_client_input(client_id);
+                // Only a person's input in a view's pane counts as typing
+                // there: it is what may wake the machine (D3, review M3).
+                #[cfg(unix)]
+                if let Some(view) = &self.view {
+                    if crate::view::lifetime::is_person_input(&events) {
+                        view.presence.input(Instant::now());
                     }
-                    if let Some(client) = self.clients.get_mut(&client_id) {
-                        client.track_shell_input(
-                            ClientShellInputTarget::Pane(pane_id.clone()),
-                            &releases,
-                        );
-                    }
-                    let scroll_before = runtime.scroll_metrics();
-                    if let Err(err) = apply_client_pane_input_events(runtime, &releases) {
-                        warn!(client_id, pane_id, err = %err, "targeted client shell release failed");
-                    }
-                    return runtime.scroll_metrics() != scroll_before;
                 }
-                let interaction = client_pane_input_has_interaction(&events);
-                if let Some(client) = self.clients.get_mut(&client_id) {
-                    client
-                        .track_shell_input(ClientShellInputTarget::Pane(pane_id.clone()), &events);
-                }
-                let foreground_changed =
-                    interaction && self.promote_client_to_foreground(client_id);
-                let geometry_changed =
-                    interaction && self.claim_shell_tab_geometry(client_id, false);
-                let Some(runtime) = self.app.state.runtime_for_pane_in_workspace(
-                    &self.app.terminal_runtimes,
-                    workspace_index,
-                    runtime_pane_id,
-                ) else {
-                    return foreground_changed | geometry_changed;
-                };
-                let scroll_before = runtime.scroll_metrics();
-                let mut keyboard_forwarded = false;
-                let input_result = apply_client_terminal_input_events(
-                    runtime,
-                    &events,
-                    true,
-                    &mut keyboard_forwarded,
-                );
-                let scroll_changed = runtime.scroll_metrics() != scroll_before;
-                if keyboard_forwarded {
-                    self.note_interactive_input(runtime_pane_id, Instant::now());
-                }
-                if let Err(err) = input_result {
-                    warn!(client_id, pane_id, err = %err, "targeted client shell input failed");
-                }
-                foreground_changed | geometry_changed || scroll_changed
+                self.route_synced_pane_input(client_id, pane_id, events)
             }
             ServerEvent::ClientShellPopupInput {
                 client_id,
                 terminal_id,
                 events,
             } => {
+                self.record_client_input(client_id);
                 if self.handoff_in_progress
                     || !self
                         .clients
@@ -2568,7 +2652,8 @@ impl HeadlessServer {
                 client_id,
                 boot_id,
                 request,
-            } => self.handle_client_shell_endpoint_request(client_id, boot_id, request),
+                view,
+            } => self.handle_client_shell_endpoint_request(client_id, boot_id, request, view),
             ServerEvent::ClientShellEndpointResponseChunkReady {
                 client_id,
                 boot_id,
@@ -2761,6 +2846,7 @@ impl HeadlessServer {
                 .pending_alt_screen_reads
                 .iter()
                 .any(|pending| pending.terminal_id.as_str() == target.terminal_id)
+            || self.answer_scroll_pending_for(&target.terminal_id)
         {
             return None;
         }
@@ -2974,6 +3060,11 @@ impl HeadlessServer {
                 let _ = msg.respond_to.send(response);
                 return true;
             }
+            api::schema::Method::ClientList(_) => {
+                let response = self.handle_client_list_api(msg.request.id.clone());
+                let _ = msg.respond_to.send(response);
+                return false;
+            }
             _ => {}
         }
 
@@ -2981,7 +3072,9 @@ impl HeadlessServer {
         let skip_default_workspace = skip_default_workspace_for_request
             || matches!(
                 &msg.request.method,
-                api::schema::Method::ServerStop(_) | api::schema::Method::ServerLiveHandoff(_)
+                api::schema::Method::ServerStop(_)
+                    | api::schema::Method::ServerStopForRestart(_)
+                    | api::schema::Method::ServerLiveHandoff(_)
             );
         changed |= self.drain_all_internal_events_with_forwarding();
         if self.host_shutdown_requested() {
@@ -3035,10 +3128,48 @@ impl HeadlessServer {
             return changed;
         }
         let alt_screen_read_spec = self.alt_screen_read_spec(&msg.request);
-        if matches!(&msg.request.method, api::schema::Method::AgentPrompt(_)) {
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::PaneScrollToLastAnswer(_)
+        ) {
+            self.start_answer_scroll(msg);
+            return changed;
+        }
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::AgentPrompt(_) | api::schema::Method::AgentMessage(_)
+        ) {
             let deferred_changed = self
                 .app
                 .handle_deferred_agent_api_request(msg.request, msg.respond_to);
+            return changed | deferred_changed;
+        }
+        // Each asks every core session; a worker does, off this loop (fork
+        // issue 347).
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::PaneOrphanList(_)
+                | api::schema::Method::PaneOrphanAdopt(_)
+                | api::schema::Method::PaneOrphanEnd(_)
+        ) {
+            self.app
+                .handle_deferred_orphan_api_request(msg.request, msg.respond_to);
+            return changed;
+        }
+        // asks.py runs as a child with a fixed environment, off this loop
+        // (fork issue 241, task 3.8).
+        if matches!(&msg.request.method, api::schema::Method::AskAnswerTask(_)) {
+            self.app
+                .handle_deferred_ask_answer(msg.request, msg.respond_to);
+            return changed;
+        }
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::PaneRespawnIfIdle(_)
+        ) {
+            let deferred_changed = self
+                .app
+                .handle_deferred_pane_respawn_if_idle(msg.request, msg.respond_to);
             return changed | deferred_changed;
         }
         if matches!(
@@ -3063,6 +3194,16 @@ impl HeadlessServer {
         }) {
             self.app.state.view.terminal_area =
                 Rect::new(0, 0, self.effective_size.0, self.effective_size.1);
+        }
+        if self.app.state.popup_pane.is_some()
+            && matches!(
+                &msg.request.method,
+                api::schema::Method::CommandInvoke(_) | api::schema::Method::PluginPaneOpen(_)
+            )
+        {
+            // Only these requests can open a popup; if one is already open the
+            // refusal names where it is.
+            self.app.popup_location_hint = self.popup_location_label();
         }
         let mut response = if matches!(
             &msg.request.method,
@@ -3320,6 +3461,9 @@ impl HeadlessServer {
             }
         }
 
+        changed |= self.app.state.expire_sync(now);
+        changed |= self.app.expire_agent_hints(now);
+
         if self
             .app
             .restored_worktree_validation_retry_at
@@ -3350,11 +3494,27 @@ impl HeadlessServer {
 
         if self
             .app
+            .next_macos_services_check
+            .is_some_and(|deadline| now >= deadline)
+        {
+            changed |= self.app.run_macos_services_check(now);
+        }
+
+        changed |= self.app.resume_suspended_panes_if_due(now);
+        changed |= self.app.retry_core_waiting_panes_if_due(now);
+        #[cfg(unix)]
+        {
+            changed |= self.app.poll_core_machines_if_due(now);
+        }
+
+        if self
+            .app
             .session_save_deadline
             .is_some_and(|deadline| now >= deadline)
         {
             self.app.start_background_session_save();
         }
+        self.app.publish_core_spaces_if_due(now);
 
         if let Some(deadline) = self
             .app
@@ -3467,6 +3627,57 @@ fn server_config_diagnostic_summaries(diagnostics: &[String]) -> (Option<String>
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+// Restored fork items (v0.9.3 sync): re-home next to their kin later.
+impl HeadlessServer {
+    /// Queue every pane for the post-handoff detection sweep, in
+    /// workspace/tab/pane order. Runs from the main loop without requiring any
+    /// client to attach; panes without a live runtime are skipped when due.
+    #[cfg(unix)]
+    fn begin_handoff_detection_sweep(&mut self) {
+        let mut queue = std::collections::VecDeque::new();
+        for ws in &self.app.state.workspaces {
+            for tab in &ws.tabs {
+                let mut pane_ids: Vec<_> = tab.panes.keys().copied().collect();
+                pane_ids.sort_by_key(|id| id.raw());
+                for pane_id in pane_ids {
+                    queue.push_back(tab.panes[&pane_id].attached_terminal_id.clone());
+                }
+            }
+        }
+        if queue.is_empty() {
+            return;
+        }
+        self.handoff_detection_sweep = Some(HandoffDetectionSweep {
+            queue,
+            next_at: Instant::now(),
+        });
+    }
+
+    /// Process at most one due sweep step: nudge the pane's child to repaint
+    /// and force a detection rescan, then wait out the stagger interval.
+    #[cfg(unix)]
+    fn advance_handoff_detection_sweep(&mut self, now: Instant) {
+        let Some(sweep) = &mut self.handoff_detection_sweep else {
+            return;
+        };
+        if now < sweep.next_at {
+            return;
+        }
+        while let Some(terminal_id) = sweep.queue.pop_front() {
+            if let Some(runtime) = self.app.terminal_runtimes.get(&terminal_id) {
+                debug!(terminal = %terminal_id, "post-handoff detection sweep nudging pane");
+                runtime.nudge_child_redraw_after_handoff();
+                runtime.force_detection_rescan();
+                sweep.next_at = now + HANDOFF_DETECTION_SWEEP_STAGGER;
+                break;
+            }
+        }
+        if sweep.queue.is_empty() {
+            self.handoff_detection_sweep = None;
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests;

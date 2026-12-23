@@ -1,4 +1,5 @@
 mod alt_screen_read;
+mod answer_scroll;
 pub mod autodetect;
 #[cfg(unix)]
 pub(crate) mod client_accept;
@@ -12,6 +13,8 @@ pub(crate) mod clipboard_image;
 #[cfg(unix)]
 pub(crate) mod handoff;
 pub mod headless;
+#[cfg(unix)]
+pub(crate) mod instance_lock;
 pub(crate) mod keybindings;
 pub(crate) mod notifications;
 pub(crate) mod pane_input;
@@ -20,4 +23,7 @@ mod render_scale_benchmark;
 pub(crate) mod render_stream;
 pub(crate) mod shutdown;
 pub mod socket_paths;
+pub(crate) mod sync_input;
 pub(crate) mod terminal_attach;
+#[cfg(unix)]
+pub(crate) mod test_parent_watchdog;

@@ -16,7 +16,32 @@ DEFAULT_BUNDLED_DIR = PROJECT_ROOT / "src" / "detect" / "manifests"
 DEFAULT_PUBLISHED_DIR = PROJECT_ROOT / "distribution" / "agent-detection"
 ENGINE_SOURCE = PROJECT_ROOT / "src" / "detect" / "manifest_update.rs"
 
-MANIFEST_KEYS = {"id", "version", "min_engine_version", "updated_at", "aliases", "rules"}
+# `fork` (fork only): set on a bundled manifest that carries this fork's own
+# rules. The binary never lets a downloaded manifest replace it, so it is never
+# published and the catalog comparison skips it.
+# `answer_anchor` (fork only, issue 325): how a turn looks on the agent's
+# screen. Released clients refuse unknown tables, so only a fork-owned
+# manifest, which is never published, may carry it.
+MANIFEST_KEYS = {
+    "id",
+    "version",
+    "min_engine_version",
+    "updated_at",
+    "aliases",
+    "rules",
+    "fork",
+    "answer_anchor",
+}
+# The engine's bounds (src/detect/answer_anchor.rs).
+MAX_ANCHOR_REGEXES = 8
+MAX_ANCHOR_REGEX_CHARS = 512
+ANSWER_ANCHOR_KEYS = {
+    "region",
+    "prompt_line_regex",
+    "answer_line_regex",
+    "pinned_top_rows",
+    "bottom",
+}
 RULE_KEYS = {
     "id",
     "state",
@@ -26,6 +51,7 @@ RULE_KEYS = {
     "visible_blocker",
     "visible_working",
     "skip_state_update",
+    "blocked_reason",
     "all",
     "any",
     "not",
@@ -35,6 +61,8 @@ RULE_KEYS = {
 }
 GATE_KEYS = {"all", "any", "not", "contains", "regex", "line_regex"}
 STATES = {"idle", "working", "blocked", "unknown"}
+# Fork: why a blocked rule blocks (src/detect/mod.rs BlockedReason).
+BLOCKED_REASONS = {"question", "permission", "form", "other"}
 REGION_RE = re.compile(
     r"^(whole_recent|whole_recent_without_current_prompt_marker|after_last_prompt_marker|"
     r"before_current_prompt_marker|current_prompt_block_marker|after_current_prompt_block_marker|"
@@ -124,6 +152,11 @@ def validate_manifest(path: Path, engine_version: int) -> dict:
     unknown = sorted(set(manifest) - MANIFEST_KEYS)
     if unknown:
         raise CheckError(f"{path}: unknown manifest field(s): {', '.join(unknown)}")
+    if "fork" in manifest and not isinstance(manifest["fork"], bool):
+        raise CheckError(f"{path}: fork must be a boolean")
+
+    if "answer_anchor" in manifest:
+        validate_answer_anchor(path, manifest)
 
     agent_id = manifest.get("id")
     if not isinstance(agent_id, str) or not agent_id.strip():
@@ -161,6 +194,38 @@ def validate_manifest(path: Path, engine_version: int) -> dict:
     return manifest
 
 
+def validate_answer_anchor(path: Path, manifest: dict) -> None:
+    anchor = manifest["answer_anchor"]
+    if manifest.get("fork") is not True:
+        raise CheckError(f"{path}: answer_anchor is only allowed on a fork-owned manifest")
+    if not isinstance(anchor, dict):
+        raise CheckError(f"{path}: answer_anchor must be a table")
+    unknown = sorted(set(anchor) - ANSWER_ANCHOR_KEYS)
+    if unknown:
+        raise CheckError(f"{path}: answer_anchor has unknown field(s): {', '.join(unknown)}")
+    for key in ("prompt_line_regex", "answer_line_regex"):
+        value = anchor.get(key)
+        if not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value):
+            raise CheckError(f"{path}: answer_anchor.{key} must be a non-empty array of strings")
+        if len(value) > MAX_ANCHOR_REGEXES:
+            raise CheckError(
+                f"{path}: answer_anchor.{key} has {len(value)} entries, max is {MAX_ANCHOR_REGEXES}"
+            )
+        if any(len(item) > MAX_ANCHOR_REGEX_CHARS for item in value):
+            raise CheckError(
+                f"{path}: answer_anchor.{key} entry exceeds max length {MAX_ANCHOR_REGEX_CHARS}"
+            )
+    region = anchor.get("region", "above_prompt_box")
+    # The engine trims the name before it matches it.
+    if not isinstance(region, str) or region.strip() not in {"above_prompt_box", "whole_recent"}:
+        raise CheckError(f"{path}: answer_anchor.region must be above_prompt_box or whole_recent")
+    if anchor.get("bottom", "end") not in {"end", "ctrl_end"}:
+        raise CheckError(f"{path}: answer_anchor.bottom must be end or ctrl_end")
+    pinned = anchor.get("pinned_top_rows", 0)
+    if not isinstance(pinned, int) or isinstance(pinned, bool) or not 0 <= pinned <= 8:
+        raise CheckError(f"{path}: answer_anchor.pinned_top_rows must be an integer from 0 to 8")
+
+
 def validate_rule(path: Path, index: int, rule: object, complexity: dict[str, int]) -> None:
     if not isinstance(rule, dict):
         raise CheckError(f"{path}: rule {index} must be a table")
@@ -183,6 +248,11 @@ def validate_rule(path: Path, index: int, rule: object, complexity: dict[str, in
         and int(count_match.group(1)) > MAX_TOP_REGION_LINE_COUNT
     ):
         raise CheckError(f"{path}: rule {rule_id} has invalid region {region!r}")
+    if "blocked_reason" in rule:
+        if rule["blocked_reason"] not in BLOCKED_REASONS:
+            raise CheckError(f"{path}: rule {rule_id} has invalid blocked_reason {rule['blocked_reason']!r}")
+        if state != "blocked":
+            raise CheckError(f"{path}: rule {rule_id} blocked_reason requires state blocked")
     if rule.get("skip_state_update"):
         if state != "unknown":
             raise CheckError(f"{path}: rule {rule_id} skip_state_update requires state unknown")
@@ -324,6 +394,10 @@ def validate_catalog(
         seen[agent_id] = rel_path
 
         bundled_path, bundled_manifest = bundled[agent_id]
+        if bundled_manifest.get("fork") is True:
+            # The published copy is upstream's, for upstream binaries; this
+            # build keeps its bundled fork manifest whatever is published.
+            continue
         cmp = compare_versions(manifest["version"], bundled_manifest["version"], manifest_path)
         staged_manifest = STAGED_PUBLISHED_MANIFESTS.get(agent_id)
         published_digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()

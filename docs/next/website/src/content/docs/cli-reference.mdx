@@ -1,6 +1,6 @@
 ---
 title: CLI reference
-description: Herdr commands for sessions, workspaces, tabs, panes, notifications, agents, waits, integrations, and status.
+description: Herdr commands for sessions, workspaces, tabs, panes, popups, clients, notifications, todos, agents, waits, integrations, and status.
 ---
 
 Herdr’s CLI talks to the running server over the same local socket API used by integrations and agents.
@@ -80,11 +80,24 @@ herdr --machine "Build machine" worktree create --cwd /srv/project --branch revi
 
 The selector must match an enabled saved profile ID or a unique, case-sensitive label, not an arbitrary SSH hostname. The saved remote session is used; combining `--machine` with `--session` or `--remote` is an error. Without the prefix, commands retain their existing local session/socket behavior.
 
-Supported commands are `workspace`, `worktree`, `tab`, `pane`, `notification`, `agent` (except `attach` and local `explain --file`), `api snapshot`, `status server`, and API-backed plugin commands (`link`, `unlink`, `enable`, `disable`, `list`, `action`, `log`, `pane`). Server commands support `stop`, `reload-config`, `agent-manifests`, and `reload-agent-manifests`. Local installation/configuration commands, plugin installation, session management, and interactive terminal attachment are not forwarded.
+Supported commands are `workspace`, `worktree`, `tab`, `pane`, `popup`, `notification`, `agent` (except `attach` and local `explain --file`), `api snapshot`, `status server`, and API-backed plugin commands (`link`, `unlink`, `enable`, `disable`, `list`, `action`, `log`, `pane`). Server commands support `stop`, `reload-config`, `agent-manifests`, and `reload-agent-manifests`. Local installation/configuration commands, plugin installation, session management, and interactive terminal attachment are not forwarded.
 
 Requests and responses travel through the JSON API over non-interactive SSH; API payloads are not interpolated into the SSH shell command. No open TUI is required, and the bridge never installs, starts, or restarts a server. Update the local CLI and remote Herdr installation to support machine forwarding, and keep the running remote server's API protocol compatible. Authentication, unavailable machines, and incompatible versions fail without falling back to Local. Requests are not automatically retried after connection failure.
 
 Local pane IDs are not inherited by remote commands. Use explicit remote IDs; `--current` cannot refer to the caller's local pane. Remote worktree paths must be absolute, `~`, or start with `~/` (expanded on the server); plugin link paths must be absolute. The prefix targets one machine at a time; combined listings and routing through another TUI's connections are not included.
+
+## Herdr Core machines
+
+```bash
+herdr machine add --core <ssh-target> [--name <name>] [--remote-session <core-session>] [--ssh-config <file>]
+herdr machine rm --core <name>
+herdr machine login <name>
+herdr machine wake <name> [--for <90s|30m|2h>]
+herdr machine status --core [<name>] [--json]
+herdr --machine <name> [--dial] <command>
+```
+
+With `[experimental] runtime = "core"`. `machine add --core` and `machine login` need a terminal, because SSH and Herdr Core may ask there. `machine wake` keeps the link for 30 minutes by default, at most 12 hours. `machine status --core` reports each core machine's state, gate, leases, last connection and the far Herdr `--machine` found, and says when `HERDR_NO_MACHINE_LEASES` turns this environment's leases off. `herdr server --view <name> --restart` ends the running view server of that machine, of any build, and starts one of this build (the way back after going to an older Herdr; a view keeps nothing). `--machine` reaches a core machine when no saved SSH machine has that name; on a machine that is not connected it exits 75 unless `--dial` is given on that call, and `--dial` says on stderr that it opens SSH before it connects once. A reply cut at 8 MiB or timed out exits 1 with nothing printed, and any failure after sending says the request may have run. Waits over the link end after 600 seconds; a `--timeout` over 590000 ms is refused. See [Herdr Core machines](/docs/connecting-machines/#herdr-core-machines).
 
 ## Shell completions
 
@@ -125,21 +138,71 @@ compinit
 ```bash
 herdr server
 herdr server stop
+herdr server restart [--yes]
 herdr server reload-config
 herdr server agent-manifests [--json]
 herdr server update-agent-manifests [--json]
 herdr server reload-agent-manifests
 ```
 
-`herdr server` runs the headless server explicitly. Use it for supervised or service-style setups. `reload-config` applies reloadable settings without restarting panes. `agent-manifests` shows the active agent detection manifest sources, cached remote versions, and last remote update results. `update-agent-manifests` fetches remote manifest updates immediately, reloads them into the running server, and prints the updated manifest status; pass `--json` for the raw status response. `reload-agent-manifests` reloads agent detection manifests into the running server after local override edits.
+`herdr server` runs the headless server explicitly. Use it for supervised or service-style setups. `restart` stops the server and starts a fresh one from the current terminal; every pane's process ends, the session comes back as after any restart, and open windows reattach on their own. It asks first unless you pass `--yes`, and it runs only on the server's own machine. See [macOS: after a logout](/docs/session-state/#macos-after-a-logout). `reload-config` applies reloadable settings without restarting panes. `agent-manifests` shows the active agent detection manifest sources, cached remote versions, and last remote update results. `update-agent-manifests` fetches remote manifest updates immediately, reloads them into the running server, and prints the updated manifest status; pass `--json` for the raw status response. `reload-agent-manifests` reloads agent detection manifests into the running server after local override edits.
 
 ## Notifications
 
 ```bash
-herdr notification show <title> [--body TEXT] [--position top-left|top-right|bottom-left|bottom-right] [--sound none|done|request]
+herdr notification show <title> [--body TEXT] [--position top-left|top-right|bottom-left|bottom-right|center] [--sound none|done|request]
+herdr notification list [--json]
+herdr notification clear [--json]
 ```
 
 `notification show` uses the configured `[ui.toast]` delivery. `--position` only affects in-app Herdr toasts. `--sound` defaults to `none`; `done` and `request` play the existing finished and needs-attention sounds only when the notification is shown.
+
+`notification list` prints the server's notification log newest-first — the same feed as the in-app notification center — with unread entries marked `*` and a trailing unread count. An entry reads as unread until it is activated in the notification center or marked via `notification.mark_seen`. Pass `--json` for the raw `notification.list` response, including each entry's `id`, `kind`, `read` flag, target ids, and `posted_at_unix`. The log holds the newest 100 entries in server memory and empties on a cold server restart. `notification clear` empties the log (the same action as the notification center's "Clear all" button) and reports how many entries were removed.
+
+## Todos
+
+```bash
+herdr todo add <text> [--pane ID|--current] [--priority high|normal|low] [--link <target>] [--json]
+herdr todo list [--pane ID|--current|--all] [--json]
+herdr todo done <id> [--pane ID|--current] [--json]
+herdr todo undone <id> [--pane ID|--current] [--json]
+herdr todo edit <id> [--text TEXT] [--priority high|normal|low] [--link <target>|--unlink] [--pane ID|--current] [--json]
+herdr todo rm <id> [--pane ID|--current] [--json]
+herdr todo clear [--done] [--pane ID|--current] [--json]
+```
+
+Every pane carries its own todo list. Without `--pane` or `--current`, each verb acts on the calling pane's `HERDR_PANE_ID`, so an agent about to exit can record its next steps with `herdr todo add "hand back to review"` without knowing its own pane id. Run outside a Herdr pane without a target and the command fails instead of guessing; `todo list` also accepts `--all` to list every pane in the session.
+
+The todo text comes first and the pane is a flag: `herdr todo add "x" --pane w1:p2`. A pane id given first, as in `todo add w1:p2 "x"`, is refused with that form.
+
+`--priority` is `high`, `normal`, or `low` and defaults to `normal`. `--link <target>` points a todo at another pane by pane id (`w1:p2`); the link captures a label for the target when it is made — that pane's label, its agent name, or the id you passed — so it still reads sensibly once the target is gone. `edit --unlink` drops the link. A pane holds at most 50 todos of at most 500 characters each; writes past either limit are rejected with `todo_limit_reached` or `todo_text_too_long` rather than truncated.
+
+`todo list` prints one todo per line in display order — outstanding before done, then highest priority first, then creation order — marking outstanding todos with `*`, followed by the id, priority, and text, with ` → label` appended for a linked todo and ` (gone)` when its target pane no longer exists. A trailing line counts the outstanding todos when any remain. `--all` adds a pane column. Pass `--json` for the raw `todo.list` response, including each todo's `link_pane_id`, `link_alive`, `created_at_unix`, and `updated_at_unix`.
+
+Todos belong to the pane and follow it: they ride the session snapshot across server restarts and `herdr update --handoff`, and links are remapped to the restored pane ids. A link whose target did not come back keeps its label and stops resolving instead of pointing at some other pane.
+
+
+## Tasks
+
+```bash
+herdr task add <title> [--body TEXT] [--priority high|normal|low] [--horizon now|next|later|icebox] [--owner SESSION] [--waits-on ROW] [--pane ID|--current] [--by NAME] [--json] [--no-wait] [--wait-ms MS]
+herdr task list [--pane ID|--current] [--owner SESSION] [--closed] [--json]
+herdr task show <key> [--json]
+herdr task update <key> [--title TEXT] [--body TEXT] [--priority P] [--horizon H] [--owner SESSION] [--waits-on ROW] [--review TEXT] [--rev N] [--json]
+herdr task done|drop|reopen <key> [--reason TEXT] [--rev N] [--by NAME] [--json]
+herdr task bind <key> [--pane ID|--current|--clear] [--related] [--rev N] [--json]
+herdr task migrate-todos [--dry-run] [--wait-ms MS] [--json]
+```
+
+Tasks are the shared counterpart of todos: they live in the task store (see the `[tasks]` config), belong to a host, can name an agent session as their owner, and can sit on a pane. A task key looks like `task.studio.tk-01j...`. `task add` puts the task on the calling pane (`HERDR_PANE_ID`) unless you pass `--pane`; `task list` shows every pane's tasks unless you narrow it with `--pane` or `--current`, and leaves done and dropped tasks out unless you pass `--closed`.
+
+A write is taken at once and kept on disk before the store has it. The command then waits up to three seconds (`--wait-ms`, or `--no-wait`) for the store to take it and prints `saved (revision N)`. If the store has not answered by then, it prints `pending sync` and exits 0: the write is not lost. A write the store refused because the task changed under you exits 1 with `conflict`. `update` and `bind` read the task first and write against that revision; pass `--rev` to write against one you read earlier. With `--json` the answer of the write carries an `outcome` and `synced` field once the wait is over.
+
+`task migrate-todos` moves every pane todo of the server into the task store and prints a report: one line per todo with the task it became, checked by content (text, done, priority and both pane bindings) against the todos as they were when the run began. From the moment a real run starts, `todo.add`, `todo.update`, `todo.remove` and `todo.clear` answer `todo_migrating` and `todo.list` keeps working. A task is `tk-m-<h>`, where `<h>` is fixed by the todo's host, pane, number and creation time, so the command is safe to run again: nothing is made twice, and each task is checked again. It exits 0 only when every todo matches its task; `--dry-run` writes nothing, freezes nothing and always exits 0. A todo that starts `your call:` becomes a task with `review` set to `your-call`, listed for the desk to decide; nothing is written to the asks bucket.
+
+Once the task store is on, `herdr todo add|done|undone|edit|rm|clear|list` are carried out as `task` calls and print one note on stderr saying so. A todo's old number still names its task (the task records the todo it came from), and a task key can stand in for the number: `herdr todo done task.studio.tk-01j...`. A todo that has not been migrated yet is still listed and still handled by the old store.
+
+Against a server that has no task store (an older one), `add`, `list`, `done`, `reopen` and `drop` use that pane's todos instead, name the todo by its number, and say so on stderr. The other verbs report that the server cannot do them.
 
 ## Sessions
 
@@ -156,12 +219,14 @@ Use `default` as the session name when you need to stop the default session expl
 
 ```bash
 herdr workspace list
-herdr workspace create [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus]
+herdr workspace create [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--on MACHINE] [--focus] [--no-focus]
 herdr workspace get <workspace_id>
 herdr workspace focus <workspace_id>
+herdr workspace pin <workspace_id>
+herdr workspace unpin <workspace_id>
 herdr workspace rename <workspace_id> <label>
 herdr workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]
-herdr workspace close <workspace_id> [--group]
+herdr workspace close <workspace_id> [--group] [--force]
 ```
 
 Create a workspace without stealing focus:
@@ -169,6 +234,10 @@ Create a workspace without stealing focus:
 ```bash
 herdr workspace create --cwd ~/project --label api --no-focus
 ```
+
+Pin with the mouse too: right-click a space for Pin or Unpin (first in its menu), right-click an agent row in the agent panel for Pin or Unpin, and click the `↑` marker of a pinned row to unpin it. With bubble motion, pinning bubbles the row up into the pinned block and unpinning bubbles it back down.
+
+Pinned workspaces sit at the top of the list in pin order, under every sort. `pin` is idempotent, `unpin` returns the row to where the sort puts it, and `.result.workspace.pinned` reports the state. The pin is saved with the session.
 
 A workspace is a top-level project or work context. Creating one also creates its first tab and root pane. The JSON response exposes their IDs as `.result.workspace.workspace_id`, `.result.tab.tab_id`, and `.result.root_pane.pane_id`.
 
@@ -191,18 +260,21 @@ Git rejects repositories owned by another user by default. If you have independe
 
 ```bash
 herdr tab list [--workspace <workspace_id>]
-herdr tab create [--workspace <workspace_id>] [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus]
+herdr tab create [--workspace <workspace_id>] [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--on MACHINE] [--focus] [--no-focus]
 herdr tab get <tab_id>
 herdr tab focus <tab_id>
 herdr tab rename <tab_id> <label>
-herdr tab close <tab_id>
+herdr tab sync [<tab_id>|--tab ID|--current] [--toggle|--on|--off]
+herdr tab close <tab_id> [--force]
 ```
 
-A tab is another terminal layout inside a workspace. Without `--workspace`, `tab create` uses the active workspace and fails if none exists. Its JSON response exposes `.result.tab.tab_id` and `.result.root_pane.pane_id`. Closing a workspace's last tab also closes the workspace, matching the TUI close-tab action. If `confirm_close` is enabled and closing the tab would also close a whole worktree group, `tab close` returns a `confirmation_required` error instead.
+A tab is another terminal layout inside a workspace. Without `--workspace`, `tab create` uses the active workspace and fails if none exists. Its JSON response exposes `.result.tab.tab_id` and `.result.root_pane.pane_id`. Closing a workspace's last tab also closes the workspace, matching the TUI close-tab action. If `confirm_close` is enabled and closing the tab would also close a whole worktree group, `tab close` returns a `confirmation_required` error instead, unless you pass `--force`.
+
+`tab sync` turns input sync on or off for a tab (the tab on screen without an id). While it is on, what you type into one pane also goes to every other member of the group, each in its own keyboard mode; yellow (`#FFD60A`) borders and a `SYNC` chip mark the group and panes outside it get a gray border. `tab sync --on` makes every pane a member (and a pane created later joins); "Sync input" in the menu of another pane starts a group of just the focused pane and that one. `pane sync --on` adds a member, `--off` removes one, and both fail with `sync_not_active` while the tab is not syncing. Taking out the last member leaves sync mode on for about three seconds (`SYNC ending…`), then it ends; adding a member in that time cancels it. Sync is never saved: it is off after a restart or a live handoff. `.result.tab.sync` and `.result.pane.synced` report the state.
 
 With `ui.confirm_close` enabled, the TUI asks for confirmation before closing a workspace's last tab or its only pane from a keybinding or the tab/pane menu. Ordinary pane closes and CLI/API closes remain immediate.
 
-Workspace and tab creation, and pane splitting, leave focus unchanged by default. `--focus` selects the new layout; `--no-focus` states the default explicitly. Without `--cwd`, new terminals follow the configured `terminal.new_cwd` policy, which follows the source pane or workspace by default. Each `--env KEY=VALUE` adds or replaces that variable in the new root shell.
+Workspace and tab creation, and pane splitting, leave focus unchanged by default. `--focus` selects the new layout; `--no-focus` states the default explicitly. Without `--cwd`, new terminals follow the configured `terminal.new_cwd` policy, which follows the source pane or workspace by default. Each `--env KEY=VALUE` adds or replaces that variable in the new root shell. `--on MACHINE` runs the new pane on a Herdr Core machine instead of this host; see [Panes on a Herdr Core machine](/docs/connecting-machines/#panes-on-a-herdr-core-machine).
 
 ## Panes
 
@@ -210,23 +282,115 @@ Workspace and tab creation, and pane splitting, leave focus unchanged by default
 herdr pane list [--workspace <workspace_id>]
 herdr pane current [--pane ID|--current]
 herdr pane get <pane_id>
-herdr pane layout [--pane ID|--current]
+herdr pane layout [--preset even-horizontal|even-vertical|tiled|main-vertical] [--pane ID|--current]
 herdr pane process-info [--pane ID|--current]
 herdr pane neighbor --direction left|right|up|down [--pane ID|--current]
 herdr pane edges [--pane ID|--current]
 herdr pane focus --direction left|right|up|down [--pane ID|--current]
 herdr pane resize --direction left|right|up|down [--amount FLOAT] [--pane ID|--current]
 herdr pane zoom [<pane_id>|--pane ID|--current] [--toggle|--on|--off]
+herdr pane sync [<pane_id>|--pane ID|--current] [--toggle|--on|--off]
 herdr pane rename <pane_id> <label>|--clear
 herdr pane input [<pane_id>|--pane ID|--current] --right-click herdr|pane
-herdr pane split [<pane_id>|--pane ID|--current] --direction right|down [--ratio FLOAT] [--cwd PATH] [--env KEY=VALUE] [--right-click herdr|pane] [--focus] [--no-focus]
+herdr pane split [<pane_id>|--pane ID|--current] --direction right|down [--ratio FLOAT] [--cwd PATH] [--env KEY=VALUE] [--right-click herdr|pane] [--on MACHINE] [--focus] [--no-focus]
 herdr pane swap --direction left|right|up|down [--pane ID|--current]
 herdr pane swap --source-pane ID --target-pane ID
 herdr pane move <pane_id> --tab <tab_id> --split right|down [--target-pane ID] [--ratio FLOAT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-tab [--workspace ID] [--label TEXT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-workspace [--label TEXT] [--tab-label TEXT] [--focus|--no-focus]
-herdr pane close <pane_id>
+herdr pane clear [<pane_id>|--pane ID|--current]
+herdr pane mark-seen [--workspace ID]
+herdr pane redraw [--pane ID]
+herdr pane close <pane_id> [--force]
+herdr pane respawn <pane_id> [--resume] [--force]
+herdr pane respawn <pane_id> --if-idle [--check]
+herdr pane orphans
+herdr pane adopt <terminal> [--core-session NAME] [--workspace ID]
+herdr pane end-orphan <terminal> [--core-session NAME]
 ```
+
+Without `--preset`, `pane layout` reads the pane geometry. With it, the command rebuilds the target pane's tab. `--set` remains an alias for `--preset`; `even-h`, `even-v` and `main-v` abbreviate the corresponding names. For example, `herdr pane layout --preset main-vertical --current` places the tab's focused pane on the left half and stacks the other panes on the right in current pane order. Five or more other panes use two right columns, filled top-down with the first taking `ceil(n/2)` panes. Focus stays unchanged. The new preset uses `layout.apply_preset` and requires a server supporting that method; the three original presets keep using `layout.set_preset`.
+
+
+`pane close`, `tab close` and `workspace close` never put a question on anyone's
+screen. When the close would drop open todos, the command returns
+`confirmation_required`, lists the todos in the message, and changes nothing.
+`--force` closes anyway, and the JSON result lists the todos it dropped under
+`.result.closed_todos` (one entry per pane, with its `pane_id` and `todos`), so a
+script can keep them. For `pane close` and `tab close`, `--force` also answers
+the worktree group question below. Closing from the TUI still asks in a dialog.
+
+`pane mark-seen` marks every unread pane read, so finished agents stop showing
+as `done` and their spaces lose the unread mark. Without `--workspace` it covers
+the whole session; with it, only that space. The result reports `changed`, the
+number of panes that were unread, and a second run reports `0`. It sends
+`pane.mark_seen`. An unknown space fails with `workspace_not_found`.
+
+`pane redraw` makes every pane's program repaint at herdr's size, or only the
+`--pane` one. Use it when a smaller client, such as a phone or a small viewer
+window, left panes drawn at its size. A pane on herdr-core takes herdr's size
+back from that viewer first. Each terminal shrinks by one row and returns, so the
+program gets a resize signal and redraws. Nothing is typed into the pane. The
+result reports `panes`, the number of panes reached. It sends `pane.redraw`.
+
+`pane respawn` restarts a pane's process in place. The pane keeps its ID,
+position, size, label, and todos; only the process is replaced. A pane launched
+with a command re-runs that command, and a plain shell pane gets a fresh shell.
+The replacement starts in the pane's current directory, not the one the pane was
+launched in, and the respawn never moves focus.
+When the pane still holds live work — a running child process or outstanding
+todos — or is suspended while the program it ran may still run, the command
+returns `confirmation_required`, says which (the process name and pid, the
+todos, the old program), and changes nothing; repeating it does not confirm.
+`--force` respawns anyway, and the JSON result (`type: "respawned"`) names the
+process it stopped under `.result.stopped_process` (`pid`, `name`) and the todos
+the pane still carries under `.result.open_todos`. Like the closes above, it
+never puts a question on anyone's screen; respawning from the TUI still asks in
+a dialog. For a suspended pane the dialog says the pane waits for its old program,
+warns that two copies may run, and offers the forced respawn as its own choice
+(`esc` keeps waiting). Use it to recover a wedged agent or dev server without losing the
+pane's place in the layout.
+
+`pane respawn --resume` brings the pane's agent back instead of a plain shell:
+the pane gets a fresh shell in its current directory, and Herdr types the
+agent's resume command into it, the same command a restore would run and that
+`pane get` shows as `agent_session.restore_argv` (its session, name and the
+launch flags Herdr kept). The pane keeps its agent session, name, label and
+todos. Use it to move an agent onto a newly installed Herdr binary, or to
+restart one that is stuck, without losing its conversation. A pane with no
+agent session Herdr can resume returns `no_agent_session` and changes nothing.
+A session that another pane runs, or holds while suspended, is not resumed a second
+time: the command returns `agent_session_held`, names that pane, and changes
+nothing unless `--force` is given.
+`--force` works as above; an agent that is running needs it.
+
+`pane respawn --if-idle` moves a pane onto the primary Herdr Core session, the
+one where new panes start, and only while nothing happens in it. The server
+decides from what it sees at that moment, so input that arrives during the
+check cannot slip past it. The JSON result (`type: "pane_respawn_if_idle"`) has
+`moved` and `refusals`, every reason the pane did not move. `--check` only
+reports and changes nothing. See
+[Moving idle panes onto Herdr Core](/docs/session-state/#moving-idle-panes-onto-herdr-core)
+for the reasons and for what a move keeps. It sends `pane.respawn_if_idle`. A
+server without that method rejects the request and respawns nothing.
+
+`pane orphans` lists the Herdr Core programs of this session that no pane
+shows: live terminals labelled for this Herdr session (`herdr.session`) that no
+pane is attached to, in every Herdr Core session that answers, also after a
+switch to `runtime = "pty"`. Each entry has its `core_session`, its `terminal` address
+(`t7`), the `pane_id` it was started for when it is labelled with one, and
+`on_machine` when it runs on a Herdr Core machine. Herdr never ends such a
+program by itself, since it may hold someone's work.
+`pane adopt <terminal>` shows one in a new pane, in a new workspace or, with
+`--workspace`, in a new tab of that workspace; nothing new starts, and the
+result is the new pane (`.result.pane.pane_id`). `pane end-orphan <terminal>`
+ends one, as closing its pane would have: Herdr Core's kill, then the end of
+the program's session, so its detached jobs end too. Both act only on a terminal that is
+still such a program, on this Mac's Herdr Core; any other one fails with
+`orphan_not_found`, and one on a machine with `orphan_on_machine`. When two
+core sessions have a terminal with the same address, name one with
+`--core-session` (otherwise `orphan_ambiguous`). They send `pane.orphan.list`,
+`pane.orphan.adopt` and `pane.orphan.end`.
 
 For pane commands that accept `--current`, Herdr uses the calling pane's
 `HERDR_PANE_ID` when the command runs inside a Herdr pane. For `pane split`,
@@ -245,17 +409,17 @@ After `pane move`, use `.result.move_result.pane.pane_id` for later commands. A 
 Read output:
 
 ```bash
-herdr pane read <pane_id> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi] [--raw]
+herdr pane read <pane_id> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi] [--raw] [--strip-dim]
 herdr pane read <pane_id> --source visible --ansi
 herdr pane read <pane_id> --source recent-unwrapped --lines 120
 ```
 
-`pane read` prints UTF-8 terminal text directly. ANSI escapes are stripped by default; use `--format ansi` or `--ansi` to preserve them where the source exposes styling. The `detection` source is always plain text. For recent sources, `--lines N` selects the last N rendered terminal rows before optional unwrapping; without it, reads default to 80 rows. For `visible` and `detection`, omitting `--lines` returns the full snapshot, while specifying it keeps the last N newline-delimited lines. `agent read` uses the same output and line behavior.
+`pane read` prints UTF-8 terminal text directly. ANSI escapes are stripped by default; use `--format ansi` or `--ansi` to preserve them where the source exposes styling. The `detection` source is always plain text. For recent sources, `--lines N` selects the last N rendered terminal rows before optional unwrapping; without it, reads default to 80 rows. For `visible` and `detection`, omitting `--lines` returns the full snapshot, while specifying it keeps the last N newline-delimited lines. `agent read` uses the same output and line behavior. `--strip-dim` leaves out faint (dim) text, for every source including `detection`: Claude Code draws its grey reply suggestion and the argument hint of `/compact` faint, so without the flag a text read shows them as if they were typed. With `--format ansi` the other styling stays. A read of an agent that draws its own full-screen history (such as Claude Code) scrolls that history to collect it and then scrolls back. When that stops before the top and returns fewer lines than `--lines` asked for, the command prints `herdr: partial read: N of M requested lines …` on stderr; stdout and the exit status are unchanged, and a retry usually returns more.
 
 Send input:
 
 ```bash
-herdr pane send-text <pane_id> <text>
+herdr pane send-text <pane_id> <text> [--chunk BYTES [--chunk-delay MS]]
 herdr pane send-keys <pane_id> <key> [key ...]
 herdr pane run <pane_id> <command>
 ```
@@ -267,6 +431,8 @@ and `shift+tab`, function keys such as `f1`, and named punctuation such as
 `minus`, `plus`, and `backtick`. Legacy `C-c` and `c-c` are accepted as
 aliases for `ctrl+c`.
 `esc` is the canonical spelling; `escape` is also accepted.
+
+`send-text` delivers the text as one raw write, without bracketed paste. Some TUIs, Claude Code among them, classify input by the size of the burst: a single write of about 1000 bytes or more is collapsed into a `[Pasted text #1]` placeholder, and a command such as `/compact` never expands it. `--chunk BYTES` splits the text into pieces of at most that many bytes, never cutting a UTF-8 character, and sends each as its own write with `--chunk-delay MS` (default 20) between them, so the pieces arrive as typed text. The command returns after the last piece is sent, so you can read the pane or press Enter right after. `--chunk 300` is a safe size for Claude Code; The options work before or after the pane id; put `--` before text that itself starts with `--chunk`.
 
 `pane run` honors live bracketed-paste mode and submits text plus Enter atomically. Prefer it over `send-text` plus `send-keys Enter` for commands; the separate send operations remain low-level and non-submitting.
 
@@ -298,15 +464,26 @@ herdr pane release-agent <pane_id> \
   [--seq N]
 ```
 
-`report-agent-session` updates native session identity without reporting lifecycle state. `release-agent` ends that source's lifecycle authority when its agent process exits.
+`report-agent-session` updates native session identity without reporting lifecycle state. A report that Herdr keeps from applying, such as a `startup` report that would replace the pane's current session, still exits 0; the command prints `kept existing session` (or `ignored stale report`) on stderr. `release-agent` ends that source's lifecycle authority when its agent process exits.
 
 Arguments after `--` are the command Herdr runs to resume this session after a server restart. The first argument must be a plain command name on `PATH`, and no argument may contain an apostrophe.
 
 `pane get`, `pane list`, `agent get`, and `agent list` include a read-only `agent_session` object when an official integration has reported a native session reference. If no native session reference is stored, the field is omitted.
 
+`agent get` (and `agent list --input-box`) also include `input_box: { "text": … }` for a Claude Code agent whose screen shows its input box: the draft typed there, without the `❯` marker. Faint text (Claude Code's grey reply suggestion, the argument hint of `/compact`) is not part of it, and a `[Pasted text #N]` placeholder is. The text is empty for an empty box, a multi-line draft keeps its lines, and the field is absent when no box is on screen or the agent is not Claude Code. `agent list` leaves it out unless `--input-box` is given, because it reads every Claude Code pane's screen. `agent list` always prints JSON; `--json` is accepted and changes nothing. The `/compact` argument hint is matched by its exact grey (`38;2;153;153;153`), so a theme that draws it in another grey would show it as text; plain `--strip-dim` keeps that hint, which is not faint.
+
 Those commands include `foreground_cwd` when Herdr can resolve the cwd of the foreground process controlling the pane. The `cwd` field remains the pane/workspace cwd used for labels and follow-cwd behavior.
 
-`pane get` and `pane list` include `scroll` when terminal scroll metrics are available. `scroll.offset_from_bottom == 0` means the pane is at the bottom of its scrollback.
+`pane get` and `pane list` include `scroll` when terminal scroll metrics are available. `scroll.offset_from_bottom == 0` means the pane is at the bottom of its scrollback. With `scroll.alternate_screen: true`, a full-screen application scrolls its own view, which Herdr cannot see, and both offsets stay `0`.
+
+Tell Herdr an agent is waiting on a question or a permission prompt, or that it stopped:
+
+```bash
+herdr pane report-hint <pane_id> --source ID --agent LABEL \
+  (--kind question|permission [--id ID] [--ttl-ms N] | --clear) [--seq N]
+```
+
+A hint raises `blocked` with that reason while it is live and ages out after `--ttl-ms` (default 15000, at most 60000) unless it is repeated. See `pane.report_hint` in the socket API for how the screen and a hint combine.
 
 Report display-only pane metadata without taking over semantic state:
 
@@ -338,19 +515,25 @@ Metadata text is normalized before storage. Herdr trims surrounding whitespace, 
 For the pane-versus-agent model and complete orchestration examples, see [Agent automation](/docs/agent-automation/).
 
 ```bash
-herdr agent list
+herdr agent list [--input-box] [--json]
 herdr agent get <target>
-herdr agent read <target> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi]
+herdr agent read <target> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi] [--strip-dim]
 herdr agent send-keys <target> <key> [key ...]
 herdr agent prompt <target> <text> [--wait] [--until STATUS]... [--timeout MS]
+herdr agent message <target> <text> [--note] [--interrupt]
+herdr agent message <target> --answer KEY
 herdr agent rename <target> <name>|--clear
 herdr agent focus <target>
+herdr agent pin <target>
+herdr agent unpin <target>
 herdr agent wait <target> [--until STATUS]... [--timeout MS]
 herdr agent attach <target> [--takeover]
 herdr agent start <name> --kind KIND --pane ID [--timeout MS] [-- <agent-args...>]
 herdr agent explain <target> [--json|--verbose]
 herdr agent explain --file PATH --agent LABEL [--json|--verbose]
 ```
+
+Pinned agents sit at the top of the agent panel in pin order, under every sort and any agent view. `agent pin` is idempotent, `agent unpin` returns the row to where the sort puts it, and `.result.agent.pinned` and `.result.pane.pinned` report the state. The pin belongs to the agent's terminal and is saved with the session, so it survives a restart, a live handoff and a resumed agent.
 
 Agent targets are either a unique live agent name or the pane ID that currently hosts the agent. Terminal IDs and bare agent-kind labels are not agent targets. Agents started through `agent start` require a name; manually launched agents remain unnamed and use their pane ID.
 
@@ -459,6 +642,41 @@ herdr integration uninstall mastracode
 herdr integration uninstall grok
 herdr integration status [--outdated-only]
 ```
+
+## Popups
+
+```bash
+herdr popup close [--plugin ID]
+```
+
+A session has one popup slot. A popup opened through the API (`plugin pane open`
+with `popup` placement) appears on the tab of the client you last used, the one
+with the latest input; with no client attached it belongs to the focused tab. A
+popup opened from a client's own key stays in that client.
+
+`popup close` closes the open popup and prints `popup_not_open` when there is
+none. Use it when a popup is stuck in another window and its key only shows
+`popup already open`. With `--plugin ID` it closes the popup only if that plugin
+opened it: another plugin's popup, or one you opened from a key, stays open and
+the command fails with `popup_not_owned`. `--plugin` uses the
+`plugin.popup.close` method, so against a server that does not have it the
+command fails instead of closing an unrelated popup.
+
+## Clients
+
+```bash
+herdr client list
+```
+
+`client list` prints the `client.list` response: one entry for each client shell
+attached to the server, whether it runs on this machine or reaches the server
+over `--remote`. Each entry has the connection `client_id`, whether it is the
+`foreground` client (the one popups opened through the API land on),
+its `workspace_id` and `tab_id`, `last_input_age_ms` (milliseconds since it last
+forwarded a key, paste or mouse event; `null` if it never has), `window_focused`
+(from terminal focus reporting; `null` when the terminal does not report it) and
+`views_popup`. See [`client.list`](/docs/socket-api/#clients) for the shape. Use it
+to tell whether someone is typing before opening a popup.
 
 ## Plugins
 

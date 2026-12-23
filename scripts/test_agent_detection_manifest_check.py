@@ -88,6 +88,104 @@ class AgentDetectionManifestCheckTests(unittest.TestCase):
             bundled_manifests = check.load_manifest_dir(bundled, engine_version=1)
             check.validate_catalog(website, bundled_manifests, engine_version=1)
 
+    def test_a_fork_owned_bundled_manifest_is_not_compared_with_the_published_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundled = root / "bundled"
+            website = root / "website"
+            bundled.mkdir()
+            website.mkdir()
+            fork_owned = manifest("codex", "2026.06.10.2").replace(
+                'updated_at = "2026-06-10T00:00:00Z"\n',
+                'updated_at = "2026-06-10T00:00:00Z"\nfork = true\n',
+            )
+            (bundled / "codex.toml").write_text(fork_owned)
+            (website / "codex.toml").write_text(manifest("codex", "2026.06.10.1"))
+            (website / "index.toml").write_text(catalog())
+
+            bundled_manifests = check.load_manifest_dir(bundled, engine_version=1)
+            check.validate_catalog(website, bundled_manifests, engine_version=1)
+
+    def test_rejects_a_non_boolean_fork_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "codex.toml"
+            path.write_text(
+                manifest("codex", "2026.06.10.1").replace(
+                    'updated_at = "2026-06-10T00:00:00Z"\n',
+                    'updated_at = "2026-06-10T00:00:00Z"\nfork = "yes"\n',
+                )
+            )
+            with self.assertRaisesRegex(check.CheckError, "fork must be a boolean"):
+                check.validate_manifest(path, engine_version=1)
+
+    def test_answer_anchor_is_fork_only_and_checked(self):
+        anchor = (
+            "\n[answer_anchor]\nprompt_line_regex = ['^> ']\n"
+            "answer_line_regex = ['^\\\\* ']\npinned_top_rows = 1\nbottom = \"ctrl_end\"\n"
+        )
+        fork = 'updated_at = "2026-06-10T00:00:00Z"\nfork = true\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "codex.toml"
+            base = manifest("codex", "2026.06.10.1")
+            path.write_text(base + anchor)
+            with self.assertRaisesRegex(check.CheckError, "fork-owned"):
+                check.validate_manifest(path, engine_version=1)
+            forked = base.replace('updated_at = "2026-06-10T00:00:00Z"\n', fork)
+            path.write_text(forked + anchor)
+            check.validate_manifest(path, engine_version=1)
+            path.write_text(forked + anchor.replace('"ctrl_end"', '"home"'))
+            with self.assertRaisesRegex(check.CheckError, "bottom"):
+                check.validate_manifest(path, engine_version=1)
+            path.write_text(forked + anchor + "extra = 1\n")
+            with self.assertRaisesRegex(check.CheckError, "unknown field"):
+                check.validate_manifest(path, engine_version=1)
+
+    def test_answer_anchor_has_the_engines_bounds_and_trims_the_region(self):
+        fork = 'updated_at = "2026-06-10T00:00:00Z"\nfork = true\n'
+        base = manifest("codex", "2026.06.10.1").replace(
+            'updated_at = "2026-06-10T00:00:00Z"\n', fork
+        )
+
+        def anchor(prompt: str, region: str = "above_prompt_box") -> str:
+            return (
+                f'\n[answer_anchor]\nregion = "{region}"\nprompt_line_regex = {prompt}\n'
+                "answer_line_regex = ['^x']\n"
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "codex.toml"
+            path.write_text(base + anchor(str(["a"] * 8)))
+            check.validate_manifest(path, engine_version=1)
+            path.write_text(base + anchor(str(["a"] * 9)))
+            with self.assertRaisesRegex(check.CheckError, "max is 8"):
+                check.validate_manifest(path, engine_version=1)
+            path.write_text(base + anchor(str(["a" * 513])))
+            with self.assertRaisesRegex(check.CheckError, "max length 512"):
+                check.validate_manifest(path, engine_version=1)
+            path.write_text(base + anchor(str(["a" * 512])))
+            check.validate_manifest(path, engine_version=1)
+            path.write_text(base + anchor("['a']", " whole_recent"))
+            check.validate_manifest(path, engine_version=1)
+
+    def test_blocked_reason_must_name_a_known_reason_on_a_blocked_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "codex.toml"
+            blocked = manifest("codex", "2026.06.10.1").replace(
+                'state = "idle"', 'state = "blocked"\nblocked_reason = "question"'
+            )
+            path.write_text(blocked)
+            check.validate_manifest(path, engine_version=1)
+            path.write_text(blocked.replace('"question"', '"later"'))
+            with self.assertRaisesRegex(check.CheckError, "invalid blocked_reason"):
+                check.validate_manifest(path, engine_version=1)
+            path.write_text(
+                manifest("codex", "2026.06.10.1").replace(
+                    'state = "idle"', 'state = "idle"\nblocked_reason = "form"'
+                )
+            )
+            with self.assertRaisesRegex(check.CheckError, "requires state blocked"):
+                check.validate_manifest(path, engine_version=1)
+
     def test_rejects_published_version_lower_than_bundled(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

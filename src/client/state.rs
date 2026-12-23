@@ -77,6 +77,9 @@ pub(super) struct ClientState {
     pub(super) presentation_frozen: bool,
     /// Latest explicit Local selection awaiting this client's replacement Local connection.
     pub(super) deferred_local_activation: Option<endpoint::EndpointActivationIntent>,
+    /// Links that closed while dormant, reconnecting without a notice, and the
+    /// input held for them (fork issue 337).
+    pub(super) quiet_links: endpoint::QuietLinks,
     pub(super) draw_host_cursor: bool,
     pub(super) detached_process_children: Vec<std::process::Child>,
     pub(super) shell: Option<shell::ClientShellState>,
@@ -138,6 +141,7 @@ impl ClientState {
             repaint_pending: false,
             presentation_frozen: false,
             deferred_local_activation: None,
+            quiet_links: endpoint::QuietLinks::default(),
             draw_host_cursor: false,
             detached_process_children: Vec::new(),
             shell: Some(shell::ClientShellState::new(

@@ -34,15 +34,28 @@ hide_tab_bar_when_single_tab = true
 pane_scrollbars = false
 "#;
 
+/// The headless size with `server.remember_client_size` off: what a pane
+/// created with no client attached got before the last client size was kept.
+const FORGETFUL_HEADLESS_SIZE_CONFIG: &str = r#"onboarding = false
+
+[server]
+headless_cols = 132
+headless_rows = 41
+remember_client_size = false
+
+[ui]
+sidebar_start_collapsed = true
+sidebar_collapsed_mode = "hidden"
+hide_tab_bar_when_single_tab = true
+pane_scrollbars = false
+"#;
+
 fn unique_test_dir() -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    PathBuf::from(format!(
-        "/tmp/herdr-detach-test-{}-{nanos}",
-        std::process::id()
-    ))
+    support::test_tmp_dir(&format!("herdr-detach-test-{}-{nanos}", std::process::id()))
 }
 
 struct SpawnedHerdr {
@@ -122,6 +135,7 @@ fn spawn_server_with_config(
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
@@ -131,6 +145,8 @@ fn spawn_server_with_config(
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
 
+    // Read the server's terminal so a chatty server never blocks on a full pty buffer.
+    crate::support::PtyTail::drain(pair.master.try_clone_reader().unwrap());
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
     drop(pair.slave);
@@ -295,8 +311,8 @@ fn explicit_detach_message_causes_clean_disconnect() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     // Connect and handshake.
     let mut stream = UnixStream::connect(&client_socket).expect("should connect");
@@ -354,8 +370,8 @@ fn reattach_after_detach_shows_current_state() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     // --- Client A ---
     let mut stream_a = UnixStream::connect(&client_socket).expect("client A should connect");
@@ -428,6 +444,133 @@ fn reattach_after_detach_shows_current_state() {
 }
 
 #[test]
+fn reattaching_client_snapshot_shows_state_changed_while_detached() {
+    // The snapshot a reattaching client receives holds the server's current
+    // workspaces and tabs, not what the previous client last saw.
+    let _lock = test_lock();
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let api_socket = runtime_dir.join("herdr.sock");
+    let client_socket = runtime_dir.join("herdr-client.sock");
+
+    let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
+
+    let created = workspace_create(&api_socket, "before-detach");
+    let workspace_id = created["result"]["workspace"]["workspace_id"]
+        .as_str()
+        .expect("workspace.create should return the workspace id")
+        .to_string();
+
+    // Client A sees the state as it is now, then detaches.
+    let mut stream_a = UnixStream::connect(&client_socket).expect("client A should connect");
+    let (_, error) = client_shell_handshake(&mut stream_a, CURRENT_PROTOCOL, 80, 24)
+        .expect("handshake should succeed");
+    assert!(error.is_none(), "{:?}", error);
+    let snapshot_a =
+        support::wait_for_client_shell_bootstrap_snapshot(&mut stream_a, Duration::from_secs(5))
+            .expect("client A bootstrap");
+    assert!(
+        snapshot_labels(&snapshot_a, "workspaces").contains(&"before-detach".to_string()),
+        "client A should start from the current state: {snapshot_a}"
+    );
+    assert!(
+        wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            attached_clients(&api_socket) == Some(1)
+        }),
+        "client A should show as attached first"
+    );
+    send_detach(&mut stream_a).expect("send detach");
+    // Detach is only a request: change nothing until the server reports no
+    // attached client, or A could see the changes live.
+    assert!(
+        wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            attached_clients(&api_socket) == Some(0)
+        }),
+        "client A should be detached: {}",
+        send_json_request(
+            &api_socket,
+            r#"{"id":"clients","method":"client.list","params":{}}"#
+        )
+    );
+
+    // Change state while nobody is attached: rename the workspace and its
+    // tab, and add a second workspace.
+    let renamed = send_json_request(
+        &api_socket,
+        &format!(
+            r#"{{"id":"rename_ws","method":"workspace.rename","params":{{"workspace_id":"{workspace_id}","label":"renamed-while-detached"}}}}"#
+        ),
+    );
+    assert!(renamed["error"].is_null(), "{renamed}");
+    let tabs = send_json_request(
+        &api_socket,
+        &format!(
+            r#"{{"id":"tab_list","method":"tab.list","params":{{"workspace_id":"{workspace_id}"}}}}"#
+        ),
+    );
+    let tab_id = tabs["result"]["tabs"][0]["tab_id"]
+        .as_str()
+        .expect("workspace should have a tab")
+        .to_string();
+    let tab_renamed = send_json_request(
+        &api_socket,
+        &format!(
+            r#"{{"id":"rename_tab","method":"tab.rename","params":{{"tab_id":"{tab_id}","label":"tab-renamed-while-detached"}}}}"#
+        ),
+    );
+    assert!(tab_renamed["error"].is_null(), "{tab_renamed}");
+    let added = workspace_create(&api_socket, "added-while-detached");
+    assert!(added["error"].is_null(), "{added}");
+
+    // Client B reattaches and its bootstrap snapshot shows the new state.
+    let mut stream_b = UnixStream::connect(&client_socket).expect("client B should connect");
+    let (_, error) = client_shell_handshake(&mut stream_b, CURRENT_PROTOCOL, 80, 24)
+        .expect("handshake should succeed");
+    assert!(error.is_none(), "{:?}", error);
+    let snapshot_b =
+        support::wait_for_client_shell_bootstrap_snapshot(&mut stream_b, Duration::from_secs(5))
+            .expect("client B bootstrap");
+
+    let workspaces = snapshot_labels(&snapshot_b, "workspaces");
+    assert!(
+        workspaces.contains(&"renamed-while-detached".to_string())
+            && workspaces.contains(&"added-while-detached".to_string()),
+        "reattached snapshot should list the workspaces as they are now: {snapshot_b}"
+    );
+    assert!(
+        !workspaces.contains(&"before-detach".to_string()),
+        "reattached snapshot must not keep the label from before the detach: {snapshot_b}"
+    );
+    assert!(
+        snapshot_labels(&snapshot_b, "tabs").contains(&"tab-renamed-while-detached".to_string()),
+        "reattached snapshot should show the tab label as it is now: {snapshot_b}"
+    );
+
+    cleanup_spawned_herdr(spawned, base);
+}
+
+/// How many shell clients the server reports attached; `None` on an error.
+fn attached_clients(api_socket: &PathBuf) -> Option<usize> {
+    let reply = send_json_request(
+        api_socket,
+        r#"{"id":"clients","method":"client.list","params":{}}"#,
+    );
+    reply["result"]["clients"].as_array().map(Vec::len)
+}
+
+fn snapshot_labels(snapshot: &Value, field: &str) -> Vec<String> {
+    snapshot[field]
+        .as_array()
+        .unwrap_or_else(|| panic!("snapshot should carry a {field} array: {snapshot}"))
+        .iter()
+        .filter_map(|entry| entry["label"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
 fn processes_survive_during_and_after_detach() {
     // PTY processes continue running during and after detach.
     //
@@ -445,8 +588,8 @@ fn processes_survive_during_and_after_detach() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     // Verify server starts with a workspace (session restore or fresh state).
     let response = ping_socket(&api_socket);
@@ -532,8 +675,8 @@ fn server_persists_after_client_connection_drop() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     // Connect and handshake.
     let mut stream = UnixStream::connect(&client_socket).expect("should connect");
@@ -588,7 +731,7 @@ fn pane_created_without_client_uses_configured_headless_size() {
         &client_socket,
         CUSTOM_HEADLESS_SIZE_CONFIG,
     );
-    wait_for_socket(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
 
     let create = workspace_create(&api_socket, "headless-size");
     let pane_id = create["result"]["root_pane"]["pane_id"]
@@ -625,10 +768,10 @@ fn pane_created_after_detach_uses_configured_headless_size() {
         &runtime_dir,
         &api_socket,
         &client_socket,
-        CUSTOM_HEADLESS_SIZE_CONFIG,
+        FORGETFUL_HEADLESS_SIZE_CONFIG,
     );
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut stream = UnixStream::connect(&client_socket).expect("client should connect");
     let (version, error) = client_shell_handshake(&mut stream, CURRENT_PROTOCOL, 160, 50)
@@ -683,6 +826,76 @@ fn pane_created_after_detach_uses_configured_headless_size() {
 }
 
 #[test]
+fn pane_created_after_detach_uses_the_last_client_size() {
+    let _lock = test_lock();
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let api_socket = runtime_dir.join("herdr.sock");
+    let client_socket = runtime_dir.join("herdr-client.sock");
+
+    let spawned = spawn_server_with_config(
+        &config_home,
+        &runtime_dir,
+        &api_socket,
+        &client_socket,
+        CUSTOM_HEADLESS_SIZE_CONFIG,
+    );
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
+
+    let mut stream = UnixStream::connect(&client_socket).expect("client should connect");
+    let (version, error) = client_shell_handshake(&mut stream, CURRENT_PROTOCOL, 160, 50)
+        .expect("handshake should succeed");
+    assert_eq!(version, CURRENT_PROTOCOL);
+    assert!(error.is_none(), "{error:?}");
+    drain_messages(&mut stream);
+
+    let first = workspace_create(&api_socket, "attached-size");
+    let first_pane_id = first["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .expect("first root pane id")
+        .to_string();
+    let attached_size = read_pane_tty_size_after_marker(
+        &api_socket,
+        &first_pane_id,
+        "ATTACHED_SIZE",
+        Duration::from_secs(5),
+    );
+    assert_eq!(attached_size, (50, 160));
+
+    send_detach(&mut stream).expect("send detach");
+    assert!(
+        wait_for_disconnect(&mut stream, Duration::from_secs(2)).expect("wait for detach"),
+        "detached client connection should close"
+    );
+    drop(stream);
+
+    let second = workspace_create(&api_socket, "headless-size");
+    let second_pane_id = second["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .expect("second root pane id")
+        .to_string();
+    let detached_size = read_pane_tty_size_after_marker(
+        &api_socket,
+        &second_pane_id,
+        "HEADLESS_SIZE_AFTER_DETACH",
+        Duration::from_secs(5),
+    );
+    let preserved_size = read_pane_tty_size_after_marker(
+        &api_socket,
+        &first_pane_id,
+        "PRESERVED_SIZE_AFTER_DETACH",
+        Duration::from_secs(5),
+    );
+
+    assert_eq!(detached_size, (50, 160), "the last client size, not 132x41");
+    assert_eq!(preserved_size, attached_size);
+
+    cleanup_spawned_herdr(spawned, base);
+}
+
+#[test]
 fn detached_output_preserves_last_attached_pty_size() {
     let _lock = test_lock();
     let base = unique_test_dir();
@@ -692,8 +905,8 @@ fn detached_output_preserves_last_attached_pty_size() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut stream = UnixStream::connect(&client_socket).expect("client should connect");
     let (version, error) = client_shell_handshake(&mut stream, CURRENT_PROTOCOL, 120, 40)
@@ -760,8 +973,8 @@ fn output_accumulated_while_detached_visible_on_reattach() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     // Connect and handshake client A.
     let mut stream_a = UnixStream::connect(&client_socket).expect("client A should connect");

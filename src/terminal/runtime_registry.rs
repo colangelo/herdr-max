@@ -37,7 +37,6 @@ impl TerminalRuntimeRegistry {
         self.runtimes.values()
     }
 
-    #[cfg(unix)]
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&TerminalId, &TerminalRuntime)> {
         self.runtimes.iter()
     }
@@ -58,13 +57,6 @@ impl TerminalRuntimeRegistry {
 
     pub(crate) fn len(&self) -> usize {
         self.runtimes.len()
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn nudge_child_redraw_after_handoff(&self) {
-        for runtime in self.runtimes.values() {
-            runtime.nudge_child_redraw_after_handoff();
-        }
     }
 
     #[cfg(unix)]

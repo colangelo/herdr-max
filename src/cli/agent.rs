@@ -2,9 +2,10 @@ use std::time::{Duration, Instant};
 
 use crate::api::schema::{
     AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
-    PaneProcessInfoParams, PaneTarget, Request,
+    AgentTarget, AgentWaitParams, ErrorBody, ErrorResponse, Method, PaneProcessInfoParams,
+    PaneTarget, Request,
 };
+use crate::build_info::named_eprintln;
 
 const AGENT_START_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const PANE_SHELL_READINESS_RETRY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -21,6 +22,9 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
     use super::projection::ParseError;
     use bindings::Operation;
 
+    if args.first().is_some_and(|arg| arg == "message") {
+        return super::agent_message::agent_message(&args[1..]);
+    }
     // `explain` and `wait` historically treat a bare `help` operand after the target as help.
     let help_args;
     let args = match args.first().map(String::as_str) {
@@ -50,7 +54,9 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Err(ParseError::Io(error)) => return Err(error),
     };
     match operation {
-        Operation::List => agent_list(),
+        Operation::List(params) => agent_list(params),
+        Operation::Pin(params) => agent_pin(params, true),
+        Operation::Unpin(params) => agent_pin(params, false),
         Operation::Get(params) => agent_get(params),
         Operation::Focus(params) => agent_focus(params),
         Operation::Read(params) => agent_read(params),
@@ -75,11 +81,11 @@ fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {
 
     let explain = if let Some(path) = file {
         if target.is_some() {
-            eprintln!("usage: herdr agent explain --file PATH --agent LABEL [--json]");
+            named_eprintln!("usage: herdr agent explain --file PATH --agent LABEL [--json]");
             return Ok(2);
         }
         let Some(agent_label) = agent else {
-            eprintln!("herdr agent explain --file requires --agent LABEL");
+            named_eprintln!("herdr agent explain --file requires --agent LABEL");
             return Ok(2);
         };
         let content = match std::fs::read_to_string(&path) {
@@ -92,8 +98,7 @@ fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {
                         message: format!("failed to read agent explain file {path}: {err}"),
                     },
                 };
-                let response = serde_json::to_string(&response).map_err(std::io::Error::other)?;
-                eprintln!("{response}");
+                super::eprint_json(&response);
                 return Ok(1);
             }
         };
@@ -103,8 +108,8 @@ fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {
         ))
     } else {
         let Some(target) = target else {
-            eprintln!("usage: herdr agent explain <target> [--json]");
-            eprintln!("usage: herdr agent explain --file PATH --agent LABEL [--json]");
+            named_eprintln!("usage: herdr agent explain <target> [--json]");
+            named_eprintln!("usage: herdr agent explain --file PATH --agent LABEL [--json]");
             return Ok(2);
         };
         if agent.is_some() {
@@ -119,14 +124,14 @@ fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {
             }),
         })?;
         if response.get("error").is_some() {
-            eprintln!("{}", serde_json::to_string(&response).unwrap());
+            super::eprint_json(&response);
             return Ok(1);
         }
         response["result"]["explain"].clone()
     };
 
     if json {
-        println!("{explain}");
+        super::print_json(&explain);
     } else {
         print_agent_explain_text(&explain, verbose);
     }
@@ -134,93 +139,125 @@ fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {
 }
 
 fn print_agent_explain_text(explain: &serde_json::Value, verbose: bool) {
-    println!("agent: {}", explain["agent"].as_str().unwrap_or("unknown"));
-    println!("state: {}", explain["state"].as_str().unwrap_or("unknown"));
-    println!(
+    print!("{}", agent_explain_text(explain, verbose));
+}
+
+/// The text form of an explain. Far strings go through `target::shown`, so
+/// a remote target's agent, rule and reason text cannot carry terminal
+/// controls to this terminal. Debug-formatted fields (`{:?}`) are escaped
+/// by Rust already.
+fn agent_explain_text(explain: &serde_json::Value, verbose: bool) -> String {
+    use super::target::shown;
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "agent: {}",
+        shown(explain["agent"].as_str().unwrap_or("unknown"))
+    );
+    let _ = writeln!(
+        out,
+        "state: {}",
+        shown(explain["state"].as_str().unwrap_or("unknown"))
+    );
+    let _ = writeln!(
+        out,
         "manifest: {} {}",
-        explain["manifest_source"].as_str().unwrap_or("none"),
-        explain["manifest_version"].as_str().unwrap_or("unknown")
+        shown(explain["manifest_source"].as_str().unwrap_or("none")),
+        shown(explain["manifest_version"].as_str().unwrap_or("unknown"))
     );
     if let Some(rule) = explain["matched_rule"].as_object() {
         let rule_id = rule
             .get("id")
             .and_then(|value| value.as_str())
             .unwrap_or("-");
-        println!(
+        let rule_id_shown = shown(rule_id);
+        let _ = writeln!(
+            out,
             "rule: {} (region={} priority={})",
-            rule_id,
-            rule.get("region")
-                .and_then(|value| value.as_str())
-                .unwrap_or("-"),
+            rule_id_shown,
+            shown(
+                rule.get("region")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("-")
+            ),
             rule.get("priority")
                 .and_then(|value| value.as_i64())
                 .unwrap_or(0),
         );
         if let Some(preview) = matched_rule_region_preview(explain, rule_id) {
-            println!("evidence: {preview:?}");
+            let _ = writeln!(out, "evidence: {preview:?}");
         }
     } else {
-        println!("rule: none");
+        let _ = writeln!(out, "rule: none");
     }
     if let Some(reason) = explain["fallback_reason"].as_str() {
-        println!("fallback_reason: {reason}");
+        let _ = writeln!(out, "fallback_reason: {}", shown(reason));
     }
     if let Some(reason) = explain["screen_detection_skip_reason"].as_str() {
-        println!("screen_detection_skip_reason: {reason}");
+        let _ = writeln!(out, "screen_detection_skip_reason: {}", shown(reason));
+    }
+    if let Some(reason) = explain["blocked_reason"].as_str() {
+        let _ = writeln!(out, "blocked_reason: {}", shown(reason));
     }
     if let Some(reason) = explain["skipped_update_reason"].as_str() {
-        println!("skipped_update_reason: {reason}");
+        let _ = writeln!(out, "skipped_update_reason: {}", shown(reason));
     }
     if let Some(warning) = explain["warning"].as_str() {
-        println!("warning: {warning}");
+        let _ = writeln!(out, "warning: {}", shown(warning));
     }
 
     if !verbose {
-        return;
+        return out;
     }
 
-    println!(
+    let _ = writeln!(
+        out,
         "visible: idle={} blocker={} working={}",
         explain["visible_idle"].as_bool().unwrap_or(false),
         explain["visible_blocker"].as_bool().unwrap_or(false),
         explain["visible_working"].as_bool().unwrap_or(false)
     );
-    println!(
+    let _ = writeln!(
+        out,
         "cached_remote_version: {}",
-        explain["cached_remote_version"].as_str().unwrap_or("none")
+        shown(explain["cached_remote_version"].as_str().unwrap_or("none"))
     );
-    println!(
+    let _ = writeln!(
+        out,
         "local_override_shadowing_remote: {}",
         explain["local_override_shadowing_remote"]
             .as_bool()
             .unwrap_or(false)
     );
     if let Some(status) = explain["remote_update_status"].as_str() {
-        println!("remote_update_status: {status}");
+        let _ = writeln!(out, "remote_update_status: {}", shown(status));
     }
     if let Some(error) = explain["remote_update_error"].as_str() {
-        println!("remote_update_error: {error}");
+        let _ = writeln!(out, "remote_update_error: {}", shown(error));
     }
     if let Some(evaluated_rules) = explain["evaluated_rules"]
         .as_array()
         .filter(|rules| !rules.is_empty())
     {
-        println!("evaluated_rules:");
+        let _ = writeln!(out, "evaluated_rules:");
         for rule in evaluated_rules {
-            println!(
+            let _ = writeln!(
+                out,
                 "  {} {} priority={} region={} state={}",
                 if rule["matched"].as_bool().unwrap_or(false) {
                     "✓"
                 } else {
                     "✗"
                 },
-                rule["id"].as_str().unwrap_or("-"),
+                shown(rule["id"].as_str().unwrap_or("-")),
                 rule["priority"].as_i64().unwrap_or(0),
-                rule["region"].as_str().unwrap_or("-"),
-                rule["state"].as_str().unwrap_or("unknown")
+                shown(rule["region"].as_str().unwrap_or("-")),
+                shown(rule["state"].as_str().unwrap_or("unknown"))
             );
             let evidence = &rule["evidence"];
-            println!(
+            let _ = writeln!(
+                out,
                 "    matchers: contains={:?} regex={:?} line_regex={:?} all={} any={} not={}",
                 evidence["contains"],
                 evidence["regex"],
@@ -229,13 +266,15 @@ fn print_agent_explain_text(explain: &serde_json::Value, verbose: bool) {
                 evidence["any_count"].as_u64().unwrap_or(0),
                 evidence["not_count"].as_u64().unwrap_or(0)
             );
-            println!(
+            let _ = writeln!(
+                out,
                 "    region: bytes={} preview={:?}",
                 evidence["region_bytes"].as_u64().unwrap_or(0),
                 evidence["region_preview"].as_str().unwrap_or("")
             );
         }
     }
+    out
 }
 
 fn matched_rule_region_preview<'a>(
@@ -269,7 +308,7 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     let pinned_terminal_id = pane_terminal_id(&pane_id)?;
     let mut retry_deadline = None;
     let mut previous_busy_response = None;
-    let mut response = loop {
+    let (mut response, start_sent_at) = loop {
         if let Some(previous_busy_response) = previous_busy_response.as_ref() {
             let retry_expired = retry_deadline.is_some_and(|deadline| Instant::now() >= deadline);
             if retry_expired
@@ -280,6 +319,7 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
             }
         }
 
+        let sent_at = Instant::now();
         let response = super::send_request(&Request {
             id: "cli:agent:start".into(),
             method: Method::AgentStart(AgentStartParams {
@@ -291,7 +331,7 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
             }),
         })?;
         if response.get("error").is_none() {
-            break response;
+            break (response, sent_at);
         }
         if response["error"]["code"].as_str() != Some("agent_pane_busy")
             || !retryable_timeout
@@ -331,6 +371,7 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
         &name,
         &pane_id,
         timeout,
+        start_sent_at.checked_add(timeout),
         &expected_kind,
         expected_terminal_id,
     );
@@ -346,10 +387,26 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     }
 }
 
-fn agent_list() -> std::io::Result<i32> {
+fn agent_list(params: crate::api::schema::AgentListParams) -> std::io::Result<i32> {
     super::print_response(&super::send_request(&Request {
         id: "cli:agent:list".into(),
-        method: Method::AgentList(EmptyParams::default()),
+        method: Method::AgentList(params),
+    })?)
+}
+
+fn agent_pin(params: AgentTarget, pin: bool) -> std::io::Result<i32> {
+    super::print_response(&super::send_request(&Request {
+        id: if pin {
+            "cli:agent:pin"
+        } else {
+            "cli:agent:unpin"
+        }
+        .into(),
+        method: if pin {
+            Method::AgentPin(params)
+        } else {
+            Method::AgentUnpin(params)
+        },
     })?)
 }
 
@@ -372,7 +429,7 @@ fn agent_attach(params: bindings::Attach) -> std::io::Result<i32> {
 
     let response = resolve_agent_target(&target, "cli:agent:attach:resolve")?;
     if response.get("error").is_some() {
-        eprintln!("{}", serde_json::to_string(&response).unwrap());
+        super::eprint_json(&response);
         return Ok(1);
     }
     let Some(terminal_id) = response["result"]["agent"]["terminal_id"].as_str() else {
@@ -394,6 +451,7 @@ fn wait_for_named_agent(
     name: &str,
     fallback_pane_id: &str,
     timeout: Duration,
+    server_deadline: Option<Instant>,
     expected_kind: &str,
     expected_terminal_id: &str,
 ) -> std::io::Result<Result<serde_json::Value, serde_json::Value>> {
@@ -433,7 +491,11 @@ fn wait_for_named_agent(
                 format!("expected {expected_kind}, detected {actual}"),
             )))
         } else if agent["name"].as_str() != Some(name) {
-            Some(Err(agent_name_lost_error("cli:agent:start", name)))
+            if server_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                Some(Err(agent_wait_timeout()))
+            } else {
+                Some(Err(agent_name_lost_error("cli:agent:start", name)))
+            }
         } else {
             match agent["agent_status"].as_str() {
                 Some("blocked") => Some(Err(cli_agent_error(
@@ -608,9 +670,106 @@ fn agent_send_keys(params: AgentSendKeysParams) -> std::io::Result<i32> {
 }
 
 fn agent_read(params: AgentReadParams) -> std::io::Result<i32> {
+    let lines = params.lines;
     let response = super::send_request(&Request {
         id: "cli:agent:read".into(),
         method: Method::AgentRead(params),
     })?;
-    super::print_read_response(&response)
+    super::print_read_response(&response, lines)
+}
+
+#[cfg(test)]
+mod fork_regression_tests {
+    use super::*;
+    #[test]
+    fn fork_inventory_startup_deadline_reports_timeout_after_name_release() {
+        let capture = crate::cli::fork_inventory_tests::Capture::begin();
+        capture.respond_with(serde_json::json!({"agent": {
+            "terminal_id": "terminal-1", "name": null, "agent": "claude"
+        }}));
+        let outcome = wait_for_named_agent(
+            "reviewer",
+            "w1:p2",
+            Duration::from_secs(10),
+            Some(Instant::now()),
+            "claude",
+            "terminal-1",
+        )
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(outcome, agent_wait_timeout());
+    }
+
+    fn parse_agent_list_args(args: &[String]) -> Result<bool, ()> {
+        let parsed = crate::cli::projection::parse(
+            command(),
+            &[&["list".to_owned()][..], args].concat(),
+            bindings::from_matches,
+        )
+        .map_err(|_| ())?;
+        let bindings::Operation::List(params) = parsed else {
+            return Err(());
+        };
+        Ok(params.input_box)
+    }
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn agent_list_args_accept_json_because_the_output_is_already_json() {
+        assert_eq!(parse_agent_list_args(&args(&[])), Ok(false));
+        assert_eq!(parse_agent_list_args(&args(&["--json"])), Ok(false));
+        assert_eq!(parse_agent_list_args(&args(&["--input-box"])), Ok(true));
+        assert_eq!(
+            parse_agent_list_args(&args(&["--input-box", "--json"])),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_agent_list_args(&args(&["--json", "--input-box"])),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn agent_list_args_reject_unknown_options() {
+        assert!(parse_agent_list_args(&args(&["--yaml"])).is_err());
+        assert!(parse_agent_list_args(&args(&["--json", "extra"])).is_err());
+    }
+}
+
+#[cfg(test)]
+pub(in crate::cli) mod far_output_tests {
+    use super::*;
+
+    use crate::cli::target::{as_remote, assert_escaped, FAR_CONTROLS};
+    use serde_json::json;
+
+    fn explain() -> serde_json::Value {
+        json!({
+            "agent": FAR_CONTROLS, "state": FAR_CONTROLS,
+            "manifest_source": FAR_CONTROLS, "manifest_version": FAR_CONTROLS,
+            "matched_rule": {"id": FAR_CONTROLS, "region": FAR_CONTROLS, "priority": 1},
+            "fallback_reason": FAR_CONTROLS, "screen_detection_skip_reason": FAR_CONTROLS,
+            "blocked_reason": FAR_CONTROLS, "skipped_update_reason": FAR_CONTROLS,
+            "warning": FAR_CONTROLS, "cached_remote_version": FAR_CONTROLS,
+            "remote_update_status": FAR_CONTROLS, "remote_update_error": FAR_CONTROLS,
+            "evaluated_rules": [{"id": FAR_CONTROLS, "region": FAR_CONTROLS,
+                "state": FAR_CONTROLS, "matched": true, "priority": 1,
+                "evidence": {"region_preview": FAR_CONTROLS, "contains": [FAR_CONTROLS]}}]
+        })
+    }
+
+    /// `agent explain` as printed, for the all-commands walk.
+    pub(in crate::cli) fn walk_text() -> String {
+        agent_explain_text(&explain(), true)
+    }
+
+    #[test]
+    fn a_remote_agent_explain_prints_escaped_and_a_local_one_raw() {
+        assert_escaped(&as_remote(|| agent_explain_text(&explain(), true)));
+        let local = agent_explain_text(&explain(), true);
+        assert!(local.contains(&format!("agent: {FAR_CONTROLS}")));
+        assert!(local.contains(&format!("remote_update_error: {FAR_CONTROLS}")));
+    }
 }

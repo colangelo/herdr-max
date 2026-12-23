@@ -48,13 +48,17 @@ herdr server reload-config
 
 You can also open the global menu in Herdr and choose `reload config`.
 
+In Settings, the **pane labels** tab toggles `ui.show_agent_labels_on_pane_borders`. Its **agent border labels** choices show or hide detected agent names on split-pane borders; assigned pane labels remain visible. Applying a choice saves the config and reloads the selected server, as with the other settings sections.
+
 Reload applies most UI settings without restarting panes. Startup-only settings still need a restart.
 
 Themes, sidebar layouts, copy behavior, and other presentation settings come from the client's local config, including when viewing an SSH machine. Pane defaults, worktrees, integrations, and custom commands belong to the server where the panes run. The UI's `reload config` action reloads both the client's local settings and the selected server's config. Local keybindings reload too; `--remote-keybindings server` instead uses the selected server's keybindings.
 
 ## Headless terminal size
 
-When no client is attached, the server uses a 120×40 virtual terminal for layout and newly created panes. Change that fallback for headless orchestration with:
+When no client is attached, the server lays out panes at the size of the last client that was attached, so agents keep the width you use. It remembers that size in the session file, so panes restored after a server restart come back at it too. A client smaller than 80×24, such as a quick look from a phone, is used while attached but not remembered.
+
+Before any client has attached, and with remembering turned off, the server uses a 120×40 virtual terminal. Change that fallback for headless orchestration with:
 
 ```toml
 [server]
@@ -63,6 +67,17 @@ headless_rows = 50
 ```
 
 With one attached client, all tabs follow its size. With multiple clients, each viewed tab follows the client that most recently focused, selected, or interacted with it. When all but one client detach, all tabs immediately return to the remaining client's size. When no clients remain, existing pane PTYs retain their last size and new headless layout uses the configured fallback.
+
+A size carried over a live handoff comes first, then the remembered client size, then the fallback above.
+
+If you set a headless size on purpose and want it used every time no client is attached, turn remembering off:
+
+```toml
+[server]
+remember_client_size = false
+```
+
+`reload-config` applies it without a restart.
 
 ## Terminal defaults
 
@@ -112,20 +127,25 @@ To delete a worktree checkout, use `Delete worktree checkout...` on a grouped ch
 
 ## Remote attach
 
-Remote attach manages its SSH connection with temporary keepalives and, where supported, connection reuse by default.
+Remote attach manages its SSH connection with a temporary config and, where supported, connection reuse by default.
 
 ```toml
 [remote]
 manage_ssh_config = true
+prefer = "ssh"
 ```
 
-When enabled, `herdr --remote` writes a private temporary SSH config that includes your user and system SSH configs first, then adds fallback `ServerAliveInterval` and `ServerAliveCountMax` values. Your own keepalive settings win. Linux and macOS clients also use a private per-attach OpenSSH control socket to reuse the first authenticated connection; Windows OpenSSH does not. Set `manage_ssh_config = false` to run remote attach through plain `ssh` without Herdr's generated config or control socket.
+`prefer` decides which path `herdr --machine <name>` takes when a saved machine and a Herdr Core machine share the name: `ssh` (the saved machine, through Herdr's own SSH) or `core` (the Herdr Core machine link). It changes nothing else.
+
+When enabled, `herdr --remote` writes a private temporary SSH config that includes your user and system SSH configs. Herdr adds no SSH keepalive of its own, because a keepalive every few seconds keeps a sleeping remote Mac awake; set `ServerAliveInterval` in your own SSH config if an idle link must survive a NAT timeout. After 10 minutes without input, the client also stops its health checks and reconnect attempts to remote machines until your next key or click, which probes them at once. This holds for Linux and macOS clients only: a Windows client does not go dormant yet, and keeps its health checks and reconnect attempts running. A link that closed meanwhile (a saved machine's bridge exits after a minute with no traffic) comes back quietly: the tab keeps its last picture and shows no error, the reconnect starts when the terminal window gets focus again or on the next key, and keys you type before it is back are delivered once it is. If the remote server restarted meanwhile, or the pane's program started again, those keys are not sent, and a notice says so. Only a reconnect that fails shows the usual error. Linux and macOS clients also use a private per-attach OpenSSH control socket to reuse the first authenticated connection; Windows OpenSSH does not. Set `manage_ssh_config = false` to run remote attach through plain `ssh` without Herdr's generated config or control socket.
 
 ## Keybindings
 
 For a guided introduction to the prefix and a vetted prefix-free setup, see [Keyboard](/docs/keyboard/).
 
 Herdr has a prefix mode similar to tmux. The default prefix is `ctrl+b`. Keybinding strings are explicit: `prefix+n` means press the configured prefix and then `n`; `ctrl+alt+n` is a direct terminal-mode shortcut.
+
+`prefix` may also be a list of keys, such as `prefix = ["ctrl+b", "ctrl+;"]`: any of them enters prefix mode, and every `prefix+X` binding works after any of them. See [Keyboard](/docs/keyboard/) for the details and the terminals that can send `ctrl+;`.
 
 A small keybinding override looks like this:
 
@@ -172,6 +192,10 @@ resize_pane_right = "ctrl+shift+alt+right"
 
 Key strings accept plain keys, modifier combinations such as `ctrl+a`, `shift+n`, `alt+1`, `cmd+k`, and special keys such as `enter`, `tab`, `esc`, `left`, `right`, `up`, and `down`. Named punctuation such as `minus`, `comma`, `ampersand`, `plus`, and `backtick` is also accepted. Plain direct printable keys such as `n` are unsafe because they intercept typing; use `prefix+n` unless you intentionally want a direct binding. The `navigate_workspace_*` and `navigate_pane_*` fields are navigate-mode-only and may use plain keys such as `j` or `k`; they must not use `prefix+`, `esc`, `enter`, `tab`, `shift+tab`, `left`, `right`, or unmodified `1` through `9`. Left and right arrows are permanent aliases for pane-left and pane-right navigation. These navigate-mode shortcuts are independent from general action bindings such as `focus_pane_down = "prefix+j"`; when both use the same key, the navigate-mode shortcut wins while navigate mode is open. Alt, Cmd/Super, and punctuation with modifiers depend on your terminal and tmux settings.
 
+A value herdr does not know, such as an enum variant from a newer build or a typo, costs only that key: it falls back to its default, the rest of the file applies, and `herdr config check` and `herdr reload-config` report it as `invalid value for <key> at line <n>`. A key herdr does not know, such as one a newer build added, is skipped with one `unknown config key <path>; ignoring key` line, and everything else applies. That includes keys inside a sidebar row token style (`{ token = "$asks", italic = true }` on a build without `italic` keeps the token and drops only `italic`) and inside a `tab_bar_right` entry; the path names the row or entry, for example `ui.sidebar.spaces.rows.1.2.italic`. A known style key with an invalid value (`bold = "yes"`) is dropped on its own and reported by position, such as `ui.sidebar.spaces.rows[1][0] has an invalid `bold``, so the token keeps its other keys and the other rows apply. A `tab_bar_right` entry that cannot be read (a wrong value type, a missing or unknown `type`, a key that belongs to another entry type) is hidden and reported as `ui.tab_bar_right[<n>] ...; hiding entry`, while the other entries apply. Only a TOML syntax error, or a sidebar token whose `token` name is wrong, rejects the whole file.
+
+A key you bind yourself takes precedence over a default binding that uses the same key, and that default is dropped. When this leaves an action with no key at all, for example `switch_workspace = ["prefix+c"]` taking `new_tab`'s only default, `herdr config check` prints a warning that names the action and the binding that took its key. Bind the action to another key, or set it to `""` to leave it unbound on purpose and silence the warning. The check still passes.
+
 If you have old custom keybindings and want the new defaults, run `herdr config reset-keys`. Herdr backs up `config.toml`, removes `[keys]` and `[[keys.command]]`, and uses built-in v2 defaults after restart or `herdr server reload-config`.
 
 ## Indexed jumps
@@ -185,7 +209,57 @@ switch_workspace = "prefix+shift+1..9"
 focus_agent = "prefix+alt+1..9"
 ```
 
+Entries 1–9 take the digits. Letters reach entries 10 and later, so lists longer than nine entries stay reachable. How a letter picks its entry depends on the action.
+
+### Space letters
+
+`switch_workspace` letters reach spaces in the order you list them. The first letter reaches space 10, the second reaches space 11, and so on, on every platform:
+
+```toml
+[keys]
+switch_workspace = ["prefix+1..9", "prefix+a", "prefix+b", "prefix+c", "prefix+d", "prefix+f", "prefix+g"]
+```
+
+Here `prefix+a` switches to space 10 and `prefix+g` to space 15. Add `"prefix+u"` to the list and it switches to space 16.
+
+With `show_workspace_numbers` on, the sidebar shows a space's letter only when a binding reaches that space. In the example, spaces 16 and later show no letter. Spaces 1–9 always show their digit.
+
+Each key belongs to one action:
+
+- A letter that another binding of yours already holds is refused. `herdr config check` reports it, for example `prefix+n: kept keys.next_workspace, disabled keys.switch_workspace`. The refused letter reaches no space, and the next letter in the list takes its place.
+- A letter that only a default binding uses goes to the space, as with any key you bind yourself. If that leaves the default action with no key, `herdr config check` prints a warning that names it.
+
+By default, `prefix+` followed by `b`, `c`, `e`, `g`, `h`, `i`, `j`, `k`, `l`, `m`, `n`, `o`, `p`, `q`, `r`, `s`, `v`, `w`, `x`, or `z` already runs another action. A range such as `prefix+a..z` takes every letter it names in the same way, so list the letters you want one by one.
+
+Letters count separately for each form of binding. For example, `prefix+` letters and `ctrl+alt+` letters each start again at space 10.
+
+On macOS, an `alt+` letter on `e`, `i`, `n`, or `u` reaches no space, for the reason given below. A `prefix+` letter is not affected: after the prefix, `u` is a plain `u`.
+
+### Agent and tab letters
+
+`focus_agent` and `switch_tab` letters follow a fixed sequence. Entry 10 is `a`, and each later entry takes the next letter of the sequence, whether or not you bind it:
+
+```toml
+[keys]
+focus_agent = ["prefix+alt+1..9", "prefix+alt+a..z"]
+```
+
+On **every platform**, the letters `h`, `j`, `k`, and `l` are **skipped** in this sequence: `prefix+h/j/k/l` move pane focus, so a jump letter there could never reach its row.
+
+On **macOS**, the letters `e`, `i`, `n`, and `u` are also **skipped**. Those are Option dead keys on ABC and most Latin layouts — Option+e produces `´` and Option+i produces a pending `ˆ` rather than `alt+e` or `alt+i`, so the keypress never reaches Herdr. Ghostty's `macos-option-as-alt` does not change this: it defeats the plain Option translation but not dead-key composition. Skipping them means every jump letter Herdr shows is one you can actually press, at the cost of the entry-to-letter mapping differing from Linux and Windows, which keep the rest of `a..z`. So on macOS entry 14 is `alt+f`, not `alt+e`.
+
 The legacy `[keys.indexed]` table is still parsed for compatibility, but new configs should prefer the explicit action fields.
+
+### Layout cycling
+
+`keys.next_layout` defaults to `prefix+space`. It cycles `even-horizontal` → `even-vertical` → `tiled` → `main-vertical`; the last step is available when the connected server advertises `layout.apply_preset`. Older servers retain the original three steps. The applied layout name briefly appears in a feedback toast.
+
+```toml
+[keys]
+next_layout = "prefix+space"
+```
+
+`main-vertical` puts the focused pane in the left half and preserves focus. Up to four other panes stack on the right in their current layout traversal order. Five or more use two equal-width right columns, filled top-down, with the first taking the extra pane for odd counts.
 
 ## Custom command keybindings
 
@@ -313,7 +387,24 @@ The sidebar is the main Herdr dashboard. Search `ui.` in the [Config reference](
 
 `ui.pane_borders` accepts `"auto"` (the default, borders only for split panes), `"always"` (also frame a single pane), or `"off"`. A single-pane frame requires `ui.pane_outer_borders = true`, because all its edges are outer edges. Existing boolean values remain valid: `true` means `"auto"` and `false` means `"off"`.
 
+Set `smooth_scroll = true` under `[ui]` to ease mouse wheel scrolling of pane scrollback. Each notch still scrolls `ui.mouse_scroll_lines` rows, but they arrive over a few frames, several rows at a time during a fast burst and one at a time at the end, instead of in one jump. The host terminal draws a grid of cells, so the motion is still one row at a time, not by pixels. A pane whose app takes the wheel itself (it turned on mouse reporting or uses the alternate screen) and popups keep one wheel event per notch. The default is `false`, and `herdr server reload-config` applies a change.
+
 Set `tab_bar_position = "bottom"` under `[ui]` to place the desktop tab row below the terminal panes. Prefix, Navigate, Copy, and Resize mode bars temporarily replace the bottom tab row while active. The default is `"top"`.
+
+### Hidden rows
+
+When the Spaces list or the Agents panel has more rows than fit, `sidebar_overflow` says what is scrolled out of view:
+
+```toml
+[ui]
+sidebar_overflow = "both"   # "both" (default), "rows", "fog", or "off"
+```
+
+- `rows` puts a dim summary row at each edge that has rows hidden past it: `↑ 2 pinned · 3 more` at the top, with an arrow in the colour of each hidden pin, and `↓ 5 more · ● 1 blocked` at the bottom, with the dot in the colour of the most urgent hidden state (a blocked or finished agent). Click the row to scroll a page toward it. The row takes one row of the list only while rows are hidden on that side, so a list that fits has none.
+- `fog` lifts the background of the two rows next to an edge with hidden rows, the nearest by about 17% and the next by about 7%, from the sidebar background (the terminal's own background when the sidebar has none of its own) toward the text colour. The text colour does not change, so contrast drops without dimming the text. When a hidden row is blocked or finished, the lift takes a faint tint of that state. The focused or selected row is never fogged.
+- `sidebar_fog = [17, 7]` sets the lift per row, nearest first, in percent of the way from the background to the text colour: 0 to 2 entries, each 0 to 60, and 0 (or a missing entry) means no fog on that row. `sidebar_fog_tint = 70` sets how much of the hidden state's colour the fog takes, 0 to 100 (0 keeps it neutral). An out-of-range value is clamped and reported. The background it lifts from is the sidebar's own, else the host terminal's, else the theme's panel background.
+- `sidebar_fog_style = "lift"` picks how the fog shows: `lift` (the default) is the lighter background above, `dim` leaves the background and fades the text of those rows toward it instead (as a plain colour change, not the terminal's dim attribute; the strength is `sidebar_fade`), and `both` does both. An unknown value is reported and uses `lift`. `sidebar_fade = [85, 55]` sets how far the text moves toward the fog base for `dim` and `both`, nearest row first, in percent: 0 to 2 entries, each 0 to 95 (clamped and reported), 0 or a missing entry means no fade on that row. At 85 the nearest row is almost the background colour.
+- `both` does both and `off` neither. Both lists follow the one setting, and `herdr server reload-config` applies it live.
 
 Configure an ordered tmux-style status area at the right edge of the tab row:
 
@@ -333,7 +424,98 @@ The status area is empty by default. Add `zoom` to show a fixed `ZOOM` pill whil
 
 Command entries run immediately and then at `interval_seconds` without blocking rendering or overlapping a previous run. The interval can be 1–31,536,000 seconds and the timeout can be 1–3,600 seconds. Herdr uses the last line of successful output, removes ESC-prefixed terminal control sequences instead of interpreting styles, clears the entry after failure, empty output, or `timeout_seconds`, and provides the same active workspace, tab, pane, socket, binary, and working-directory context as custom command keybindings. Commands are supported on Linux, macOS, and Windows, using `/bin/sh -lc` on Linux and macOS and `cmd.exe /d /c` on Windows.
 
-Separators appear only between visible entries. Set `tab_bar_right_separator = ""` for direct concatenation. On a narrow tab row, the complete status area yields to the tabs and their controls.
+Separators appear only between visible entries. Set `tab_bar_right_separator = ""` for direct concatenation. On a narrow tab row, the status area yields to the tabs and their controls: the leftmost entries drop first, and all of them go when not even the last one fits.
+
+#### Load, uptime, CPU and memory
+
+Four more entry types show the host's numbers. They resolve on the Herdr server, so `herdr --remote` shows the remote machine's values:
+
+- `load` shows the 1, 5 and 15 minute load averages, such as `1.52 │ 1.80 │ 1.95`.
+- `uptime` shows time since boot, such as `1d·16h·2m` (`16h·2m` under a day, `2m` under an hour).
+- `cpu` shows CPU use in percent from the change in per-core tick counters between two samples. `mode = "total"` (the default) shows one figure, such as `34%`. `mode = "split"` shows performance and efficiency cores apart, such as `P 34% │ E 12%`, on Apple silicon; where the OS does not tell the core kinds apart (Linux, Intel Macs) it shows the total.
+
+- `memory` shows memory in use and installed, such as `41.2G │ 64G` (used with one decimal, total in whole GB, GB = 1024³). On macOS, used is Activity Monitor's Memory Used: app memory (anonymous pages minus purgeable ones) plus wired plus compressed. On Linux it is `MemTotal` minus `MemAvailable` from `/proc/meminfo`.
+
+One sampler reads the OS every `interval_seconds` (default 2, 1–31,536,000; the shortest value among these entries wins) and never runs while drawing. A CPU figure needs two samples, so it appears about half a second after startup or reload. An entry whose value the platform cannot read is hidden: Windows shows none of the four. macOS and Linux read them natively without starting a process.
+
+#### Notification chip
+
+`{ type = "notification" }` shows the notification that is on screen (the one the floating card would draw) as its own entry at the place it is listed, for example just left of `load`: a dot coloured by kind (red when an agent needs attention, blue when it finished, the accent otherwise) and the title and body on one line, such as `lead-a finished · g-lab`, cut at 40 cells. The client fills it, so it takes no space while there is no notification, and it takes the same `icon`, `fg`, `bg`, `value_fg` and `italic` keys as any entry; an entry `bg` or `icon` replaces the colour or dot. It works in both looks and drops like any entry on a narrow bar. A click on the chip does what a click on the card does. An older client shows nothing for it.
+
+Set `ui.toast.herdr.in_tab_bar = true` to stop the floating card while the chip is drawn; without the chip (no such entry, or dropped on a narrow bar) the card is drawn as usual. A card that stays floating never covers the tab row.
+
+#### Icons and pills
+
+Every entry type takes five optional style keys:
+
+- `icon` is text shown before the value, followed by two spaces so a Nerd Font glyph, which draws wider than its one cell, keeps a gap.
+- `fg` and `bg` are colours in the theme colour syntax: `#rrggbb`, `#rgb`, `rgb(r,g,b)`, or a name such as `blue`. An entry with a `bg` is drawn as a pill padded by one cell on each side; with only a `fg`, the text is recoloured on the bar. Without `fg`, a pill picks black or white text for contrast. A colour that is not valid hides that entry and `herdr config check` reports it by position.
+- `italic = true` draws the value in italics.
+- `value_fg` is the value's text colour in the `chip` look (below); the pill look ignores it.
+
+If `tab_bar_right_separator` holds a Powerline arrow (a glyph from U+E0B0 to U+E0BF), the arrows take the neighbouring pills' colours, so the pills join into a tmux-style line. The block also opens and closes with an arrow in the same direction, so a left-pointing arrow (such as U+E0B2) leaves a notch at the right end:
+
+```toml
+[ui]
+tab_bar_right_separator = "\ue0b2"
+tab_bar_right = [
+  { type = "load",     icon = "\uf2db", fg = "#1e1e2e", bg = "#f38ba8" },
+  { type = "cpu",      icon = "\uf4bc", fg = "#1e1e2e", bg = "#fab387", mode = "split" },
+  { type = "memory",   icon = "\uf2db", fg = "#1e1e2e", bg = "#cba6f7" },
+  { type = "uptime",   icon = "\uf017", fg = "#1e1e2e", bg = "#f9e2af" },
+  { type = "datetime", icon = "\uf073", fg = "#1e1e2e", bg = "#a6e3a1", format = "%a %d %b %H:%M" },
+  { type = "hostname", icon = "\uf109", fg = "#1e1e2e", bg = "#89b4fa" },
+]
+```
+
+#### Chip look
+
+`tab_bar_right_look = "chip"` draws the entries the way a tmux status line with icon chips does. Each entry's `bg` colours only a chip holding its `icon`, and the value sits on one shared neutral area. Per entry, from left to right: a left-pointing arrow in the chip colour, the chip with the icon (`fg`, or black or white for contrast), a notch into the value area, and the value (italic when set). The default is `"pill"`, the look above. `herdr server reload-config` applies it live.
+
+- `tab_bar_right_value_bg` (default `#31353f`) and `tab_bar_right_value_fg` (default `#abb2bf`) colour the value area and its text. An entry's own `value_fg` overrides the text colour. A colour that is not valid is reported and the default is used.
+- An entry without an `icon` shows only its value on the neutral area, with no chip. An entry without a `bg` uses the theme accent for its chip.
+- `tab_bar_right_separator` is not used in the chip look: the padding of the value area spaces the entries. The `zoom` entry keeps its accent pill.
+- On a narrow tab row the leftmost entries drop first, as in the pill look.
+
+This reproduces the line of a tmux config with a blue load, green uptime, yellow date and orange host chip:
+
+```toml
+[ui]
+tab_bar_right_look = "chip"
+tab_bar_right = [
+  { type = "load",     icon = "\uf2db", fg = "#1b1f27", bg = "#61afef" },
+  { type = "uptime",   icon = "\uf017", fg = "#1b1f27", bg = "#a3be8c" },
+  { type = "datetime", icon = "\uf073", fg = "#1b1f27", bg = "#ebcb8b", format = "%a %d %b %H:%M" },
+  { type = "hostname", icon = "\uf109", fg = "#1b1f27", bg = "#d78700", hosts = {
+      "studio.local" = { alias = "studio" },
+      "laptop.local" = { alias = "laptop" },
+  } },
+]
+```
+
+#### Host aliases and colours
+
+A `hostname` entry takes a `hosts` table that renames or recolours it per machine:
+
+```toml
+{ type = "hostname", icon = "\uf109", bg = "#d78700", hosts = {
+    "studio.local" = { alias = "studio" },
+    "laptop.local" = { alias = "laptop", bg = "#c678dd", value_fg = "#e5c07b" },
+} }
+```
+
+- A key matches the machine's host name exactly, ignoring case and with or without `.local` (`"studio"` and `"STUDIO.local"` both match `studio.local`). There is no prefix or wildcard matching.
+- `alias` replaces the shown text. `fg`, `bg`, `value_fg` and `icon` replace the entry's own value for that machine; keys not set keep the entry's.
+- The host name is resolved on the Herdr server, like the entry itself, so `herdr --remote` shows the far machine's alias and colour.
+- A host key that is not a table, has a wrong value type, an alias that is empty, or a colour that is not valid is ignored and reported by `herdr config check` by position and key; the other hosts and the entry stay. An unknown key inside a host is reported and skipped. `hosts` belongs to `hostname` entries only.
+
+Older clients and clients that cannot read the colours show the same entries without them, with the icon in the text. The colours, and for the chip look the icon, value colour and look, travel as optional fields of the endpoint snapshot, so the stable client endpoint contract is unchanged.
+
+### Dimming unfocused panes
+
+`dim_inactive_panes = true` adds the terminal's faint attribute to unfocused panes, the same faint that Prefix and Navigate mode use, so how strong it is belongs to the host terminal (Ghostty's `faint-opacity`, for one). To get a lighter dim that stays different from Prefix mode, set `inactive_pane_dim = 20` under `[ui]`: how far the text colour of an unfocused pane moves toward the colour behind it, in percent, 0 to 90 (0 is off, an out-of-range value is clamped and reported). It recolours the cells, so the amount is the same in every terminal. The colour behind the text is the cell's own background when an app painted one, else `pane_inactive_bg` when set, else the terminal's background. Default text uses the terminal's foreground, and named or indexed colours use the terminal's palette. Prefix and Navigate mode keep their faint on top, so the two states stay apart. `herdr server reload-config` applies it live, and a layout with a single pane is never dimmed.
+
+Pane border, title, background and inactive-dim options are read by the endpoint server. They apply to that server's pane surfaces for every attached client, including SSH clients. Prefix and Navigate add their stronger faint locally over the server's inactive fade.
 
 ### Outer terminal window title
 
@@ -357,7 +539,23 @@ Agent status uses compact colored dots by default. To distinguish blocked, worki
 status_indicators = "symbols"
 ```
 
-The symbols are static, so this option does not enable spinner animation.
+An agent that is working only because of work it *launched* — a background shell, a background agent, an MCP task still running — is drawn apart from an agent mid-turn: it turns slowly between `■` and `◆`, a square and the same square turned 45° (one swap per eight spinner ticks, so about one and a half seconds at the default rate) instead of spinning, because the agent itself is parked at its prompt and will wake when that work finishes. Both frames are overridable as `background` and `background_alt` in `[ui.state_symbols]`, and the icon and its state text take `[ui.state_colors] background`, which follows `working` until it is set.
+
+A Claude waiting at its prompt reads idle (or done) however many background shells, monitors or agents it keeps running; the status follows what is on screen. `background_mark = "braille"` in `[ui]` shows that work as a mark instead: the icon is one braille cell with a dot per item, filling the right column and then the left, each bottom-up from its middle dots and then its bottom and top ends: `⠠ ⠰ ⢰ ⢸ ⢼ ⢾ ⣾ ⣿` for one to eight, `⣿` for more. It goes blank for 3 of every 16 spinner ticks (0.6 s of every 3.2 s at the default `status_spinner_ms = 200`), so the count blinks once per cycle. With `status_spinner = "off"` the row shows only the small dot (`background` in `[ui.state_symbols]`, `·` by default). The count is read from Claude's footer line under the prompt box. The default `frames` keeps the pulse above and shows nothing extra on idle rows. The setting reloads live.
+
+The symbols themselves are static. In the sidebar's agent rows the working icon still moves: with `status_spinner = "on"` (the default) every working agent's icon steps through a braille snake on the cell's bottom three rows (`⠖ ⠲ ⢲ ⢰ ⣰ ⣠ ⣄ ⣆ ⡆ ⡖`), on one shared tick, `status_spinner_ms` apart (default 200, clamped to 50–2000). The tick is armed only while an agent is working, so an idle session never wakes for it, and the agent's own terminal title is not involved — agents freeze their title spinner when a pane is unfocused, so the title cannot clock the rows that are not focused. Space rows keep the static working glyph. Set `status_spinner = "off"` to keep every working icon static.
+
+`repeat_time_ms` (default 0, which is off; clamped to 0–10000) opens a repeat window after a prefix pane move, like tmux `repeat-time`. After `prefix+h/j/k/l` (focus) or `prefix+shift+h/j/k/l` (swap), the same keys keep moving without the prefix until that many milliseconds pass with no press; each repeat restarts the window, and a `REPEAT` chip shows at the bottom right while it is open. Any other key ends the window and goes to the pane unchanged. The cost: a move key typed right after a move (`prefix l`, then `ls`) is taken as a move, which is why it is off by default. Try 400. `server reload-config` applies it live.
+
+`display_panes_ms` (default 3000, clamped to 500–60000) is how long the `prefix+i` labels stay up, and the same for the size labels that show while you resize a pane or the herdr window. One value sets both; `server reload-config` applies it live.
+
+The symbols style draws `×` blocked, `◐` working, `□` done (finished, not looked at yet), `✓` idle (finished and seen), and `·` unknown. Either style can be adjusted per state with `[ui.state_symbols]`; unset states keep the style's glyph. A value must be exactly one terminal cell wide so the icon column stays aligned — wider or empty values are reported as a config diagnostic and ignored.
+
+```toml
+[ui.state_symbols]
+done = "●"
+idle = "✔"
+```
 
 ### Sidebar row layouts
 
@@ -374,7 +572,7 @@ rows = [
 [ui.sidebar.spaces]
 row_gap = 0
 rows = [
-  ["state_icon", "workspace"],
+  ["state_icon", "machine", "workspace"],
   ["branch", "git_status"],
 ]
 ```
@@ -396,8 +594,9 @@ Space rows accept these built-in tokens:
 
 - `state_icon` — colored icon for the space's rolled-up agent state.
 - `state_text` — text for the rolled-up agent state.
+- `machine` — machine label, only when `spaces_grouping = "merged"` (see [Spaces across machines](#spaces-across-machines)); omitted otherwise.
 - `workspace` — workspace name.
-- `branch` — Git branch when available.
+- `branch` — Git branch when available. A checkout on no branch shows where it is instead — `@a620c06`, or `rebase @a620c06` / `bisect @a620c06` while that operation runs — so the row stays; outside a repository the token is empty.
 - `git_status` — Git ahead and behind counts when nonzero.
 - `$name` — custom workspace metadata named `name`.
 
@@ -409,11 +608,11 @@ A token entry can also be an inline style table:
 [ui.sidebar.agents]
 rows = [
   ["state_icon", { token = "workspace", bold = false }, "tab"],
-  [{ token = "$summary", fg = "#89b4fa", bold = true, dim = false }],
+  [{ token = "$summary", fg = "#89b4fa", bold = true, dim = false, italic = true, keep = true, truncate = "start" }],
 ]
 ```
 
-`fg` accepts strict `#RGB` or `#RRGGBB`. `bold` and `dim` accept booleans. Omitted fields preserve the token's contextual style; explicit `false` removes that modifier. Styling applies to one occurrence, so the same token may look different in another row or agent override. A foreground override replaces all semantic foregrounds inside that occurrence: for example, styled `git_status` ahead and behind counts use one color instead of their default green and red. Token styles never change separators or row backgrounds.
+`fg` accepts strict `#RGB` or `#RRGGBB`. `bold`, `dim`, and `italic` accept booleans. Omitted fields preserve the token's contextual style; explicit `false` removes that modifier. Styling applies to one occurrence, so the same token may look different in another row or agent override. A foreground override replaces all semantic foregrounds inside that occurrence: for example, styled `git_status` ahead and behind counts use one color instead of their default green and red. Token styles never change separators or row backgrounds. Two options shape the row fit rather than the look. `keep = true` gives the token its full width first: when the row is too narrow the other flexible tokens shrink, and are dropped, before it does, and it is dropped last. `truncate = "start"` cuts a token that must shrink from its beginning, with an ellipsis on the left (`…L:20 A:0`), so the end stays visible; the default `"end"` keeps the beginning. For example `[{ token = "branch", dim = false }, "git_status", { token = "$asks", keep = true, truncate = "start" }]` eats the branch first, then the front of `$asks`. With neither option the row fits as before. An unrecognized `truncate` value is reported and treated as `"end"`.
 
 Text-valued tokens also accept up to 16 ordered `rules`. Each rule contains exactly one condition—`equals`, `contains`, `starts_with`, `gt`, or `lt`—and optional `fg`, `bold`, and `dim` overrides:
 
@@ -479,6 +678,24 @@ Metadata reporters provide values only; styling stays in the local sidebar confi
 
 Sidebar row settings affect only the expanded desktop sidebar. Collapsed and mobile views keep their compact layouts.
 
+### Spaces across machines
+
+With more than one machine connected, the spaces sidebar draws one group per machine by default, each with its own machine row. Set `spaces_grouping = "merged"` to draw one list of spaces across every connected machine instead:
+
+```toml
+[ui]
+spaces_grouping = "merged"   # default: "per-host"
+workspace_sort = "priority"
+```
+
+The setting applies on `reload config` and needs no restart. It has an effect only when the client knows more than one machine.
+
+- **Order.** Pinned spaces come first, by machine order and then by pin order. The rest follow the client's own `workspace_sort`. Under `"priority"` a space ranks by its best agent in `workspace_order`, then by how recently its agents changed. Under `"manual"` each machine's spaces keep that machine's own order, one machine after the other; there is no order across machines. A worktree group always moves as one unit. The client's `workspace_sort` decides, not each server's.
+- **Machine tag.** The `machine` token in `[ui.sidebar.spaces] rows` shows the machine's label, in the same dim style as in agent rows. It is in the default rows and has no value outside merged mode. A custom `rows` setting is not rewritten: add `machine` to it. A rule such as `{ token = "machine", rules = [{ equals = "Local", hide = true }] }` tags only the other machines.
+- **Machines that are not online.** A machine that is disconnected, connecting, reconnecting, needs attention or has not sent a snapshot yet keeps its status row at the end of the list, with its cached spaces dim and unnumbered under it. A machine that is online has no row of its own. When it is back, its spaces rejoin the list.
+- **Numbers and keys.** One sequence numbers the online rows in the order they are drawn. `switch_workspace`, the digits in navigate mode, `previous_workspace`, `next_workspace` and navigate up and down all follow it, across machines.
+- **Unchanged.** A new space is created on the active machine. A space can be dragged only within its own machine. Each machine keeps its own worktree-group collapse.
+
 ## Notifications
 
 Herdr can notify you when a background agent finishes or needs input:
@@ -493,6 +710,8 @@ position = "bottom-right"
 ```
 
 Choose `herdr` for an in-app toast, `terminal` for an outer-terminal notification that also works over SSH, `system` for the local OS notification service, or `off` to disable popups. Herdr suppresses popups for the active tab. Search `ui.toast` in the [Config reference](/docs/config-reference/) for positions, delay behavior, and clipboard feedback settings.
+
+Feedback about one pane can be drawn in that pane instead of a fixed spot. `ui.toast.clipboard.position = "pane"` centers the copied-to-clipboard box in the pane the text came from, whether herdr copied it (a mouse selection, a double-click, copy mode) or an app wrote the clipboard with OSC 52. `ui.toast.herdr.pane_feedback = "pane"` does the same for the notes a pane action leaves, such as a refused pane move or a failed clear scrollback, centered in the pane that was focused. Both fall back to their usual spot when the pane is not in view or is too small for the box. Agent notifications keep `ui.toast.herdr.position`, since they are about panes elsewhere.
 
 On macOS, `system` tries `terminal-notifier` first and falls back to `/usr/bin/osascript` when it is unavailable or fails. The fallback appears as Script Editor in Notification Center and cannot activate the hosting terminal. Install `terminal-notifier` with `brew install terminal-notifier`. For a supported, detected terminal, it can activate the terminal app when you click the notification. Alternatively, choose `terminal` to let a supported outer terminal own the notification.
 
@@ -510,6 +729,13 @@ request_path = "sounds/request.mp3"
 ```
 
 `path` sets one sound for all sound notifications. `done_path` and `request_path` override only the finished and needs-input sounds.
+
+To turn off one sound, set its switch to `false`. Herdr then starts no audio player for it at all:
+
+```toml
+[ui.sound]
+done = false
+```
 
 Per-agent sound overrides accept `default`, `on`, or `off`. Use detected agent labels such as `claude`, `codex`, `devin`, or `droid` as keys. Droid is muted by default.
 
@@ -561,6 +787,48 @@ startup_per_agent_delay_ms = 100
 Automatic restores start one agent at a time, 100 milliseconds apart by default, to reduce startup contention. The first eligible agent starts immediately. Set `startup_per_agent_delay_ms = 0` to disable spacing. Manual launches and explicit terminal attaches are unaffected. Restart the Herdr server to apply changes.
 
 Only panes with a valid native session reference from an official integration can resume; other panes restore as normal shells. See [Session state and restore](/docs/session-state/) for supported Agents and persistence behavior.
+
+## Codex on the shared app-server daemon
+
+Tools that message Codex sessions from outside, such as a peer-messaging tool, can reach only threads that live on the shared Codex app-server daemon. Herdr can start and resume Codex panes there:
+
+```toml
+[agents.codex]
+app_server = true
+# app_server_socket = "~/.codex/app-server-control/app-server-control.sock"
+name_threads = true
+```
+
+With `app_server = true`, `herdr agent start --kind codex` and the restore of a Codex pane add `--remote unix://<app_server_socket>` and `-C <pane cwd>`. The cwd matters: on the daemon, a thread started without `-C` takes the daemon's directory. Arguments you pass after `--` win, so a `--remote` or `-C` of your own is kept.
+
+With `name_threads = true` as well, herdr names the pane's daemon thread after the pane's agent name, so other tools can address it by that name, and renames the thread when you rename the agent. A new pane's thread is found as the only unnamed thread in the pane's directory created since the launch. When two Codex panes start in the same directory at once, herdr names neither until Codex reports each session at its first turn. Ephemeral threads cannot take a name and are skipped. Naming runs in the background and never blocks or fails a launch; results go to the server log.
+
+Both switches are off by default, apply to the next launch after a config reload, and do nothing on Windows. Turning `name_threads` off leaves `app_server` working exactly as before.
+
+## Herdr Core options
+
+These `[experimental]` options choose where panes run and what Herdr shares with Herdr Core. All of them apply on `herdr server reload-config`. `herdr --default-config` does not list them yet.
+
+```toml
+[experimental]
+runtime = "pty"
+pane_jobs = false
+core_pty_panes = []
+core_status_mirror = false
+core_spaces_doc = false
+core_extras_doc = false
+core_label_sync = false
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `runtime` | `"pty"` | Which backend new panes run on: `"pty"` or `"core"`, a Herdr Core terminal (Linux and macOS only; Herdr falls back to the PTY when Core is not usable). Restored panes that start a fresh program follow it too. Running panes, and programs a live handoff adopts, keep their backend. See [Session state and restore](/docs/session-state/#herdr-core-panes-when-the-core-stops-or-crashes). |
+| `pane_jobs` | `false` | macOS only. Start each new PTY pane under its own launchd job, so stopping an app launched from one pane can end at most that pane. A pane whose job macOS ends (a logout, a stop) is kept, suspended, and starts again in place with its agent resumed. Existing panes keep how they started. |
+| `core_pty_panes` | `[]` | Glob patterns for panes that always start on the PTY, even with `runtime = "core"`. See [Keeping a pane on the PTY](/docs/session-state/#keeping-a-pane-on-the-pty). |
+| `core_status_mirror` | `false` | Write each Herdr Core pane's agent status into Herdr Core, so Herdr Mobile's Inbox shows it. Linux and macOS only. See [What Herdr shares with the Herdr apps](/docs/session-state/#what-herdr-shares-with-the-herdr-apps). |
+| `core_spaces_doc` | `false` | Publish workspaces, tabs and splits into Herdr Core as the `herdr-app` document. An edit made in an app is overwritten. Linux and macOS only. |
+| `core_extras_doc` | `false` | Publish space pins, custom names, metadata tokens, pane labels, agent names and open todo references as the `herdr-max` document. Herdr never reads it back. Linux and macOS only. |
+| `core_label_sync` | `false` | Share which agents you have read, and which are pinned, through the `herdr.seen` and `herdr.pinned` labels on Herdr Core terminals. Linux and macOS only. |
 
 ## IME cursor tracking
 

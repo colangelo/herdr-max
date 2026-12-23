@@ -214,6 +214,12 @@ impl App {
         binding: &crate::config::CustomCommandKeybind,
         selected_text: Option<String>,
     ) -> io::Result<()> {
+        // A view's custom commands and plugin actions would run here with
+        // this Mac's API socket and the far side's pane ids (review M4.1).
+        #[cfg(unix)]
+        if let Some(refusal) = self.view_refusal("a custom command") {
+            return Err(io::Error::other(refusal));
+        }
         match binding.action {
             crate::config::CustomCommandAction::Shell => self.spawn_custom_command(binding),
             crate::config::CustomCommandAction::Pane => {
@@ -355,6 +361,7 @@ impl App {
                 context: format!("focused pane {public_pane_id}"),
                 position: None,
                 target: None,
+                anchor_pane: None,
             });
         }
         Ok(())
@@ -730,6 +737,74 @@ mod tests {
         assert_eq!(error.error.code, "stale_content");
     }
 
+    // M4.1 (core-phase5 D6): in a view, a custom command would run on this
+    // Mac with its API socket and the far side's pane ids; every action is
+    // refused and nothing runs.
+    /// What a started custom command leaves in the app: detached children,
+    /// and terminals (a pane or popup command runs in one).
+    #[cfg(unix)]
+    fn started(app: &crate::app::App) -> (usize, usize) {
+        (
+            app.detached_process_children.len(),
+            app.terminal_runtimes.len(),
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_view_runs_no_custom_command() {
+        for action in [
+            crate::config::CustomCommandAction::Shell,
+            crate::config::CustomCommandAction::Popup,
+            crate::config::CustomCommandAction::Pane,
+            crate::config::CustomCommandAction::PluginAction,
+        ] {
+            let mut app = test_app();
+            app.view = Some(crate::app::view_layout::ViewApp::new(
+                crate::core_machine::MachineName::parse("loop").unwrap(),
+            ));
+            let path = std::path::PathBuf::from(format!(
+                "/var/tmp/herdr-view-command-{}-{:?}",
+                std::process::id(),
+                action
+            ));
+            let _ = std::fs::remove_file(&path);
+            let mut command = binding(action);
+            command.command = format!("printf ran > {}", path.display());
+            let error = app
+                .execute_custom_command_binding(&command, None)
+                .expect_err("refused in a view");
+            assert!(error.to_string().contains("view of loop"), "{error}");
+            // Whatever starts a command leaves it in the app in the same call:
+            // a detached child, or a terminal for a pane or popup. The view
+            // has none, so nothing started; no process to wait for.
+            assert_eq!(started(&app), (0, 0), "{action:?} started in a view");
+            assert!(!path.exists(), "{action:?} ran");
+        }
+        // The control: the same shell, pane and popup actions outside a view
+        // do leave what `started` counts.
+        for action in [
+            crate::config::CustomCommandAction::Shell,
+            crate::config::CustomCommandAction::Popup,
+            crate::config::CustomCommandAction::Pane,
+        ] {
+            let mut plain = test_app();
+            plain
+                .state
+                .workspaces
+                .push(crate::workspace::Workspace::test_new("near"));
+            plain.state.ensure_test_terminals();
+            plain.state.active = Some(0);
+            let before = started(&plain);
+            let mut command = binding(action);
+            command.command = "true".into();
+            plain
+                .execute_custom_command_binding(&command, None)
+                .expect("runs outside a view");
+            assert_ne!(started(&plain), before, "{action:?} left nothing to count");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn shell_command_invocation_executes_endpoint_owned_definition() {
@@ -761,10 +836,13 @@ mod tests {
         let success: crate::api::schema::SuccessResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(success.result, crate::api::schema::ResponseResult::Ok {});
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while !path.exists() && std::time::Instant::now() < deadline {
+        // The shell creates the file before printf writes it, so wait for
+        // the content, not for the file.
+        let read = || std::fs::read_to_string(&path).unwrap_or_default();
+        while read() != "invoked" && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "invoked");
+        assert_eq!(read(), "invoked");
         let _ = std::fs::remove_file(path);
     }
 

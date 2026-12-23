@@ -18,6 +18,25 @@ impl App {
         respond_to: std::sync::mpsc::Sender<String>,
         client_local: bool,
     ) -> bool {
+        // A view's folders are the far Mac's: every worktree method would
+        // run git on this Mac at a far path, and a list or open would show
+        // this Mac's checkouts and branches (review L4.3, M1).
+        #[cfg(unix)]
+        if matches!(
+            request.method,
+            crate::api::schema::Method::WorktreeCreate(_)
+                | crate::api::schema::Method::WorktreeRemove(_)
+                | crate::api::schema::Method::WorktreeList(_)
+                | crate::api::schema::Method::WorktreeOpen(_)
+        ) {
+            if let Some(refusal) = self.view_refusal("a worktree") {
+                Self::send_api_response(
+                    respond_to,
+                    encode_error(request.id, "invalid_request", refusal),
+                );
+                return true;
+            }
+        }
         match request.method {
             crate::api::schema::Method::WorktreeList(_)
             | crate::api::schema::Method::WorktreeOpen(_) => {

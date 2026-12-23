@@ -1,3 +1,4 @@
+use crate::build_info::{named_eprintln, named_println};
 use std::io::IsTerminal as _;
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -16,13 +17,27 @@ const HELP: &str = "Usage:
   herdr machine remove <profile-id>
   herdr machine enable <profile-id>
   herdr machine disable <profile-id>
+  herdr machine add --core <ssh-target> [--name <name>] [--remote-session <core-session>] [--ssh-config <file>]
+  herdr machine rm --core <name>
+  herdr machine login <name>
+  herdr machine wake <name> [--for <30m|2h|90s>]
+  herdr machine status --core [<name>] [--json]
 
 Add prepares the remote Herdr installation and starts its server before saving.
 Missing or incompatible installations require approval in an interactive terminal.
 Changes apply automatically to open local Herdr clients.
 Removing or disabling a machine leaves its remote sessions running.
 Saved machines contain only a label, SSH target, explicit Herdr session, and enabled state.
-SSH credentials and key material remain owned by OpenSSH.";
+SSH credentials and key material remain owned by OpenSSH.
+
+--core adds the machine to this herdr session's herdr-core instead (a person,
+in a terminal, never --install). Core reaches it through `herdr core-link`,
+which runs each dial as a fresh ssh login with no master and closes the gate
+after a Tailscale check, a stalled or failed login, or a far core that is not
+running; `herdr machine login` reopens it. A link is allowed only while a lease
+is in force: 10 min after input in a herdr client, or `herdr machine wake` (30 min
+by default). Core's own reconnects get one retry, then wait for a person to act.
+status --core reports each gate.";
 
 #[derive(Serialize)]
 struct MachineListRow<'a> {
@@ -35,7 +50,13 @@ struct MachineListRow<'a> {
 }
 
 pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
+    let core = args.iter().any(|arg| arg == "--core");
     match args.first().map(String::as_str) {
+        Some("add") if core => core_command(CoreVerb::Add, &args[1..]),
+        Some("rm" | "remove") if core => core_command(CoreVerb::Remove, &args[1..]),
+        Some("status") if core => core_command(CoreVerb::Status, &args[1..]),
+        Some("login") => core_command(CoreVerb::Login, &args[1..]),
+        Some("wake") => core_command(CoreVerb::Wake, &args[1..]),
         Some("list") => list(&args[1..]),
         Some("status") => status(&args[1..]),
         Some("reconnect") => reconnect(&args[1..]),
@@ -45,13 +66,43 @@ pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
         Some("enable") => set_enabled(&args[1..], true),
         Some("disable") => set_enabled(&args[1..], false),
         Some("help" | "--help" | "-h") => {
-            println!("{HELP}");
+            named_println!("{HELP}");
             Ok(0)
         }
         _ => {
-            eprintln!("{HELP}");
+            named_eprintln!("{HELP}");
             Ok(2)
         }
+    }
+}
+
+enum CoreVerb {
+    Add,
+    Remove,
+    Status,
+    Login,
+    Wake,
+}
+
+/// The core machine verbs (openspec/changes/core-phase5); herdr-core and so
+/// core machines are macOS and Linux only.
+fn core_command(verb: CoreVerb, args: &[String]) -> std::io::Result<i32> {
+    #[cfg(unix)]
+    {
+        use crate::core_machine::command;
+        match verb {
+            CoreVerb::Add => command::add(args),
+            CoreVerb::Remove => command::remove(args),
+            CoreVerb::Status => command::status(args),
+            CoreVerb::Login => command::login(args),
+            CoreVerb::Wake => command::wake(args),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (verb, args);
+        named_eprintln!("core machines need herdr-core, which runs on macOS and Linux");
+        Ok(2)
     }
 }
 
@@ -60,7 +111,7 @@ fn list(args: &[String]) -> std::io::Result<i32> {
         [] => false,
         [flag] if flag == "--json" => true,
         _ => {
-            eprintln!("usage: herdr machine list [--json]");
+            named_eprintln!("usage: herdr machine list [--json]");
             return Ok(2);
         }
     };
@@ -78,14 +129,11 @@ fn list(args: &[String]) -> std::io::Result<i32> {
         })
         .collect::<Vec<_>>();
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rows).map_err(std::io::Error::other)?
-        );
+        println!("{}", super::json_text_pretty(&rows));
         return Ok(0);
     }
     if rows.is_empty() {
-        println!("No saved SSH machines.");
+        named_println!("No saved SSH machines.");
         return Ok(0);
     }
     for row in rows {
@@ -115,7 +163,7 @@ fn status(args: &[String]) -> std::io::Result<i32> {
         } else if !arg.starts_with('-') && selector.is_none() {
             selector = Some(arg.as_str());
         } else {
-            eprintln!("usage: herdr machine status [<label-or-id>] [--json]");
+            named_eprintln!("usage: herdr machine status [<label-or-id>] [--json]");
             return Ok(2);
         }
     }
@@ -124,7 +172,7 @@ fn status(args: &[String]) -> std::io::Result<i32> {
         Some(selector) => match super::target::resolve_machine(&catalog.ssh, selector) {
             Ok(profile) => vec![profile],
             Err(error) => {
-                eprintln!("{error}");
+                named_eprintln!("{error}");
                 return Ok(2);
             }
         },
@@ -158,10 +206,7 @@ fn status(args: &[String]) -> std::io::Result<i32> {
         })
         .collect::<Vec<_>>();
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rows).map_err(std::io::Error::other)?
-        );
+        println!("{}", super::json_text_pretty(&rows));
     } else {
         for row in &rows {
             println!("{}\t{}\t{}", row.id, row.label, row.status);
@@ -170,7 +215,7 @@ fn status(args: &[String]) -> std::io::Result<i32> {
             }
         }
         if rows.is_empty() {
-            println!("No saved SSH machines.");
+            named_println!("No saved SSH machines.");
         }
     }
     Ok(i32::from(rows.iter().any(|row| row.error.is_some())))
@@ -179,28 +224,28 @@ fn status(args: &[String]) -> std::io::Result<i32> {
 fn reconnect(args: &[String]) -> std::io::Result<i32> {
     use std::io::IsTerminal;
     let [selector] = args else {
-        eprintln!("usage: herdr machine reconnect <label-or-id>");
+        named_eprintln!("usage: herdr machine reconnect <label-or-id>");
         return Ok(2);
     };
     let catalog = load_catalog()?;
     let profile = match super::target::resolve_machine(&catalog.ssh, selector) {
         Ok(profile) => profile,
         Err(error) => {
-            eprintln!("{error}");
+            named_eprintln!("{error}");
             return Ok(2);
         }
     };
     if !std::io::stdin().is_terminal() {
-        eprintln!("reconnect requires an interactive terminal; use herdr machine status for noninteractive checks");
+        named_eprintln!("reconnect requires an interactive terminal; use herdr machine status for noninteractive checks");
         return Ok(2);
     }
     let mut authentication = crate::remote::ssh_authentication_command(&profile.target)?;
     if !authentication.command.status()?.success() {
-        eprintln!("SSH authentication failed; the saved machine was not changed.");
+        named_eprintln!("SSH authentication failed; the saved machine was not changed.");
         return Ok(1);
     }
     crate::remote::check_saved_ssh(&profile.target, &profile.session)?;
-    println!(
+    named_println!(
         "Machine {} is reachable. Open Herdr clients retry within 30 seconds.",
         profile.id
     );
@@ -304,7 +349,7 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     } = match parse_add_args(args) {
         Ok(args) => args,
         Err(error) => {
-            eprintln!("{error}");
+            named_eprintln!("{error}");
             return Ok(2);
         }
     };
@@ -321,7 +366,7 @@ fn add(args: &[String]) -> std::io::Result<i32> {
             match discovered {
                 Ok(session) => session,
                 Err(error) => {
-                    eprintln!("error: {error}; machine was not saved");
+                    named_eprintln!("error: {error}; machine was not saved");
                     crate::remote::print_saved_ssh_error_hint(&error, &target);
                     return Ok(1);
                 }
@@ -334,14 +379,14 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     let mut catalog = load_catalog()?;
     if label_is_default {
         if let Err(error) = check_default_label(&catalog, &label) {
-            eprintln!("error: {error}");
+            named_eprintln!("error: {error}");
             return Ok(2);
         }
     }
     match catalog.add_ssh(label.clone(), &target, session.clone()) {
         Ok(_) => {}
         Err(error) => {
-            eprintln!("error: {error}");
+            named_eprintln!("error: {error}");
             return Ok(2);
         }
     }
@@ -352,7 +397,7 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     {
         Ok(metadata) => metadata,
         Err(error) => {
-            eprintln!("error: {error}; machine was not saved");
+            named_eprintln!("error: {error}; machine was not saved");
             crate::remote::print_saved_ssh_error_hint(&error, &target);
             return Ok(1);
         }
@@ -365,14 +410,14 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     })?;
     if label_is_default {
         if let Err(error) = check_default_label(&catalog, &label) {
-            eprintln!("error: {error}; machine was not saved");
+            named_eprintln!("error: {error}; machine was not saved");
             return Ok(2);
         }
     }
     let id = match catalog.add_ssh(label, &target, &session) {
         Ok(id) => id,
         Err(error) => {
-            eprintln!("error: {error}");
+            named_eprintln!("error: {error}");
             return Ok(2);
         }
     };
@@ -385,8 +430,8 @@ fn add(args: &[String]) -> std::io::Result<i32> {
         crate::client::endpoint::SshMetadataCache::new(id.as_str(), &target, &session)?
             .store(&metadata);
     }
-    println!("Saved SSH machine {id}. Remote server is ready.");
-    println!("Open Herdr clients connect automatically.");
+    named_println!("Saved SSH machine {id}. Remote server is ready.");
+    named_println!("Open Herdr clients connect automatically.");
     Ok(0)
 }
 
@@ -467,37 +512,46 @@ fn render_remote_session_picker(
     output.flush()
 }
 
-fn rename(args: &[String]) -> std::io::Result<i32> {
+/// The profile id and label of `machine rename`, with `--label` before or
+/// after the id.
+fn parse_rename_args(args: &[String]) -> Option<(String, String)> {
     let args = super::expand_equals_args(args, &["--label"]);
-    let [raw_id, flag, label] = args.as_slice() else {
-        eprintln!("usage: herdr machine rename <profile-id> --label <label>");
+    match args.as_slice() {
+        [flag, label, raw_id] | [raw_id, flag, label]
+            if flag == "--label" && !raw_id.starts_with('-') =>
+        {
+            Some((raw_id.clone(), label.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn rename(args: &[String]) -> std::io::Result<i32> {
+    let Some((raw_id, label)) = parse_rename_args(args) else {
+        named_eprintln!("usage: herdr machine rename <profile-id> --label <label>");
         return Ok(2);
     };
-    if flag != "--label" {
-        eprintln!("usage: herdr machine rename <profile-id> --label <label>");
-        return Ok(2);
-    }
-    let id = match ProfileId::parse(raw_id.clone()) {
+    let id = match ProfileId::parse(raw_id) {
         Ok(id) => id,
         Err(error) => {
-            eprintln!("error: {error}");
+            named_eprintln!("error: {error}");
             return Ok(2);
         }
     };
     let mut catalog = load_catalog()?;
-    match catalog.rename_ssh(&id, label) {
+    match catalog.rename_ssh(&id, &label) {
         Ok(true) => {}
         Ok(false) => {
-            eprintln!("machine profile {id} was not found");
+            named_eprintln!("machine profile {id} was not found");
             return Ok(1);
         }
         Err(error) => {
-            eprintln!("error: {error}");
+            named_eprintln!("error: {error}");
             return Ok(2);
         }
     }
     store_catalog(&catalog)?;
-    println!("Renamed SSH machine {id}.");
+    named_println!("Renamed SSH machine {id}.");
     Ok(0)
 }
 
@@ -520,7 +574,7 @@ fn remove(args: &[String]) -> std::io::Result<i32> {
         })
         .transpose()?;
     if !catalog.remove_ssh(&id) {
-        eprintln!("machine profile {id} was not found");
+        named_eprintln!("machine profile {id} was not found");
         return Ok(1);
     }
     store_catalog(&catalog)?;
@@ -530,7 +584,7 @@ fn remove(args: &[String]) -> std::io::Result<i32> {
     if catalog.selected_profile != previous_selection {
         catalog.store_selection().map_err(std::io::Error::other)?;
     }
-    println!("Removed SSH machine {id}.");
+    named_println!("Removed SSH machine {id}.");
     Ok(0)
 }
 
@@ -543,14 +597,14 @@ fn set_enabled(args: &[String], enabled: bool) -> std::io::Result<i32> {
     let mut catalog = load_catalog()?;
     let previous_selection = catalog.selected_profile.clone();
     if !catalog.set_enabled(&id, enabled) {
-        eprintln!("machine profile {id} was not found");
+        named_eprintln!("machine profile {id} was not found");
         return Ok(1);
     }
     store_catalog(&catalog)?;
     if catalog.selected_profile != previous_selection {
         catalog.store_selection().map_err(std::io::Error::other)?;
     }
-    println!(
+    named_println!(
         "{} SSH machine {id}.",
         if enabled { "Enabled" } else { "Disabled" }
     );
@@ -559,13 +613,13 @@ fn set_enabled(args: &[String], enabled: bool) -> std::io::Result<i32> {
 
 fn one_profile_id(args: &[String], usage: &str) -> std::io::Result<Option<ProfileId>> {
     let [raw] = args else {
-        eprintln!("{usage}");
+        named_eprintln!("{usage}");
         return Ok(None);
     };
     match ProfileId::parse(raw.clone()) {
         Ok(id) => Ok(Some(id)),
         Err(error) => {
-            eprintln!("error: {error}");
+            named_eprintln!("error: {error}");
             Ok(None)
         }
     }
@@ -617,6 +671,32 @@ mod tests {
                 },
                 "{args:?}"
             );
+        }
+    }
+
+    #[test]
+    fn rename_parser_accepts_label_before_or_after_the_id() {
+        for args in [
+            vec!["921b27a9", "--label", "agent1"],
+            vec!["--label", "agent1", "921b27a9"],
+            vec!["--label=agent1", "921b27a9"],
+            vec!["921b27a9", "--label=agent1"],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(
+                parse_rename_args(&args),
+                Some(("921b27a9".to_owned(), "agent1".to_owned())),
+                "{args:?}"
+            );
+        }
+        for args in [
+            vec!["921b27a9"],
+            vec!["921b27a9", "--name", "agent1"],
+            vec!["--label", "agent1", "--label"],
+            vec!["921b27a9", "agent1", "--label"],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(parse_rename_args(&args), None, "{args:?}");
         }
     }
 

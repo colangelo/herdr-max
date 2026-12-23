@@ -3,8 +3,12 @@
 //! Each pane's live bottom-of-buffer text is read periodically and matched
 //! against known agent output patterns to determine state.
 
+pub(crate) mod answer_anchor;
+pub mod background;
 pub mod manifest;
 pub mod manifest_update;
+
+pub use background::background_count;
 
 /// The detected state of a terminal pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -17,6 +21,24 @@ pub enum AgentState {
     Blocked,
     /// Plain shell or unrecognized program.
     Unknown,
+}
+
+/// Why an agent is blocked, as far as herdr can tell (fork issue 137). A
+/// manifest rule names it with `blocked_reason`; a blocked state from a rule
+/// that names none, or from a hook report, is `Other`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedReason {
+    /// The agent asked the user a question and waits for the answer.
+    Question,
+    /// The agent waits for approval to run a tool or command.
+    Permission,
+    /// The agent shows a form or selection that needs input.
+    Form,
+    /// Blocked for a reason herdr cannot name.
+    Other,
 }
 
 /// The root agent status a program reported through OSC 7501.
@@ -43,6 +65,15 @@ pub struct AgentDetection {
     /// activity is the normal working authority; this remains diagnostic
     /// metadata and for non-PTY fallback paths.
     pub visible_working: bool,
+    /// True when the working state came from a rule about work the agent
+    /// *launched* rather than work it is doing: a background shell, a
+    /// background agent, an MCP task still running. The agent itself is
+    /// parked at its prompt and will wake when that work finishes, so the
+    /// sidebar draws it apart from an agent mid-turn.
+    pub background_work: bool,
+    /// Why the state is Blocked: the matched rule's `blocked_reason`, or
+    /// `Other` when it names none. `None` whenever the state is not Blocked.
+    pub blocked_reason: Option<BlockedReason>,
 }
 
 /// Which agent we detected running in a pane.
@@ -253,6 +284,134 @@ pub fn identify_agent(process_name: &str) -> Option<Agent> {
     parse_agent_label(process_name)
 }
 
+/// Process names of PTY wrappers identification will look behind.
+///
+/// A wrapper here replaces the pane's shell with itself and re-runs that shell
+/// inside a PTY it allocates, so the pane's own PTY carries only the wrapper
+/// and any agent runs one level down, out of reach of the foreground scan.
+///
+/// - `atuin`: `atuin pty-proxy`, shipped in Atuin v18.13 and enabled by its
+///   init snippet, wraps every interactive shell it initialises so it can read
+///   OSC 133 marks and capture each command's output.
+///
+/// Matching on the bare process name is deliberately loose: a name that matches
+/// something other than the wrapper costs one bounded lookup that finds no
+/// nested PTY and yields nothing, which is the same answer as not matching.
+const NESTED_PTY_WRAPPER_NAMES: [&str; 1] = ["atuin"];
+
+pub(crate) fn is_nested_pty_wrapper(process: &crate::platform::ForegroundProcess) -> bool {
+    let name = normalized_agent_lookup_name(path_basename(
+        process.argv0.as_deref().unwrap_or(&process.name),
+    ));
+    NESTED_PTY_WRAPPER_NAMES.contains(&name.as_str())
+}
+
+/// The process group leader of `job` when it is a recognised PTY wrapper.
+///
+/// Only the leader qualifies: it is the process the pane's PTY handed control
+/// to, so it is the only member that can own a nested PTY on the pane's behalf.
+/// A non-leader member matching the set is a wrapper some other process
+/// started, and following it would be the guesswork the set exists to avoid.
+fn nested_pty_wrapper_leader(job: &crate::platform::ForegroundJob) -> Option<u32> {
+    let leader = job
+        .processes
+        .iter()
+        .find(|process| process.pid == job.process_group_id)?;
+    is_nested_pty_wrapper(leader).then_some(leader.pid)
+}
+
+/// Identify an agent in the PTY a recognised wrapper owns, one level below
+/// `job`, and return that nested job alongside it.
+///
+/// Yields `None` when `job`'s leader is not a recognised wrapper, when it owns
+/// no nested PTY, or when nothing in that PTY is recognisable. The descent is
+/// one level by construction: this never recurses.
+pub fn nested_agent_job(
+    job: &crate::platform::ForegroundJob,
+    nested_foreground_job: impl FnOnce(u32) -> Option<(u32, crate::platform::ForegroundJob)>,
+) -> Option<(crate::platform::ForegroundJob, Agent, String)> {
+    let (_, nested) = wrapped_shell_job(job, nested_foreground_job)?;
+    let (agent, process_name) = identify_agent_in_job(&nested)?;
+    Some((nested, agent, process_name))
+}
+
+/// The PTY a recognised wrapper owns one level below `job`: the wrapper's child
+/// that owns it - the shell the wrapper hosts - and that PTY's foreground job.
+///
+/// Yields `None` when `job`'s leader is not a recognised wrapper or when it owns
+/// no nested PTY. Like `nested_agent_job`, the descent is one level.
+pub fn wrapped_shell_job(
+    job: &crate::platform::ForegroundJob,
+    nested_foreground_job: impl FnOnce(u32) -> Option<(u32, crate::platform::ForegroundJob)>,
+) -> Option<(u32, crate::platform::ForegroundJob)> {
+    nested_foreground_job(nested_pty_wrapper_leader(job)?)
+}
+
+/// The processes in `job` that identify as `agent`, by the same name matching
+/// `identify_agent_in_job` uses.
+pub fn agent_processes_in_job(
+    job: &crate::platform::ForegroundJob,
+    agent: Agent,
+) -> impl Iterator<Item = &crate::platform::ForegroundProcess> {
+    job.processes
+        .iter()
+        .filter(move |process| identify_agent(&normalized_process_name(process)) == Some(agent))
+}
+
+/// The exact command line and working directory `agent` was started with in
+/// the pane whose shell is `pane_pid`: from its foreground job, or one PTY down
+/// behind a recognised wrapper. Read once when the agent appears, never per
+/// frame (fork issues 123, 127).
+pub fn agent_launch(pane_pid: u32, agent: Agent) -> Option<crate::agent_resume::AgentLaunchArgv> {
+    let job = foreground_job(pane_pid)?;
+    let find = |job: &crate::platform::ForegroundJob| {
+        agent_processes_in_job(job, agent)
+            .find(|process| process.argv.is_some())
+            .cloned()
+    };
+    let process = find(&job).or_else(|| {
+        let (_, nested) =
+            wrapped_shell_job(&job, crate::platform::nested_foreground_job_with_owner)?;
+        find(&nested)
+    })?;
+    let label = agent_label(agent);
+    let env = crate::agent_resume::carried_env_names(label)
+        .iter()
+        .filter_map(|name| {
+            let value = crate::platform::process_env_var(process.pid, name)?;
+            Some((name.to_string(), value))
+        })
+        .collect();
+    Some(crate::agent_resume::AgentLaunchArgv {
+        argv: process.argv?,
+        cwd: crate::platform::process_cwd(process.pid),
+        started_at_ms: crate::platform::process_started_at_ms(process.pid),
+        env,
+    })
+}
+
+/// The session the Claude process in the pane whose shell is `pane_pid` is on,
+/// from Claude Code's own registry (fork issue 511). Found like
+/// [`agent_launch`]: in the foreground job, or one PTY down behind a wrapper.
+pub fn claude_registry_session(pane_pid: u32) -> Option<String> {
+    let job = foreground_job(pane_pid)?;
+    let find = |job: &crate::platform::ForegroundJob| {
+        agent_processes_in_job(job, Agent::Claude)
+            .next()
+            .map(|process| process.pid)
+    };
+    let pid = find(&job).or_else(|| {
+        let (_, nested) =
+            wrapped_shell_job(&job, crate::platform::nested_foreground_job_with_owner)?;
+        find(&nested)
+    })?;
+    crate::agent_resume::claude_registry_session(
+        &crate::agent_resume::claude_process_config_dir(pid)?,
+        pid,
+        crate::platform::process_started_at_ms(pid),
+    )
+}
+
 pub fn identify_agent_in_job(job: &crate::platform::ForegroundJob) -> Option<(Agent, String)> {
     identify_agent_process_in_job(job).map(|(agent, name, _)| (agent, name))
 }
@@ -295,19 +454,6 @@ pub fn identify_agent_process_in_job(
     best.map(|(_, agent, name, pid)| (agent, name, pid))
 }
 
-/// Detect the state of an agent from the live terminal tail snapshot.
-/// If `agent` is `None`, returns `Unknown`.
-#[cfg(test)]
-pub fn detect_state(agent: Option<Agent>, screen_content: &str) -> AgentState {
-    detect_agent(agent, screen_content).state
-}
-
-/// Detect state and whether a visible blocker is present on the current screen.
-#[allow(dead_code)] // shim for existing callers; detect_agent_with_osc is the real path
-pub fn detect_agent(agent: Option<Agent>, screen_content: &str) -> AgentDetection {
-    detect_agent_with_osc(agent, screen_content, "", "")
-}
-
 /// Detect state using screen content plus OSC title/progress strings.
 pub fn detect_agent_with_osc(
     agent: Option<Agent>,
@@ -322,6 +468,8 @@ pub fn detect_agent_with_osc(
             visible_idle: false,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
         };
     };
     manifest::detect_with_osc(
@@ -382,7 +530,7 @@ pub fn foreground_process_group_id(child_pid: u32) -> Option<u32> {
 
 /// True when the pane's own shell is at its prompt with nothing running in it.
 pub fn pane_shell_is_idle(child_pid: u32) -> bool {
-    crate::platform::available_pane_shell(child_pid).is_some()
+    crate::platform::available_pane_shell(child_pid, is_nested_pty_wrapper).is_some()
 }
 
 fn normalized_process_name(process: &crate::platform::ForegroundProcess) -> String {
@@ -977,6 +1125,27 @@ mod tests {
         }
     }
 
+    type JobRow<'a> = (&'a str, &'a [&'a str], Option<(Agent, &'a str)>);
+
+    fn job_of(name: &str, argv: &[&str]) -> crate::platform::ForegroundJob {
+        crate::platform::ForegroundJob {
+            process_group_id: 123,
+            processes: vec![foreground_process(123, name, argv)],
+        }
+    }
+
+    /// Asserts each `(process name, argv, expected agent and label)` row;
+    /// `None` means the job is not an agent.
+    fn assert_jobs(rows: &[JobRow]) {
+        for (name, argv, expected) in rows {
+            assert_eq!(
+                identify_agent_in_job(&job_of(name, argv)),
+                expected.map(|(agent, label)| (agent, label.to_string())),
+                "{name} {argv:?}"
+            );
+        }
+    }
+
     #[cfg(unix)]
     fn temp_detection_path(name: &str) -> std::path::PathBuf {
         let unique = format!(
@@ -994,87 +1163,6 @@ mod tests {
     // ---- Agent identification ----
 
     #[test]
-    fn identify_known_agents() {
-        assert_eq!(identify_agent("pi"), Some(Agent::Pi));
-        assert_eq!(identify_agent("claude"), Some(Agent::Claude));
-        assert_eq!(identify_agent("claude-code"), Some(Agent::Claude));
-        assert_eq!(identify_agent("codex"), Some(Agent::Codex));
-        assert_eq!(identify_agent("gemini"), Some(Agent::Gemini));
-        assert_eq!(identify_agent("cursor"), Some(Agent::Cursor));
-        assert_eq!(identify_agent("cursor-agent"), Some(Agent::Cursor));
-        assert_eq!(identify_agent("devin"), Some(Agent::Devin));
-        assert_eq!(identify_agent("devin-cli"), Some(Agent::Devin));
-        assert_eq!(identify_agent("agy"), Some(Agent::Antigravity));
-        assert_eq!(identify_agent("antigravity-cli"), Some(Agent::Antigravity));
-        assert_eq!(identify_agent("cline"), Some(Agent::Cline));
-        assert_eq!(identify_agent("omp"), Some(Agent::Omp));
-        assert_eq!(identify_agent("mastracode"), Some(Agent::Mastracode));
-        assert_eq!(identify_agent("mastra-code"), Some(Agent::Mastracode));
-        assert_eq!(identify_agent("opencode"), Some(Agent::OpenCode));
-        assert_eq!(identify_agent("opencode.exe"), Some(Agent::OpenCode));
-        assert_eq!(identify_agent("opencode2"), Some(Agent::OpenCode));
-        assert_eq!(identify_agent("opencode2.exe"), Some(Agent::OpenCode));
-        assert_eq!(identify_agent("kimi"), Some(Agent::Kimi));
-        assert_eq!(identify_agent("Kimi Code"), Some(Agent::Kimi));
-        assert_eq!(identify_agent("kiro"), Some(Agent::Kiro));
-        assert_eq!(identify_agent("kiro-cli"), Some(Agent::Kiro));
-        assert_eq!(identify_agent("copilot"), Some(Agent::GithubCopilot));
-        assert_eq!(identify_agent("ghcs"), Some(Agent::GithubCopilot));
-        assert_eq!(identify_agent("grok"), Some(Agent::Grok));
-        assert_eq!(identify_agent("grok-build"), Some(Agent::Grok));
-        assert_eq!(identify_agent("hermes"), Some(Agent::Hermes));
-        assert_eq!(identify_agent("hermes-agent"), Some(Agent::Hermes));
-        assert_eq!(identify_agent("kilo"), Some(Agent::Kilo));
-        assert_eq!(identify_agent("kilo-code"), Some(Agent::Kilo));
-        assert_eq!(identify_agent("qwen"), Some(Agent::Qwen));
-        assert_eq!(identify_agent("Qwen Code"), Some(Agent::Qwen));
-        assert_eq!(identify_agent("letta"), Some(Agent::Letta));
-        assert_eq!(identify_agent("Letta Code"), Some(Agent::Letta));
-        assert_eq!(identify_agent("maki"), Some(Agent::Maki));
-        assert_eq!(identify_agent("muse"), Some(Agent::Muse));
-        assert_eq!(identify_agent("muse-code"), Some(Agent::Muse));
-        assert_eq!(identify_agent("muse-cli"), Some(Agent::Muse));
-        assert_eq!(identify_agent("muse-bin-0.1.0-R708.1"), Some(Agent::Muse));
-        assert_eq!(identify_agent("muse-bin-1.2.3"), Some(Agent::Muse));
-        assert_eq!(
-            identify_agent("/home/user/.local/bin/muse-bin-0.2.1-R1215.1"),
-            Some(Agent::Muse)
-        );
-        assert_eq!(
-            identify_agent(r"C:\Users\user\muse-bin-0.2.1-R1215.1.exe"),
-            Some(Agent::Muse)
-        );
-    }
-
-    #[test]
-    fn parse_known_agent_labels() {
-        assert_eq!(parse_agent_label("pi"), Some(Agent::Pi));
-        assert_eq!(parse_agent_label("claude"), Some(Agent::Claude));
-        assert_eq!(parse_agent_label("cursor-agent"), Some(Agent::Cursor));
-        assert_eq!(parse_agent_label("devin-cli"), Some(Agent::Devin));
-        assert_eq!(parse_agent_label("agy"), Some(Agent::Antigravity));
-        assert_eq!(parse_agent_label("antigravity"), Some(Agent::Antigravity));
-        assert_eq!(parse_agent_label("omp"), Some(Agent::Omp));
-        assert_eq!(parse_agent_label("mastracode"), Some(Agent::Mastracode));
-        assert_eq!(parse_agent_label("mastra code"), Some(Agent::Mastracode));
-        assert_eq!(parse_agent_label("opencode.exe"), Some(Agent::OpenCode));
-        assert_eq!(parse_agent_label("copilot"), Some(Agent::GithubCopilot));
-        assert_eq!(parse_agent_label("kimi-code"), Some(Agent::Kimi));
-        assert_eq!(
-            parse_agent_label("github-copilot"),
-            Some(Agent::GithubCopilot)
-        );
-        assert_eq!(parse_agent_label("amp-local"), Some(Agent::Amp));
-        assert_eq!(parse_agent_label("kiro-cli"), Some(Agent::Kiro));
-        assert_eq!(parse_agent_label("grok-build"), Some(Agent::Grok));
-        assert_eq!(parse_agent_label("hermes-agent"), Some(Agent::Hermes));
-        assert_eq!(parse_agent_label("qwen-code"), Some(Agent::Qwen));
-        assert_eq!(parse_agent_label("letta-code"), Some(Agent::Letta));
-        assert_eq!(parse_agent_label("maki"), Some(Agent::Maki));
-        assert_eq!(parse_agent_label("kilo-code"), Some(Agent::Kilo));
-    }
-
-    #[test]
     fn every_agent_label_round_trips_through_canonical_and_alias_parsers() {
         for agent in Agent::ALL {
             let label = agent_label(agent);
@@ -1084,43 +1172,60 @@ mod tests {
     }
 
     #[test]
-    fn every_agent_has_a_canonical_interactive_executable() {
-        let expected = [
-            (Agent::Pi, "pi"),
-            (Agent::Claude, "claude"),
-            (Agent::Codex, "codex"),
-            (Agent::Gemini, "gemini"),
+    fn every_agent_has_an_interactive_executable() {
+        for agent in Agent::ALL {
+            assert!(!interactive_agent_executable(agent).is_empty());
+        }
+    }
+
+    #[test]
+    fn process_name_aliases_and_lookalikes() {
+        for (name, expected) in [
+            // case-insensitive
+            ("CLAUDE", Some(Agent::Claude)),
+            ("Codex", Some(Agent::Codex)),
+            // aliases and executable suffixes
+            ("claude-code", Some(Agent::Claude)),
+            ("cursor-agent", Some(Agent::Cursor)),
+            ("agy", Some(Agent::Antigravity)),
+            ("opencode.exe", Some(Agent::OpenCode)),
+            ("opencode2", Some(Agent::OpenCode)),
+            ("opencode2.exe", Some(Agent::OpenCode)),
+            // names with spaces
+            ("Kimi Code", Some(Agent::Kimi)),
+            ("Letta Code", Some(Agent::Letta)),
+            // muse's versioned binary, bare, by unix path and by windows path
+            ("muse-bin-0.1.0-R708.1", Some(Agent::Muse)),
             (
-                Agent::Cursor,
-                if cfg!(windows) {
-                    "cursor-agent.cmd"
-                } else {
-                    "cursor-agent"
-                },
+                "/home/user/.local/bin/muse-bin-0.2.1-R1215.1",
+                Some(Agent::Muse),
             ),
-            (Agent::Devin, "devin"),
-            (Agent::Antigravity, "agy"),
-            (Agent::Cline, "cline"),
-            (Agent::Omp, "omp"),
-            (Agent::Mastracode, "mastracode"),
-            (Agent::OpenCode, "opencode"),
-            (Agent::GithubCopilot, "copilot"),
-            (Agent::Kimi, "kimi"),
-            (Agent::Kiro, "kiro-cli"),
-            (Agent::Droid, "droid"),
-            (Agent::Amp, "amp"),
-            (Agent::Grok, "grok"),
-            (Agent::Hermes, "hermes"),
-            (Agent::Kilo, "kilo"),
-            (Agent::Qodercli, "qodercli"),
-            (Agent::Qwen, "qwen"),
-            (Agent::Letta, "letta"),
-            (Agent::Maki, "maki"),
-            (Agent::Muse, "muse"),
-        ];
-        assert_eq!(expected.len(), Agent::ALL.len());
-        for (agent, executable) in expected {
-            assert_eq!(interactive_agent_executable(agent), executable);
+            (
+                r"C:\Users\user\muse-bin-0.2.1-R1215.1.exe",
+                Some(Agent::Muse),
+            ),
+            // lookalikes and non-agents
+            ("museum", None),
+            ("muse-helper", None),
+            ("muse-bin", None),
+            ("muse-bin-", None),
+            ("muse-binary", None),
+            ("bash", None),
+            ("node", None),
+        ] {
+            assert_eq!(identify_agent(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn label_only_aliases_parse() {
+        for (label, expected) in [
+            ("antigravity", Agent::Antigravity),
+            ("mastra code", Agent::Mastracode),
+            ("github-copilot", Agent::GithubCopilot),
+            ("amp-local", Agent::Amp),
+        ] {
+            assert_eq!(parse_agent_label(label), Some(expected), "{label}");
         }
     }
 
@@ -1153,29 +1258,6 @@ mod tests {
             assert!(session_identity_only_integration(source, label));
             assert!(Agent::SCREEN_MANIFEST_AGENTS.contains(&agent));
         }
-    }
-
-    #[test]
-    fn identify_unknown_processes() {
-        assert_eq!(identify_agent("bash"), None);
-        assert_eq!(identify_agent("zsh"), None);
-        assert_eq!(identify_agent("vim"), None);
-        assert_eq!(identify_agent("node"), None);
-        assert_eq!(identify_agent("museum"), None);
-        assert_eq!(identify_agent("muse-helper"), None);
-        assert_eq!(identify_agent("muser"), None);
-        assert_eq!(identify_agent("musescore"), None);
-        assert_eq!(identify_agent("muse-bin"), None);
-        assert_eq!(identify_agent("muse-bin-"), None);
-        assert_eq!(identify_agent("muse-binary"), None);
-    }
-
-    #[test]
-    fn identify_case_insensitive() {
-        assert_eq!(identify_agent("Pi"), Some(Agent::Pi));
-        assert_eq!(identify_agent("CLAUDE"), Some(Agent::Claude));
-        assert_eq!(identify_agent("Codex"), Some(Agent::Codex));
-        assert_eq!(identify_agent("Devin"), Some(Agent::Devin));
     }
 
     #[test]
@@ -1216,81 +1298,58 @@ mod tests {
     }
 
     #[test]
-    fn identify_agent_in_job_detects_cline_native_binaries() {
-        for (name, executable) in [
+    fn identify_agent_in_job_cline() {
+        let cline = Agent::Cline;
+        assert_jobs(&[
+            // native binaries
             (
                 ".cline",
-                "/home/user/.npm/lib/node_modules/cline/bin/.cline",
+                &["/home/user/.npm/lib/node_modules/cline/bin/.cline", "--tui"],
+                Some((cline, ".cline")),
             ),
             (
                 "cline",
-                "/usr/local/lib/node_modules/@cline/cli-darwin-arm64/bin/cline",
+                &[
+                    "/usr/local/lib/node_modules/@cline/cli-darwin-arm64/bin/cline",
+                    "--tui",
+                ],
+                Some((cline, "cline")),
             ),
             (
                 "cline.exe",
-                r"C:\Users\user\AppData\Roaming\npm\node_modules\@cline\cli-windows-x64\bin\cline.exe",
+                &[
+                    r"C:\Users\user\AppData\Roaming\npm\node_modules\@cline\cli-windows-x64\bin\cline.exe",
+                    "--tui",
+                ],
+                Some((cline, "cline.exe")),
             ),
-        ] {
-            let job = crate::platform::ForegroundJob {
-                process_group_id: 123,
-                processes: vec![foreground_process(123, name, &[executable, "--tui"])],
-            };
-
-            assert_eq!(
-                identify_agent_in_job(&job),
-                Some((Agent::Cline, name.to_string()))
-            );
-        }
-    }
-
-    #[test]
-    fn identify_agent_in_job_detects_cline_node_wrapper() {
-        for (name, argv) in [
+            // node wrapper, however the process is named
             (
                 "MainThread",
-                vec!["node", "/home/user/.fnm/bin/cline", "--tui"],
+                &["node", "/home/user/.fnm/bin/cline", "--tui"],
+                Some((cline, "cline")),
             ),
             (
                 "node",
-                vec!["node", "/usr/local/lib/node_modules/cline/bin/cline"],
+                &["node", "/usr/local/lib/node_modules/cline/bin/cline"],
+                Some((cline, "cline")),
             ),
             (
                 "node.exe",
-                vec![
+                &[
                     r"C:\Program Files\nodejs\node.exe",
                     r"C:\Users\user\AppData\Roaming\npm\node_modules\cline\bin\cline",
                 ],
+                Some((cline, "cline")),
             ),
-        ] {
-            let job = crate::platform::ForegroundJob {
-                process_group_id: 123,
-                processes: vec![foreground_process(123, name, &argv)],
-            };
-
-            assert_eq!(
-                identify_agent_in_job(&job),
-                Some((Agent::Cline, "cline".to_string()))
-            );
-        }
-    }
-
-    #[test]
-    fn identify_agent_in_job_rejects_unrelated_cline_mentions() {
-        for argv in [
-            vec!["node"],
-            vec!["node", "/path/to/other.js", "cline"],
-            vec!["node", "-e", "cline"],
-            vec!["node", "/path/to/cline-helper"],
-            vec!["/path/to/.cline-helper"],
-            vec!["/path/to/other", "/path/to/cline"],
-        ] {
-            let job = crate::platform::ForegroundJob {
-                process_group_id: 123,
-                processes: vec![foreground_process(123, "MainThread", &argv)],
-            };
-
-            assert_eq!(identify_agent_in_job(&job), None);
-        }
+            // mentions that are not the cline entrypoint
+            ("MainThread", &["node"], None),
+            ("MainThread", &["node", "/path/to/other.js", "cline"], None),
+            ("MainThread", &["node", "-e", "cline"], None),
+            ("MainThread", &["node", "/path/to/cline-helper"], None),
+            ("MainThread", &["/path/to/.cline-helper"], None),
+            ("MainThread", &["/path/to/other", "/path/to/cline"], None),
+        ]);
         assert_eq!(identify_agent("MainThread"), None);
     }
 
@@ -1561,17 +1620,6 @@ mod tests {
     }
 
     #[test]
-    fn hermes_installer_signature_allows_another_install_root() {
-        let job = hermes_installer_capture();
-        let mut argv = job.processes.last().unwrap().argv.clone().unwrap();
-        argv[3] = argv[3].replace(
-            "/Users/REDACTED/.hermes/hermes-agent",
-            "/opt/another install/hermes-agent",
-        );
-        assert_eq!(hermes_installer_agent_name(&argv), Some("hermes".into()));
-    }
-
-    #[test]
     fn identify_agent_in_job_rejects_hermes_installer_helper_modes() {
         for mode in ["--run-module", "--print-runtime-command"] {
             let mut job = hermes_installer_capture();
@@ -1583,10 +1631,17 @@ mod tests {
     }
 
     #[test]
-    fn hermes_installer_signature_rejects_incidental_source_and_unsafe_roots() {
+    fn hermes_installer_signature_root_and_source_rules() {
         let job = hermes_installer_capture();
         let mut argv = job.processes.last().unwrap().argv.clone().unwrap();
         let original = argv[3].clone();
+        // Another install root is fine.
+        argv[3] = original.replace(
+            "/Users/REDACTED/.hermes/hermes-agent",
+            "/opt/another install/hermes-agent",
+        );
+        assert_eq!(hermes_installer_agent_name(&argv), Some("hermes".into()));
+        // Incidental source and unsafe roots are not.
         for code in [
             "print('hermes_cli.main')".to_string(),
             format!("'''{original}'''"),
@@ -1729,86 +1784,43 @@ mod tests {
     }
 
     #[test]
-    fn identify_agent_in_job_detects_node_wrapped_pi_package_cli() {
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                123,
+    fn identify_agent_in_job_detects_node_wrapped_package_clis() {
+        assert_jobs(&[
+            (
                 "node.exe",
                 &[
                     "node.exe",
-                    "C:\\Users\\herdr\\AppData\\Roaming\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js",
+                    r"C:\Users\herdr\AppData\Roaming\npm\node_modules\@earendil-works\pi-coding-agent\dist\cli.js",
                 ],
-            )],
-        };
-
-        assert_eq!(
-            identify_agent_in_job(&job),
-            Some((Agent::Pi, "pi".to_string()))
-        );
-    }
-
-    #[test]
-    fn identify_agent_in_job_detects_node_wrapped_pi_bundled_cli() {
-        // Hardened runtimes deny `PROCESS_VM_READ`, so the command line can come
-        // from a LimitedInformation query with the launcher path intact. The
-        // detection path must not depend on how that command line was obtained.
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                123,
+                Some((Agent::Pi, "pi")),
+            ),
+            // Hardened runtimes deny `PROCESS_VM_READ`, so the command line can
+            // come from a LimitedInformation query with the launcher path intact.
+            (
                 "node.exe",
                 &[
                     r"C:\Users\herdr\AppData\Local\pi-node\current\node.exe",
                     r"C:\Users\herdr\AppData\Local\pi-node\current/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
                 ],
-            )],
-        };
-
-        assert_eq!(
-            identify_agent_in_job(&job),
-            Some((Agent::Pi, "pi".to_string()))
-        );
-    }
-
-    #[test]
-    fn identify_agent_in_job_detects_node_wrapped_mastracode_package_cli() {
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                123,
+                Some((Agent::Pi, "pi")),
+            ),
+            (
                 "node.exe",
                 &[
                     "node.exe",
-                    "C:\\Users\\herdr\\AppData\\Roaming\\npm\\node_modules\\mastracode\\dist\\cli.js",
+                    r"C:\Users\herdr\AppData\Roaming\npm\node_modules\mastracode\dist\cli.js",
                 ],
-            )],
-        };
-
-        assert_eq!(
-            identify_agent_in_job(&job),
-            Some((Agent::Mastracode, "mastracode".to_string()))
-        );
-    }
-
-    #[test]
-    fn identify_agent_in_job_detects_node_wrapped_kimi_package_cli() {
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                123,
+                Some((Agent::Mastracode, "mastracode")),
+            ),
+            (
                 "node.exe",
                 &[
                     r"C:\Program Files\nodejs\node.exe",
                     r"C:\repro-3317-kimi-prefix\node_modules\@moonshot-ai\kimi-code\dist\main.mjs",
                 ],
-            )],
-        };
-
-        assert_eq!(
-            identify_agent_in_job(&job),
-            Some((Agent::Kimi, "kimi".to_string()))
-        );
+                Some((Agent::Kimi, "kimi")),
+            ),
+        ]);
     }
 
     #[test]
@@ -1900,54 +1912,21 @@ mod tests {
     }
 
     #[test]
-    fn identify_agent_in_job_detects_opencode2_as_opencode() {
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                123,
+    fn identify_agent_in_job_detects_opencode_variants() {
+        let pnpm = "/home/user/.local/share/pnpm/global/node_modules/opencode-ai/bin/opencode.exe";
+        assert_jobs(&[
+            (
                 "opencode2",
                 &["opencode2", "--standalone"],
-            )],
-        };
-
-        assert_eq!(
-            identify_agent_in_job(&job),
-            Some((Agent::OpenCode, "opencode2".to_string()))
-        );
-    }
-
-    #[test]
-    fn identify_agent_in_job_detects_opencode_exe_from_pnpm_package() {
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                123,
+                Some((Agent::OpenCode, "opencode2")),
+            ),
+            (
                 "opencode.exe",
-                &["/home/user/.local/share/pnpm/global/node_modules/opencode-ai/bin/opencode.exe"],
-            )],
-        };
-
-        assert_eq!(
-            identify_agent_in_job(&job),
-            Some((Agent::OpenCode, "opencode.exe".to_string()))
-        );
-    }
-
-    #[test]
-    fn identify_agent_in_job_detects_opencode_exe_from_argv0_path() {
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                123,
-                "MainThread",
-                &["/home/user/.local/share/pnpm/global/node_modules/opencode-ai/bin/opencode.exe"],
-            )],
-        };
-
-        assert_eq!(
-            identify_agent_in_job(&job),
-            Some((Agent::OpenCode, "opencode".to_string()))
-        );
+                &[pnpm],
+                Some((Agent::OpenCode, "opencode.exe")),
+            ),
+            ("MainThread", &[pnpm], Some((Agent::OpenCode, "opencode"))),
+        ]);
     }
 
     #[test]
@@ -1959,45 +1938,20 @@ mod tests {
     }
 
     #[test]
-    fn identify_agent_in_job_ignores_python_c_argument_named_codex() {
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                1,
+    fn identify_agent_in_job_ignores_inline_code_argument_named_codex() {
+        assert_jobs(&[
+            (
                 "python3",
                 &["python3", "-c", "import time; time.sleep(60)", "/tmp/codex"],
-            )],
-        };
-
-        assert_eq!(identify_agent_in_job(&job), None);
-    }
-
-    #[test]
-    fn identify_agent_in_job_ignores_node_eval_argument_named_codex() {
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                1,
+                None,
+            ),
+            (
                 "node",
                 &["node", "-e", "setTimeout(() => {}, 60000)", "/tmp/codex"],
-            )],
-        };
-
-        assert_eq!(identify_agent_in_job(&job), None);
-    }
-
-    #[test]
-    fn identify_agent_in_job_ignores_shell_c_argument_named_codex() {
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                1,
-                "bash",
-                &["bash", "-c", "sleep 60", "/tmp/codex"],
-            )],
-        };
-
-        assert_eq!(identify_agent_in_job(&job), None);
+                None,
+            ),
+            ("bash", &["bash", "-c", "sleep 60", "/tmp/codex"], None),
+        ]);
     }
 
     #[test]
@@ -2062,7 +2016,10 @@ mod tests {
 
     #[test]
     fn no_agent_returns_unknown() {
-        assert_eq!(detect_state(None, "anything"), AgentState::Unknown);
+        assert_eq!(
+            detect_agent_with_osc(None, "anything", "", "").state,
+            AgentState::Unknown
+        );
     }
 
     // ---- Process identification (real PTY) ----

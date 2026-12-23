@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# herdr-rex off | on | run | once | status | check | smoke | pin
+# The kill switch and the adapter in one command (openspec rex-viewer-over-herdr-core, D5).
+#   herdr-rex off   stop the adapter, keep it from starting, close every Rex session it owns
+#                   (no program ends: programs live in herdr-core)
+#   herdr-rex on    allow it to start again
+# Flags (--herdr-session, --rex-server, ...) are those of herdr_rex.py; see its --help.
+exec uv run --script "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/herdr_rex.py" "$@"

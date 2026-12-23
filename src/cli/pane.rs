@@ -1,4 +1,5 @@
 pub(crate) mod bindings;
+mod chunking;
 
 use clap::ArgMatches;
 
@@ -21,6 +22,19 @@ pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
         println!();
         return Ok(0);
     }
+    if name == "send-text" {
+        if matches!(args.get(1).map(String::as_str), Some("--help" | "-h")) && args.len() == 2 {
+            if let Some(leaf) = bindings::LEAVES
+                .iter()
+                .find(|leaf| leaf.name == "send-text")
+            {
+                leaf.command().print_help()?;
+                println!();
+            }
+            return Ok(0);
+        }
+        return chunking::pane_send_text(&args[1..]);
+    }
     let Some(leaf) = bindings::LEAVES.iter().find(|leaf| leaf.name == name) else {
         if let Err(error) = command().no_binary_name(true).try_get_matches_from(args) {
             return super::print_clap_error(&error);
@@ -36,13 +50,23 @@ pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
         }
         Err(ParseError::Clap(error)) => return super::print_clap_error(&error),
     };
-    if matches!(leaf.output, bindings::Output::Quiet) {
+    if matches!(leaf.output, bindings::Output::Quiet) && name != "report-agent-session" {
         return super::send_ok_request(request.method);
     }
+    let lines = match &request.method {
+        Method::PaneRead(params) => params.lines,
+        _ => None,
+    };
+    let report_session = matches!(request.method, Method::PaneReportAgentSession(_));
     let response = super::send_request(&request)?;
+    if report_session {
+        if let Some(notice) = session_report_notice(&response) {
+            eprintln!("{notice}");
+        }
+    }
     match leaf.output {
         bindings::Output::Json => super::print_response(&response),
-        bindings::Output::Read => super::print_read_response(&response),
+        bindings::Output::Read => super::print_read_response(&response, lines),
         bindings::Output::Quiet => {
             if response.get("error").is_some() {
                 super::print_response(&response)
@@ -412,7 +436,9 @@ mod tests {
                 "pane.report_metadata",
                 json!({"pane_id": "pane", "source": "hook", "clear_title": true, "clear_display_agent": false, "clear_state_labels": false}),
             ),
-        ];
+        ].into_iter().chain(super::FORK_PANE_REQUEST_CASES.iter().map(|(name, argv, id, method, params)| {
+            (*name, argv.to_vec(), *id, *method, serde_json::from_str(params).unwrap())
+        })).collect::<Vec<_>>();
         assert_eq!(cases.len(), bindings::LEAVES.len());
         for (name, values, id, method, params) in cases {
             assert_eq!(
@@ -421,6 +447,69 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    // Fork issue 522: `--pane` redraws one pane; without it, every pane.
+    #[test]
+    fn pane_redraw_with_a_pane_names_it() {
+        assert_eq!(
+            serde_json::to_value(request("redraw", &["--pane", "w1:p2"]).unwrap()).unwrap(),
+            serde_json::json!({"id": "cli:pane:redraw", "method": "pane.redraw", "params": {"pane_id": "w1:p2"}}),
+        );
+    }
+
+    // Fork issue 276: no `--workspace` means the whole session.
+    #[test]
+    fn pane_mark_seen_without_workspace_covers_the_session() {
+        assert_eq!(
+            serde_json::to_value(request("mark-seen", &[]).unwrap()).unwrap(),
+            serde_json::json!({"id": "cli:pane:mark-seen", "method": "pane.mark_seen", "params": {}}),
+        );
+    }
+
+    // Fork issue 238: `--resume` is its own method, so an older server refuses
+    // it instead of running a plain respawn.
+    #[test]
+    fn pane_respawn_resume_sends_respawn_agent() {
+        for (values, params) in [
+            (
+                vec!["pane", "--resume"],
+                serde_json::json!({"pane_id": "pane"}),
+            ),
+            (
+                vec!["pane", "--resume", "--force"],
+                serde_json::json!({"pane_id": "pane", "force": true}),
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_value(request("respawn", &values[..]).unwrap()).unwrap(),
+                serde_json::json!({"id": "cli:pane:respawn", "method": "pane.respawn_agent", "params": params}),
+            );
+        }
+    }
+
+    // core-phase3 D9: `--if-idle` is its own method, so a server without it
+    // answers unknown method and respawns nothing.
+    #[test]
+    fn pane_respawn_if_idle_sends_respawn_if_idle() {
+        for (values, params) in [
+            (
+                vec!["pane", "--if-idle"],
+                serde_json::json!({"pane_id": "pane"}),
+            ),
+            (
+                vec!["pane", "--if-idle", "--check"],
+                serde_json::json!({"pane_id": "pane", "check_only": true}),
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_value(request("respawn", &values[..]).unwrap()).unwrap(),
+                serde_json::json!({"id": "cli:pane:respawn", "method": "pane.respawn_if_idle", "params": params}),
+            );
+        }
+        assert!(request("respawn", &["pane", "--check"]).is_err());
+        assert!(request("respawn", &["pane", "--if-idle", "--force"]).is_err());
+        assert!(request("respawn", &["pane", "--if-idle", "--resume"]).is_err());
     }
 
     #[test]
@@ -1027,3 +1116,143 @@ mod tests {
         }
     }
 }
+
+fn session_report_notice(response: &serde_json::Value) -> Option<String> {
+    let result = response.get("result")?;
+    if result.get("type")?.as_str()? != "report_not_applied" {
+        return None;
+    }
+    let reason = result.get("reason").and_then(serde_json::Value::as_str);
+    Some(match reason {
+        Some("kept_existing_session") => "kept existing session".to_string(),
+        Some("stale_report") => "ignored stale report".to_string(),
+        Some(other) => format!("report not applied: {}", super::target::shown(other)),
+        None => "report not applied".to_string(),
+    })
+}
+
+#[cfg(test)]
+pub(in crate::cli) mod fork_regression_tests {
+    use super::*;
+
+    fn unknown_reason_response() -> serde_json::Value {
+        serde_json::json!({
+            "id": "cli:request",
+            "result": {"type": "report_not_applied", "reason": crate::cli::target::FAR_CONTROLS}
+        })
+    }
+
+    /// `pane report-agent-session`'s notice for an unknown far reason, for
+    /// the all-commands walk.
+    pub(in crate::cli) fn walk_text() -> String {
+        format!(
+            "{}\n",
+            session_report_notice(&unknown_reason_response()).unwrap()
+        )
+    }
+
+    #[test]
+    fn a_remote_unknown_report_reason_prints_escaped_and_a_local_one_raw() {
+        use crate::cli::target::{as_remote, assert_escaped, FAR_CONTROLS};
+        assert_escaped(&as_remote(walk_text));
+        assert!(walk_text().contains(FAR_CONTROLS));
+    }
+    #[test]
+    fn session_report_notice_names_a_report_that_changed_nothing() {
+        let kept = serde_json::json!({
+            "id": "cli:request",
+            "result": {"type": "report_not_applied", "reason": "kept_existing_session"}
+        });
+        assert_eq!(
+            session_report_notice(&kept).as_deref(),
+            Some("kept existing session")
+        );
+
+        let stale = serde_json::json!({
+            "result": {"type": "report_not_applied", "reason": "stale_report"}
+        });
+        assert_eq!(
+            session_report_notice(&stale).as_deref(),
+            Some("ignored stale report")
+        );
+
+        let unknown = serde_json::json!({
+            "result": {"type": "report_not_applied", "reason": "something_new"}
+        });
+        assert_eq!(
+            session_report_notice(&unknown).as_deref(),
+            Some("report not applied: something_new")
+        );
+
+        assert_eq!(
+            session_report_notice(&serde_json::json!({"result": {"type": "ok"}})),
+            None
+        );
+    }
+}
+
+// Fork-owned samples stay separate from the upstream literal matrix.
+#[cfg(test)]
+const FORK_PANE_REQUEST_CASES: &[(&str, &[&str], &str, &str, &str)] = &[
+    // Fork issue 347: herdr-core programs that no pane shows.
+    ("orphans", &[], "cli:pane:orphans", "pane.orphan.list", "{}"),
+    (
+        "adopt",
+        &["t7", "--workspace", "w2"],
+        "cli:pane:adopt",
+        "pane.orphan.adopt",
+        r#"{"terminal":"t7","workspace_id":"w2"}"#,
+    ),
+    (
+        "end-orphan",
+        &["t7", "--core-session", "herdr"],
+        "cli:pane:end-orphan",
+        "pane.orphan.end",
+        r#"{"terminal":"t7","core_session":"herdr"}"#,
+    ),
+    (
+        "clear",
+        &["pane"],
+        "cli:request",
+        "pane.clear_scrollback",
+        r#"{"pane_id":"pane"}"#,
+    ),
+    ("redraw", &[], "cli:pane:redraw", "pane.redraw", r#"{}"#),
+    (
+        "mark-seen",
+        &["--workspace", "w2"],
+        "cli:pane:mark-seen",
+        "pane.mark_seen",
+        r#"{"workspace_id":"w2"}"#,
+    ),
+    (
+        "respawn",
+        &["pane", "--force"],
+        "cli:pane:respawn",
+        "pane.respawn",
+        r#"{"pane_id":"pane","force":true}"#,
+    ),
+    (
+        "sync",
+        &["pane", "--on"],
+        "cli:pane:sync",
+        "pane.sync",
+        r#"{"pane_id":"pane","mode":"on"}"#,
+    ),
+    (
+        "balance",
+        &["--pane", "pane"],
+        "cli:pane:balance",
+        "layout.balance",
+        r#"{"pane_id":"pane"}"#,
+    ),
+    (
+        "report-hint",
+        &[
+            "pane", "--source", "hook", "--agent", "claude", "--kind", "question",
+        ],
+        "cli:request",
+        "pane.report_hint",
+        r#"{"pane_id":"pane","source":"hook","agent":"claude","kind":"question","clear":false}"#,
+    ),
+];

@@ -20,13 +20,19 @@ mod git;
 mod tab;
 
 use self::git::git_status_cache_key_for_space;
-pub(crate) use self::{git::git_status_snapshot_for_cwd_with_demand, tab::MovedPane};
+#[cfg(test)]
+pub(crate) use self::tab::SYNC_GRACE;
 pub use self::{
     git::{
-        derive_label_from_cwd, fallback_label_from_cwd, git_branch, git_space_metadata,
-        git_status_cache_key, GitSpaceMetadata, GitStatusCacheEntry, GitStatusRefreshDemand,
+        derive_label_from_cwd, fallback_label_from_cwd, git_branch, git_detached_head,
+        git_space_metadata, git_status_cache_key, DetachedHead, GitSpaceMetadata,
+        GitStatusCacheEntry, GitStatusRefreshDemand,
     },
     tab::{NewPane, Tab},
+};
+pub(crate) use self::{
+    git::{git_remote_urls, git_status_snapshot_for_cwd_with_demand},
+    tab::MovedPane,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -46,6 +52,8 @@ pub struct WorkspaceGitStatus {
     pub demand: GitStatusRefreshDemand,
     pub auto_label: String,
     pub branch: Option<String>,
+    /// Refreshed together with `branch`, under the same demand.
+    pub detached_head: Option<DetachedHead>,
     pub ahead_behind: Option<(usize, usize)>,
     pub space: Option<GitSpaceMetadata>,
 }
@@ -54,6 +62,7 @@ pub struct WorkspaceGitStatus {
 pub struct WorkspaceGitStatusSnapshot {
     pub auto_label: String,
     pub branch: Option<String>,
+    pub detached_head: Option<DetachedHead>,
     pub ahead_behind: Option<(usize, usize)>,
     pub space: Option<GitSpaceMetadata>,
 }
@@ -95,6 +104,7 @@ impl WorkspaceGitStatusSnapshot {
             demand,
             auto_label,
             branch: self.branch,
+            detached_head: self.detached_head,
             ahead_behind: self.ahead_behind,
             space: self.space,
         }
@@ -188,12 +198,18 @@ pub struct Workspace {
     pub(crate) cached_git_status_key: PathBuf,
     /// Cached current git branch for the workspace repo.
     pub(crate) cached_git_branch: Option<String>,
+    /// Cached detached-HEAD fact for the workspace repo; `Some` only when
+    /// `cached_git_branch` is `None` because the checkout is on no branch.
+    pub(crate) cached_git_detached_head: Option<DetachedHead>,
     /// Cached ahead/behind counts for the workspace repo's current branch upstream.
     pub(crate) cached_git_ahead_behind: Option<(usize, usize)>,
     /// Cached derived Git repo metadata for worktree actions and status display.
     pub(crate) cached_git_space: Option<GitSpaceMetadata>,
     /// Explicit Herdr-managed worktree grouping provenance.
     pub worktree_space: Option<WorktreeSpaceMembership>,
+    /// Where this space sits among the pinned ones (fork issue 148): pinned
+    /// spaces are listed first by ascending value. `None` is not pinned.
+    pub pin_order: Option<u64>,
     pub(crate) metadata_tokens: crate::metadata_tokens::MetadataTokens,
     pub(crate) metadata_token_sequences: HashMap<String, u64>,
     /// Public pane numbers within this workspace. Closed pane numbers are not reused.
@@ -257,9 +273,11 @@ impl Workspace {
             cached_auto_label,
             cached_git_status_key,
             cached_git_branch: git_branch(&identity_cwd),
+            cached_git_detached_head: git_detached_head(&identity_cwd),
             cached_git_ahead_behind: None,
             cached_git_space,
             worktree_space: None,
+            pin_order: None,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
@@ -267,6 +285,47 @@ impl Workspace {
             next_public_tab_number: 2,
             tabs: vec![tab],
             active_tab: 0,
+            #[cfg(test)]
+            test_runtimes: HashMap::new(),
+        }
+    }
+
+    /// A view server's workspace (core-phase5 D6): the far space's id,
+    /// name, folder and tabs. Its folder is the far Mac's, so no git or
+    /// folder fact of this Mac is read for it.
+    #[cfg(unix)]
+    // A view's workspace is the far space's every field, as restore builds one.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_view(
+        id: String,
+        custom_name: Option<String>,
+        folder: PathBuf,
+        tabs: Vec<Tab>,
+        active_tab: usize,
+        public_pane_numbers: HashMap<PaneId, usize>,
+        next_public_pane_number: usize,
+        next_public_tab_number: usize,
+    ) -> Self {
+        Self {
+            id,
+            custom_name,
+            identity_cwd: folder.clone(),
+            cached_identity_cwd: folder.clone(),
+            cached_auto_label: fallback_label_from_cwd(&folder),
+            cached_git_status_key: folder,
+            cached_git_branch: None,
+            cached_git_detached_head: None,
+            cached_git_ahead_behind: None,
+            cached_git_space: None,
+            worktree_space: None,
+            pin_order: None,
+            metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
+            metadata_token_sequences: HashMap::new(),
+            public_pane_numbers,
+            next_public_pane_number,
+            next_public_tab_number,
+            active_tab: active_tab.min(tabs.len().saturating_sub(1)),
+            tabs,
             #[cfg(test)]
             test_runtimes: HashMap::new(),
         }
@@ -312,8 +371,9 @@ impl Workspace {
         events: mpsc::Sender<AppEvent>,
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
     ) -> std::io::Result<(Self, TerminalState, TerminalRuntime)> {
+        let extra_env = extra_env.into();
         if extra_env.is_empty() {
             return Self::new(
                 initial_cwd,
@@ -357,7 +417,7 @@ impl Workspace {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
         argv: Option<&[String]>,
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
     ) -> std::io::Result<(Self, TerminalState, TerminalRuntime)> {
         let id = generate_workspace_id();
         let launch_env = PaneLaunchEnv::from_extra(extra_env).with_identity(
@@ -409,9 +469,11 @@ impl Workspace {
                 cached_auto_label,
                 cached_git_status_key,
                 cached_git_branch: git_branch(&initial_cwd),
+                cached_git_detached_head: git_detached_head(&initial_cwd),
                 cached_git_ahead_behind: None,
                 cached_git_space,
                 worktree_space: None,
+                pin_order: None,
                 metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
                 metadata_token_sequences: HashMap::new(),
                 public_pane_numbers,
@@ -468,7 +530,7 @@ impl Workspace {
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
         shell_config: crate::pane::PaneShellConfig<'_>,
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
     ) -> std::io::Result<(usize, TerminalState, TerminalRuntime)> {
         self.create_tab_with_runtime(
             rows,
@@ -489,7 +551,7 @@ impl Workspace {
         cols: u16,
         cwd: PathBuf,
         argv: &[String],
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -517,7 +579,7 @@ impl Workspace {
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
         shell_config: crate::pane::PaneShellConfig<'_>,
         argv: Option<&[String]>,
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
     ) -> std::io::Result<(usize, TerminalState, TerminalRuntime)> {
         let number = self.next_public_tab_number;
         self.next_public_tab_number += 1;
@@ -626,7 +688,7 @@ impl Workspace {
         cols: u16,
         cwd: Option<PathBuf>,
         command: &str,
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -668,7 +730,7 @@ impl Workspace {
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
         shell_config: crate::pane::PaneShellConfig<'_>,
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
         focus_new_pane: bool,
     ) -> Option<std::io::Result<(usize, crate::workspace::tab::NewPane)>> {
         self.split_pane_with_runtime(
@@ -701,7 +763,7 @@ impl Workspace {
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
         shell_config: crate::pane::PaneShellConfig<'_>,
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
         focus_new_pane: bool,
     ) -> Option<std::io::Result<(usize, crate::workspace::tab::NewPane)>> {
         self.split_pane_with_runtime(
@@ -730,7 +792,7 @@ impl Workspace {
         cols: u16,
         cwd: Option<PathBuf>,
         argv: &[String],
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -763,7 +825,7 @@ impl Workspace {
         cols: u16,
         cwd: Option<PathBuf>,
         argv: &[String],
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -799,7 +861,7 @@ impl Workspace {
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
         shell_config: crate::pane::PaneShellConfig<'_>,
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
         focus_new_pane: bool,
         argv: Option<&[String]>,
     ) -> Option<std::io::Result<(usize, crate::workspace::tab::NewPane)>> {
@@ -980,7 +1042,7 @@ impl Workspace {
         &self,
         tab_number: usize,
         pane_number: usize,
-        extra_env: Vec<(String, String)>,
+        extra_env: impl Into<crate::pane::LaunchExtra>,
     ) -> PaneLaunchEnv {
         PaneLaunchEnv::from_extra(extra_env).with_identity(
             self.id.clone(),
@@ -1068,8 +1130,24 @@ impl Workspace {
         }
     }
 
+    /// The branch name alone.
+    #[cfg(test)]
     pub fn branch(&self) -> Option<String> {
         self.cached_git_branch.clone()
+    }
+
+    /// What the sidebar's branch slot shows: the branch name, or where a
+    /// detached checkout is (`@a620c06`, `rebase @a620c06`) so the entry keeps
+    /// its row instead of quietly losing it. `None` outside a git repo. The
+    /// client builds the same label from the snapshot's branch and its
+    /// `workspace_heads` fact; this copy checks the state those come from.
+    #[cfg(test)]
+    pub fn head_label(&self) -> Option<String> {
+        self.cached_git_branch.clone().or_else(|| {
+            self.cached_git_detached_head
+                .as_ref()
+                .map(DetachedHead::label)
+        })
     }
 
     pub fn git_ahead_behind(&self) -> Option<(usize, usize)> {
@@ -1184,6 +1262,7 @@ impl Workspace {
             panes,
             runtimes: HashMap::new(),
             zoomed: false,
+            sync: None,
             events,
             render_notify,
             render_dirty,
@@ -1198,9 +1277,11 @@ impl Workspace {
             cached_auto_label: fallback_label_from_cwd(&identity_cwd),
             cached_git_status_key: identity_cwd.clone(),
             cached_git_branch: git_branch(&identity_cwd),
+            cached_git_detached_head: git_detached_head(&identity_cwd),
             cached_git_ahead_behind: None,
             cached_git_space: None,
             worktree_space: None,
+            pin_order: None,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
@@ -1221,6 +1302,7 @@ impl Workspace {
         let new_id = tab.layout.split_focused(direction);
         tab.panes
             .insert(new_id, PaneState::new(TerminalId::alloc()));
+        tab.sync_pane_added(new_id);
         self.register_new_pane(new_id);
         new_id
     }
@@ -1240,6 +1322,7 @@ impl Workspace {
             panes,
             runtimes: HashMap::new(),
             zoomed: false,
+            sync: None,
             events,
             render_notify,
             render_dirty,

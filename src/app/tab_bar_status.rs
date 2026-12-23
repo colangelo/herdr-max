@@ -9,7 +9,11 @@ use std::{
 
 use tokio::io::AsyncReadExt;
 
-use super::{state::TabBarStatusSegment, App};
+use super::tab_bar_stats::TabBarStatsRuntime;
+use super::{
+    state::{TabBarChipLook, TabBarSegmentStyle, TabBarStatusSegment},
+    App,
+};
 use crate::config::TabBarRightEntryConfig;
 
 const DATETIME_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -42,15 +46,42 @@ impl Drop for TabBarCommandRuntime {
 }
 
 impl App {
+    pub(super) fn configure_tab_bar_look(&mut self, config: &crate::config::Config) {
+        self.state.tab_bar_chip = match config.tab_bar_right_look() {
+            crate::config::TabBarRightLook::Pill => None,
+            crate::config::TabBarRightLook::Chip => {
+                let (value_bg, value_fg) = config.tab_bar_right_value_colours();
+                Some(TabBarChipLook { value_bg, value_fg })
+            }
+        };
+    }
+
     pub(super) fn configure_tab_bar_status(
         &mut self,
         entries: &[TabBarRightEntryConfig],
         separator: &str,
     ) {
+        self.configure_tab_bar_status_on_host(
+            entries,
+            separator,
+            crate::platform::hostname().as_deref(),
+        );
+    }
+
+    /// [`Self::configure_tab_bar_status`] for a given host name, so the
+    /// `hosts` match is testable (fork issue 508).
+    pub(super) fn configure_tab_bar_status_on_host(
+        &mut self,
+        entries: &[TabBarRightEntryConfig],
+        separator: &str,
+        host: Option<&str>,
+    ) {
         self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
         self.tab_bar_datetimes.clear();
         self.tab_bar_commands.clear();
+        self.tab_bar_stats = TabBarStatsRuntime::default();
         self.state.tab_bar_right.clear();
+        self.state.tab_bar_right_styles.clear();
         self.state.tab_bar_right_separator = sanitize_separator(separator);
 
         let now = std::time::Instant::now();
@@ -58,23 +89,43 @@ impl App {
             .iter()
             .take(crate::config::MAX_TAB_BAR_RIGHT_ENTRIES)
         {
+            // A bad colour hides the entry, like the other bad values; the
+            // diagnostics name it.
+            let host_style = match entry {
+                TabBarRightEntryConfig::Hostname { hosts, .. } => {
+                    host.and_then(|host| crate::config::host_style_for(hosts, host))
+                }
+                _ => None,
+            };
+            let style = match entry.style() {
+                Some(style) if entry_colours_valid(style) => segment_style(style, host_style),
+                // Reported by `tab_bar_right_diagnostics`; shows nothing.
+                _ => continue,
+            };
+            let segment_index = self.state.tab_bar_right.len();
             match entry {
-                TabBarRightEntryConfig::Zoom => {
+                TabBarRightEntryConfig::Zoom { .. } => {
                     self.state.tab_bar_right.push(TabBarStatusSegment::Zoom);
                 }
-                TabBarRightEntryConfig::Hostname => {
+                TabBarRightEntryConfig::Notification { .. } => {
                     self.state
                         .tab_bar_right
-                        .push(TabBarStatusSegment::Text(sanitize_status_text(
-                            crate::platform::hostname().as_deref().unwrap_or_default(),
-                        )));
+                        .push(TabBarStatusSegment::Notification);
                 }
-                TabBarRightEntryConfig::Datetime { format } => {
+                TabBarRightEntryConfig::Invalid { .. } => continue,
+                TabBarRightEntryConfig::Hostname { .. } => {
+                    let shown = host_style
+                        .and_then(|host_style| host_style.alias.as_deref())
+                        .unwrap_or_else(|| host.unwrap_or_default());
+                    self.state
+                        .tab_bar_right
+                        .push(TabBarStatusSegment::Text(sanitize_status_text(shown)));
+                }
+                TabBarRightEntryConfig::Datetime { format, .. } => {
                     let Ok(format) = crate::config::parse_tab_bar_datetime_format(format) else {
                         continue;
                     };
                     let value = format_local_datetime(&format);
-                    let segment_index = self.state.tab_bar_right.len();
                     self.state
                         .tab_bar_right
                         .push(TabBarStatusSegment::Text(value));
@@ -83,7 +134,7 @@ impl App {
                         format,
                     });
                 }
-                TabBarRightEntryConfig::Text { text } => {
+                TabBarRightEntryConfig::Text { text, .. } => {
                     self.state
                         .tab_bar_right
                         .push(TabBarStatusSegment::Text(sanitize_literal_text(text)));
@@ -92,6 +143,7 @@ impl App {
                     command,
                     interval_seconds,
                     timeout_seconds,
+                    ..
                 } => {
                     if !crate::platform::status_commands_supported()
                         || command.trim().is_empty()
@@ -102,7 +154,6 @@ impl App {
                     {
                         continue;
                     }
-                    let segment_index = self.state.tab_bar_right.len();
                     self.state
                         .tab_bar_right
                         .push(TabBarStatusSegment::Text(None));
@@ -115,7 +166,25 @@ impl App {
                         task: None,
                     });
                 }
+                TabBarRightEntryConfig::Load { .. }
+                | TabBarRightEntryConfig::Uptime { .. }
+                | TabBarRightEntryConfig::Memory { .. }
+                | TabBarRightEntryConfig::Cpu { .. } => {
+                    if !TabBarStatsRuntime::serves(entry) {
+                        continue;
+                    }
+                    self.state
+                        .tab_bar_right
+                        .push(TabBarStatusSegment::Text(None));
+                    self.tab_bar_stats.register(entry, segment_index);
+                }
             }
+            self.state.tab_bar_right_styles.push(style);
+        }
+
+        // A view shows the far machine's values, so it never reads its own.
+        if !self.is_view() {
+            self.tab_bar_stats.start(now, &mut self.state.tab_bar_right);
         }
 
         self.next_tab_bar_datetime_refresh =
@@ -141,6 +210,15 @@ impl App {
             self.next_tab_bar_datetime_refresh = Some(now + DATETIME_REFRESH_INTERVAL);
         }
 
+        if !self.is_view() {
+            changed |= self.tab_bar_stats.tick(now, &mut self.state.tab_bar_right);
+        }
+
+        // A view's folders are the far Mac's: a status command would run
+        // here with one as its cwd and `HERDR_ACTIVE_PANE_CWD` (review M1).
+        if self.is_view() {
+            return changed;
+        }
         let command_due = self
             .tab_bar_commands
             .iter()
@@ -171,11 +249,13 @@ impl App {
     }
 
     pub(crate) fn next_tab_bar_status_deadline(&self) -> Option<std::time::Instant> {
+        let view = self.is_view();
         self.tab_bar_commands
             .iter()
-            .filter(|runtime| runtime.task.is_none())
+            .filter(|runtime| !view && runtime.task.is_none())
             .map(|runtime| runtime.next_run_at)
             .chain(self.next_tab_bar_datetime_refresh)
+            .chain(self.tab_bar_stats.next_deadline().filter(|_| !view))
             .min()
     }
 
@@ -212,6 +292,32 @@ impl App {
         let changed = *current != output;
         *current = output;
         changed
+    }
+}
+
+fn entry_colours_valid(style: &crate::config::TabBarEntryStyle) -> bool {
+    [&style.fg, &style.bg, &style.value_fg]
+        .into_iter()
+        .flatten()
+        .all(|value| crate::config::try_parse_color(value).is_some())
+}
+
+/// The entry's look, with what a matching `hosts` entry overrides.
+fn segment_style(
+    style: &crate::config::TabBarEntryStyle,
+    host: Option<&crate::config::TabBarHostStyle>,
+) -> TabBarSegmentStyle {
+    let pick = |own: &Option<String>, over: Option<&Option<String>>| {
+        over.and_then(Clone::clone).or_else(|| own.clone())
+    };
+    TabBarSegmentStyle {
+        icon: pick(&style.icon, host.map(|host| &host.icon))
+            .as_deref()
+            .and_then(sanitize_literal_text),
+        fg: pick(&style.fg, host.map(|host| &host.fg)),
+        bg: pick(&style.bg, host.map(|host| &host.bg)),
+        italic: style.italic.unwrap_or(false),
+        value_fg: pick(&style.value_fg, host.map(|host| &host.value_fg)),
     }
 }
 
@@ -646,6 +752,7 @@ mod tests {
                 command: MULTILINE_COMMAND.into(),
                 interval_seconds: 5,
                 timeout_seconds: 2,
+                style: Default::default(),
             }],
             " ",
         );
@@ -653,6 +760,7 @@ mod tests {
         app.configure_tab_bar_status(
             &[TabBarRightEntryConfig::Text {
                 text: "fresh".into(),
+                style: Default::default(),
             }],
             " ",
         );
@@ -681,6 +789,7 @@ mod tests {
                 command,
                 interval_seconds: 5,
                 timeout_seconds: 20,
+                style: Default::default(),
             }],
             " ",
         );
@@ -699,6 +808,7 @@ mod tests {
         app.configure_tab_bar_status(
             &[TabBarRightEntryConfig::Text {
                 text: "reloaded".into(),
+                style: Default::default(),
             }],
             " ",
         );
@@ -727,6 +837,7 @@ mod tests {
                 command: MULTILINE_COMMAND.into(),
                 interval_seconds: 5,
                 timeout_seconds: 2,
+                style: Default::default(),
             }],
             " ",
         );
@@ -745,6 +856,7 @@ mod tests {
         app.configure_tab_bar_status(
             &[TabBarRightEntryConfig::Datetime {
                 format: "%Y-%m-%d %H:%M:%S".into(),
+                style: Default::default(),
             }],
             " ",
         );
@@ -811,6 +923,112 @@ mod tests {
         assert_eq!(command_output_text(styled.as_bytes()), Some("x".repeat(80)));
     }
 
+    fn hostname_entry(hosts: &str) -> Vec<TabBarRightEntryConfig> {
+        #[derive(serde::Deserialize)]
+        struct Wrapper {
+            entries: Vec<TabBarRightEntryConfig>,
+        }
+        // An inline table sits on one line.
+        let hosts = hosts.replace('\n', " ");
+        toml::from_str::<Wrapper>(&format!(
+            "entries = [{{ type = \"hostname\", icon = \"H\", bg = \"#111111\", hosts = {{ {hosts} }} }}]"
+        ))
+        .expect("parse hostname entry")
+        .entries
+    }
+
+    fn host_segment(
+        entries: &[TabBarRightEntryConfig],
+        host: Option<&str>,
+    ) -> (String, TabBarSegmentStyle) {
+        let mut app = test_app();
+        app.configure_tab_bar_status_on_host(entries, " ", host);
+        let TabBarStatusSegment::Text(Some(text)) = app.state.tab_bar_right[0].clone() else {
+            panic!("hostname segment has text");
+        };
+        (text, app.state.tab_bar_right_styles[0].clone())
+    }
+
+    #[test]
+    fn hosts_match_exactly_ignoring_case_and_local_and_override_the_entry_look() {
+        let entries = hostname_entry(
+            r##""host-a.local" = { alias = "host-a", bg = "#d78700", icon = "M" },
+               "HOST-B" = { alias = "host-b", fg = "#000000", value_fg = "#cccccc" }"##,
+        );
+        // With or without .local, either case, on either side.
+        for host in ["host-a.local", "host-a", "HOST-A.LOCAL", "host-a."] {
+            let (text, style) = host_segment(&entries, Some(host));
+            assert_eq!(text, "host-a", "{host}");
+            assert_eq!(style.bg.as_deref(), Some("#d78700"), "override bg: {host}");
+            assert_eq!(style.icon.as_deref(), Some("M"));
+        }
+        let (text, style) = host_segment(&entries, Some("host-b.local"));
+        assert_eq!(text, "host-b");
+        // Overrides only what the host sets; the entry's own look stays.
+        assert_eq!(style.bg.as_deref(), Some("#111111"));
+        assert_eq!(style.icon.as_deref(), Some("H"));
+        assert_eq!(style.fg.as_deref(), Some("#000000"));
+        assert_eq!(style.value_fg.as_deref(), Some("#cccccc"));
+        // No match is the plain entry; matching is exact, not a prefix.
+        for host in ["host-a-2.local", "xhost-a", "host-b"] {
+            let (text, style) = host_segment(&entries, Some(host));
+            assert_eq!(text, host);
+            assert_eq!(style.bg.as_deref(), Some("#111111"));
+            assert_eq!(style.icon.as_deref(), Some("H"));
+        }
+    }
+
+    #[test]
+    fn a_bad_host_key_is_dropped_and_reported_and_the_others_apply() {
+        let entries = hostname_entry(
+            r##""a" = { alias = "good" },
+               "b" = { bg = "not-a-colour" },
+               "c" = { wobble = 1, alias = "kept" },
+               "d" = "text",
+               "e" = { alias = "" },
+               "f" = { alias = 3 }"##,
+        );
+        let diagnostics = crate::config::tab_bar_right_diagnostics(&entries);
+        assert_eq!(diagnostics.len(), 5, "{diagnostics:#?}");
+        let joined = diagnostics.join("\n");
+        assert!(joined.contains("hosts.b bg `not-a-colour` is not a colour; ignoring key"));
+        assert!(joined.contains("hosts.c has an unknown key `wobble`"));
+        assert!(joined.contains("hosts.d is not a table"));
+        assert!(joined.contains("hosts.e alias is empty"));
+        assert!(joined.contains("hosts.f has a wrong value type for `alias`"));
+        assert!(diagnostics
+            .iter()
+            .all(|d| d.starts_with("ui.tab_bar_right[0] ")));
+        assert_eq!(host_segment(&entries, Some("a")).0, "good");
+        // The unknown key is skipped, the rest of that host stays.
+        assert_eq!(host_segment(&entries, Some("c")).0, "kept");
+        // A dropped key does not touch the entry: the plain host name shows.
+        for host in ["b", "d", "e", "f"] {
+            let (text, style) = host_segment(&entries, Some(host));
+            assert_eq!(text, host);
+            assert_eq!(style.bg.as_deref(), Some("#111111"));
+        }
+    }
+
+    #[test]
+    fn the_chip_look_is_read_from_the_config() {
+        let mut app = test_app();
+        assert!(app.state.tab_bar_chip.is_none());
+        let config: Config = toml::from_str(
+            "[ui]\ntab_bar_right_look = \"chip\"\ntab_bar_right_value_bg = \"#101010\"\ntab_bar_right_value_fg = \"nonsense\"",
+        )
+        .unwrap();
+        app.configure_tab_bar_look(&config);
+        let chip = app.state.tab_bar_chip.clone().expect("chip look");
+        assert_eq!(chip.value_bg, "#101010");
+        assert_eq!(
+            chip.value_fg, "#abb2bf",
+            "an unreadable colour uses the default"
+        );
+        app.configure_tab_bar_look(&Config::default());
+        assert!(app.state.tab_bar_chip.is_none());
+    }
+
     #[test]
     fn status_text_strips_bidi_and_zero_width_format_controls() {
         assert_eq!(
@@ -822,5 +1040,77 @@ mod tests {
     #[test]
     fn separator_preserves_printable_spacing_and_drops_controls() {
         assert_eq!(sanitize_separator(" \x1b|\n "), " | ");
+    }
+
+    // M1 (core-phase5 D6): a view's folders are the far Mac's. A tab-bar
+    // status command would run here with one as its cwd and
+    // `HERDR_ACTIVE_PANE_CWD`: in a view none runs, and none is due, so the
+    // loop does not wake for one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_view_runs_no_tab_bar_status_command() {
+        if !crate::platform::status_commands_supported() {
+            return;
+        }
+        let marker = std::path::PathBuf::from(format!(
+            "/var/tmp/herdr-view-status-{}-{}",
+            std::process::id(),
+            std::time::Instant::now().elapsed().as_nanos()
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let mut app = test_app();
+        app.view = Some(crate::app::view_layout::ViewApp::new(
+            crate::core_machine::MachineName::parse("loop").unwrap(),
+        ));
+        let mut far = crate::workspace::Workspace::test_new("far");
+        far.identity_cwd = std::env::temp_dir();
+        app.state.workspaces.push(far);
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.configure_tab_bar_status(
+            &[crate::config::TabBarRightEntryConfig::Command {
+                command: format!("printf ran > {}", marker.display()),
+                interval_seconds: 1,
+                timeout_seconds: 2,
+                style: Default::default(),
+            }],
+            " ",
+        );
+        assert_eq!(app.next_tab_bar_status_deadline(), None, "none is due");
+        app.handle_tab_bar_status_tasks(std::time::Instant::now() + Duration::from_secs(10));
+        // Starting a status command records its task in the same call, so the
+        // view's own state shows nothing started; no process to wait for.
+        assert!(
+            app.tab_bar_commands
+                .iter()
+                .all(|runtime| runtime.task.is_none()),
+            "a status command was started in a view"
+        );
+        // The control: the same call on an app that is not a view starts it.
+        let sentinel = std::path::PathBuf::from(format!("{}-sentinel", marker.display()));
+        let mut plain = test_app();
+        let mut near = crate::workspace::Workspace::test_new("near");
+        near.identity_cwd = std::env::temp_dir();
+        plain.state.workspaces.push(near);
+        plain.state.ensure_test_terminals();
+        plain.state.active = Some(0);
+        plain.configure_tab_bar_status(
+            &[crate::config::TabBarRightEntryConfig::Command {
+                command: format!("printf ran > {}", sentinel.display()),
+                interval_seconds: 1,
+                timeout_seconds: 2,
+                style: Default::default(),
+            }],
+            " ",
+        );
+        plain.handle_tab_bar_status_tasks(std::time::Instant::now() + Duration::from_secs(10));
+        assert!(
+            plain
+                .tab_bar_commands
+                .iter()
+                .any(|runtime| runtime.task.is_some()),
+            "the same status command starts outside a view"
+        );
+        assert!(!marker.exists(), "a status command ran in a view");
     }
 }

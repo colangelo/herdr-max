@@ -20,10 +20,18 @@ impl ClientShellState {
                 self.persist_chrome_preferences(outcome);
             }
             crate::input::KeybindMatch::Action(action) => {
+                if matches!(action, crate::input::KeybindAction::FocusAgent(_))
+                    && !self.indexed_navigation_target_exists(&crate::input::KeybindMatch::Action(
+                        action,
+                    ))
+                {
+                    return;
+                }
                 if self.workspace_preview_action_blocked()
                     && matches!(
                         action,
                         crate::input::KeybindAction::RenameWorkspace
+                            | crate::input::KeybindAction::TogglePinWorkspace
                             | crate::input::KeybindAction::CloseWorkspace
                     )
                 {
@@ -43,6 +51,44 @@ impl ClientShellState {
                     self.begin_worktree_action(action, outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::TogglePinWorkspace {
+                    if let Some(id) = self.workspace_action_id() {
+                        self.toggle_workspace_pin(id, outcome);
+                    }
+                    return;
+                }
+                if action == crate::input::KeybindAction::MarkAllRead {
+                    self.mark_seen(None, outcome);
+                    return;
+                }
+                if action == crate::input::KeybindAction::TogglePinAgent {
+                    if let Some(id) = self
+                        .snapshot
+                        .as_deref()
+                        .and_then(|s| s.focused_pane_id.clone())
+                    {
+                        self.toggle_agent_pin(id, outcome);
+                    }
+                    return;
+                }
+                if matches!(
+                    action,
+                    crate::input::KeybindAction::DisplayPanes
+                        | crate::input::KeybindAction::InfoMode
+                ) {
+                    self.enter_info_mode(std::time::Instant::now());
+                    outcome.repaint = true;
+                    return;
+                }
+                if matches!(
+                    action,
+                    crate::input::KeybindAction::ResizePaneLeft
+                        | crate::input::KeybindAction::ResizePaneRight
+                        | crate::input::KeybindAction::ResizePaneUp
+                        | crate::input::KeybindAction::ResizePaneDown
+                ) {
+                    self.arm_pane_labels(false, std::time::Instant::now());
+                }
                 if action == crate::input::KeybindAction::OpenNavigator {
                     self.open_navigator_overlay();
                     outcome.repaint = true;
@@ -61,6 +107,29 @@ impl ClientShellState {
                     self.open_settings_overlay();
                     outcome.repaint = true;
                     return;
+                }
+                if action == crate::input::KeybindAction::OpenNotificationCenter {
+                    self.open_notification_center(outcome);
+                    return;
+                }
+                match action {
+                    crate::input::KeybindAction::MovePaneToTab => {
+                        self.open_move_picker(outcome);
+                        return;
+                    }
+                    crate::input::KeybindAction::BreakPane => {
+                        self.break_pane(outcome);
+                        return;
+                    }
+                    crate::input::KeybindAction::MovePaneNextTab => {
+                        self.move_pane_to_adjacent_tab(1, outcome);
+                        return;
+                    }
+                    crate::input::KeybindAction::MovePanePrevTab => {
+                        self.move_pane_to_adjacent_tab(-1, outcome);
+                        return;
+                    }
+                    _ => {}
                 }
                 if action == crate::input::KeybindAction::OpenNotificationTarget {
                     self.focus_visible_notification(outcome);
@@ -92,6 +161,7 @@ impl ClientShellState {
                                     focus: true,
                                     label: None,
                                     env: Default::default(),
+                                    on: None,
                                 },
                             ),
                             outcome,
@@ -148,6 +218,37 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if matches!(
+                    action,
+                    crate::input::KeybindAction::OpenPaneTodos
+                        | crate::input::KeybindAction::AddPaneTodo
+                ) {
+                    let focused = self
+                        .snapshot
+                        .as_deref()
+                        .and_then(|snapshot| snapshot.focused_pane_id.clone());
+                    if let Some(pane_id) = focused {
+                        if action == crate::input::KeybindAction::OpenPaneTodos {
+                            self.open_todo_panel(pane_id, outcome);
+                        } else {
+                            self.open_todo_editor(pane_id, None, None);
+                        }
+                    }
+                    outcome.repaint = true;
+                    return;
+                }
+                if action == crate::input::KeybindAction::OpenTodoBoard {
+                    self.open_todo_board(outcome);
+                    return;
+                }
+                if action == crate::input::KeybindAction::OpenWorkPanel {
+                    self.open_work_panel(outcome);
+                    return;
+                }
+                if action == crate::input::KeybindAction::CommandPalette {
+                    self.open_palette(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::WorkspacePicker {
                     self.pending_workspace_highlight = None;
                     self.mobile_switcher_scroll = 0;
@@ -159,7 +260,7 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::EnterResizeMode {
-                    self.mode = ClientShellMode::Resize;
+                    self.enter_resize_mode();
                     outcome.repaint = true;
                     return;
                 }
@@ -169,7 +270,19 @@ impl ClientShellState {
                     }
                     return;
                 }
+                if let Some((direction, amount)) = super::copy_mode::copy_scroll_action(action) {
+                    self.enter_scrolled_copy_mode(direction, amount, outcome);
+                    return;
+                }
+                if action == crate::input::KeybindAction::ScrollToLastAnswer {
+                    self.start_last_answer_scroll(outcome);
+                    return;
+                }
                 if self.handle_endpoint_navigation(action, outcome) {
+                    return;
+                }
+                if action == crate::input::KeybindAction::NextLayout {
+                    self.cycle_layout(outcome);
                     return;
                 }
                 if let Some(method) = self.endpoint_method_for_action(action) {
@@ -297,7 +410,9 @@ impl ClientShellState {
                     content_revision,
                 },
             ),
-            PendingEndpointKind::SelectionCopy,
+            PendingEndpointKind::SelectionCopy {
+                endpoint_id: self.active_endpoint_id.clone(),
+            },
             outcome,
         );
     }
@@ -358,6 +473,32 @@ impl ClientShellState {
         kind: PendingEndpointKind,
         outcome: &mut ClientShellInput,
     ) -> bool {
+        self.push_endpoint_request(method, kind, None, outcome)
+    }
+
+    /// A forced close or respawn the person confirmed, as the answer to the
+    /// refused request `confirms` (fork issue 317 M3).
+    pub(super) fn push_endpoint_method_confirming(
+        &mut self,
+        method: crate::api::schema::Method,
+        confirms: String,
+        outcome: &mut ClientShellInput,
+    ) {
+        self.push_endpoint_request(
+            method,
+            PendingEndpointKind::Generic,
+            Some(confirms),
+            outcome,
+        );
+    }
+
+    fn push_endpoint_request(
+        &mut self,
+        method: crate::api::schema::Method,
+        kind: PendingEndpointKind,
+        confirms: Option<String>,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
         let changes_focus = match &method {
             crate::api::schema::Method::WorkspaceFocus(_)
             | crate::api::schema::Method::TabFocus(_)
@@ -366,6 +507,7 @@ impl ClientShellState {
             crate::api::schema::Method::WorkspaceCreate(params) => params.focus,
             crate::api::schema::Method::TabCreate(params) => params.focus,
             crate::api::schema::Method::PaneSplit(params) => params.focus,
+            crate::api::schema::Method::PaneMove(params) => params.focus,
             _ => false,
         };
         if changes_focus {
@@ -382,9 +524,7 @@ impl ClientShellState {
                 ClientEndpointNoticeKind::Unsupported,
                 method_name.clone(),
                 "Action unavailable",
-                format!(
-                    "This server does not support {method_name} yet. Update and restart it to enable this action."
-                ),
+                unsupported_action_text(&self.active_endpoint_id, &method_name),
             );
             return false;
         }
@@ -404,6 +544,7 @@ impl ClientShellState {
                 .map(|pane| pane.workspace_id.clone()),
             _ => None,
         };
+        let force_target = super::force_confirm::force_target_for(&method);
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.saturating_add(1);
         let request_id = format!("client-shell:{request_id}");
@@ -413,9 +554,17 @@ impl ClientShellState {
                 boot_id: snapshot.boot_id.clone(),
                 method_name,
                 confirmation_workspace_id,
+                force_target,
                 kind,
             },
         );
+        // A view that checks it learns what this window showed when the
+        // person acted: the binding revision of the snapshot shown now
+        // (fork issue 317 M2), and which refused request a forced close
+        // answers (M3).
+        let view = snapshot
+            .view_binding
+            .map(|binding| crate::protocol::endpoint::EndpointViewAction { binding, confirms });
         outcome.actions.push(ClientShellAction::Endpoint {
             endpoint_id: self.active_endpoint_id.clone(),
             boot_id: snapshot.boot_id.clone(),
@@ -423,6 +572,7 @@ impl ClientShellState {
                 id: request_id,
                 method,
             }),
+            view,
         });
         true
     }
@@ -432,6 +582,35 @@ impl ClientShellState {
             ClientEndpointNoticeKind::Rejected,
             "paste_rejected",
             "Paste rejected",
+            message,
+        )
+    }
+
+    /// A saved herdr machine and a Herdr Core machine reach one Mac
+    /// (core-phase5 D8): both are shown, and this says so once per run.
+    #[cfg(unix)]
+    pub(crate) fn notice_machine_on_two_paths(
+        &mut self,
+        saved_label: &str,
+        core_machine: &crate::core_machine::MachineName,
+    ) -> bool {
+        self.push_endpoint_notice(
+            ClientEndpointNoticeKind::Unavailable,
+            format!("two-paths:{saved_label}:{core_machine}"),
+            "One Mac, two paths",
+            format!(
+                "{saved_label} (saved machine, herdr's ssh) and {core_machine} (Herdr Core machine) reach the same Mac; both are shown. [remote] prefer decides herdr --machine."
+            ),
+        )
+    }
+
+    /// Input held while a link was away was dropped: what it was typed at is gone (fork
+    /// issue 337). The link itself works, so nothing else changes.
+    pub(crate) fn receive_held_input_dropped(&mut self, message: String) -> bool {
+        self.push_endpoint_notice(
+            ClientEndpointNoticeKind::Unavailable,
+            format!("held-input-dropped:{message}"),
+            "Keys not sent",
             message,
         )
     }
@@ -533,6 +712,20 @@ impl ClientShellState {
                 self.pending_workspace_highlight = None;
             }
             let code = error.code.as_deref().unwrap_or("invalid_response");
+            // A second last-answer press goes through the prefix, which
+            // leaves the scroll mode, so the new run reaches the server while
+            // the first still scrolls the pane and is refused as busy. The
+            // pane is scrolling: keep the mode and say so.
+            if let PendingEndpointKind::ApplicationScroll { generation } = pending.kind {
+                if code == "answer_scroll_busy"
+                    && pending.method_name == "pane.scroll_to_last_answer"
+                {
+                    let mut outcome = ClientShellInput::default();
+                    self.complete_application_scroll(generation, true, &mut outcome);
+                    self.push_feedback_toast("last answer", "already scrolling this pane");
+                    return (true, outcome.actions);
+                }
+            }
             if !matches!(
                 code,
                 "confirmation_required" | "stale_content" | "stale_target"
@@ -559,15 +752,53 @@ impl ClientShellState {
                     _ => (
                         ClientEndpointNoticeKind::Rejected,
                         format!("{}:{code}", pending.method_name),
-                        "Action rejected",
+                        if matches!(pending.kind, PendingEndpointKind::TodoSave { .. }) {
+                            "todo save failed"
+                        } else if matches!(pending.kind, PendingEndpointKind::PaneMove) {
+                            "pane move failed"
+                        } else if matches!(pending.kind, PendingEndpointKind::AgentMessage) {
+                            "send failed"
+                        } else if matches!(pending.kind, PendingEndpointKind::WorkAskAnswer { .. })
+                        {
+                            "answer not saved"
+                        } else {
+                            "Action rejected"
+                        },
                         error.message.clone(),
                     ),
                 };
-                self.push_endpoint_notice(kind, notice_code, title, body);
+                // A refused pane move or todo save is the fork's toast, not
+                // an endpoint notice.
+                let feedback = kind == ClientEndpointNoticeKind::Rejected
+                    && matches!(
+                        pending.kind,
+                        PendingEndpointKind::TodoSave { .. }
+                            | PendingEndpointKind::PaneMove
+                            | PendingEndpointKind::AgentMessage
+                            | PendingEndpointKind::WorkAskAnswer { .. }
+                    );
+                if feedback {
+                    self.push_feedback_toast(title, body);
+                } else {
+                    self.push_endpoint_notice(kind, notice_code, title, body);
+                }
             }
         }
         match pending.kind {
+            PendingEndpointKind::ApplicationScroll { generation } => {
+                let mut outcome = ClientShellInput::default();
+                self.complete_application_scroll(generation, result.is_ok(), &mut outcome);
+                return (true, outcome.actions);
+            }
             PendingEndpointKind::Generic => {}
+            PendingEndpointKind::LayoutPreset { name } => {
+                if matches!(
+                    result,
+                    Ok(crate::api::schema::ResponseResult::LayoutPresetApplied { .. })
+                ) {
+                    return (self.push_feedback_toast("layout applied", name), Vec::new());
+                }
+            }
             PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {
                 return match result {
@@ -633,11 +864,12 @@ impl ClientShellState {
                 let repaint = self.complete_pane_scroll(pane_id, serial, result, &mut outcome);
                 return (repaint, outcome.actions);
             }
-            PendingEndpointKind::SelectionCopy => {
+            PendingEndpointKind::SelectionCopy { endpoint_id } => {
                 return match result {
-                    Ok(crate::api::schema::ResponseResult::PaneSelection { text, .. })
+                    Ok(crate::api::schema::ResponseResult::PaneSelection { pane_id, text })
                         if !text.is_empty() =>
                     {
+                        self.pending_copy_source = Some((pane_id, endpoint_id));
                         (
                             false,
                             vec![ClientShellAction::ClipboardWrite(text.into_bytes())],
@@ -834,14 +1066,100 @@ impl ClientShellState {
             | PendingEndpointKind::IntegrationInstall) => {
                 return self.handle_settings_endpoint_result(kind, result);
             }
+            PendingEndpointKind::NotificationList { summary } => {
+                return (
+                    self.handle_notification_list_result(summary, result),
+                    Vec::new(),
+                );
+            }
+            PendingEndpointKind::PaneMove => {
+                let mut outcome = ClientShellInput::default();
+                self.handle_pane_move_result(&result, &mut outcome);
+                return (true, outcome.actions);
+            }
+            PendingEndpointKind::AgentMessage => {
+                let mut outcome = ClientShellInput::default();
+                self.handle_agent_send_result(&result, &mut outcome);
+                return (true, outcome.actions);
+            }
+            PendingEndpointKind::NotificationMutation => {
+                let mut outcome = ClientShellInput::default();
+                self.handle_notification_mutation_result(result.is_ok(), &mut outcome);
+                return (true, outcome.actions);
+            }
+            PendingEndpointKind::TodoList {
+                pane_id,
+                revision,
+                panes,
+            } => {
+                let repaint = self.handle_todo_list_result(&pane_id, revision, panes, result);
+                return (repaint, Vec::new());
+            }
+            kind @ (PendingEndpointKind::WorkIssues { .. }
+            | PendingEndpointKind::WorkRepoIssues
+            | PendingEndpointKind::WorkTasks
+            | PendingEndpointKind::WorkAsks) => {
+                let mut outcome = ClientShellInput::default();
+                let repaint = self.handle_work_panel_result(kind, result, &mut outcome);
+                return (repaint || outcome.repaint, outcome.actions);
+            }
+            PendingEndpointKind::WorkAskAnswer {
+                title,
+                answer,
+                take_back,
+            } => {
+                let mut outcome = ClientShellInput::default();
+                self.handle_work_ask_answer_result(&title, answer, take_back, result, &mut outcome);
+                return (true, outcome.actions);
+            }
+            PendingEndpointKind::TodoBoardList { key } => {
+                let mut outcome = ClientShellInput::default();
+                let repaint = self.handle_todo_board_list_result(key, result, &mut outcome);
+                return (repaint || outcome.repaint, outcome.actions);
+            }
+            PendingEndpointKind::TodoMutation { pane_id } => {
+                let mut outcome = ClientShellInput::default();
+                self.handle_todo_mutation_result(&pane_id, result.is_ok(), &mut outcome);
+                return (true, outcome.actions);
+            }
+            PendingEndpointKind::TodoSave {
+                pane_id,
+                todo_id,
+                follow,
+            } => {
+                let mut outcome = ClientShellInput::default();
+                self.handle_todo_save_result(
+                    &pane_id,
+                    todo_id,
+                    follow,
+                    result.is_ok(),
+                    &mut outcome,
+                );
+                return (true, outcome.actions);
+            }
             kind => {
                 let mut outcome = ClientShellInput::default();
                 let repaint = self.handle_worktree_endpoint_result(kind, result, &mut outcome);
                 return (repaint || outcome.repaint, outcome.actions);
             }
         }
+        let mut forced = ClientShellInput::default();
         let repaint = match result {
             Ok(_) => false,
+            Err(error)
+                if error.code.as_deref() == Some("confirmation_required")
+                    && pending.force_target.as_ref().is_some_and(|target| {
+                        self.open_force_confirmation(
+                            target,
+                            boot_id,
+                            request_id,
+                            &error.message,
+                            &mut forced,
+                        )
+                    }) =>
+            {
+                true
+            }
             Err(error)
                 if self.config.confirm_close
                     && error.code.as_deref() == Some("confirmation_required")
@@ -854,7 +1172,7 @@ impl ClientShellState {
             }
             Err(_) => true,
         };
-        (repaint, Vec::new())
+        (repaint || forced.repaint, forced.actions)
     }
 
     pub(super) fn endpoint_method_for_action(
@@ -871,7 +1189,12 @@ impl ClientShellState {
         let snapshot = self.snapshot.as_deref()?;
         let focused_workspace = snapshot.focused_workspace_id.clone()?;
         let focused_tab = snapshot.focused_tab_id.clone();
-        let focused_pane = snapshot.focused_pane_id.clone();
+        // In resize mode a digit may have moved the focus the snapshot has not shown yet.
+        let focused_pane = self
+            .resize_focus
+            .clone()
+            .filter(|_| self.mode == ClientShellMode::Resize)
+            .or_else(|| snapshot.focused_pane_id.clone());
         let direction = |action| match action {
             KeybindAction::FocusPaneLeft
             | KeybindAction::SwapPaneLeft
@@ -892,7 +1215,8 @@ impl ClientShellState {
             KeybindAction::FocusAgent(index) => {
                 let agents = super::agent_sidebar::ordered_agent_pane_ids(
                     snapshot,
-                    self.config.agent_panel_sort,
+                    self.config.agent_sort(),
+                    Some(&self.config.sort_motion),
                 );
                 Some(Method::PaneFocus(PaneTarget {
                     pane_id: agents.get(index)?.clone(),
@@ -901,7 +1225,8 @@ impl ClientShellState {
             KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
                 let agents = super::agent_sidebar::ordered_agent_pane_ids(
                     snapshot,
-                    self.config.agent_panel_sort,
+                    self.config.agent_sort(),
+                    Some(&self.config.sort_motion),
                 );
                 if agents.is_empty() {
                     return None;
@@ -1024,6 +1349,7 @@ impl ClientShellState {
                     focus: true,
                     label: None,
                     env: Default::default(),
+                    on: None,
                 }))
             }
             KeybindAction::FocusPaneLeft
@@ -1058,6 +1384,13 @@ impl ClientShellState {
                     focus: true,
                     right_click: Default::default(),
                     env: Default::default(),
+                    on: None,
+                }))
+            }
+            KeybindAction::RespawnPane => {
+                Some(Method::PaneRespawn(crate::api::schema::PaneRespawnParams {
+                    pane_id: focused_pane.clone()?,
+                    force: false,
                 }))
             }
             KeybindAction::CyclePaneNext | KeybindAction::CyclePanePrevious => {
@@ -1102,6 +1435,35 @@ impl ClientShellState {
             KeybindAction::ClearPane => Some(Method::PaneClear(PaneTarget {
                 pane_id: focused_pane?,
             })),
+            KeybindAction::ClearScrollback => Some(Method::PaneClearScrollback(PaneTarget {
+                pane_id: focused_pane?,
+            })),
+            KeybindAction::BalancePanes => Some(Method::LayoutBalance(
+                crate::api::schema::LayoutBalanceParams {
+                    tab_id: Some(focused_tab?),
+                    pane_id: None,
+                },
+            )),
+            // Fork issue 522: every pane, so the key fixes all of them at once.
+            KeybindAction::RedrawPanes => {
+                Some(Method::PaneRedraw(crate::api::schema::PaneRedrawParams {
+                    pane_id: None,
+                }))
+            }
+            KeybindAction::ToggleSyncPanes => {
+                Some(Method::TabSync(crate::api::schema::TabSyncParams {
+                    tab_id: Some(focused_tab?),
+                    mode: crate::api::schema::SyncMode::Toggle,
+                }))
+            }
+            // Fork issue 202. Only while the tab syncs: a prefix binding
+            // outside sync mode does nothing.
+            KeybindAction::TogglePaneSync if self.focused_tab_syncs() => {
+                Some(Method::PaneSync(crate::api::schema::PaneSyncParams {
+                    pane_id: Some(focused_pane?),
+                    mode: crate::api::schema::SyncMode::Toggle,
+                }))
+            }
             KeybindAction::EditScrollback => Some(Method::PaneEditScrollback(PaneTarget {
                 pane_id: focused_pane?,
             })),
@@ -1116,4 +1478,32 @@ impl ClientShellState {
             _ => None,
         }
     }
+}
+
+/// Why the active endpoint refuses `method_name`: a view takes only what a
+/// view does, whatever its build, so updating it would change nothing
+/// (core-phase5 D6, #312 follow-up); any other server is an older one.
+#[cfg(unix)]
+fn unsupported_action_text(
+    endpoint_id: &crate::client::endpoint::ClientEndpointId,
+    method_name: &str,
+) -> String {
+    if let crate::client::endpoint::ClientEndpointId::Core(machine) = endpoint_id {
+        return format!("{method_name} is not available in a view of {machine}.");
+    }
+    older_server_text(method_name)
+}
+
+#[cfg(not(unix))]
+fn unsupported_action_text(
+    _endpoint_id: &crate::client::endpoint::ClientEndpointId,
+    method_name: &str,
+) -> String {
+    older_server_text(method_name)
+}
+
+fn older_server_text(method_name: &str) -> String {
+    format!(
+        "This server does not support {method_name} yet. Update and restart it to enable this action."
+    )
 }

@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,9 +26,129 @@ const CLIENT_MESSAGE_CLIENT_SHELL_PANE_INPUT: u32 = 13;
 const CLIENT_MESSAGE_CLIENT_SHELL_FOCUS: u32 = 18;
 const CLIENT_MESSAGE_ENDPOINT_CONTROL: u32 = 20;
 
+/// How much of a terminal's output a harness keeps for failure messages.
+pub const PTY_TAIL_BYTES: usize = 16 * 1024;
+
+/// Reads a pseudo-terminal master on its own thread for as long as the other
+/// end stays open, and keeps only the last [`PTY_TAIL_BYTES`] of what it
+/// printed. A master nobody reads fills up, and the process on the other end
+/// then blocks on its own output; this keeps it running and leaves the end of
+/// its output to show when a test fails.
+#[derive(Clone)]
+pub struct PtyTail {
+    tail: Arc<Mutex<VecDeque<u8>>>,
+}
+
+impl PtyTail {
+    pub fn drain(mut reader: Box<dyn Read + Send>) -> Self {
+        let tail = Arc::new(Mutex::new(VecDeque::with_capacity(PTY_TAIL_BYTES)));
+        let writer = Arc::clone(&tail);
+        thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut tail = writer.lock().unwrap_or_else(|p| p.into_inner());
+                        tail.extend(&buf[..n]);
+                        let excess = tail.len().saturating_sub(PTY_TAIL_BYTES);
+                        tail.drain(..excess);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        Self { tail }
+    }
+
+    /// The most recent output, lossily decoded.
+    pub fn text(&self) -> String {
+        let tail = self.tail.lock().unwrap_or_else(|p| p.into_inner());
+        let bytes: Vec<u8> = tail.iter().copied().collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// Prints the tail to stderr, for a test that is failing.
+    pub fn report(&self, what: &str) {
+        let text = self.text();
+        if !text.is_empty() {
+            eprintln!("--- last output of {what} ---\n{text}\n--- end of {what} output ---");
+        }
+    }
+}
+
+/// Names the test process that owns a spawned server. A server started with it
+/// set exits once that pid is gone, so a test killed early (a nextest timeout,
+/// the runner's SIGTERM, SIGKILL) cannot leave it behind. Servers started by
+/// live handoff or client autodetect inherit it, so they end with the test too.
+pub const TEST_PARENT_PID_ENV: &str = "HERDR_TEST_PARENT_PID";
+
+/// `name` inside the one folder every integration test's temp dirs live in,
+/// which this creates. One fixed folder lets a sandbox allow the tests' Unix
+/// sockets by name (fork issue 256). The name is this short because macOS
+/// caps a socket path at 103 bytes and a named session's client socket sits
+/// six folders down (`named_session_sockets_fit_the_unix_path_cap`).
+pub fn test_tmp_dir(name: &str) -> PathBuf {
+    let root = Path::new("/tmp/ht");
+    let _ = fs::create_dir_all(root);
+    sweep_stale_test_dirs(root);
+    root.join(name)
+}
+
+/// Removes test folders under `root` untouched for six hours, once per test
+/// process. A test that panics or is killed never cleans up, and a live-handoff
+/// folder holds a ~94 MB clone of the build for the pane anchor: 546 of them
+/// filled 4 GB by 2026-11-19. No test runs that long, so nothing live is hit.
+fn sweep_stale_test_dirs(root: &Path) {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| {
+        let Ok(entries) = fs::read_dir(root) else {
+            return;
+        };
+        let stale = std::time::Duration::from_secs(6 * 60 * 60);
+        for entry in entries.flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age > stale);
+            if old {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    });
+}
+
+/// The macOS pane anchor switch, which the spawn helpers below set to `off`; a
+/// test of the anchor sets it back on. Each server starts its anchor from a
+/// fresh clone of the build, and
+/// macOS scans every new executable before it runs (about 1.6 s for a debug
+/// build), so a run full of servers queues the scans and a fake agent script
+/// waits seconds to start (fork issue 253).
+pub const PANE_ANCHOR_ENV: &str = "HERDR_PANE_ANCHOR";
+
+/// Set on every herdr process a test starts: a test's client writes no core
+/// machine lease into the account's machine folders (core-phase5 review H7).
+pub const NO_MACHINE_LEASES_ENV: &str = "HERDR_NO_MACHINE_LEASES";
+
 pub fn isolate_herdr_test_process(command: &mut CommandBuilder) {
     command.env_remove("HERDR_STARTUP_CWD");
     command.env_remove("HERDR_SESSION");
+    command.env_remove("HERDR_PANE_ID");
+    command.env_remove("HERDR_WORKSPACE_ID");
+    command.env_remove("HERDR_TAB_ID");
+    command.env(TEST_PARENT_PID_ENV, std::process::id().to_string());
+    command.env(PANE_ANCHOR_ENV, "off");
+    command.env(NO_MACHINE_LEASES_ENV, "1");
+}
+
+/// The same ownership for a server spawned with `std::process::Command`.
+pub fn bind_server_to_test_process(command: &mut std::process::Command) {
+    command.env(TEST_PARENT_PID_ENV, std::process::id().to_string());
+    command.env(PANE_ANCHOR_ENV, "off");
+    command.env(NO_MACHINE_LEASES_ENV, "1");
 }
 
 pub fn register_spawned_herdr_pid(pid: Option<u32>) {
@@ -70,14 +190,31 @@ pub fn unregister_spawned_herdr_pid(pid: Option<u32>) {
 pub fn register_runtime_dir(path: &Path) {
     ensure_cleanup_hooks();
 
-    let _ = fs::create_dir_all(path);
-    let _ = fs::write(
-        path.join(RUNTIME_OWNER_MARKER),
-        std::process::id().to_string(),
-    );
-
     let mut runtime_dirs = runtime_dir_registry_lock();
+    // Every client spawn registers the dir again, after the server is already
+    // running. The marker names this process and does not change, so leave it
+    // alone: the watchdog reads it once a second, and a rewrite that truncates
+    // it first lets the watchdog read an empty file and SIGTERM the live server.
+    // A marker that went missing (the dir was recreated) is still restored.
+    if runtime_dirs.contains(path) && path.join(RUNTIME_OWNER_MARKER).exists() {
+        return;
+    }
+
+    let _ = fs::create_dir_all(path);
+    write_runtime_owner_marker(path);
     runtime_dirs.insert(path.to_path_buf());
+}
+
+/// Writes the marker whole or not at all. A reader sees either no file or the
+/// complete pid, never the empty file a truncating write leaves behind.
+fn write_runtime_owner_marker(runtime_dir: &Path) {
+    let pid = std::process::id();
+    let staging = runtime_dir.join(format!("{RUNTIME_OWNER_MARKER}.{pid}.tmp"));
+    if fs::write(&staging, pid.to_string()).is_ok()
+        && fs::rename(&staging, runtime_dir.join(RUNTIME_OWNER_MARKER)).is_err()
+    {
+        let _ = fs::remove_file(&staging);
+    }
 }
 
 pub fn unregister_runtime_dir(path: &Path) {
@@ -113,8 +250,34 @@ pub fn cleanup_test_base(base: &Path) {
     let _ = fs::remove_dir_all(base);
 }
 
-pub fn wait_for_socket(path: &Path, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
+/// How long a "must appear" wait may take before the suite calls it a hang.
+///
+/// A *liveness* bound, not a margin. Every caller used to pick its own 5s or
+/// 10s, which read as an assertion that startup is fast: under full-suite
+/// parallelism a loaded machine blew through 5s and seven `api_ping` tests
+/// failed at 5.29-5.99s with a correct server simply starting slowly. A
+/// correct run never approaches this bound, so only a real hang trips it.
+pub const APPEARS_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The least a test waits for something the server must answer or send.
+///
+/// A reply can legitimately take long: the first pane of a fresh server waits
+/// on the app loop for the macOS pane anchor to listen, up to the 20 s of
+/// `ANCHOR_START_TIMEOUT` (src/platform/macos/pane_anchor.rs), and macOS scans
+/// an executable it has not run before, which on a loaded machine took seconds
+/// (fork issue 249: 2 to 5 s waits timed out in `just check`). The wait ends the
+/// moment the thing arrives, so a wrong reply still fails at once; only a reply
+/// that never comes costs the whole wait.
+pub const REPLY_PATIENCE: Duration = Duration::from_secs(30);
+
+/// `wanted`, but never less than `REPLY_PATIENCE`: for a wait that must succeed.
+/// Never use it for a wait that expects nothing to arrive.
+pub fn must_arrive_within(wanted: Duration) -> Duration {
+    wanted.max(REPLY_PATIENCE)
+}
+
+pub fn wait_for_socket(path: &Path) {
+    let deadline = Instant::now() + APPEARS_TIMEOUT;
     while Instant::now() < deadline {
         if path.exists() && UnixStream::connect(path).is_ok() {
             return;
@@ -124,8 +287,8 @@ pub fn wait_for_socket(path: &Path, timeout: Duration) {
     panic!("socket did not appear at {}", path.display());
 }
 
-pub fn wait_for_file(path: &Path, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
+pub fn wait_for_file(path: &Path) {
+    let deadline = Instant::now() + APPEARS_TIMEOUT;
     while Instant::now() < deadline {
         if path.exists() {
             return;
@@ -486,29 +649,44 @@ pub fn wait_for_client_shell_bootstrap(
     stream: &mut UnixStream,
     timeout: Duration,
 ) -> Result<(), String> {
+    wait_for_client_shell_bootstrap_snapshot(stream, timeout).map(|_| ())
+}
+
+/// Same wait as `wait_for_client_shell_bootstrap`, returning the first
+/// snapshot the server sent as its decoded JSON (`workspaces`, `tabs`, ...).
+pub fn wait_for_client_shell_bootstrap_snapshot(
+    stream: &mut UnixStream,
+    timeout: Duration,
+) -> Result<serde_json::Value, String> {
     stream
         .set_read_timeout(Some(Duration::from_millis(200)))
         .map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + timeout;
-    let mut saw_snapshot = false;
+    let deadline = Instant::now() + must_arrive_within(timeout);
+    let mut snapshot = None;
     while Instant::now() < deadline {
         match read_server_message(stream) {
             Ok((SERVER_MESSAGE_ENDPOINT_CONTROL, payload)) => {
                 let mut offset = 0;
                 if decode_string(&payload, &mut offset).as_deref() == Ok("shell.snapshot.v1") {
-                    saw_snapshot = true;
+                    let data = decode_string(&payload, &mut offset)?;
+                    let decoded = serde_json::from_str(&data)
+                        .map_err(|e| format!("decode client shell snapshot: {e}"))?;
+                    // The first one is the bootstrap; a later one may already
+                    // correct it and must not hide a stale first.
+                    snapshot.get_or_insert(decoded);
                 }
             }
-            Ok((SERVER_MESSAGE_PANE_SURFACE, _)) if saw_snapshot => return Ok(()),
             Ok((SERVER_MESSAGE_PANE_SURFACE, _)) => {
-                return Err("client shell pane surface arrived before its snapshot".into());
+                return snapshot.ok_or_else(|| {
+                    "client shell pane surface arrived before its snapshot".to_string()
+                });
             }
             Ok(_) | Err(_) => {}
         }
     }
     Err(format!(
         "timed out waiting for client shell {}",
-        if saw_snapshot {
+        if snapshot.is_some() {
             "pane surface"
         } else {
             "snapshot"
@@ -766,6 +944,13 @@ fn runtime_dir_owner_alive(runtime_dir: &Path) -> bool {
         return false;
     };
 
+    // Our own writer never leaves the file empty. If one does, treat it as a
+    // write in progress; a dead owner leaves a full pid that process_exists
+    // rejects.
+    if contents.trim().is_empty() {
+        return true;
+    }
+
     let Ok(owner_pid) = contents.trim().parse::<libc::pid_t>() else {
         return false;
     };
@@ -915,6 +1100,48 @@ mod tests {
         let should_terminate = should_terminate_runtime_dir(&runtime_dir, &registered_runtime_dirs);
         fs::remove_dir_all(runtime_dir).unwrap();
         assert!(!should_terminate, "a live test owner must remain protected");
+    }
+
+    // The watchdog thread scans every second and reads the owner marker of each
+    // registered runtime dir. A marker it finds empty used to read as "owner
+    // gone" and got the live server SIGTERMed, which the attaching client saw as
+    // ECONNRESET (issue 203). `fs::write` leaves exactly that empty file between
+    // its truncate and its write, and every client spawn rewrote the marker.
+
+    #[test]
+    fn runtime_owner_marker_registering_a_registered_dir_does_not_rewrite_the_marker() {
+        let runtime_dir = unique_missing_runtime_dir("marker-rewrite");
+        fs::create_dir_all(&runtime_dir).unwrap();
+        register_runtime_dir(&runtime_dir);
+        let marker = runtime_dir.join(RUNTIME_OWNER_MARKER);
+        fs::write(&marker, "kept").unwrap();
+
+        // A client spawn registers the dir again after the server is running.
+        register_runtime_dir(&runtime_dir);
+
+        let contents = fs::read_to_string(&marker).unwrap();
+        unregister_runtime_dir(&runtime_dir);
+        fs::remove_dir_all(&runtime_dir).unwrap();
+        assert_eq!(
+            contents, "kept",
+            "re-registering must not truncate the marker the watchdog is reading"
+        );
+    }
+
+    #[test]
+    fn runtime_owner_marker_empty_marker_is_not_a_dead_owner() {
+        let runtime_dir = unique_missing_runtime_dir("marker-empty");
+        fs::create_dir_all(&runtime_dir).unwrap();
+        fs::write(runtime_dir.join(RUNTIME_OWNER_MARKER), "").unwrap();
+        let registered_runtime_dirs = HashSet::from([runtime_dir.clone()]);
+
+        let should_terminate = should_terminate_runtime_dir(&runtime_dir, &registered_runtime_dirs);
+
+        fs::remove_dir_all(&runtime_dir).unwrap();
+        assert!(
+            !should_terminate,
+            "an empty marker is a writer between truncate and write, not a dead owner"
+        );
     }
 
     #[test]

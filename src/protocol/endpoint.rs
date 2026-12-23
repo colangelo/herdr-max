@@ -30,7 +30,68 @@ pub const HEALTH_PONG_KIND: &str = "endpoint.health.pong.v1";
 pub const AGENT_VIEW_PROJECTION_CAPABILITY: &str = "agent_view_projection";
 pub const AGENT_VIEW_PROJECTION_KIND: &str = "endpoint.agent-view.v1";
 pub const AGENT_COMPLETIONS_CAPABILITY: &str = "agent_completions";
+/// The server starts a pane on a Herdr Core machine when a create method
+/// carries `on` (fork, core-phase5 D5): without it an older server would
+/// ignore `on` and start the pane on its own host, so a client offers a
+/// machine choice only when this is advertised.
+pub const SPAWN_ON_MACHINE_CAPABILITY: &str = "spawn_on_machine";
 pub const AGENT_COMPLETIONS_KIND: &str = "endpoint.agent-completions.v1";
+
+/// What a client's structural action to a view carries of the window it
+/// came from (fork, core-phase5 D7, fork issue 317 M2, M3):
+/// an optional `view` member of the endpoint request's JSON, beside its `id`,
+/// `method` and `params`. A client sends it only to an endpoint whose
+/// snapshot carried a `view_binding` (a view that checks it), so a server
+/// that would ignore it is never sent it; `Request` ignores the member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointViewAction {
+    /// The `view_binding` of the snapshot the window showed when the person
+    /// acted.
+    pub binding: u64,
+    /// For a forced close: the client's request id of the unforced close
+    /// whose confirmation the person answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirms: Option<String>,
+}
+
+/// The endpoint request line `request` with `view` as its `view` member.
+pub fn endpoint_request_with_view(
+    request: &crate::api::schema::Request,
+    view: &EndpointViewAction,
+) -> serde_json::Result<String> {
+    let mut value = serde_json::to_value(request)?;
+    if let serde_json::Value::Object(members) = &mut value {
+        members.insert("view".into(), serde_json::to_value(view)?);
+    }
+    serde_json::to_string(&value)
+}
+
+/// Optional clipboard provenance; the published Clipboard payload remains unchanged.
+pub const CLIPBOARD_ORIGIN_KIND: &str = "endpoint.clipboard-origin.v1";
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointClipboardOrigin {
+    pub boot_id: String,
+    pub pane_id: String,
+    pub data_digest: String,
+}
+pub fn clipboard_data_digest(data: &str) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(data.as_bytes()))
+}
+pub fn clipboard_origin_message(
+    boot_id: &str,
+    pane_id: String,
+    data: &str,
+) -> serde_json::Result<ServerMessage> {
+    Ok(ServerMessage::EndpointControl {
+        kind: CLIPBOARD_ORIGIN_KIND.into(),
+        data: serde_json::to_string(&EndpointClipboardOrigin {
+            boot_id: boot_id.into(),
+            pane_id,
+            data_digest: clipboard_data_digest(data),
+        })?,
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointAgentCompletions {
@@ -106,11 +167,48 @@ pub struct EndpointServerWelcome {
     pub error: Option<EndpointHandshakeError>,
 }
 
+/// The JSON envelope adds optional facts while the core serde graph stays frozen.
+#[derive(Serialize)]
+struct SnapshotJson<'a> {
+    #[serde(flatten)]
+    snapshot: &'a ClientShellSnapshot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_facts: &'a Option<super::ClientShellResourceFacts>,
+    /// A view's binding revision (fork issue 317 M2): a client sends it back
+    /// with each structural action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    view_binding: Option<u64>,
+}
+
 pub fn snapshot_message(snapshot: &ClientShellSnapshot) -> serde_json::Result<ServerMessage> {
     Ok(ServerMessage::EndpointControl {
         kind: ENDPOINT_SNAPSHOT_KIND.into(),
-        data: serde_json::to_string(snapshot)?,
+        data: serde_json::to_string(&SnapshotJson {
+            snapshot,
+            resource_facts: &snapshot.resource_facts,
+            view_binding: snapshot.view_binding,
+        })?,
     })
+}
+
+pub fn decode_snapshot(data: &str) -> serde_json::Result<ClientShellSnapshot> {
+    // Decode required fields with their unchanged core contract. The second pass
+    // ignores all core values rather than cloning an entire resource projection.
+    #[derive(Deserialize)]
+    struct OptionalFacts {
+        #[serde(default)]
+        resource_facts: Option<serde_json::Value>,
+        #[serde(default)]
+        view_binding: Option<u64>,
+    }
+    let mut snapshot: ClientShellSnapshot = serde_json::from_str(data)?;
+    let extension: OptionalFacts = serde_json::from_str(data)?;
+    snapshot.resource_facts = extension
+        .resource_facts
+        .as_ref()
+        .and_then(super::ClientShellResourceFacts::decode);
+    snapshot.view_binding = extension.view_binding;
+    Ok(snapshot)
 }
 
 pub fn agent_completions_message(
@@ -224,6 +322,8 @@ mod tests {
 
     fn snapshot() -> ClientShellSnapshot {
         ClientShellSnapshot {
+            resource_facts: None,
+            view_binding: None,
             boot_id: "boot".into(),
             revision: 1,
             config_diagnostic: None,
@@ -292,6 +392,163 @@ mod tests {
             snapshot.workspaces[0].agent_status,
             crate::api::schema::AgentStatus::Unknown
         );
+    }
+
+    fn json_kind(value: &serde_json::Value) -> &'static str {
+        match value {
+            serde_json::Value::Null => "null",
+            serde_json::Value::Bool(_) => "bool",
+            serde_json::Value::Number(_) => "number",
+            serde_json::Value::String(_) => "string",
+            serde_json::Value::Array(_) => "array",
+            serde_json::Value::Object(_) => "object",
+        }
+    }
+
+    /// Every key path of `frozen` (the published fixture) must exist in
+    /// `current` with the same JSON type; array elements are matched by index.
+    /// Extra keys in `current` are allowed (compatible additions).
+    fn assert_covers_fixture(frozen: &serde_json::Value, current: &serde_json::Value, path: &str) {
+        assert_eq!(
+            json_kind(frozen),
+            json_kind(current),
+            "{path}: current encoder emits a different JSON type than the v1 fixture"
+        );
+        match (frozen, current) {
+            (serde_json::Value::Object(frozen), serde_json::Value::Object(current)) => {
+                for (key, frozen_value) in frozen {
+                    let child = format!("{path}.{key}");
+                    let current_value = current.get(key).unwrap_or_else(|| {
+                        panic!(
+                            "{child}: v1 fixture key is no longer emitted by the current encoder"
+                        )
+                    });
+                    assert_covers_fixture(frozen_value, current_value, &child);
+                }
+            }
+            (serde_json::Value::Array(frozen), serde_json::Value::Array(current)) => {
+                assert!(
+                    current.len() >= frozen.len(),
+                    "{path}: current encoder emits fewer array elements than the v1 fixture"
+                );
+                for (index, frozen_value) in frozen.iter().enumerate() {
+                    assert_covers_fixture(
+                        frozen_value,
+                        &current[index],
+                        &format!("{path}[{index}]"),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Fails if the current client hello encoder drops, renames or retypes a
+    /// field of the published generation-1 hello (for example a
+    /// `skip_serializing_if` on a required field, or a rename kept alive only
+    /// by a decode-side alias).
+    #[test]
+    fn current_hello_encoder_covers_the_frozen_v1_fixture() {
+        let fixture = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-hello-v1.json"
+        ));
+        let frozen: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let decoded: EndpointClientHello = serde_json::from_str(fixture).unwrap();
+        let current = serde_json::to_value(&decoded).unwrap();
+        assert_covers_fixture(&frozen, &current, "hello");
+        let reread: EndpointClientHello = serde_json::from_value(current).unwrap();
+        assert_eq!(reread, decoded);
+    }
+
+    /// Fails if `EndpointServerWelcome::compatible` stops emitting (or
+    /// retypes) any key of the published generation-1 welcome, which an old
+    /// client requires.
+    #[test]
+    fn current_welcome_encoder_covers_the_frozen_v1_fixture() {
+        let frozen: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-welcome-v1.json"
+        )))
+        .unwrap();
+        let current =
+            serde_json::to_value(EndpointServerWelcome::compatible(vec!["pane.focus".into()]))
+                .unwrap();
+        assert_covers_fixture(&frozen, &current, "welcome");
+        let reread: EndpointServerWelcome = serde_json::from_value(current).unwrap();
+        assert_eq!(reread.methods, vec!["pane.focus".to_string()]);
+        assert_eq!(reread.generation, ENDPOINT_PROTOCOL_GENERATION);
+    }
+
+    /// Fails if the current snapshot JSON encoder (the real
+    /// `snapshot_message` path) drops, renames or retypes any key path of the
+    /// published generation-1 snapshot, including nested workspace, tab, pane,
+    /// agent and command members. The value encoded is the fixture decoded by
+    /// the current structs, so it exercises every fixture field.
+    #[test]
+    fn current_snapshot_encoder_covers_the_frozen_v1_fixture() {
+        let fixture = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-snapshot-v1.json"
+        ));
+        let frozen: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let decoded = decode_snapshot(fixture).unwrap();
+        let ServerMessage::EndpointControl { kind, data } = snapshot_message(&decoded).unwrap()
+        else {
+            panic!("snapshot is an endpoint control");
+        };
+        assert_eq!(kind, ENDPOINT_SNAPSHOT_KIND);
+        let current: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_covers_fixture(&frozen, &current, "snapshot");
+        assert_eq!(decode_snapshot(&data).unwrap(), decoded);
+    }
+
+    /// V14 (fork issue 288): the suspended state is optional JSON beside the
+    /// frozen generation-1 snapshot, and a state a client does not know reads
+    /// as `Unknown`.
+    #[test]
+    fn a_suspended_pane_reaches_clients_without_touching_the_frozen_snapshot() {
+        use super::super::ClientPaneProcessState;
+        let fixture = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-snapshot-v1.json"
+        ));
+        let frozen: ClientShellSnapshot = serde_json::from_str(fixture).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        value["resource_facts"] = serde_json::json!({
+            "pane_todos": {"w1:p1": {"total": 1, "open": 1}},
+            "pane_process": {"w1:p1": "suspended", "w1:p2": "a_future_state"},
+        });
+        let json = value.to_string();
+
+        // A client that knows only the core reads the fixture's snapshot.
+        let core_only: ClientShellSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(core_only, frozen);
+
+        let decoded = decode_snapshot(&json).unwrap();
+        let facts = decoded.resource_facts.clone().unwrap();
+        assert_eq!(
+            facts.pane_process,
+            Some(
+                [
+                    ("w1:p1".to_string(), ClientPaneProcessState::Suspended),
+                    ("w1:p2".to_string(), ClientPaneProcessState::Unknown),
+                ]
+                .into_iter()
+                .collect()
+            )
+        );
+        assert_eq!(facts.pane_todos.unwrap()["w1:p1"].open, 1);
+        assert_eq!(
+            bincode::serde::encode_to_vec(&decoded, bincode::config::standard()).unwrap(),
+            bincode::serde::encode_to_vec(&frozen, bincode::config::standard()).unwrap(),
+            "the binary core codec does not carry the fact"
+        );
+        let ServerMessage::EndpointControl { data, .. } = snapshot_message(&decoded).unwrap()
+        else {
+            panic!("snapshot JSON");
+        };
+        assert_eq!(decode_snapshot(&data).unwrap(), decoded);
     }
 
     #[test]
@@ -416,5 +673,36 @@ mod tests {
         value["future_service"] = serde_json::json!("v2");
         let decoded: EndpointServerWelcome = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, welcome);
+    }
+    #[test]
+    fn optional_resource_facts_round_trip_only_through_snapshot_json() {
+        let mut snapshot = snapshot();
+        let core = bincode::serde::encode_to_vec(&snapshot, bincode::config::standard()).unwrap();
+        snapshot.resource_facts = Some(super::super::ClientShellResourceFacts {
+            workspace_pins: Some([(String::from("workspace"), 4)].into_iter().collect()),
+            ..Default::default()
+        });
+        assert_eq!(
+            core,
+            bincode::serde::encode_to_vec(&snapshot, bincode::config::standard()).unwrap()
+        );
+        let ServerMessage::EndpointControl { data, .. } = snapshot_message(&snapshot).unwrap()
+        else {
+            panic!("snapshot JSON");
+        };
+        assert_eq!(decode_snapshot(&data).unwrap(), snapshot);
+        let core_json = serde_json::to_string(&snapshot).unwrap();
+        assert!(decode_snapshot(&core_json)
+            .unwrap()
+            .resource_facts
+            .is_none());
+        let mut value: serde_json::Value = serde_json::from_str(&data).unwrap();
+        value["resource_facts"] = serde_json::json!(false);
+        assert!(decode_snapshot(&value.to_string())
+            .unwrap()
+            .resource_facts
+            .is_none());
+        value.as_object_mut().unwrap().remove("boot_id");
+        assert!(decode_snapshot(&value.to_string()).is_err());
     }
 }

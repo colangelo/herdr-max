@@ -29,6 +29,15 @@ crate::cli::projection::cli_params! {
                 Ok(())
             })
         ),
+        // Fork issue 445
+        // A server from before this field ignores it and never refuses.
+        #[serde(default, skip_serializing_if = "super::is_false")]
+        pub force: bool => crate::cli::projection::Field::new(false).input(
+            crate::cli::projection::Input::flag("force", |slot, _| {
+                *slot = true;
+                Ok(())
+            })
+        ),
     }
 }
 
@@ -36,6 +45,26 @@ crate::cli::projection::cli_params! {
 pub struct ServerSshAgentRegisterParams {
     /// Absolute remote-host agent socket. Registration lasts until this API connection closes.
     pub socket_path: String,
+}
+
+/// What the server reaches of macOS services through its Mach bootstrap.
+// Fork issue 228
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MacosServicesInfo {
+    /// `user` (the per-user bootstrap, which survives a logout), `session` (a
+    /// login session's, which dies with it), or `unknown`.
+    pub context: String,
+    /// Whether macOS user, host and process lookups answer.
+    pub reachable: bool,
+}
+
+impl From<crate::platform::MacosServices> for MacosServicesInfo {
+    fn from(services: crate::platform::MacosServices) -> Self {
+        Self {
+            context: services.context.as_str().to_owned(),
+            reachable: services.reachable,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -55,4 +84,10 @@ pub struct ServerCapabilities {
     /// Supports connection-scoped `server.ssh_agent.register` on the local JSON API.
     #[serde(default)]
     pub ssh_agent_registration: bool,
+    /// Accepts `on` (a core machine) on `pane.split`, `tab.create` and
+    /// `workspace.create`. A server without it ignores `on` and would start
+    /// the pane on its own host (core-phase5 D5), so clients send `on` only
+    /// when this is true.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub spawn_on_machine: bool,
 }

@@ -523,6 +523,7 @@ fn state_with_scrollable_agents() -> (ClientShellState, ClientEndpointId) {
         state.set_endpoint_snapshot(&endpoint_id, projection);
     }
     state.compose(100, 28).unwrap();
+    state.config.follow_agent = false; // Emulate manual scrolling, which disengages focus follow.
     state.agent_scroll = 6;
     state.compose(100, 28).unwrap();
     assert_eq!(state.agent_scroll, 6);
@@ -711,6 +712,7 @@ fn agent_navigation_keeps_scroll_when_target_is_visible() {
         &state.endpoints,
         &state.active_endpoint_id,
         state.config.agent_panel_sort,
+        Some(&state.config.sort_motion),
     );
     let index = targets
         .iter()
@@ -1102,7 +1104,16 @@ fn saved_machine_preserves_endpoint_scoped_worktree_collapses() {
         .expect("local worktree group marker");
     assert_eq!(key, "repo");
     let buffer = frame.to_ratatui_buffer().expect("frame should reconstruct");
-    assert_eq!(buffer[(local_toggle.x, local_toggle.y)].symbol(), "▸");
+    assert_eq!(
+        local_toggle.x,
+        local_parent.rect.right() - 1,
+        "fork trailing hit cell"
+    );
+    assert!(
+        (local_parent.rect.x..local_parent.rect.right())
+            .any(|x| buffer[(x, local_parent.rect.y)].symbol() == "▸"),
+        "leading group glyph is painted independently of legacy hit target"
+    );
     assert!((local_parent.rect.x..local_parent.rect.right())
         .any(|x| buffer[(x, local_parent.rect.y)].fg == state.config.palette.red));
 
@@ -1264,6 +1275,7 @@ fn expanded_machine_sidebar_reveals_newly_focused_workspace() {
         .iter()
         .any(|hit| { hit.endpoint_id == ClientEndpointId::Local && hit.workspace_id == "ws_13" }));
 
+    state.config.follow_workspace = false; // The real scroll handler disengages follow.
     state.workspace_scroll = 0;
     state.compose(106, 20).expect("manual scroll");
     assert_eq!(state.workspace_scroll, 0);
@@ -1363,6 +1375,7 @@ fn expanded_machine_sidebar_applies_space_row_gap_within_each_machine() {
         remote_workspaces[1].rect.bottom() + 1
     );
 
+    state.config.follow_workspace = false;
     state.workspace_scroll = usize::MAX;
     state.compose(100, 18).expect("scrolled endpoint frame");
     let metrics = state
@@ -1378,10 +1391,16 @@ fn expanded_machine_sidebar_applies_space_row_gap_within_each_machine() {
         .iter()
         .filter(|hit| hit.endpoint_id == remote_id)
         .collect::<Vec<_>>();
-    assert_eq!(visible_remote.len(), 3);
-    let gap_y = visible_remote[1].rect.bottom();
-    assert_eq!(visible_remote[2].rect.y, gap_y + 1);
-    assert!(visible_remote[2].rect.bottom() <= state.hits.workspace_body.bottom());
+    assert_eq!(
+        visible_remote.len(),
+        2,
+        "the reserved overflow summary leaves two complete rows"
+    );
+    assert_eq!(visible_remote[0].workspace_id, "ws_2");
+    assert_eq!(visible_remote[1].workspace_id, "ws_3");
+    let gap_y = visible_remote[0].rect.bottom();
+    assert_eq!(visible_remote[1].rect.y, gap_y + 1);
+    assert!(visible_remote[1].rect.bottom() <= state.hits.workspace_body.bottom());
     assert!(state
         .hits
         .workspaces
@@ -1476,7 +1495,7 @@ fn aggregate_agents_use_configured_rows_machine_token_and_status_colors() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("○ Local · local agent"), "frame: {text}");
+    assert!(text.contains("✓ Local · local agent"), "frame: {text}");
     assert!(text.contains("× Build · remote agent"), "frame: {text}");
     assert!(text.contains("grouped"), "frame: {text}");
     let toggle = state.hits.agent_sort_toggle;
@@ -1904,6 +1923,7 @@ fn selected_position_sort_uses_public_tab_and_pane_numbers() {
         &state.endpoints,
         &state.active_endpoint_id,
         crate::config::AgentPanelSortConfig::Priority,
+        None,
     )
     .into_iter()
     .map(|row| row.agent.name.as_deref().expect("agent name"))
@@ -2106,6 +2126,51 @@ fn reconnecting_local_selection_still_reaches_the_runtime() {
         endpoint_id: ClientEndpointId::Local,
         target: Some(ClientEndpointFocusTarget::Workspace(id)),
     }] if id == "local-workspace")
+    );
+}
+
+#[test]
+fn machine_rows_and_the_spaces_header_carry_their_space_count() {
+    // Fork issue 259: `▾ Local (13)` per machine, `SPACES (n)` with one machine.
+    let (mut state, remote_id) = state_with_remote();
+    state.set_endpoint_status(&remote_id, ClientEndpointStatus::Online);
+    state.set_endpoint_snapshot(&remote_id, Box::new(snapshot()));
+    let spaces = snapshot().workspaces.len();
+    let frame = state.compose(100, 28).expect("two machine frame");
+    let text = frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let label = state
+        .endpoints
+        .iter()
+        .find(|endpoint| endpoint.endpoint_id == remote_id)
+        .expect("remote endpoint")
+        .label
+        .clone();
+    assert!(
+        text.contains(&format!("{label} ({spaces})")),
+        "machine row must carry its space count: {text}"
+    );
+
+    let mut local = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    local.set_snapshot(Box::new(snapshot()));
+    local.set_pane_surface(surface());
+    let frame = local.compose(100, 28).expect("local-only frame");
+    let text: String = frame
+        .cells
+        .iter()
+        .map(|cell| cell.symbol.as_str())
+        .collect();
+    assert!(
+        text.to_lowercase().contains(&format!(" spaces ({spaces})")),
+        "one machine: the header carries the space count: {text}"
     );
 }
 
@@ -2525,6 +2590,7 @@ fn navigator_uses_machine_parents_only_for_federated_clients() {
         ClientNavigatorTarget::Machine { .. } => row.depth == 0 && row.status.is_none(),
         ClientNavigatorTarget::Workspace { .. } => row.depth == 1 && row.status.is_none(),
         ClientNavigatorTarget::Pane { .. } => row.depth == 2 && row.status.is_some(),
+        ClientNavigatorTarget::ClearLink => false,
     }));
     assert_eq!(rows.iter().filter(|row| row.current).count(), 1);
 
@@ -2534,6 +2600,7 @@ fn navigator_uses_machine_parents_only_for_federated_clients() {
             ClientNavigatorTarget::Machine { .. } => " ",
             ClientNavigatorTarget::Workspace { .. } => "   ",
             ClientNavigatorTarget::Pane { .. } => "   └─ ",
+            ClientNavigatorTarget::ClearLink => unreachable!("no link row in the goto navigator"),
         };
         let prefix = frame.cells[rect.y as usize * frame.width as usize + rect.x as usize..]
             .iter()
@@ -2572,7 +2639,7 @@ fn navigator_uses_machine_parents_only_for_federated_clients() {
     assert!(rows.iter().all(|row| match row.target {
         ClientNavigatorTarget::Workspace { .. } => row.depth == 0,
         ClientNavigatorTarget::Pane { .. } => row.depth == 1,
-        ClientNavigatorTarget::Machine { .. } => false,
+        ClientNavigatorTarget::Machine { .. } | ClientNavigatorTarget::ClearLink => false,
     }));
 }
 
@@ -2603,7 +2670,7 @@ fn navigator_keeps_saved_machine_visible_before_metadata_arrives() {
             && row.stale
     }));
     assert!(!rows.iter().any(|row| match &row.target {
-        ClientNavigatorTarget::Machine { .. } => false,
+        ClientNavigatorTarget::Machine { .. } | ClientNavigatorTarget::ClearLink => false,
         ClientNavigatorTarget::Workspace {
             endpoint_id: target,
             ..

@@ -2,8 +2,13 @@ use super::*;
 
 /// Internal events for the client event loop.
 pub(super) enum ClientLoopEvent {
+    /// Host input bytes, one framed chunk. `alt_from_held_escape`: the chunk is a legacy Alt key
+    /// the reader made of an ESC held from its previous read (fork issue 331).
     #[cfg(unix)]
-    StdinInput(Vec<u8>),
+    StdinInput {
+        data: Vec<u8>,
+        alt_from_held_escape: bool,
+    },
     #[cfg(unix)]
     PixelMouse(Vec<u8>, crate::input::mouse::HostGeometry),
     #[cfg(unix)]
@@ -12,6 +17,12 @@ pub(super) enum ClientLoopEvent {
     StdinEvents(Vec<crate::protocol::ClientInputEvent>),
     #[cfg(windows)]
     NotificationActivated(shell::ClientSystemNotificationTarget),
+    /// SIGCONT: this client has the terminal back after a stop.
+    #[cfg(unix)]
+    TerminalRegained,
+    /// A remote viewer: this machine installed another build (fork issue 486).
+    #[cfg(unix)]
+    InstalledBuildChanged,
     Resize(u16, u16, u32, u32, bool),
     TerminalUnavailable(io::Error),
     ServerMessage {
@@ -25,6 +36,10 @@ pub(super) enum ClientLoopEvent {
     },
     EndpointSupervisor(endpoint::EndpointSupervisorEvent),
     EndpointCatalog(Result<Vec<endpoint::SavedSshEndpoint>, String>),
+    /// The core machines this session's primary core lists now (core-phase5
+    /// D6, PR D's second read, item 3).
+    #[cfg(unix)]
+    CoreMachines(Vec<crate::core_machine::command::LinkedMachine>),
     HostPower(crate::platform::HostPowerEvent),
     ActivateEndpoint {
         endpoint_id: endpoint::ClientEndpointId,

@@ -26,19 +26,25 @@ pub(super) fn cached_endpoint_snapshots(
     endpoints
         .iter()
         .enumerate()
-        .filter_map(|(endpoint_index, endpoint)| {
-            endpoint
-                .snapshot
-                .as_deref()
-                .map(|snapshot| CachedEndpointSnapshot {
-                    endpoint_index,
-                    endpoint_id: &endpoint.endpoint_id,
-                    label: &endpoint.label,
-                    status: endpoint.status,
-                    snapshot,
-                    agent_recency: &endpoint.agent_recency,
-                    agent_presentation: &endpoint.agent_presentation,
-                })
+        .filter_map(|(endpoint_index, endpoint)| cached_snapshot(endpoint_index, endpoint))
+}
+
+/// The cached snapshot of one machine, when it has sent one.
+pub(super) fn cached_snapshot(
+    endpoint_index: usize,
+    endpoint: &ClientShellEndpoint,
+) -> Option<CachedEndpointSnapshot<'_>> {
+    endpoint
+        .snapshot
+        .as_deref()
+        .map(|snapshot| CachedEndpointSnapshot {
+            endpoint_index,
+            endpoint_id: &endpoint.endpoint_id,
+            label: &endpoint.label,
+            status: endpoint.status,
+            snapshot,
+            agent_recency: &endpoint.agent_recency,
+            agent_presentation: &endpoint.agent_presentation,
         })
 }
 
@@ -53,10 +59,29 @@ pub(super) struct AggregateAgentTarget {
     pub(super) pane_id: String,
 }
 
+/// The federated agent list in drawn order. `motion` applies the
+/// bubble-motion projection to a priority sort; pass `None` only for the
+/// sorted target itself.
 pub(super) fn aggregate_agent_rows<'a>(
     endpoints: &'a [ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
-    sort: crate::config::AgentPanelSortConfig,
+    sort: impl Into<super::agent_sidebar::AgentSort>,
+    motion: Option<&super::sort_motion::SortMotion>,
+) -> Vec<AggregateAgentRow<'a>> {
+    let sort = sort.into();
+    let rows = sorted_aggregate_agent_rows(endpoints, active_endpoint_id, sort);
+    match motion {
+        Some(motion) if sort.mode == crate::config::AgentPanelSortConfig::Priority => {
+            motion.project_aggregate(rows)
+        }
+        _ => rows,
+    }
+}
+
+fn sorted_aggregate_agent_rows<'a>(
+    endpoints: &'a [ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    sort: super::agent_sidebar::AgentSort,
 ) -> Vec<AggregateAgentRow<'a>> {
     let active_index = endpoints
         .iter()
@@ -123,16 +148,18 @@ pub(super) fn aggregate_agent_rows<'a>(
                         &view.sort,
                     )
                 });
+                order_pins(&mut rows);
                 return rows;
             }
         }
         sort_aggregate_rows(&mut rows, sort);
+        order_pins(&mut rows);
         return rows;
     }
 
     let mut rows = cached_endpoint_snapshots(endpoints)
         .flat_map(|endpoint| {
-            super::agent_sidebar::ordered_agent_pane_ids(endpoint.snapshot, sort)
+            super::agent_sidebar::ordered_agent_pane_ids(endpoint.snapshot, sort, None)
                 .into_iter()
                 .filter_map(move |pane_id| {
                     let agent = endpoint
@@ -153,18 +180,37 @@ pub(super) fn aggregate_agent_rows<'a>(
         })
         .collect::<Vec<_>>();
     sort_aggregate_rows(&mut rows, sort);
+    order_pins(&mut rows);
     rows
 }
 
-fn sort_aggregate_rows(
-    rows: &mut [AggregateAgentRow<'_>],
-    sort: crate::config::AgentPanelSortConfig,
-) {
-    if sort == crate::config::AgentPanelSortConfig::Priority {
-        rows.sort_by_key(|row| {
+fn order_pins(rows: &mut [AggregateAgentRow<'_>]) {
+    if !rows
+        .iter()
+        .any(|row| super::pins::pane_pin(row.endpoint.snapshot, &row.agent.pane_id).is_some())
+    {
+        return;
+    }
+    rows.sort_by_key(|row| {
+        let pin = super::pins::pane_pin(row.endpoint.snapshot, &row.agent.pane_id);
+        (
+            row.endpoint.endpoint_index,
+            pin.is_none(),
+            pin.unwrap_or(u64::MAX),
+        )
+    });
+}
+
+fn sort_aggregate_rows(rows: &mut [AggregateAgentRow<'_>], sort: super::agent_sidebar::AgentSort) {
+    if sort.mode == crate::config::AgentPanelSortConfig::Priority {
+        rows.sort_by_cached_key(|row| {
             (
                 row.endpoint.stale(),
-                std::cmp::Reverse(status_priority(row.agent.agent_status)),
+                super::state_presentation::agent_rank(
+                    &sort.order,
+                    row.endpoint.snapshot,
+                    row.agent,
+                ),
                 std::cmp::Reverse(row.recency),
             )
         });
@@ -263,9 +309,10 @@ impl crate::agent_view_eval::AgentViewEntry for ClientAgentViewEntry<'_> {
 pub(super) fn online_agent_targets(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
-    sort: crate::config::AgentPanelSortConfig,
+    sort: impl Into<super::agent_sidebar::AgentSort>,
+    motion: Option<&super::sort_motion::SortMotion>,
 ) -> Vec<AggregateAgentTarget> {
-    aggregate_agent_rows(endpoints, active_endpoint_id, sort)
+    aggregate_agent_rows(endpoints, active_endpoint_id, sort, motion)
         .into_iter()
         .filter(|row| !row.endpoint.stale())
         .map(|row| AggregateAgentTarget {
@@ -273,6 +320,14 @@ pub(super) fn online_agent_targets(
             pane_id: row.agent.pane_id.clone(),
         })
         .collect()
+}
+
+/// How well a space matched the navigator's search, best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum NavigatorMatch {
+    SpaceName,
+    PaneName,
+    Other,
 }
 
 pub(super) fn navigator_rows(
@@ -297,14 +352,40 @@ pub(super) fn navigator_rows(
         words.iter().all(|word| value.contains(word))
     };
     let filtering = navigator.filter.is_some() || !query.is_empty();
-    let federated = endpoints.len() > 1;
+    // The link picker offers only the active server's panes: a todo links
+    // within the server it lives on.
+    let linking = navigator.purpose == ClientNavigatorPurpose::TodoLink;
+    let own_pane = navigator
+        .suspended_todo_edit
+        .as_ref()
+        .map(|edit| edit.pane_id.as_str());
+    let federated = endpoints.len() > 1 && !linking;
     let depth_offset = u8::from(federated);
     let mut rows = Vec::new();
+    if linking {
+        rows.push(ClientNavigatorRow {
+            depth: 0,
+            label: "no link".to_owned(),
+            meta: String::new(),
+            detail: "leave this todo with no link".to_owned(),
+            status: Some(crate::api::schema::AgentStatus::Unknown),
+            status_text: "clear".to_owned(),
+            stale: false,
+            current: false,
+            target: ClientNavigatorTarget::ClearLink,
+        });
+    }
 
     for endpoint in endpoints {
         let stale = endpoint.status != ClientEndpointStatus::Online;
+        if linking && (stale || endpoint.endpoint_id != *active_endpoint_id) {
+            continue;
+        }
         let endpoint_query_matches = !query.is_empty() && text(&endpoint.label);
-        let mut endpoint_rows = Vec::new();
+        // Each space's rows, with how well the space matched the search: by
+        // its name first, then by a pane's name, then by anything else (a
+        // folder path, an id). Spaces keep the sidebar order within a rank.
+        let mut workspace_groups: Vec<(NavigatorMatch, Vec<ClientNavigatorRow>)> = Vec::new();
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             let agents = snapshot
                 .agents
@@ -332,6 +413,11 @@ pub(super) fn navigator_rows(
                 let workspace_matches = endpoint_query_matches
                     || text(&workspace.label)
                     || workspace.branch.as_deref().is_some_and(text);
+                let mut rank = if text(&workspace.label) {
+                    NavigatorMatch::SpaceName
+                } else {
+                    NavigatorMatch::Other
+                };
                 let mut children = Vec::new();
                 let workspace_tabs = tabs_by_workspace
                     .get(workspace.workspace_id.as_str())
@@ -345,6 +431,9 @@ pub(super) fn navigator_rows(
                         .map(Vec::as_slice)
                         .unwrap_or_default();
                     for (index, pane) in tab_panes.iter().enumerate() {
+                        if own_pane == Some(pane.pane_id.as_str()) {
+                            continue;
+                        }
                         let agent = agents.get(pane.pane_id.as_str()).copied();
                         let status = agent
                             .map_or(crate::api::schema::AgentStatus::Unknown, |agent| {
@@ -399,6 +488,9 @@ pub(super) fn navigator_rows(
                                     .is_some_and(text)
                                 || text(&pane.pane_id))
                         {
+                            if text(&label) || title.is_some_and(text) {
+                                rank = rank.min(NavigatorMatch::PaneName);
+                            }
                             children.push(ClientNavigatorRow {
                                 depth: 1 + depth_offset,
                                 label,
@@ -407,8 +499,13 @@ pub(super) fn navigator_rows(
                                     "{} / {} / {}",
                                     workspace.label, tab.label, pane.pane_id
                                 ),
-                                agent: agent_kind.map(str::to_owned),
                                 status: Some(status),
+                                status_text: match agent_kind {
+                                    Some(agent) => {
+                                        format!("{agent} · {}", super::status_text(status))
+                                    }
+                                    None => "shell".to_owned(),
+                                },
                                 stale,
                                 current: endpoint.endpoint_id == *active_endpoint_id
                                     && snapshot.focused_pane_id.as_deref() == Some(&pane.pane_id),
@@ -424,24 +521,32 @@ pub(super) fn navigator_rows(
                     || !children.is_empty()
                     || (navigator.filter.is_none() && !query.is_empty() && workspace_matches)
                 {
-                    endpoint_rows.push(ClientNavigatorRow {
+                    let mut group = vec![ClientNavigatorRow {
                         depth: depth_offset,
                         label: workspace.label.clone(),
                         meta: workspace.branch.clone().unwrap_or_default(),
                         detail: workspace.new_workspace_cwd.clone(),
-                        agent: None,
                         status: None,
+                        status_text: String::new(),
                         stale,
                         current: false,
                         target: ClientNavigatorTarget::Workspace {
                             endpoint_id: endpoint.endpoint_id.clone(),
                             workspace_id: workspace.workspace_id.clone(),
                         },
-                    });
-                    endpoint_rows.extend(children);
+                    }];
+                    group.extend(children);
+                    workspace_groups.push((rank, group));
                 }
             }
         }
+        if !query.is_empty() {
+            workspace_groups.sort_by_key(|(rank, _)| *rank);
+        }
+        let endpoint_rows = workspace_groups
+            .into_iter()
+            .flat_map(|(_, group)| group)
+            .collect::<Vec<_>>();
         if !filtering || endpoint_query_matches || !endpoint_rows.is_empty() {
             if federated {
                 rows.push(ClientNavigatorRow {
@@ -449,8 +554,8 @@ pub(super) fn navigator_rows(
                     label: endpoint.label.to_owned(),
                     meta: String::new(),
                     detail: String::new(),
-                    agent: None,
                     status: None,
+                    status_text: String::new(),
                     stale,
                     current: false,
                     target: ClientNavigatorTarget::Machine {
@@ -482,4 +587,29 @@ pub(super) fn selected_navigator_target(
     navigator: &ClientNavigatorOverlay,
 ) -> Option<ClientNavigatorTarget> {
     navigator_selected_index(rows, navigator).map(|index| rows[index].target.clone())
+}
+
+/// Every pane the navigator offers with no query or chip: the count its
+/// search row shows, which stays put while the list narrows.
+pub(super) fn navigator_pane_count(
+    endpoints: &[ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    navigator: &ClientNavigatorOverlay,
+) -> usize {
+    let linking = navigator.purpose == ClientNavigatorPurpose::TodoLink;
+    let own_pane = navigator
+        .suspended_todo_edit
+        .as_ref()
+        .map(|edit| edit.pane_id.as_str());
+    endpoints
+        .iter()
+        .filter(|endpoint| {
+            !linking
+                || (endpoint.status == ClientEndpointStatus::Online
+                    && endpoint.endpoint_id == *active_endpoint_id)
+        })
+        .filter_map(|endpoint| endpoint.snapshot.as_deref())
+        .flat_map(|snapshot| snapshot.panes.iter())
+        .filter(|pane| own_pane != Some(pane.pane_id.as_str()))
+        .count()
 }

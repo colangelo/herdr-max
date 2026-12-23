@@ -1,6 +1,6 @@
 [package]
 name = "herdr"
-version = "0.9.5"
+version = "0.17.10"
 edition = "2021"
 build = "build.rs"
 description = "terminal workspace manager for AI coding agents"
@@ -36,15 +36,17 @@ ctrlc = { version = "3", features = ["termination"] }
 interprocess = "2.4.2"
 jsonc-parser = { version = "0.33.1", default-features = false, features = ["cst", "serde_json"] }
 libc = "0.2"
-portable-pty = "=0.9.0"
+portable-pty = { version = "=0.9.0", features = ["serde_support"] }
 png = "0.17"
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1.14"
-serde_json = "1"
+# float_roundtrip: state files (core-machine gate.json, dial.json) record f64 times and
+# must read back the value written; the default parser can be one ulp off.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
-time = { version = "0.3.47", features = ["formatting"] }
+time = { version = "0.3.47", features = ["formatting", "parsing"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "signal"] }
 toml = "0.8"
 toml_edit = "0.22"
@@ -53,6 +55,15 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 unicode-width = "0.2"
 unicode-segmentation = "1.13.1"
 schemars = { version = "1.2.1", features = ["derive"] }
+# Only for the kv task store, behind the off-by-default `tasks-kv` feature.
+async-nats = { version = "0.50", optional = true, default-features = false, features = ["ring", "kv", "server_2_10"] }
+futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
+
+[features]
+# The kv task store (fork issue 241) keeps its NATS client behind this feature.
+# Off by default: upstream, Windows and Linux builds link no NATS crate, and
+# `scripts/test_default_build_has_no_nats.py` keeps it that way.
+tasks-kv = ["dep:async-nats", "dep:futures-util"]
 
 [patch.crates-io]
 portable-pty = { path = "vendor/portable-pty" }

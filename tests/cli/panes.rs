@@ -8,7 +8,7 @@ fn pane_close_only_removes_the_target_tab_when_other_tabs_exist() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = run_cli(
         &socket_path,
@@ -68,7 +68,7 @@ fn pane_close_removes_the_workspace_when_it_closes_the_last_pane() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = run_cli(
         &socket_path,
@@ -105,7 +105,7 @@ fn pane_run_read_and_wait_commands_work() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     send_request(
         &socket_path,
@@ -125,7 +125,6 @@ fn pane_run_read_and_wait_commands_work() {
     );
     assert!(create.status.success());
 
-    let started = Instant::now();
     let waited = run_cli(
         &socket_path,
         &[
@@ -142,18 +141,66 @@ fn pane_run_read_and_wait_commands_work() {
             "5000",
         ],
     );
-    let elapsed = started.elapsed();
     assert!(
         waited.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&waited.stderr)
     );
-    assert!(
-        elapsed < Duration::from_millis(500),
-        "already-matching wait took {elapsed:?}"
-    );
     let waited_json: serde_json::Value = serde_json::from_slice(&waited.stdout).unwrap();
     assert_eq!(waited_json["result"]["type"], "output_matched");
+
+    // The output is on the pane now. A wait with no time budget at all can
+    // only succeed if it matches what is already there before it looks at
+    // its deadline, so success proves the match is not deferred behind a
+    // poll or the timeout, however slow the machine running this test is.
+    let already_there = run_cli(
+        &socket_path,
+        &[
+            "pane",
+            "wait-output",
+            "1-1",
+            "--match",
+            "ready",
+            "--source",
+            "recent",
+            "--lines",
+            "40",
+            "--timeout",
+            "0",
+        ],
+    );
+    assert!(
+        already_there.status.success(),
+        "a zero-budget wait on already-present output failed: stdout {} stderr {}",
+        String::from_utf8_lossy(&already_there.stdout),
+        String::from_utf8_lossy(&already_there.stderr)
+    );
+    let already_there_json: serde_json::Value =
+        serde_json::from_slice(&already_there.stdout).unwrap();
+    assert_eq!(already_there_json["result"]["type"], "output_matched");
+
+    // Control: the same zero budget does fail when nothing matches, so the
+    // success above is the match and not a wait that never times out.
+    let never = run_cli(
+        &socket_path,
+        &[
+            "pane",
+            "wait-output",
+            "1-1",
+            "--match",
+            "text-this-pane-never-printed",
+            "--source",
+            "recent",
+            "--lines",
+            "40",
+            "--timeout",
+            "0",
+        ],
+    );
+    assert!(
+        !never.status.success(),
+        "a zero-budget wait on absent output succeeded"
+    );
 
     let read = run_cli(
         &socket_path,
@@ -175,7 +222,7 @@ fn wait_output_matches_recent_unwrapped_text() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = run_cli(
         &socket_path,
@@ -250,7 +297,7 @@ fn closing_pane_terminates_processes_inside_it() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = run_cli(
         &socket_path,
@@ -304,6 +351,115 @@ fn closing_pane_terminates_processes_inside_it() {
 }
 
 #[test]
+fn pane_respawn_replaces_the_process_and_keeps_the_pane_id() {
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+
+    let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    wait_for_socket(&socket_path);
+
+    let created = run_cli(
+        &socket_path,
+        &["workspace", "create", "--cwd", base.to_str().unwrap()],
+    );
+    assert!(created.status.success());
+
+    let split = run_cli(
+        &socket_path,
+        &["pane", "split", "1-1", "--direction", "right"],
+    );
+    assert!(split.status.success());
+    let split_json: serde_json::Value = serde_json::from_slice(&split.stdout).unwrap();
+    let pane_id = split_json["result"]["pane"]["pane_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let pid_file = base.join("pane-respawn.pid");
+    let command = format!(
+        "python3 -c 'import os,time,pathlib; pathlib.Path(r\"{}\").write_text(str(os.getpid())); time.sleep(1000)'",
+        pid_file.display()
+    );
+    let ran = run_cli(&socket_path, &["pane", "run", &pane_id, &command]);
+    assert!(
+        ran.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let pid = wait_for_pid_file(&pid_file, Duration::from_secs(5)).unwrap_or_else(|err| {
+        panic!("failed to read pane child pid: {err}");
+    });
+    assert!(process_exists(pid), "child process was not running");
+
+    // A scripted respawn of a busy pane is refused and names what runs; a
+    // repeat is refused the same way. Only --force replaces the process, and
+    // its answer names the process it stopped.
+    for attempt in ["first", "repeat"] {
+        let asked = run_cli(&socket_path, &["pane", "respawn", &pane_id]);
+        assert_eq!(asked.status.code(), Some(1), "{attempt} attempt");
+        let asked_json: serde_json::Value = serde_json::from_slice(&asked.stderr).unwrap();
+        assert_eq!(
+            asked_json["error"]["code"], "confirmation_required",
+            "{attempt} attempt: {asked_json}"
+        );
+        assert!(
+            asked_json["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("--force")),
+            "{attempt} attempt names the way out: {asked_json}"
+        );
+        assert!(
+            process_exists(pid),
+            "nothing is replaced without --force ({attempt} attempt)"
+        );
+    }
+
+    let respawned = run_cli(&socket_path, &["pane", "respawn", &pane_id, "--force"]);
+    assert!(
+        respawned.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&respawned.stderr)
+    );
+    let respawned_json: serde_json::Value = serde_json::from_slice(&respawned.stdout).unwrap();
+    assert_eq!(
+        respawned_json["result"]["type"], "respawned",
+        "response: {respawned_json}"
+    );
+    assert!(
+        respawned_json["result"]["stopped_process"]["pid"].is_u64(),
+        "the answer names the stopped process: {respawned_json}"
+    );
+    assert!(
+        wait_for_pid_exit(pid, Duration::from_secs(5)),
+        "process {pid} survived the respawn"
+    );
+
+    // The stable pane id is the observable difference from close-and-resplit.
+    let panes = run_cli(&socket_path, &["pane", "list"]);
+    let panes_json: serde_json::Value = serde_json::from_slice(&panes.stdout).unwrap();
+    assert!(
+        panes_json["result"]["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|pane| pane["pane_id"] == pane_id.as_str()),
+        "the respawned pane keeps its id: {panes_json}"
+    );
+
+    let unknown = run_cli(&socket_path, &["pane", "respawn", "9-9"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    let unknown_json: serde_json::Value = serde_json::from_slice(&unknown.stderr).unwrap();
+    assert!(
+        unknown_json["error"].is_object(),
+        "an unknown pane id is an error: {unknown_json}"
+    );
+
+    cleanup_spawned_herdr(herdr, base);
+}
+
+#[test]
 fn closing_workspace_terminates_processes_inside_it() {
     let base = unique_test_dir();
     let config_home = base.join("config");
@@ -311,7 +467,7 @@ fn closing_workspace_terminates_processes_inside_it() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = run_cli(
         &socket_path,
@@ -364,7 +520,7 @@ fn workspace_ids_and_public_pane_ids_are_stable() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let ws1_json = run_cli_json(
         &socket_path,
@@ -517,7 +673,7 @@ fn pane_shell_gets_herdr_socket_and_pane_env() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -575,7 +731,7 @@ fn pane_agent_reports_accept_options_before_pane() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,

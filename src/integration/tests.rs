@@ -972,13 +972,13 @@ fn install_claude_writes_hook_and_updates_settings() {
         .as_str()
         .unwrap()
         .contains(" session"));
-    assert!(settings["hooks"].get("UserPromptSubmit").is_none());
+    assert_only_claude_session_hook(&settings, "UserPromptSubmit");
     assert!(settings["hooks"].get("PreToolUse").is_none());
     assert!(settings["hooks"].get("PermissionRequest").is_none());
     assert!(settings["hooks"].get("PostToolUse").is_none());
     assert!(settings["hooks"].get("PostToolUseFailure").is_none());
     assert!(settings["hooks"].get("SubagentStop").is_none());
-    assert!(settings["hooks"].get("Stop").is_none());
+    assert_only_claude_session_hook(&settings, "Stop");
     assert!(settings["hooks"].get("SessionEnd").is_none());
 
     std::env::remove_var("HOME");
@@ -1024,13 +1024,13 @@ fn install_claude_is_idempotent_for_hook_entries() {
         settings["hooks"]["SessionStart"].as_array().unwrap().len(),
         1
     );
-    assert!(settings["hooks"].get("UserPromptSubmit").is_none());
+    assert_only_claude_session_hook(&settings, "UserPromptSubmit");
     assert!(settings["hooks"].get("PreToolUse").is_none());
     assert!(settings["hooks"].get("PermissionRequest").is_none());
     assert!(settings["hooks"].get("PostToolUse").is_none());
     assert!(settings["hooks"].get("PostToolUseFailure").is_none());
     assert!(settings["hooks"].get("SubagentStop").is_none());
-    assert!(settings["hooks"].get("Stop").is_none());
+    assert_only_claude_session_hook(&settings, "Stop");
     assert!(settings["hooks"].get("SessionEnd").is_none());
 
     std::env::remove_var("HOME");
@@ -1106,12 +1106,26 @@ fn install_claude_removes_deprecated_completion_hooks_and_preserves_user_hooks()
         settings["hooks"]["SessionEnd"][0]["hooks"][0]["command"],
         "echo keep-session-end"
     );
-    assert!(settings["hooks"].get("UserPromptSubmit").is_none());
+    assert_only_claude_session_hook(&settings, "UserPromptSubmit");
     assert!(settings["hooks"].get("PreToolUse").is_none());
-    assert!(settings["hooks"].get("Stop").is_none());
+    assert_only_claude_session_hook(&settings, "Stop");
 
     std::env::remove_var("HOME");
     let _ = fs::remove_dir_all(base);
+}
+
+/// The only herdr hook on a prompt or stop event is the session report that
+/// keeps the resume command current (fork issue 123), never the old
+/// working/idle lifecycle hooks.
+fn assert_only_claude_session_hook(settings: &Value, event: &str) {
+    let entries = settings["hooks"][event].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{event}: {entries:?}");
+    let hooks = entries[0]["hooks"].as_array().unwrap();
+    assert_eq!(hooks.len(), 1, "{event}: {hooks:?}");
+    assert!(
+        hooks[0]["command"].as_str().unwrap().ends_with(" session"),
+        "{event}: {hooks:?}"
+    );
 }
 
 #[test]
@@ -1137,7 +1151,7 @@ fn claude_v9_integration_status_is_outdated_until_reinstalled() {
 
     assert_eq!(claude.path, hook_path);
     assert_eq!(claude.installed_version, Some(9));
-    assert_eq!(claude.expected_version, 11);
+    assert_eq!(claude.expected_version, 13);
     assert_eq!(claude.state, IntegrationStatusKind::Outdated);
 
     install_claude().unwrap();
@@ -1146,7 +1160,7 @@ fn claude_v9_integration_status_is_outdated_until_reinstalled() {
         hook_path,
         CLAUDE_INTEGRATION_VERSION,
     );
-    assert_eq!(status.installed_version, Some(11));
+    assert_eq!(status.installed_version, Some(13));
     assert_eq!(status.state, IntegrationStatusKind::Current);
 
     std::env::remove_var("HOME");
@@ -1176,7 +1190,7 @@ fn claude_v2_integration_status_is_outdated() {
 
     assert_eq!(claude.path, hook_path);
     assert_eq!(claude.installed_version, Some(2));
-    assert_eq!(claude.expected_version, 11);
+    assert_eq!(claude.expected_version, 13);
     assert_eq!(claude.state, IntegrationStatusKind::Outdated);
 
     std::env::remove_var("HOME");
@@ -4260,71 +4274,193 @@ fn install_and_uninstall_letta_preserve_unrelated_settings_and_hooks() {
     let _ = fs::remove_dir_all(base);
 }
 
+/// The installed Letta session hook plus a fake `herdr` that records its
+/// arguments, with `HOME` pointed at a scratch directory. Restores `HOME` and
+/// removes the scratch directory on drop, including when a test panics.
 #[cfg(unix)]
-#[test]
-fn letta_session_hook_is_silent_and_encodes_default_conversation() {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Stdio};
+struct LettaHookFixture {
+    base: PathBuf,
+    previous_home: Option<std::ffi::OsString>,
+    hook_path: PathBuf,
+    fake_herdr: PathBuf,
+    capture: PathBuf,
+}
 
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    fs::create_dir_all(home.join(".letta")).unwrap();
-    let previous_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
-    let installed = install_letta().unwrap();
+#[cfg(unix)]
+impl LettaHookFixture {
+    /// `fake_body` is the shell body of the fake herdr; it receives the capture
+    /// path and a counter path (unique to this fixture) it may use for state.
+    fn new(fake_body: impl FnOnce(&Path, &Path) -> String) -> Self {
+        use std::os::unix::fs::PermissionsExt;
 
-    let capture = base.join("args.txt");
-    let fake_herdr = base.join("herdr");
-    fs::write(
-        &fake_herdr,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\n",
-            capture.display()
-        ),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&fake_herdr).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&fake_herdr, permissions).unwrap();
+        let base = unique_base();
+        let home = base.join("home");
+        fs::create_dir_all(home.join(".letta")).unwrap();
+        let previous_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", &home);
+        let installed = install_letta().unwrap();
 
-    let mut child = Command::new("sh")
-        .arg(&installed.hook_path)
-        .arg("session")
-        .env("HERDR_ENV", "1")
-        .env("HERDR_PANE_ID", "w1:p2")
-        .env("HERDR_SOCKET_PATH", "/tmp/herdr.sock")
-        .env("HERDR_BIN_PATH", &fake_herdr)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(
-            br#"{"event_type":"SessionStart","conversation_id":"default","agent_id":"agent-123","is_new_session":false}"#,
+        let capture = base.join("args.txt");
+        let counter = base.join("attempts");
+        let fake_herdr = base.join("herdr");
+        fs::write(
+            &fake_herdr,
+            format!("#!/bin/sh\n{}", fake_body(&capture, &counter)),
         )
         .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
-    let args = fs::read_to_string(capture).unwrap();
+        let mut permissions = fs::metadata(&fake_herdr).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&fake_herdr, permissions).unwrap();
+
+        Self {
+            base,
+            previous_home,
+            hook_path: installed.hook_path,
+            fake_herdr,
+            capture,
+        }
+    }
+
+    /// Runs the hook once and checks the contract that holds whether or not
+    /// herdr answered in time: success, and nothing on stdout or stderr
+    /// (SessionStart stdout is injected into Letta's next message).
+    fn run_hook_once(&self) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("sh")
+            .arg(&self.hook_path)
+            .arg("session")
+            .env("HERDR_ENV", "1")
+            .env("HERDR_PANE_ID", "w1:p2")
+            .env("HERDR_SOCKET_PATH", "/tmp/herdr.sock")
+            .env("HERDR_BIN_PATH", &self.fake_herdr)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                br#"{"event_type":"SessionStart","conversation_id":"default","agent_id":"agent-123","is_new_session":false}"#,
+            )
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
+    }
+
+    /// What the fake herdr recorded, if it got as far as recording anything.
+    fn captured_args(&self) -> Option<String> {
+        fs::read_to_string(&self.capture)
+            .ok()
+            .filter(|args| !args.is_empty())
+    }
+
+    /// Runs the hook until the fake herdr has recorded its arguments, and
+    /// returns them with the number of attempts it took.
+    ///
+    /// The hook gives herdr a fixed 1 s budget and then abandons it silently,
+    /// by design. On a loaded machine the fake herdr (a fresh `sh`) can miss
+    /// that budget and be killed before it writes, so one run is not
+    /// guaranteed to leave a capture (fork issue 207). Each attempt keeps the
+    /// hook's real budget; the test just does not read a capture that an
+    /// abandoned attempt never wrote.
+    fn run_hook_until_captured(&self, max_attempts: usize) -> (String, usize) {
+        for attempt in 1..=max_attempts {
+            self.run_hook_once();
+            if let Some(args) = self.captured_args() {
+                return (args, attempt);
+            }
+        }
+        panic!(
+            "the fake herdr recorded nothing in {max_attempts} hook runs: every run gave up \
+             on it at the hook's 1 s budget, or the hook never called it"
+        );
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LettaHookFixture {
+    fn drop(&mut self) {
+        if let Some(home) = self.previous_home.take() {
+            std::env::set_var("HOME", home);
+        } else {
+            std::env::remove_var("HOME");
+        }
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+#[cfg(unix)]
+fn assert_letta_default_conversation_args(args: &str) {
     assert!(args.contains("report-agent-session w1:p2"));
     assert!(args.contains("--source herdr:letta --agent letta"));
     assert!(args.contains("--agent-session-id default:agent-123"));
     assert!(args.contains("--session-start-source resume"));
+}
 
-    if let Some(home) = previous_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    let _ = fs::remove_dir_all(base);
+#[cfg(unix)]
+#[test]
+fn letta_session_hook_is_silent_and_encodes_default_conversation() {
+    let _lock = integration_env_lock();
+    let fixture = LettaHookFixture::new(|capture, _| {
+        format!("printf '%s\\n' \"$*\" > '{}'\n", capture.display())
+    });
+
+    let (args, _attempts) = fixture.run_hook_until_captured(10);
+    assert_letta_default_conversation_args(&args);
+}
+
+/// Forces the slow path of the test above: the fake herdr stalls past the
+/// hook's 1 s budget on its first runs, so those runs leave no capture. The
+/// hook must still be silent and successful, and the next run that herdr
+/// answers in time must be captured (fork issue 207).
+#[cfg(unix)]
+#[test]
+fn letta_session_hook_capture_survives_runs_herdr_answers_too_late() {
+    const STALLED_RUNS: usize = 2;
+
+    let _lock = integration_env_lock();
+    let fixture = LettaHookFixture::new(|capture, counter| {
+        format!(
+            "n=$(cat '{counter}' 2>/dev/null || echo 0)\n\
+             echo $((n + 1)) > '{counter}'\n\
+             if [ \"$n\" -lt {STALLED_RUNS} ]; then exec sleep 60; fi\n\
+             printf '%s\\n' \"$*\" > '{capture}'\n",
+            counter = counter.display(),
+            capture = capture.display(),
+        )
+    });
+
+    let (args, attempts) = fixture.run_hook_until_captured(10);
+    assert!(
+        attempts > STALLED_RUNS,
+        "the first {STALLED_RUNS} runs stall past the hook's budget and cannot be captured, \
+         but a capture appeared after {attempts}"
+    );
+    assert_letta_default_conversation_args(&args);
+}
+
+/// The hook's design, kept as a test: herdr slower than the budget is
+/// abandoned silently, the hook returns promptly, and nothing is reported.
+#[cfg(unix)]
+#[test]
+fn letta_session_hook_abandons_herdr_that_never_answers_silently() {
+    let _lock = integration_env_lock();
+    let fixture = LettaHookFixture::new(|_, _| "exec sleep 60\n".to_string());
+
+    let started = std::time::Instant::now();
+    fixture.run_hook_once();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "the hook waited on a stalled herdr instead of abandoning it at its 1 s budget"
+    );
+    assert!(fixture.captured_args().is_none());
 }
 
 #[test]
@@ -4363,6 +4499,49 @@ fn install_letta_does_not_publish_hook_when_settings_are_invalid() {
         .join("hooks")
         .join(LETTA_HOOK_INSTALL_NAME)
         .exists());
+
+    if let Some(home) = previous_home {
+        std::env::set_var("HOME", home);
+    } else {
+        std::env::remove_var("HOME");
+    }
+    let _ = fs::remove_dir_all(base);
+}
+
+#[cfg(unix)]
+#[test]
+fn letta_install_and_uninstall_write_through_a_symlinked_settings_file() {
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let home = base.join("home");
+    let letta_dir = home.join(".letta");
+    let dotfiles = base.join("dotfiles");
+    fs::create_dir_all(&letta_dir).unwrap();
+    fs::create_dir_all(&dotfiles).unwrap();
+    let referent = dotfiles.join("letta-settings.json");
+    fs::write(&referent, r#"{"theme":"dark"}"#).unwrap();
+    let link = letta_dir.join("settings.json");
+    std::os::unix::fs::symlink(&referent, &link).unwrap();
+    let previous_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", &home);
+
+    install_letta().unwrap();
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    let installed = fs::read_to_string(&referent).unwrap();
+    assert!(installed.contains(LETTA_HOOK_INSTALL_NAME));
+    assert!(installed.contains("\"theme\""));
+
+    uninstall_letta().unwrap();
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    let removed = fs::read_to_string(&referent).unwrap();
+    assert!(!removed.contains(LETTA_HOOK_INSTALL_NAME));
+    assert!(removed.contains("\"theme\""));
 
     if let Some(home) = previous_home {
         std::env::set_var("HOME", home);
@@ -5326,4 +5505,318 @@ fn grok_dir_honors_grok_home_after_config_dir_seam() {
     std::env::remove_var(GROK_HOME_ENV_VAR);
     clear_integration_path_env();
     let _ = fs::remove_dir_all(base);
+}
+
+fn installed_status_state(
+    target: crate::api::schema::IntegrationTarget,
+    hook_path: &Path,
+) -> IntegrationStatusKind {
+    let version = parse_integration_version(&fs::read_to_string(hook_path).unwrap())
+        .expect("installed hook carries a version marker");
+    integration_status_at(target, hook_path.to_path_buf(), version).state
+}
+
+/// Installs a target, then wipes the agent's registration of the hook while the
+/// hook script keeps its current version marker.
+fn assert_registration_drift_is_outdated(
+    target: crate::api::schema::IntegrationTarget,
+    install: &dyn Fn() -> (PathBuf, PathBuf),
+    wiped_registration: &str,
+) {
+    let (hook_path, registration_path) = install();
+    assert_eq!(
+        installed_status_state(target, &hook_path),
+        IntegrationStatusKind::Current,
+        "{target:?} hook and registration present"
+    );
+
+    fs::write(&registration_path, wiped_registration).unwrap();
+    assert_eq!(
+        installed_status_state(target, &hook_path),
+        IntegrationStatusKind::Outdated,
+        "{target:?} hook current but registration removed"
+    );
+
+    fs::remove_file(&registration_path).unwrap();
+    assert_eq!(
+        installed_status_state(target, &hook_path),
+        IntegrationStatusKind::Outdated,
+        "{target:?} hook current but registration file missing"
+    );
+
+    install();
+    assert_eq!(
+        installed_status_state(target, &hook_path),
+        IntegrationStatusKind::Current,
+        "{target:?} reinstall restores the registration"
+    );
+}
+
+#[test]
+fn status_is_outdated_when_agent_config_drops_the_hook_registration() {
+    use crate::api::schema::IntegrationTarget as T;
+
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let home = base.join("home");
+    std::env::set_var("HOME", &home);
+
+    let json_dir = |name: &str| {
+        let dir = base.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    };
+
+    std::env::set_var(CLAUDE_CONFIG_DIR_ENV_VAR, json_dir("claude"));
+    assert_registration_drift_is_outdated(
+        T::Claude,
+        &|| {
+            let paths = install_claude().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(CODEX_HOME_ENV_VAR, json_dir("codex"));
+    assert_registration_drift_is_outdated(
+        T::Codex,
+        &|| {
+            let paths = install_codex().unwrap();
+            (paths.hook_path, paths.hooks_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(KIMI_CODE_HOME_ENV_VAR, json_dir("kimi"));
+    assert_registration_drift_is_outdated(
+        T::Kimi,
+        &|| {
+            let paths = install_kimi().unwrap();
+            (paths.hook_path, paths.config_path)
+        },
+        "",
+    );
+
+    std::env::set_var(COPILOT_HOME_ENV_VAR, json_dir("copilot"));
+    assert_registration_drift_is_outdated(
+        T::Copilot,
+        &|| {
+            let paths = install_copilot().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var("XDG_CONFIG_HOME", json_dir("xdg"));
+    json_dir("xdg/devin");
+    assert_registration_drift_is_outdated(
+        T::Devin,
+        &|| {
+            let paths = install_devin().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+    std::env::remove_var("XDG_CONFIG_HOME");
+
+    json_dir("home/.factory");
+    assert_registration_drift_is_outdated(
+        T::Droid,
+        &|| {
+            let paths = install_droid().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(QODERCLI_CONFIG_DIR_ENV_VAR, json_dir("qoder"));
+    assert_registration_drift_is_outdated(
+        T::Qodercli,
+        &|| {
+            let paths = install_qodercli().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(QWEN_HOME_ENV_VAR, json_dir("qwen"));
+    assert_registration_drift_is_outdated(
+        T::Qwen,
+        &|| {
+            let paths = install_qwen().unwrap();
+            (paths.hook_path, paths.settings_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(CURSOR_CONFIG_DIR_ENV_VAR, json_dir("cursor"));
+    assert_registration_drift_is_outdated(
+        T::Cursor,
+        &|| {
+            let paths = install_cursor().unwrap();
+            (paths.hook_path, paths.hooks_path)
+        },
+        "{}",
+    );
+
+    assert_registration_drift_is_outdated(
+        T::Mastracode,
+        &|| {
+            let paths = install_mastracode().unwrap();
+            (paths.hook_path, paths.hooks_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(ANTIGRAVITY_CLI_CONFIG_DIR_ENV_VAR, json_dir("agy"));
+    assert_registration_drift_is_outdated(
+        T::AntigravityCli,
+        &|| {
+            let paths = install_antigravity_cli().unwrap();
+            (paths.hook_path, paths.hooks_path)
+        },
+        "{}",
+    );
+
+    std::env::set_var(HERMES_HOME_ENV_VAR, json_dir("hermes"));
+    assert_registration_drift_is_outdated(
+        T::Hermes,
+        &|| {
+            let paths = install_hermes().unwrap();
+            (
+                paths.plugin_dir.join(HERMES_PLUGIN_INIT_INSTALL_NAME),
+                paths.config_path,
+            )
+        },
+        "model: keep\n",
+    );
+
+    std::env::remove_var(HERMES_HOME_ENV_VAR);
+    std::env::remove_var("HOME");
+    clear_integration_path_env();
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn status_is_outdated_for_a_registration_outside_hooks_an_unparsable_file_or_disabled_codex_hooks()
+{
+    use crate::api::schema::IntegrationTarget as T;
+
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    std::env::set_var("HOME", base.join("home"));
+    let claude_dir = base.join("claude");
+    let codex_dir = base.join("codex");
+    fs::create_dir_all(&claude_dir).unwrap();
+    fs::create_dir_all(&codex_dir).unwrap();
+
+    std::env::set_var(CLAUDE_CONFIG_DIR_ENV_VAR, &claude_dir);
+    let claude = install_claude().unwrap();
+    let command = hook_command(&claude.hook_path, None);
+    // The command only outside the `hooks` object registers nothing.
+    let outside = serde_json::json!({"hooks": {}, "note": command}).to_string();
+    fs::write(&claude.settings_path, outside).unwrap();
+    assert_eq!(
+        installed_status_state(T::Claude, &claude.hook_path),
+        IntegrationStatusKind::Outdated
+    );
+    // Not strict JSON: the installer cannot read it, so it is not registered.
+    fs::write(
+        &claude.settings_path,
+        format!("// {command}\n{{\"hooks\": {{}}}}\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        installed_status_state(T::Claude, &claude.hook_path),
+        IntegrationStatusKind::Outdated
+    );
+
+    std::env::set_var(CODEX_HOME_ENV_VAR, &codex_dir);
+    let codex = install_codex().unwrap();
+    assert_eq!(
+        installed_status_state(T::Codex, &codex.hook_path),
+        IntegrationStatusKind::Current
+    );
+    let config_path = codex_dir.join("config.toml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    assert!(config.contains("hooks = true"), "{config}");
+    fs::write(
+        &config_path,
+        config.replace("hooks = true", "hooks = false"),
+    )
+    .unwrap();
+    assert_eq!(
+        installed_status_state(T::Codex, &codex.hook_path),
+        IntegrationStatusKind::Outdated,
+        "codex hooks registered but the feature is off"
+    );
+    install_codex().unwrap();
+    assert_eq!(
+        installed_status_state(T::Codex, &codex.hook_path),
+        IntegrationStatusKind::Current
+    );
+
+    std::env::remove_var("HOME");
+    clear_integration_path_env();
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn status_is_outdated_when_registration_points_at_another_hook() {
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let claude_dir = base.join("claude");
+    fs::create_dir_all(&claude_dir).unwrap();
+    std::env::set_var(CLAUDE_CONFIG_DIR_ENV_VAR, &claude_dir);
+    let installed = install_claude().unwrap();
+    let target = crate::api::schema::IntegrationTarget::Claude;
+
+    // Unrelated user hooks next to the herdr entry do not disturb Current.
+    let mut settings: Value =
+        serde_json::from_str(&fs::read_to_string(&installed.settings_path).unwrap()).unwrap();
+    settings["hooks"]["Notification"] =
+        json!([{ "hooks": [{ "type": "command", "command": "echo keep" }] }]);
+    fs::write(
+        &installed.settings_path,
+        serde_json::to_string_pretty(&settings).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        installed_status_state(target, &installed.hook_path),
+        IntegrationStatusKind::Current
+    );
+
+    // Only a hook at some other location is registered.
+    let elsewhere = base.join("elsewhere").join(CLAUDE_HOOK_INSTALL_NAME);
+    fs::write(
+        &installed.settings_path,
+        json!({ "hooks": { "SessionStart": [{ "hooks": [{
+            "type": "command",
+            "command": hook_command(&elsewhere, Some("session")),
+        }] }] } })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        installed_status_state(target, &installed.hook_path),
+        IntegrationStatusKind::Outdated
+    );
+
+    clear_integration_path_env();
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn registration_check_reads_powershell_encoded_commands() {
+    let hook_path = Path::new(r"C:\Users\O'Neil\hooks\herdr-agent-state.ps1");
+    let other_path = Path::new(r"C:\Users\other\hooks\herdr-agent-state.ps1");
+    let command = powershell_encoded_hook_command(hook_path, "session");
+    let value = json!({ "hooks": [{ "command": command }] });
+
+    assert!(super::registration::json_has_hook_command(
+        &value, hook_path
+    ));
+    assert!(!super::registration::json_has_hook_command(
+        &value, other_path
+    ));
 }

@@ -39,7 +39,7 @@ impl PtyReadResult {
     }
 }
 
-type ReadCallback = Box<dyn FnMut(&[u8]) -> PtyReadResult + Send + 'static>;
+pub(crate) type ReadCallback = Box<dyn FnMut(&[u8]) -> PtyReadResult + Send + 'static>;
 type ReaderExitCallback = Box<dyn FnOnce() + Send + 'static>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +77,7 @@ enum PtyIoDataCommand {
         text: Bytes,
         enter: Bytes,
         delay: Duration,
+        gate: Option<crate::pty::SubmitGate>,
         reply: std_mpsc::Sender<std::io::Result<()>>,
     },
 }
@@ -145,11 +146,24 @@ impl PtyIoActorHandle {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn queue_user_input_submission(
         &self,
         text: Bytes,
         enter: Bytes,
         delay: Duration,
+    ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
+        self.queue_user_input_submission_gated(text, enter, delay, None)
+    }
+
+    /// As `queue_user_input_submission`, with a check the actor runs right
+    /// before the Enter (fork issue 514).
+    pub(crate) fn queue_user_input_submission_gated(
+        &self,
+        text: Bytes,
+        enter: Bytes,
+        delay: Duration,
+        gate: Option<crate::pty::SubmitGate>,
     ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
         let user_writes = self
             .user_writes
@@ -167,6 +181,7 @@ impl PtyIoActorHandle {
                 text,
                 enter,
                 delay,
+                gate,
                 reply: reply_tx,
             })
             .map_err(|err| match err {
@@ -468,6 +483,7 @@ struct PtyIoActorRunner {
 struct ActiveSubmission {
     enter: Bytes,
     delay: Duration,
+    gate: Option<crate::pty::SubmitGate>,
     phase: SubmissionPhase,
     reply: std_mpsc::Sender<std::io::Result<()>>,
 }
@@ -571,7 +587,7 @@ impl PtyIoActorRunner {
                     }
                 }
                 Err(err) => {
-                    debug!(pane = self.pane_id, err = %err, "PTY actor poll failed");
+                    self.log_reader_failure("poll", &err);
                     break;
                 }
             }
@@ -652,6 +668,7 @@ impl PtyIoActorRunner {
                 text,
                 enter,
                 delay,
+                gate,
                 reply,
             } => {
                 if self.state == ActorState::Running {
@@ -664,6 +681,7 @@ impl PtyIoActorRunner {
                     self.active_submission = Some(ActiveSubmission {
                         enter,
                         delay,
+                        gate,
                         phase,
                         reply,
                     });
@@ -810,6 +828,10 @@ impl PtyIoActorRunner {
         if self.state == ActorState::Released {
             return;
         }
+        // A nudge ends at the size it was asked at; a resize taken in the
+        // same batch is newer, so the nudge ends there instead (fork issue
+        // 522: a redraw request also claims the tab's size).
+        let nudge = nudge.map(|nudge| resize.as_ref().map_or(nudge, |request| request.resize));
         if let Some(request) = resize {
             self.resize(request.resize);
             self.enqueue_terminal_responses(request.terminal_responses);
@@ -820,14 +842,33 @@ impl PtyIoActorRunner {
         self.enqueue_terminal_responses(terminal_responses);
     }
 
+    /// A reader that fails ends the pane when it reports the pane's end
+    /// (`on_reader_exit`, a handed-off pane): said at WARN, as the pane goes
+    /// with it (fork issue 323). Elsewhere the child wait reports the end.
+    fn log_reader_failure(&self, operation: &str, err: &std::io::Error) {
+        if self.on_reader_exit.is_some() {
+            warn!(pane = self.pane_id, operation, err = %err, "PTY reader of a handed-off pane failed; the pane ends");
+        } else {
+            debug!(pane = self.pane_id, operation, err = %err, "PTY actor read failed");
+        }
+    }
+
     fn read_once(&mut self) -> bool {
         let mut buf = [0u8; 8192];
         match self.file.as_ref().read(&mut buf) {
             Ok(0) => false,
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => true,
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => true,
+            // Linux reports the closed slave of an ended child as EIO: an ordinary end.
+            Err(err) if is_slave_closed(&err) => {
+                debug!(
+                    pane = self.pane_id,
+                    "PTY reader reached the end of the slave"
+                );
+                false
+            }
             Err(err) => {
-                debug!(pane = self.pane_id, err = %err, "PTY actor read failed");
+                self.log_reader_failure("read", &err);
                 false
             }
             Ok(n) => {
@@ -894,6 +935,17 @@ impl PtyIoActorRunner {
         };
         if Instant::now() >= *deadline {
             let enter = enter.clone();
+            // The last look before the Enter (fork issue 514): a refusal
+            // answers the submission and the Enter is never queued.
+            let refused = self
+                .active_submission
+                .as_ref()
+                .and_then(|submission| submission.gate.as_ref())
+                .and_then(|gate| gate().err());
+            if let Some(err) = refused {
+                self.fail_active_submission(err);
+                return;
+            }
             if enter.is_empty() {
                 let submission = self.active_submission.take().unwrap();
                 let _ = submission.reply.send(Ok(()));
@@ -1033,6 +1085,11 @@ impl PtyIoActorRunner {
     }
 }
 
+/// Linux reports a read on the master after the slave closed as EIO: the pane ended, not a failure.
+fn is_slave_closed(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(libc::EIO)
+}
+
 fn input_submission_closed_error() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::BrokenPipe,
@@ -1042,6 +1099,16 @@ fn input_submission_closed_error() -> std::io::Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_read_error_of_a_closed_slave_is_an_ordinary_end() {
+        assert!(super::is_slave_closed(&std::io::Error::from_raw_os_error(
+            libc::EIO
+        )));
+        assert!(!super::is_slave_closed(&std::io::Error::from_raw_os_error(
+            libc::EBADF
+        )));
+    }
+
     use super::*;
     use std::{
         io::{Read, Write},
@@ -1217,6 +1284,42 @@ mod tests {
                 | std::io::ErrorKind::ConnectionReset
                 | std::io::ErrorKind::WriteZero
         ));
+    }
+
+    #[test]
+    fn a_refusing_gate_holds_the_enter_and_answers_with_its_error() {
+        let (handle, mut peer, _read_rx) = actor_with_socket_pair(false);
+        peer.set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("peer timeout");
+        let gate: crate::pty::SubmitGate = Arc::new(|| {
+            Err(std::io::Error::new(
+                crate::pty::SUBMIT_GATE_REFUSED,
+                "refused",
+            ))
+        });
+        let completion = handle
+            .queue_user_input_submission_gated(
+                Bytes::from_static(b"text"),
+                Bytes::from_static(b"\r"),
+                Duration::from_millis(30),
+                Some(gate),
+            )
+            .expect("submission queues");
+        let err = completion
+            .recv()
+            .expect("actor reports submission")
+            .expect_err("the gate refused");
+        assert_eq!(err.kind(), crate::pty::SUBMIT_GATE_REFUSED);
+
+        let mut received = [0; 4];
+        peer.read_exact(&mut received).expect("the text went");
+        assert_eq!(&received, b"text");
+        let mut enter = [0; 1];
+        assert!(
+            peer.read_exact(&mut enter).is_err(),
+            "no Enter follows a refusing gate"
+        );
+        handle.shutdown();
     }
 
     #[test]

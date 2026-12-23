@@ -77,6 +77,7 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
+            tab_bar_notification: None,
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -158,6 +159,22 @@ impl ClientShellState {
             self.reveal_navigation_workspace = true;
             self.reveal_mobile_workspace = true;
         }
+        if self
+            .last_composed_size
+            .is_some_and(|previous| previous != (cols, rows))
+        {
+            self.arm_pane_labels(false, std::time::Instant::now());
+        }
+        if matches!(
+            self.chrome_drag,
+            Some(
+                ClientChromeDrag::PaneSplit { .. }
+                    | ClientChromeDrag::SidebarWidth
+                    | ClientChromeDrag::SidebarSection
+            )
+        ) {
+            self.arm_pane_labels(false, std::time::Instant::now());
+        }
         self.last_composed_size = Some((cols, rows));
         let valid_navigation_target = self.mode == ClientShellMode::Navigate
             && self
@@ -172,6 +189,9 @@ impl ClientShellState {
             });
         if self.snapshot.is_none() || self.pane_surface.is_none() {
             return Some(self.compose_unavailable(cols, rows).into());
+        }
+        if self.config.follow_workspace && self.mode != ClientShellMode::Navigate {
+            self.reveal_focused_workspace = true;
         }
         let snapshot = self.snapshot.as_deref()?;
         // Do not compose a retained surface while waiting for its matching snapshot or
@@ -233,6 +253,10 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
+                tab_bar_notification: self
+                    .visible_notification
+                    .as_ref()
+                    .filter(|_| self.visible_endpoint_notice.is_none()),
             },
         );
         self.hits.panes = surface
@@ -274,6 +298,36 @@ impl ClientShellState {
                 pixel_height: pane.pixel_height,
             })
             .collect();
+        if self.config.mouse_capture {
+            if let Some(todos) = snapshot
+                .resource_facts
+                .as_ref()
+                .and_then(|facts| facts.pane_todos.as_ref())
+            {
+                for pane in &surface.panes {
+                    if let Some(summary) = todos.get(&pane.pane_id) {
+                        let rect = Rect::new(
+                            layout.pane_surface.x.saturating_add(pane.rect.x),
+                            layout.pane_surface.y.saturating_add(pane.rect.y),
+                            pane.rect.width,
+                            pane.rect.height,
+                        );
+                        if let Some(indicator) = crate::ui::pane_todo_indicator_for_rect(
+                            rect,
+                            pane.inner_rect.y > pane.rect.y,
+                            crate::ui::TodoDisplaySummary::from_fact(summary),
+                            self.config.show_pane_todos,
+                            &self.config.palette,
+                            self.config.todo_color,
+                        ) {
+                            self.hits
+                                .pane_todos
+                                .push((indicator.rect, pane.pane_id.clone()));
+                        }
+                    }
+                }
+            }
+        }
         let topology_signature = pane_surface_topology_signature(surface);
         self.hits.pane_splits = surface
             .splits
@@ -333,19 +387,113 @@ impl ClientShellState {
             )
         };
         if mode_bar == Some(layout.tab_bar) {
+            self.hits.notification_indicator = Rect::default();
+            self.hits.todo_board = Rect::default();
+            self.hits.work_count = Rect::default();
             self.hits.tabs.clear();
             self.hits.new_tab = Rect::default();
             self.hits.tab_scroll_left = Rect::default();
             self.hits.tab_scroll_right = Rect::default();
         }
         let mut frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
-        let mode_bar_cells = mode_bar.map(|bar| {
+        let mut mode_bar_cells = mode_bar.map(|bar| {
             let start = usize::from(bar.y) * usize::from(frame.width) + usize::from(bar.x);
             frame.cells[start..start + usize::from(bar.width)].to_vec()
         });
         blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
+        if self.mode != ClientShellMode::Terminal && self.hits.panes.len() > 1 {
+            for pane in
+                self.hits.panes.iter().filter(|pane| {
+                    snapshot.focused_pane_id.as_deref() != Some(pane.pane_id.as_str())
+                })
+            {
+                let inner =
+                    pane.inner_rect
+                        .intersection(Rect::new(0, 0, frame.width, frame.height));
+                for y in inner.y..inner.bottom() {
+                    for x in inner.x..inner.right() {
+                        frame.cells[usize::from(y) * usize::from(frame.width) + usize::from(x)]
+                            .modifier |= Modifier::DIM.bits();
+                    }
+                }
+            }
+        }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
+        if layout.mobile_header.is_empty()
+            && self.config.notification_center_position
+                == crate::config::NotificationCenterPositionConfig::BottomRight
+            && snapshot
+                .resource_facts
+                .as_ref()
+                .and_then(|facts| facts.notifications.as_ref())
+                .is_some()
+        {
+            let mut composed = frame.to_ratatui_buffer()?;
+            if let Some(rect) = super::tab_indicators::paint_floating(
+                &mut composed,
+                snapshot,
+                &self.config,
+                &mut self.hits,
+            ) {
+                occlusion.cover(rect);
+            }
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+        }
+        if self.mode == ClientShellMode::Terminal
+            && !self.pane_labels_visible()
+            && self.focused_tab_syncs()
+        {
+            let mut composed = frame.to_ratatui_buffer()?;
+            if let Some(rect) = super::sync_chrome::paint(
+                &mut composed,
+                mode_bar_area,
+                snapshot,
+                &self.config.palette,
+            ) {
+                occlusion.cover(rect);
+            }
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+        }
+        if self.repeat_window_open() && self.mode == ClientShellMode::Terminal {
+            let mut composed = frame.to_ratatui_buffer()?;
+            if let Some(rect) = super::repeat_window::paint(
+                &mut composed,
+                mode_bar_area,
+                self.focused_tab_syncs(),
+                &self.config.palette,
+            ) {
+                occlusion.cover(rect);
+            }
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+        }
+        if self.pane_labels_visible() {
+            let mut composed = frame.to_ratatui_buffer()?;
+            for rect in super::display_panes::paint(&mut composed, layout, self, snapshot) {
+                if !rect
+                    .intersection(self.hits.notification_indicator)
+                    .is_empty()
+                {
+                    self.hits.notification_indicator = Rect::default();
+                }
+                if !rect.intersection(self.hits.todo_board).is_empty() {
+                    self.hits.todo_board = Rect::default();
+                }
+                if !rect.intersection(self.hits.work_count).is_empty() {
+                    self.hits.work_count = Rect::default();
+                }
+                occlusion.cover(rect);
+            }
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+            if self.mode == ClientShellMode::Resize {
+                // Subsequent selection/popup composition restores this bar:
+                // retain the complete fork resize summary, not the base hints.
+                mode_bar_cells = mode_bar.map(|bar| {
+                    let start = usize::from(bar.y) * usize::from(frame.width) + usize::from(bar.x);
+                    frame.cells[start..start + usize::from(bar.width)].to_vec()
+                });
+            }
+        }
         let has_selection = self
             .selection
             .as_ref()
@@ -453,6 +601,9 @@ impl ClientShellState {
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
+        // Bottom edge of the banners drawn from the frame's top; cards anchored to the
+        // pane surface only step down by the rows these take from it.
+        let mut banner_bottom = 0u16;
         let active_lifecycle = self
             .endpoints
             .iter()
@@ -472,15 +623,18 @@ impl ClientShellState {
                 } else {
                     layout.pane_surface
                 };
-                crate::ui::render_config_diagnostic_buffer(
+                let rendered = crate::ui::render_config_diagnostic_buffer(
                     &mut composed,
                     diagnostic_area,
                     diagnostic,
                     &self.config.palette,
                     |rect| occlusion.cover(rect),
                 );
+                banner_bottom = diagnostic_area.y.saturating_add(rendered);
             }
             let lifecycle_offset = active_lifecycle.as_ref().map_or(0, |(label, status)| {
+                banner_bottom = banner_bottom
+                    .max(u16::from(has_config_diagnostic) + layout.mobile_header.height + 1);
                 occlusion.cover(endpoint_notices::render_lifecycle_banner(
                     &mut composed,
                     Rect::new(0, 0, cols, rows),
@@ -491,13 +645,19 @@ impl ClientShellState {
                 ));
                 1
             });
+            let pane_rows = layout.pane_surface;
+            let card_offset = banner_overlap(banner_bottom, pane_rows);
             if let Some(notice) = self.visible_endpoint_notice.as_ref() {
                 self.hits.notification_toast = if layout.mobile_header.is_empty() {
                     endpoint_notices::render_notice(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        if pane_rows.is_empty() {
+                            Rect::new(0, 0, cols, rows)
+                        } else {
+                            Rect::new(0, pane_rows.y, cols, pane_rows.height)
+                        },
                         notice,
-                        u16::from(has_config_diagnostic) + lifecycle_offset,
+                        card_offset,
                         &self.config.palette,
                     )
                 } else {
@@ -510,14 +670,32 @@ impl ClientShellState {
                     )
                 };
             } else if let Some(notification) = self.visible_notification.as_ref() {
-                self.hits.notification_toast = if layout.mobile_header.is_empty() {
-                    notifications::render_visible_notification(
+                // The bar shows it as a chip: the card stays away and the chip takes the click.
+                let chip = self.hits.notification_chip;
+                self.hits.notification_toast = if self.config.herdr_toast.in_tab_bar
+                    && layout.mobile_header.is_empty()
+                    && !chip.is_empty()
+                {
+                    chip
+                } else if layout.mobile_header.is_empty() {
+                    notifications::render_visible_notification_for_source(
                         &mut composed,
                         Rect::new(0, 0, cols, rows),
+                        layout.pane_surface,
+                        (notification.endpoint_id == self.active_endpoint_id)
+                            .then(|| {
+                                notification.event.pane_id.as_deref().and_then(|id| {
+                                    self.hits
+                                        .panes
+                                        .iter()
+                                        .find(|pane| pane.pane_id == id)
+                                        .map(|pane| pane.inner_rect)
+                                })
+                            })
+                            .flatten(),
                         notification,
-                        self.config.toast_position,
-                        u16::from(has_config_diagnostic) + lifecycle_offset,
-                        &self.config.palette,
+                        &self.config,
+                        card_offset,
                     )
                 } else {
                     notifications::render_mobile_notification_banner(
@@ -535,7 +713,7 @@ impl ClientShellState {
         if let Some(feedback) = self.copy_feedback.as_ref() {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
-            let base_offset = u16::from(has_config_diagnostic);
+            let base_offset = banner_overlap(banner_bottom, layout.pane_surface);
             let feedback_area = if layout.mobile_header.is_empty() {
                 layout.pane_surface
             } else {
@@ -548,14 +726,29 @@ impl ClientShellState {
                 self.config.clipboard_toast_position,
                 self.hits.notification_toast,
             );
-            occlusion.cover(crate::ui::render_copy_feedback_buffer(
-                &mut composed,
-                feedback_area,
-                feedback,
-                offset,
-                self.config.clipboard_toast_position,
-                &self.config.palette,
-            ));
+            let drawn = if self.config.clipboard_toast_position
+                == crate::config::ToastClipboardPosition::Pane
+            {
+                crate::ui::render_copy_feedback_buffer_for_source(
+                    &mut composed,
+                    feedback_area,
+                    self.copy_feedback_pane(),
+                    feedback,
+                    offset,
+                    self.config.clipboard_toast_position,
+                    &self.config.palette,
+                )
+            } else {
+                crate::ui::render_copy_feedback_buffer(
+                    &mut composed,
+                    feedback_area,
+                    feedback,
+                    offset,
+                    self.config.clipboard_toast_position,
+                    &self.config.palette,
+                )
+            };
+            occlusion.cover(drawn);
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         self.hits.popup = None;
@@ -650,6 +843,98 @@ impl ClientShellState {
                 occlusion.cover(rendered.area);
                 self.hits.context_menu_rows = rendered.menu_rows;
                 None
+            } else if let ClientShellOverlay::NotificationCenter(center) = overlay {
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs());
+                let rendered = super::notification_center::render_notification_center(
+                    &mut composed,
+                    center,
+                    layout.tab_bar,
+                    self.hits.notification_indicator,
+                    self.config.notification_center_position,
+                    now_unix,
+                    &self.config.palette,
+                );
+                if let Some(rendered) = rendered.as_ref() {
+                    occlusion.cover(rendered.outer);
+                }
+                self.hits.notification_center = rendered;
+                None
+            } else if let ClientShellOverlay::TodoPanel(panel) = overlay {
+                // The panel hangs from its pane, so it is drawn against the
+                // pane's rect rather than centred like the other overlays.
+                let anchor = self
+                    .hits
+                    .panes
+                    .iter()
+                    .find(|pane| pane.pane_id == panel.pane_id)
+                    .map_or(layout.pane_surface, |pane| pane.rect);
+                let rendered = super::todo_panel::render_todo_panel(
+                    &mut composed,
+                    panel,
+                    anchor,
+                    self.config.todo_color,
+                    &self.config.palette,
+                );
+                if let Some(rendered) = rendered.as_ref() {
+                    occlusion.cover(rendered.outer);
+                }
+                self.hits.todo_panel = rendered;
+                None
+            } else if let ClientShellOverlay::TodoEdit(edit) = overlay {
+                let rendered = super::todo_edit::render_todo_edit(
+                    &mut composed,
+                    edit,
+                    self.config.todo_color,
+                    &self.config.palette,
+                );
+                if let Some(rendered) = rendered.as_ref() {
+                    occlusion.cover(rendered.popup);
+                }
+                self.hits.todo_edit = rendered;
+                None
+            } else if let ClientShellOverlay::TodoBoard(board) = overlay {
+                let rendered = super::todo_board::render_todo_board(
+                    &mut composed,
+                    board,
+                    self.config.todo_color,
+                    &self.config.palette,
+                );
+                let cursor = rendered.as_ref().and_then(|(_, cursor)| cursor.clone());
+                if let Some((layout, _)) = rendered.as_ref() {
+                    occlusion.cover(layout.outer);
+                }
+                self.hits.todo_board_layout = rendered.map(|(layout, _)| layout);
+                cursor
+            } else if let ClientShellOverlay::MovePicker(picker) = overlay {
+                let rendered =
+                    super::move_picker::render_move_picker(&mut composed, picker, &self.config);
+                let cursor = rendered.as_ref().and_then(|(_, cursor)| cursor.clone());
+                if let Some((layout, _)) = rendered.as_ref() {
+                    occlusion.cover(layout.outer);
+                }
+                self.hits.move_picker = rendered.map(|(layout, _)| layout);
+                cursor
+            } else if let ClientShellOverlay::WorkPanel(panel) = overlay {
+                let rendered = super::work_panel::render_work_panel(
+                    &mut composed,
+                    panel,
+                    &self.config.palette,
+                );
+                if let Some(layout) = rendered.as_ref() {
+                    occlusion.cover(layout.outer);
+                }
+                self.hits.work_panel = rendered;
+                None
+            } else if let ClientShellOverlay::Palette(palette) = overlay {
+                let rendered = super::palette::render_palette(&mut composed, palette, &self.config);
+                let cursor = rendered.as_ref().and_then(|(_, cursor)| cursor.clone());
+                if let Some((layout, _)) = rendered.as_ref() {
+                    occlusion.cover(layout.outer);
+                }
+                self.hits.palette = rendered.map(|(layout, _)| layout);
+                cursor
             } else if let ClientShellOverlay::GlobalMenu(menu) = overlay {
                 let rendered = render::render_global_menu(
                     &mut composed,
@@ -670,6 +955,8 @@ impl ClientShellState {
                     &self.active_endpoint_id,
                     &self.config.keybinds,
                     &self.config.palette,
+                    &self.config,
+                    layout.pane_surface,
                 )?;
                 occlusion.cover(rendered.area);
                 self.hits.overlay_primary = rendered.primary;
@@ -812,4 +1099,13 @@ fn client_popup_size(size: crate::protocol::ClientShellPopupSize) -> crate::popu
             crate::popup_size::PopupSize::Percent(percent)
         }
     }
+}
+
+/// Rows of the pane surface that the top banners cover (the tab row above it is not counted).
+fn banner_overlap(banner_bottom: u16, pane_surface: Rect) -> u16 {
+    banner_bottom.saturating_sub(if pane_surface.is_empty() {
+        0
+    } else {
+        pane_surface.y
+    })
 }

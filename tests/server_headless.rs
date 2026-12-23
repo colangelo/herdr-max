@@ -24,10 +24,7 @@ fn unique_test_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    PathBuf::from(format!(
-        "/tmp/herdr-server-test-{}-{nanos}",
-        std::process::id()
-    ))
+    support::test_tmp_dir(&format!("herdr-server-test-{}-{nanos}", std::process::id()))
 }
 
 struct SpawnedHerdr {
@@ -76,26 +73,12 @@ fn test_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn wait_for_socket(path: &Path, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if path.exists() && UnixStream::connect(path).is_ok() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    panic!("socket did not appear at {}", path.display());
+fn wait_for_socket(path: &Path) {
+    support::wait_for_socket(path);
 }
 
-fn wait_for_file(path: &Path, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if path.exists() && UnixStream::connect(path).is_ok() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    panic!("socket did not accept connections at {}", path.display());
+fn wait_for_file(path: &Path) {
+    support::wait_for_socket(path);
 }
 
 fn spawn_server(
@@ -124,6 +107,7 @@ fn spawn_server(
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
@@ -132,6 +116,8 @@ fn spawn_server(
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
 
+    // Read the server's terminal so a chatty server never blocks on a full pty buffer.
+    crate::support::PtyTail::drain(pair.master.try_clone_reader().unwrap());
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
     drop(pair.slave);
@@ -154,6 +140,26 @@ fn ping_socket(socket_path: &Path) -> String {
     response.trim().to_string()
 }
 
+/// Waits for the server's main loop, which installs the SIGTERM handler as it
+/// starts. `ping` cannot prove that: the API thread answers it before then
+/// (fork issue 234).
+fn wait_for_main_loop(socket_path: &Path) {
+    let mut stream = UnixStream::connect(socket_path).expect("should connect to API socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    writeln!(
+        stream,
+        r#"{{"id":"ready","method":"workspace.list","params":{{}}}}"#
+    )
+    .unwrap();
+    let mut response = String::new();
+    BufReader::new(stream)
+        .read_line(&mut response)
+        .expect("the main loop should answer workspace.list");
+    assert!(response.contains(r#""result""#), "{response}");
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -170,8 +176,8 @@ fn server_creates_both_sockets() {
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
 
     // Wait for both sockets to appear.
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_file(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_file(&client_socket);
 
     // Verify the client socket is a socket file.
     let metadata = fs::metadata(&client_socket).unwrap();
@@ -203,7 +209,7 @@ fn server_starts_without_terminal() {
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
 
     // Wait for the API socket to appear — proves the server started.
-    wait_for_socket(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
 
     // The server process should be running.
     if let Some(pid) = spawned.child.process_id() {
@@ -224,7 +230,7 @@ fn server_api_responds_to_ping() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
 
     // Ping the API socket.
     let response = ping_socket(&api_socket);
@@ -246,25 +252,30 @@ fn server_removes_client_socket_on_exit() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let mut spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_file(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_file(&client_socket);
+    // SIGTERM is only handled once the main loop is up; before that the
+    // default action kills the process without running any cleanup.
+    wait_for_main_loop(&api_socket);
+    assert!(api_socket.exists() && client_socket.exists());
+    let pid = spawned.child.process_id().expect("server pid") as libc::pid_t;
 
-    // Stop the server.
-    support::stop_spawned_herdr(&mut *spawned.child);
-    spawned.close_master();
-    let _ = spawned.child.wait();
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert!(
+        wait_for_exit(&mut spawned.child, Duration::from_secs(10)),
+        "server must stop on SIGTERM"
+    );
 
-    // Give it a moment to clean up.
-    thread::sleep(Duration::from_millis(300));
-
-    // The client socket should be removed (best-effort by Drop).
-    // If it still exists, it should be stale (not connectable).
-    if client_socket.exists() {
-        assert!(
-            UnixStream::connect(&client_socket).is_err(),
-            "stale client socket should not accept connections"
-        );
-    }
+    // A listener that is left behind refuses connections but still shows up
+    // here, so check the files themselves.
+    assert!(
+        !client_socket.exists(),
+        "a stopped server must remove its client socket"
+    );
+    assert!(
+        !api_socket.exists(),
+        "a stopped server must remove its API socket"
+    );
 
     drop(spawned);
     cleanup_test_base(&base);
@@ -289,7 +300,7 @@ fn server_cleans_up_stale_client_socket() {
 
     // Now start the server — it should clean up the stale socket.
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
 
     // The API should work.
     let response = ping_socket(&api_socket);
@@ -311,8 +322,8 @@ fn server_persists_after_client_disconnect() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_file(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_file(&client_socket);
 
     // Connect to the client socket and then immediately disconnect.
     {
@@ -344,7 +355,7 @@ fn duplicate_server_start_fails_gracefully() {
 
     // Start the first server.
     let spawned1 = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
 
     // Try to start a second server — it should fail.
     let pair = native_pty_system()
@@ -358,6 +369,7 @@ fn duplicate_server_start_fails_gracefully() {
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", &config_home);
     cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
@@ -366,6 +378,8 @@ fn duplicate_server_start_fails_gracefully() {
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
 
+    // Read the server's terminal so a chatty server never blocks on a full pty buffer.
+    crate::support::PtyTail::drain(pair.master.try_clone_reader().unwrap());
     let mut child2 = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child2.process_id());
     drop(pair.slave);
@@ -390,8 +404,8 @@ fn client_handshake_succeeds() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_file(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_file(&client_socket);
 
     // Connect to the client socket and perform a handshake.
     let mut stream = UnixStream::connect(&client_socket).expect("should connect to client socket");
@@ -423,8 +437,8 @@ fn client_handshake_rejects_incompatible_version() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_file(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_file(&client_socket);
 
     // Connect to the client socket and send Hello with version 0 (pre-persistence).
     let mut stream = UnixStream::connect(&client_socket).expect("should connect to client socket");
@@ -454,8 +468,8 @@ fn client_handshake_clamps_small_terminal_size() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_file(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_file(&client_socket);
 
     // Send Hello with 0x0 terminal size — should be clamped.
     let mut stream = UnixStream::connect(&client_socket).expect("should connect to client socket");
@@ -470,14 +484,18 @@ fn client_handshake_clamps_small_terminal_size() {
         error
     );
 
+    // A legacy hello gets no terminal frames from the current server, so the
+    // 1x1 clamp itself is pinned by `clamp_terminal_size_zero_zero` in
+    // src/server/client_transport.rs, which both hello paths call.
+
     cleanup_spawned_herdr(spawned, base);
 }
 
 #[test]
-fn no_hello_client_closed_within_five_seconds() {
-    // Client connection that sends no Hello is closed within 5 seconds.
-    // The server sets a handshake timeout of 4 seconds to guarantee the connection
-    // is closed within the 5-second deadline even with OS overhead.
+fn a_client_that_sends_no_hello_is_closed_by_the_server() {
+    // A connection that sends no Hello is closed by the server itself, before
+    // this test's own read timeout. The exact handshake time is pinned in the
+    // unit test beside `handle_client_handshake_within`, not by wall clock here.
     let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
@@ -486,8 +504,8 @@ fn no_hello_client_closed_within_five_seconds() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_file(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_file(&client_socket);
 
     // Connect but don't send Hello — just a raw connection.
     let mut stream = UnixStream::connect(&client_socket).expect("should connect to client socket");
@@ -500,25 +518,23 @@ fn no_hello_client_closed_within_five_seconds() {
 
     let start = Instant::now();
 
-    // Try to read from the stream. The server should close the connection
-    // within 5 seconds, causing our read to return with an error (EOF or
-    // connection reset).
+    // The server should close the connection, so our read returns EOF or a
+    // reset; our own 6 s read timeout firing means the server never did.
     let mut buf = [0u8; 1024];
     let result = stream.read(&mut buf);
     let elapsed = start.elapsed();
 
-    // The read should fail (connection closed by server).
-    assert!(
-        result.is_err() || result.unwrap() == 0,
-        "server should close the connection when no Hello is sent"
-    );
-
-    // The connection should be closed within 5 seconds.
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "connection should be closed within 5 seconds, took {:?}",
-        elapsed
-    );
+    match result {
+        Ok(0) => {}
+        Ok(n) => panic!("server sent {n} bytes to a client that sent no Hello"),
+        Err(error) => assert!(
+            !matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+            "server did not close the connection before our read timeout ({elapsed:?}): {error}"
+        ),
+    }
 
     // Verify the server is still healthy — a proper client can still connect.
     let mut good_stream =
@@ -584,7 +600,8 @@ fn server_survives_hangup_and_logs_why_it_stops() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let mut spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_main_loop(&api_socket);
     let pid = spawned.child.process_id().expect("server pid") as libc::pid_t;
 
     assert_eq!(unsafe { libc::kill(pid, libc::SIGHUP) }, 0);
@@ -597,7 +614,7 @@ fn server_survives_hangup_and_logs_why_it_stops() {
     assert!(ping_socket(&api_socket).contains("pong"));
 
     // API ping works before the main loop installs its signal handlers.
-    wait_for_file(&client_socket, Duration::from_secs(10));
+    wait_for_file(&client_socket);
     let mut client = UnixStream::connect(&client_socket).expect("connect to ready server");
     let (version, error) = client_handshake(&mut client, CURRENT_PROTOCOL, 80, 24)
         .expect("server event loop must be ready before SIGTERM");
@@ -630,7 +647,7 @@ fn server_stop_request_logs_its_caller() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let mut spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
 
     let mut stream = UnixStream::connect(&api_socket).unwrap();
     writeln!(

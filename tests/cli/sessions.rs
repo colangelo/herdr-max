@@ -1,6 +1,15 @@
 use super::harness::*;
 
 #[test]
+fn named_session_sockets_fit_the_unix_path_cap() {
+    // "updates" is the longest session name these tests start a server for.
+    let socket = named_session_socket(&unique_test_dir().join("config"), "updates");
+    let client = socket.with_file_name("herdr-client.sock");
+    let len = client.as_os_str().len();
+    assert!(len <= 103, "{} is {len} bytes", client.display());
+}
+
+#[test]
 fn named_sessions_use_separate_servers_and_workspace_state() {
     let base = unique_test_dir();
     let config_home = base.join("config");
@@ -9,14 +18,8 @@ fn named_sessions_use_separate_servers_and_workspace_state() {
     let alpha = spawn_named_server(&config_home, &runtime_dir, "alpha");
     let beta = spawn_named_server(&config_home, &runtime_dir, "beta");
 
-    wait_for_socket(
-        &named_session_socket(&config_home, "alpha"),
-        Duration::from_secs(5),
-    );
-    wait_for_socket(
-        &named_session_socket(&config_home, "beta"),
-        Duration::from_secs(5),
-    );
+    wait_for_socket(&named_session_socket(&config_home, "alpha"));
+    wait_for_socket(&named_session_socket(&config_home, "beta"));
 
     run_named_cli_json(
         &config_home,
@@ -277,6 +280,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
         .args(["integration", "install", "pi"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .output()
         .unwrap();
     assert_eq!(integration_install.status.code(), Some(0));
@@ -289,6 +293,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
         .args(["integration", "status"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .output()
         .unwrap();
     assert_eq!(integration_status.status.code(), Some(0));
@@ -300,6 +305,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
         .args(["integration", "uninstall", "pi"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .output()
         .unwrap();
     assert_eq!(integration_uninstall.status.code(), Some(0));
@@ -332,6 +338,7 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
         .args(["integration", "status", "--outdated-only"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .output()
         .unwrap();
 
@@ -358,6 +365,7 @@ fn integration_status_rejects_unknown_flags() {
         .args(["integration", "status", "--wat"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .output()
         .unwrap();
 
@@ -374,7 +382,7 @@ fn status_commands_report_client_and_server_versions() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let full = run_cli(&socket_path, &["status"]);
     assert!(
@@ -537,8 +545,8 @@ fn server_stop_command_shuts_down_running_server() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let mut herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
-    wait_for_socket(&client_socket, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
+    wait_for_socket(&client_socket);
 
     let stopped = run_cli(&socket_path, &["server", "stop"]);
     assert!(
@@ -578,8 +586,8 @@ fn server_stop_then_restart_restores_pane_history() {
     let marker = "PERSISTED_HISTORY_AFTER_STOP";
 
     let mut herdr = spawn_herdr_with_pane_history(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
-    wait_for_socket(&client_socket, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
+    wait_for_socket(&client_socket);
 
     let created = run_cli_json(
         &socket_path,
@@ -626,8 +634,8 @@ fn server_stop_then_restart_restores_pane_history() {
     drop(herdr);
 
     let restarted = spawn_herdr_with_pane_history(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
-    wait_for_socket(&client_socket, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
+    wait_for_socket(&client_socket);
 
     let workspaces = run_cli_json(&socket_path, &["workspace", "list"]);
     let workspace_id = workspaces["result"]["workspaces"]
@@ -660,6 +668,26 @@ fn server_stop_then_restart_restores_pane_history() {
     cleanup_spawned_herdr(restarted, base);
 }
 
+/// The fork renames a session file it cannot read to `session.<stamp>.bak.json`
+/// instead of leaving it for the next save to overwrite (fork commit 5537f88c,
+/// `preserve_unusable_session`). Upstream's version of the test below asserted
+/// the file stayed at `session.json`; what matters is that its bytes survive,
+/// at that path or in a preserved copy.
+fn original_survives(data_dir: &Path, original: &[u8]) -> bool {
+    if fs::read(data_dir.join("session.json")).is_ok_and(|bytes| bytes == original) {
+        return true;
+    }
+    fs::read_dir(data_dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("session.")
+                && name.ends_with(".bak.json")
+                && fs::read(entry.path()).is_ok_and(|bytes| bytes == original)
+        })
+    })
+}
+
 #[test]
 fn unloaded_session_survives_autosave_and_shutdown_when_recovery_is_blocked() {
     let base = unique_test_dir();
@@ -674,7 +702,7 @@ fn unloaded_session_survives_autosave_and_shutdown_when_recovery_is_blocked() {
     fs::write(data_dir.join("session-backups"), b"blocks recovery").unwrap();
 
     let mut herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     run_cli_json(
         &socket_path,
         &["workspace", "create", "--cwd", base.to_str().unwrap()],
@@ -687,13 +715,13 @@ fn unloaded_session_survives_autosave_and_shutdown_when_recovery_is_blocked() {
                 .is_ok_and(|log| log.contains("event=\"persist.save\""))
         }
     ));
-    assert_eq!(fs::read(&session_path).unwrap(), original);
+    assert!(original_survives(&data_dir, original));
 
     assert!(run_cli(&socket_path, &["server", "stop"]).status.success());
     let pid = herdr.child.process_id();
     assert!(herdr.child.wait().unwrap().success());
     unregister_spawned_herdr_pid(pid);
-    assert_eq!(fs::read(&session_path).unwrap(), original);
+    assert!(original_survives(&data_dir, original));
     cleanup_spawned_herdr(herdr, base);
 }
 
@@ -705,7 +733,7 @@ fn session_appearing_after_startup_is_preserved_before_autosave() {
     let socket_path = runtime_dir.join("herdr.sock");
     let data_dir = config_home.join(app_dir_name());
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     // The API socket binds before restore; a read-only App request waits for it.
     let ready = run_cli_json(&socket_path, &["workspace", "list"]);
     assert_eq!(ready["result"]["workspaces"], serde_json::json!([]));
@@ -754,8 +782,8 @@ fn server_start_restores_legacy_session_through_api_identity() {
     fs::write(data_dir.join("session.json"), legacy_session).unwrap();
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
-    wait_for_socket(&client_socket, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
+    wait_for_socket(&client_socket);
 
     let workspaces = run_cli_json(&socket_path, &["workspace", "list"]);
     let restored_workspace = workspaces["result"]["workspaces"]

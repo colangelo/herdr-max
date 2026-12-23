@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn dispatch_client_shell_actions(
-    actions: Vec<shell::ClientShellAction>,
+    mut actions: Vec<shell::ClientShellAction>,
     endpoint_commands: &mut endpoint_commands::EndpointCommands,
     endpoints: &mut endpoint::EndpointRegistry,
     mut shell: Option<&mut shell::ClientShellState>,
@@ -9,13 +9,34 @@ pub(super) fn dispatch_client_shell_actions(
     scheduled_activation: &mut Option<ClientLoopEvent>,
 ) -> Result<(Vec<crossterm::event::MouseEvent>, bool), ClientError> {
     let mut replay_mouse = Vec::new();
+    if let Some(shell) = shell.as_deref_mut() {
+        actions.extend(
+            shell
+                .take_application_scroll_cancellations()
+                .into_iter()
+                .map(
+                    |(endpoint_id, request_id)| shell::ClientShellAction::CancelQueuedEndpoint {
+                        endpoint_id,
+                        request_id,
+                    },
+                ),
+        );
+    }
     let mut repaint = false;
-    for action in actions {
+    let mut actions = std::collections::VecDeque::from(actions);
+    while let Some(action) = actions.pop_front() {
         match action {
+            shell::ClientShellAction::CancelQueuedEndpoint {
+                endpoint_id,
+                request_id,
+            } => {
+                endpoint_commands.cancel_queued(&endpoint_id, &request_id);
+            }
             shell::ClientShellAction::Endpoint {
                 endpoint_id,
                 boot_id,
                 request,
+                view,
             } => {
                 if let Some(connection) = endpoints.connection(&endpoint_id).filter(|connection| {
                     endpoints.active_id() == &endpoint_id
@@ -28,16 +49,38 @@ pub(super) fn dispatch_client_shell_actions(
                                     crate::api::schema::Method::WorkspaceFocus(_)
                                 )))
                 }) {
-                    endpoint_commands.enqueue(endpoint_id, connection.generation, boot_id, request);
+                    if endpoint_commands.refuses_behind(&endpoint_id, &request.method) {
+                        // Fork issue 316, M1: refused, not queued behind
+                        // the view's running action.
+                        if let Some(shell) = shell.as_deref_mut() {
+                            let (refused, follow) = shell.handle_endpoint_result(
+                                &boot_id,
+                                &request.id,
+                                Err(shell::ClientShellEndpointError {
+                                    code: Some("view_action_busy".into()),
+                                    message: "another action on this machine is still running; do this again when it ends".into(),
+                                }),
+                            );
+                            repaint |= refused;
+                            actions.extend(follow);
+                        }
+                        continue;
+                    }
+                    endpoint_commands.enqueue(
+                        endpoint_id,
+                        connection.generation,
+                        boot_id,
+                        request,
+                        view,
+                    );
                 } else if let Some(shell) = shell.as_deref_mut() {
                     repaint |= shell.cancel_endpoint_request(&request.id);
                 }
             }
             shell::ClientShellAction::ClipboardWrite(bytes) => {
-                if crate::selection::write_osc52_bytes(&bytes) {
-                    if let Some(shell) = shell.as_deref_mut() {
-                        repaint |= shell.show_copy_feedback(std::time::Instant::now());
-                    }
+                let written = crate::selection::write_osc52_bytes(&bytes);
+                if let Some(shell) = shell.as_deref_mut() {
+                    repaint |= shell.finish_clipboard_write(written, std::time::Instant::now());
                 }
             }
             shell::ClientShellAction::ActivateEndpoint {
@@ -219,6 +262,39 @@ pub(super) fn take_ready_local_activation(
             target: intent.target,
             force: false,
         })
+}
+
+/// The selected endpoint's metadata arrived and it has no surface yet: its activation, on
+/// the target picked while its link was quietly away (fork issue 337) or on its default.
+pub(super) fn selected_endpoint_activation(
+    state: &mut ClientState,
+    endpoints: &endpoint::EndpointRegistry,
+    selected_endpoint: endpoint::ClientEndpointId,
+    no_activation_pending: bool,
+) -> Option<ClientLoopEvent> {
+    let activation_ready = state.shell.as_ref().is_some_and(|shell| {
+        shell.endpoint_has_snapshot(&selected_endpoint)
+            && (!endpoints
+                .connection(endpoints.active_id())
+                .is_some_and(|connection| connection.surface_active)
+                || shell.endpoint_boot_id(endpoints.active_id()).is_some())
+    });
+    let needs_surface = endpoints
+        .connection(&selected_endpoint)
+        .is_some_and(|connection| !connection.surface_active);
+    if !(activation_ready
+        && needs_surface
+        && no_activation_pending
+        && state.deferred_local_activation.is_none())
+    {
+        return None;
+    }
+    let target = state.quiet_links.take_activation_target(&selected_endpoint);
+    Some(ClientLoopEvent::ActivateEndpoint {
+        endpoint_id: selected_endpoint,
+        target,
+        force: false,
+    })
 }
 
 pub(super) fn begin_endpoint_activation(
@@ -453,6 +529,11 @@ pub(super) fn complete_endpoint_activation(
     state.unfreeze_presentation();
     if successor.is_none() {
         let active_endpoint = endpoints.active_id().clone();
+        if let Some(shell) = state.shell.as_mut() {
+            for (endpoint_id, request_id) in shell.take_application_scroll_cancellations() {
+                endpoint_commands.cancel_queued(&endpoint_id, &request_id);
+            }
+        }
         let cancelled = endpoint_commands.send_next(&active_endpoint, endpoints);
         if let Some(shell) = state.shell.as_mut() {
             for request_id in cancelled {
@@ -752,6 +833,7 @@ pub(super) fn finish_client_shell_input(
 ) -> Result<bool, ClientError> {
     apply_client_shell_input_source_changes(state, prefix_input_source);
     if outcome.detach {
+        super::rex_resume::note_user_detach();
         let _ = write_to_server(endpoints, &ClientMessage::Detach);
         return Ok(true);
     }
@@ -845,6 +927,11 @@ pub(super) fn finish_client_shell_input(
                 write_to_server(endpoints, &ClientMessage::ClientShellFocus { focused })
                     .map_err(ClientError::ConnectionLost)?;
             }
+            continue;
+        }
+        // A link that closed while dormant takes this input once it is back
+        // (fork issue 337), through its reconnect and surface activation.
+        if hold_for_quiet_link(state, endpoints, &request) {
             continue;
         }
         if !active_endpoint_online {

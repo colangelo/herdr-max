@@ -79,6 +79,30 @@ impl HeadlessServer {
             .or_else(|| self.default_shell_target())
     }
 
+    /// Names the tab and workspace the open popup belongs to, for the refusal
+    /// that tells the user a popup is already open (possibly in another window).
+    pub(super) fn popup_location_label(&self) -> Option<String> {
+        let (workspace_index, tab_index) =
+            self.app.parse_tab_id(self.popup_owner_tab_id.as_deref()?)?;
+        let workspace = self.app.state.workspaces.get(workspace_index)?;
+        let tab = workspace.tab_display_name(tab_index)?;
+        let workspace_name =
+            workspace.display_name_from(&self.app.state.terminals, &self.app.terminal_runtimes);
+        Some(format!("tab \"{tab}\" of workspace \"{workspace_name}\""))
+    }
+
+    /// Tab that a popup opened through the public API belongs to: the tab the
+    /// foreground shell client is on, i.e. where the user is working. `None`
+    /// when no shell client is attached; the caller then keeps the server's
+    /// focused tab (see `reconcile_client_shell_locations`).
+    pub(super) fn api_popup_owner_tab_id(&self) -> Option<String> {
+        let client_id = self.foreground_client_id?;
+        self.clients
+            .get(&client_id)
+            .filter(|client| client.is_shell_client())?;
+        self.shell_tab_id_for_client(client_id)
+    }
+
     fn tab_id_for_target(&self, target: crate::ui::TabSurfaceTarget) -> Option<String> {
         self.app
             .public_tab_id(target.workspace_index, target.tab_index)
@@ -229,9 +253,11 @@ impl HeadlessServer {
             method,
             Method::CommandInvoke(_)
                 | Method::PaneClose(_)
+                | Method::PaneCloseIfTerminal(_)
                 | Method::PaneEditScrollback(_)
                 | Method::PaneMove(_)
                 | Method::PaneSplit(_)
+                | Method::PaneSplitIfTerminal(_)
                 | Method::TabClose(_)
                 | Method::TabCreate(_)
                 | Method::WorkspaceClose(_)
@@ -250,7 +276,11 @@ impl HeadlessServer {
             Method::AgentFocus(_)
                 | Method::CommandInvoke(_)
                 | Method::LayoutSetSplitRatio(_)
+                | Method::LayoutBalance(_)
+                | Method::LayoutSetPreset(_)
+                | Method::LayoutApplyPreset(_)
                 | Method::PaneClose(_)
+                | Method::PaneCloseIfTerminal(_)
                 | Method::PaneCopyMotion(_)
                 | Method::PaneCopySearch(_)
                 | Method::PaneEditScrollback(_)
@@ -260,10 +290,16 @@ impl HeadlessServer {
                 | Method::PaneLinkActivate(_)
                 | Method::PaneLinkResolve(_)
                 | Method::PaneRename(_)
+                | Method::PaneRenameIfTerminal(_)
                 | Method::PaneResize(_)
                 | Method::PaneScroll(_)
+                | Method::PaneScrollApplication(_)
+                | Method::PaneScrollToLastAnswer(_)
                 | Method::PaneClear(_)
+                // The client asking for a redraw sizes its tab (fork issue 522).
+                | Method::PaneRedraw(_)
                 | Method::PaneSplit(_)
+                | Method::PaneSplitIfTerminal(_)
                 | Method::PaneSwap(_)
                 | Method::PaneZoom(_)
                 | Method::TabClose(_)
@@ -291,12 +327,17 @@ impl HeadlessServer {
             Method::AgentFocus(_)
                 | Method::CommandInvoke(_)
                 | Method::LayoutSetSplitRatio(_)
+                | Method::LayoutBalance(_)
+                | Method::LayoutSetPreset(_)
+                | Method::LayoutApplyPreset(_)
                 | Method::PaneClose(_)
+                | Method::PaneCloseIfTerminal(_)
                 | Method::PaneEditScrollback(_)
                 | Method::PaneFocus(_)
                 | Method::PaneFocusDirection(_)
                 | Method::PaneResize(_)
                 | Method::PaneSplit(_)
+                | Method::PaneSplitIfTerminal(_)
                 | Method::PaneSwap(_)
                 | Method::PaneZoom(_)
                 | Method::TabClose(_)
@@ -384,6 +425,34 @@ impl HeadlessServer {
             workspace_index: target.workspace_index,
             pane_id,
         })
+    }
+
+    /// Hands the label sync the core panes a person is looking at now
+    /// (openspec/changes/core-phase4, D7). One walk over the attached shell
+    /// clients' shown tabs, after a view change or client event.
+    #[cfg(unix)]
+    pub(super) fn look_core_labels(&mut self) {
+        if !self.app.core_label_sync() {
+            return;
+        }
+        let views: Vec<_> = self
+            .clients
+            .iter()
+            .filter(|(_, client)| client.is_active_shell_client())
+            .filter_map(|(&client_id, client)| {
+                let target = self.shell_target_for_client(client_id)?;
+                Some(crate::app::core_labels::ClientView {
+                    focused: client.outer_terminal_focus,
+                    workspace_index: target.workspace_index,
+                    tab_index: target.tab_index,
+                })
+            })
+            .collect();
+        let on_screen =
+            crate::app::core_labels::panes_on_screen(views, &self.app.state.workspaces, |id| {
+                self.app.primary_core_address(id)
+            });
+        self.app.look_core_labels(on_screen);
     }
 
     pub(super) fn shell_focus_target(&self, client_id: u64) -> Option<ShellFocusTarget> {
@@ -577,9 +646,42 @@ impl HeadlessServer {
             crate::kitty_graphics::HostCellSize::default()
         };
         let area = Rect::new(0, 0, cols, rows);
-        if self.app_client_count() == 1 {
-            for (workspace_index, workspace) in self.app.state.workspaces.iter().enumerate() {
-                for tab_index in 0..workspace.tabs.len() {
+        // Tabs no client views are sized too, so switching is instant and agents read whole
+        // lines from them, but only at a size worth remembering: a phone or a small window
+        // would leave every hidden pane that narrow (#488).
+        let size_unviewed_tabs =
+            crate::app::state::rememberable_client_size((cols, rows)).is_some();
+        let viewed_by_others = if self.app_client_count() == 1 {
+            std::collections::HashSet::new()
+        } else {
+            crate::ui::compute_tab_surface_for(
+                &self.app.state,
+                &self.app.terminal_runtimes,
+                Some(target),
+                area,
+                true,
+                cell_size,
+            );
+            self.clients
+                .iter()
+                .filter(|(&id, client)| {
+                    id != client_id && client.is_active_shell_client() && client.writer.is_some()
+                })
+                .filter_map(|(&id, _)| self.shell_target_for_client(id))
+                .map(|t| (t.workspace_index, t.tab_index))
+                .collect::<std::collections::HashSet<_>>()
+        };
+        let only_client = self.app_client_count() == 1;
+        for (workspace_index, workspace) in self.app.state.workspaces.iter().enumerate() {
+            for tab_index in 0..workspace.tabs.len() {
+                let own =
+                    workspace_index == target.workspace_index && tab_index == target.tab_index;
+                let size_it = if own {
+                    only_client
+                } else {
+                    size_unviewed_tabs && !viewed_by_others.contains(&(workspace_index, tab_index))
+                };
+                if size_it {
                     crate::ui::resize_tab_surface(
                         &self.app.state,
                         &self.app.terminal_runtimes,
@@ -590,15 +692,6 @@ impl HeadlessServer {
                     );
                 }
             }
-        } else {
-            crate::ui::compute_tab_surface_for(
-                &self.app.state,
-                &self.app.terminal_runtimes,
-                Some(target),
-                area,
-                true,
-                cell_size,
-            );
         }
         if self
             .popup_owner_tab_id
@@ -865,6 +958,11 @@ impl HeadlessServer {
         });
         let reconcile = Self::shell_locations_may_need_reconcile(&msg.request.method);
         let changed = self.handle_api_request_with_shutdown_check_inner(msg, false, false);
+        if !popup_before && self.app.state.popup_pane.is_some() {
+            // A popup opened through the API appears where the user is working,
+            // not on whichever tab was navigated last.
+            self.popup_owner_tab_id = self.api_popup_owner_tab_id();
+        }
         let proxied_result = forward_proxied_api_response(response_proxy);
         let proxied_request_succeeded = proxied_result.is_some();
         // Same-tab and zoomed moves succeed without moving or requesting focus.
@@ -922,7 +1020,9 @@ impl HeadlessServer {
         self.set_default_shell_target_from_client(client_id);
         let popup_before = self.app.state.popup_pane.is_some();
         let popup_owner = self.shell_tab_id_for_client(client_id);
+        self.set_view_acting_client(Some(client_id));
         let changed = self.handle_api_request_with_shutdown_check_inner(msg, false, true);
+        self.set_view_acting_client(None);
         self.focus_shell_client_on_default_target(client_id);
         if !popup_before && self.app.state.popup_pane.is_some() {
             self.popup_owner_tab_id = popup_owner;

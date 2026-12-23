@@ -2,14 +2,25 @@ use std::time::{Duration, Instant};
 
 mod agent_view;
 mod agents;
+mod application_scroll;
 mod env;
+mod guarded_panes;
+#[cfg(all(test, unix))]
+pub(crate) use guarded_panes::test_app_on_fake_core;
 mod integrations;
 mod layouts;
+mod orphan_panes;
 mod panes;
+pub(crate) use panes::move_response;
 pub(crate) mod plugins;
 pub(super) mod responses;
 mod session;
+mod sync_pair;
 mod tabs;
+mod tasks;
+pub(crate) use tasks::TodoMigration;
+mod todos;
+mod work;
 mod workspaces;
 mod worktrees;
 
@@ -24,6 +35,26 @@ const WINDOWS_POWERSHELL_AGENT_EXIT_RESPAWN_GRACE: Duration = Duration::from_sec
 enum RuntimeExitAction {
     RespawnShell,
     ClosePane,
+}
+
+/// What a respawn should start in the pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RespawnTarget {
+    /// Re-run the pane's recorded launch argv, falling back to the shell when
+    /// the pane has none. What a user-requested respawn asks for.
+    LaunchArgv,
+    /// Always a fresh shell. What the agent-exit path asks for, so a launch
+    /// command that exited on its own leaves a usable shell behind.
+    Shell,
+}
+
+/// The pane that keeps an agent session another pane would resume
+/// (fork issue 426).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentSessionHolder {
+    pub(crate) public_pane_id: String,
+    /// It is suspended rather than running the agent.
+    pub(crate) suspended: bool,
 }
 
 impl App {
@@ -45,6 +76,23 @@ impl App {
                 );
                 self.handle_api_worktree_read_finished(*result);
                 changes_workspace
+            }
+            AppEvent::TaskStore { generation, event } => {
+                if generation == self.tasks.generation() {
+                    let changed = self.tasks.apply(event);
+                    self.publish_task_changes(changed);
+                    // The next deadline only moves when a run record came in.
+                    if self.tasks.take_runs_changed() {
+                        self.arm_task_status_timer();
+                    }
+                }
+                false
+            }
+            AppEvent::TaskStatusDue { generation } => {
+                if generation == self.tasks.generation() {
+                    self.task_status_timer_fired();
+                }
+                false
             }
             ev @ AppEvent::TerminalBell { .. } => {
                 self.handle_internal_event(ev);
@@ -112,6 +160,70 @@ impl App {
             AppEvent::TerminalBell { .. } | AppEvent::ClipboardWrite { .. }
         ) {
             return Vec::new();
+        }
+
+        #[cfg(unix)]
+        if let AppEvent::CoreSessionsAnswered { sessions } = ev {
+            self.attach_waiting_panes(&sessions, std::time::Instant::now());
+            return Vec::new();
+        }
+
+        #[cfg(unix)]
+        if let AppEvent::CoreOrphanFound(found) = ev {
+            self.handle_core_orphan_found(*found);
+            return Vec::new();
+        }
+
+        #[cfg(unix)]
+        if let AppEvent::View(event) = ev {
+            self.handle_view_event(event);
+            return Vec::new();
+        }
+
+        #[cfg(unix)]
+        if let AppEvent::CoreMachines { probes } = ev {
+            self.handle_core_machines(&probes, std::time::Instant::now());
+            return Vec::new();
+        }
+
+        if let AppEvent::IdleMoveStopped { pane_id, serial } = ev {
+            self.idle_move_stopped(pane_id, serial);
+            return Vec::new();
+        }
+
+        if let AppEvent::PaneResumed {
+            pane_id,
+            terminal_id,
+            outcome,
+        } = ev
+        {
+            self.install_resumed_pane(pane_id, terminal_id, outcome, std::time::Instant::now());
+            return Vec::new();
+        }
+
+        #[cfg(unix)]
+        if let AppEvent::CoreViewer(fact) = ev {
+            self.handle_core_viewer(fact);
+            return Vec::new();
+        }
+
+        #[cfg(unix)]
+        if let AppEvent::CoreLabels(fact) = ev {
+            self.handle_core_labels(fact);
+            return Vec::new();
+        }
+
+        #[cfg(unix)]
+        if matches!(ev, AppEvent::CoreGaveUp) {
+            self.core_gave_up();
+            return Vec::new();
+        }
+
+        if let AppEvent::CoreUnreachable { since: Some(_), .. } = &ev {
+            self.pane_suspensions.count_notice(
+                super::pane_suspension::CoreNotice::Unreachable,
+                std::time::Instant::now(),
+            );
         }
 
         if let AppEvent::GitStatusRefreshed {
@@ -220,8 +332,40 @@ impl App {
             }
         }
 
-        let mut worktree_restore_updates = Vec::new();
+        // A view's pane whose far address holds another program now is
+        // bound to it afresh, not ended (security review M3).
+        #[cfg(unix)]
         if let AppEvent::PaneDied { pane_id, .. } = &ev {
+            if self.rebind_replaced_view_pane(*pane_id) {
+                return Vec::new();
+            }
+        }
+
+        let mut worktree_restore_updates = Vec::new();
+        if let AppEvent::PaneDied {
+            pane_id,
+            exit_reason,
+        } = &ev
+        {
+            // The exit of a runtime a respawn or a move deliberately replaced.
+            // The pane runs its replacement, or waits to start one, so this
+            // reports nothing about the pane's current process. The mark is
+            // spent either way: on this exit, or as one its runtime never sent.
+            // While a move stops its agent the pane's runtime still lives
+            // and its exit says nothing about the pane (fork issue 302). A
+            // worktree restore's failure is its own report, not the runtime's.
+            if !worktree_restore_failed && self.idle_moves.contains_key(pane_id) {
+                return Vec::new();
+            }
+            let replaced = self.exit_is_of_a_replaced_runtime(*pane_id);
+            self.respawn_replaced_runtimes.remove(pane_id);
+            if replaced {
+                return Vec::new();
+            }
+            // The second end a moved core terminal reports (fork issue 301).
+            if self.moved_second_exit.remove(pane_id) && self.exit_is_unreported(*pane_id) {
+                return Vec::new();
+            }
             if self
                 .state
                 .popup_pane
@@ -230,6 +374,11 @@ impl App {
             {
                 self.close_popup_pane();
                 return Vec::new();
+            }
+            if let Some(cause) = exit_reason.suspend_cause() {
+                if self.suspend_pane_after_exit(*pane_id, cause) {
+                    return Vec::new();
+                }
             }
             if worktree_restore_failed {
                 worktree_restore_updates
@@ -603,18 +752,133 @@ impl App {
         pane_id: crate::layout::PaneId,
         focus_pane: bool,
     ) -> bool {
-        let Some((ws_idx, pane_state)) = self.find_pane(pane_id) else {
-            return false;
-        };
-        let terminal_id = pane_state.attached_terminal_id.clone();
-        let Some(terminal) = self.state.terminals.get(&terminal_id) else {
-            return false;
-        };
+        self.respawn_pane_runtime_focused(pane_id, RespawnTarget::Shell, focus_pane)
+    }
 
-        let cwd = terminal.cwd.clone();
-        let (rows, cols) = self
+    /// Replace a pane's process without touching the pane. Keeps the pane id,
+    /// terminal id, cwd, size, launch env, layout position, label, and todos;
+    /// swaps only the runtime behind `terminal_id`.
+    ///
+    /// `RespawnTarget::LaunchArgv` re-runs the pane's recorded launch command,
+    /// `RespawnTarget::Shell` always starts a shell.
+    pub(crate) fn respawn_pane_runtime(
+        &mut self,
+        pane_id: crate::layout::PaneId,
+        target: RespawnTarget,
+    ) -> bool {
+        self.respawn_pane_runtime_focused(pane_id, target, false)
+    }
+
+    fn respawn_pane_runtime_focused(
+        &mut self,
+        pane_id: crate::layout::PaneId,
+        target: RespawnTarget,
+        focus_pane: bool,
+    ) -> bool {
+        if self.pane_resume_launching(pane_id) {
+            return false;
+        }
+        let Some((ws_idx, prepared)) = self.prepare_respawn(pane_id, target) else {
+            return false;
+        };
+        let runtime = match prepared.spawn.run() {
+            Ok(runtime) => runtime,
+            Err(err) => {
+                tracing::warn!(
+                    pane = pane_id.raw(),
+                    terminal = %prepared.terminal_id,
+                    err = %err,
+                    "failed to respawn pane runtime"
+                );
+                return false;
+            }
+        };
+        self.install_respawn(pane_id, prepared.terminal_id, prepared.finish, runtime);
+        if focus_pane {
+            self.state.focus_pane_in_workspace(ws_idx, pane_id);
+        }
+        true
+    }
+
+    /// Whether the resume worker may be starting `pane_id`'s program: a
+    /// respawn then waits, so the pane never runs two (security review M3,
+    /// Sol H8).
+    pub(crate) fn pane_resume_launching(&self, pane_id: crate::layout::PaneId) -> bool {
+        let launching = self.resume_queue.launching(pane_id);
+        if launching {
+            tracing::warn!(
+                pane = pane_id.raw(),
+                "pane not respawned: its program is starting again off the server loop"
+            );
+        }
+        launching
+    }
+
+    /// What a respawn of `pane_id` starts, without starting it: the spawn,
+    /// and what to record once it runs. Reads state only.
+    pub(super) fn prepare_respawn(
+        &self,
+        pane_id: crate::layout::PaneId,
+        target: RespawnTarget,
+    ) -> Option<(
+        usize,
+        super::pane_resume::Prepared<super::pane_resume::RespawnFinish>,
+    )> {
+        // A respawn starts on this Mac: never for a pane whose program runs
+        // on a core machine (core-phase5 D5).
+        if let Some(machine) = self.pane_machine(pane_id) {
+            tracing::warn!(
+                pane = pane_id.raw(),
+                %machine,
+                "pane not respawned: its program runs on a core machine"
+            );
+            return None;
+        }
+        let (ws_idx, pane_state) = self.find_pane(pane_id)?;
+        let terminal_id = pane_state.attached_terminal_id.clone();
+        let terminal = self.state.terminals.get(&terminal_id)?;
+
+        // The pane's *current* directory, not the one it was launched in. A
+        // respawn restarts where the pane actually is, and `terminal.cwd` only
+        // tracks that when the shell reports it (OSC 7). Falls back to the
+        // recorded cwd when the runtime cannot answer.
+        let cwd = self
             .terminal_runtimes
             .get(&terminal_id)
+            .and_then(|runtime| runtime.cwd())
+            .unwrap_or_else(|| terminal.cwd.clone());
+        // `None` for a plain shell pane, which is exactly the fallback
+        // condition - no extra bookkeeping needed to tell the two apart.
+        let launch_argv = match target {
+            RespawnTarget::LaunchArgv => terminal.launch_argv.clone(),
+            RespawnTarget::Shell => None,
+        };
+        let (rows, cols) = self.respawn_size(ws_idx, pane_id, &terminal_id);
+        let launch_env = self.pane_launch_env(ws_idx, pane_id, Vec::new())?;
+        let program = match &launch_argv {
+            Some(argv) => super::pane_resume::SpawnProgram::Argv(argv.clone()),
+            None => self.shell_program(),
+        };
+        let spawn = self.runtime_spawn(pane_id, rows, cols, cwd.clone(), launch_env, program);
+        Some((
+            ws_idx,
+            super::pane_resume::Prepared {
+                terminal_id,
+                spawn,
+                finish: super::pane_resume::RespawnFinish { cwd, launch_argv },
+            },
+        ))
+    }
+
+    /// The size a respawned pane starts at: its runtime's, else the layout's.
+    pub(super) fn respawn_size(
+        &self,
+        ws_idx: usize,
+        pane_id: crate::layout::PaneId,
+        terminal_id: &crate::terminal::TerminalId,
+    ) -> (u16, u16) {
+        self.terminal_runtimes
+            .get(terminal_id)
             .map(|runtime| runtime.current_size())
             .unwrap_or_else(|| {
                 self.state
@@ -622,45 +886,258 @@ impl App {
                         ws_idx,
                         pane: pane_id,
                     })
-            });
-        let Some(launch_env) = self.pane_launch_env(ws_idx, pane_id, Vec::new()) else {
-            return false;
-        };
-        let runtime = match crate::terminal::TerminalRuntime::spawn(
-            pane_id,
-            rows,
-            cols,
-            cwd,
-            self.state.pane_scrollback_limit_bytes,
-            self.state.host_terminal_theme,
-            self.pane_host_terminal_appearance(),
-            crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode),
-            &launch_env,
-            self.event_tx.clone(),
-            self.render_notify.clone(),
-            self.render_dirty.clone(),
-        ) {
-            Ok(runtime) => runtime,
-            Err(err) => {
-                tracing::warn!(
-                    pane = pane_id.raw(),
-                    terminal = %terminal_id,
-                    err = %err,
-                    "failed to respawn shell after launch command exited"
-                );
-                return false;
-            }
-        };
+            })
+    }
 
-        self.terminal_runtimes.insert(terminal_id.clone(), runtime);
-        if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
-            terminal.clear_agent_runtime_identity_after_respawn();
+    /// Whether a `PaneDied` for `pane_id` reports a runtime the pane no
+    /// longer runs (fork issue 301): one a respawn or a move marked as
+    /// replaced while the pane's current runtime has not exited, or any exit
+    /// while the pane has no runtime and waits to start again (suspended, or
+    /// its agent's resume pending). Closing the pane on such an exit would
+    /// lose a pane that is about to resume.
+    pub(crate) fn exit_is_of_a_replaced_runtime(&self, pane_id: crate::layout::PaneId) -> bool {
+        let Some((_, pane)) = self.find_pane(pane_id) else {
+            return self.respawn_replaced_runtimes.contains(&pane_id);
+        };
+        let current_exited = self
+            .terminal_runtimes
+            .get(&pane.attached_terminal_id)
+            .map(crate::terminal::TerminalRuntime::exit_reported);
+        if self.respawn_replaced_runtimes.contains(&pane_id) {
+            return current_exited != Some(true);
         }
-        if focus_pane {
-            self.state.focus_pane_in_workspace(ws_idx, pane_id);
+        current_exited.is_none()
+            && !self
+                .pending_worktree_remove_runtime_exits
+                .contains_key(&pane_id)
+            && self
+                .state
+                .terminals
+                .get(&pane.attached_terminal_id)
+                .is_some_and(|terminal| {
+                    terminal.is_suspended() || terminal.pending_agent_resume_plan.is_some()
+                })
+    }
+
+    /// Whether the pane's current runtime has reported no exit, so an exit
+    /// event now is not its own.
+    fn exit_is_unreported(&self, pane_id: crate::layout::PaneId) -> bool {
+        self.find_pane(pane_id)
+            .and_then(|(_, pane)| self.terminal_runtimes.get(&pane.attached_terminal_id))
+            .is_some_and(|runtime| !runtime.exit_reported())
+    }
+
+    /// Installs a respawn's runtime behind its terminal id, keeping the pane.
+    pub(super) fn install_respawn(
+        &mut self,
+        pane_id: crate::layout::PaneId,
+        terminal_id: crate::terminal::TerminalId,
+        finish: super::pane_resume::RespawnFinish,
+        runtime: crate::terminal::TerminalRuntime,
+    ) {
+        self.cancel_idle_moves_of(&terminal_id);
+        let new_location = core_location(&runtime);
+        let replaced = self.terminal_runtimes.insert(terminal_id.clone(), runtime);
+        self.tell_if_core_location_changed(pane_id, replaced.as_ref(), new_location);
+        if let Some(replaced) = replaced {
+            // The replaced process is still alive here; killing it makes it
+            // report an exit that names this pane. Absorb that one event so the
+            // exit-action path does not close a pane that is already running
+            // its replacement.
+            if replaced.child_pid().is_some() {
+                self.respawn_replaced_runtimes.insert(pane_id);
+            }
+            let unended = replaced.shutdown();
+            self.report_unended_core_program(unended);
+        }
+        if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
+            // The pane is genuinely rooted here now, so the recorded cwd
+            // follows it rather than persisting the launch directory.
+            terminal.cwd = finish.cwd;
+            terminal.hold = None;
+            terminal.clear_agent_runtime_identity_after_respawn();
+            // The clear drops `launch_argv` because the agent-exit path leaves a
+            // shell behind. Here the command is what came back, so put it
+            // back - otherwise a second respawn would silently degrade to a
+            // shell.
+            if let Some(argv) = finish.launch_argv {
+                terminal.launch_argv = Some(argv);
+            }
         }
         self.schedule_session_save();
-        true
+    }
+
+    /// `pane.updated` when the pane's program now runs at another core
+    /// terminal than the runtime it replaced (a respawn or a resume that
+    /// started a new program): a screen that follows panes by `core_address`
+    /// (a Rex block running `hc attach`) opens the new one (rex-viewer D7).
+    pub(super) fn tell_if_core_location_changed(
+        &mut self,
+        pane_id: crate::layout::PaneId,
+        replaced: Option<&crate::terminal::TerminalRuntime>,
+        new_location: Option<(String, String)>,
+    ) {
+        if replaced.and_then(core_location) == new_location {
+            return;
+        }
+        if let Some((ws_idx, _)) = self.find_pane(pane_id) {
+            self.emit_pane_updated(ws_idx, pane_id);
+        }
+    }
+
+    /// The command that would resume this pane's agent, or `None` when it has
+    /// no agent session herdr can resume. The same plan `agent_session.
+    /// restore_argv` previews, with the model and effort a Claude pane's footer
+    /// shows now, so `pane respawn --resume` types what `pane get` shows.
+    pub(crate) fn pane_agent_resume_plan(
+        &self,
+        pane_id: crate::layout::PaneId,
+    ) -> Option<crate::agent_resume::AgentResumePlan> {
+        let (_, pane_state) = self.find_pane(pane_id)?;
+        let terminal_id = &pane_state.attached_terminal_id;
+        let plan = self
+            .state
+            .terminals
+            .get(terminal_id)?
+            .restore_plan_preview()?;
+        let footer = (plan.agent == "claude")
+            .then(|| self.terminal_runtimes.get(terminal_id))
+            .flatten()
+            .map(|runtime| runtime.detection_text())
+            .unwrap_or_default();
+        Some(crate::agent_resume::AgentResumePlan {
+            argv: crate::agent_resume::argv_with_live_footer(&plan.agent, &plan.argv, &footer),
+            ..plan
+        })
+    }
+
+    /// Another pane that runs or holds the agent session this pane would
+    /// resume (fork issue 426), found on demand from the panes' recorded
+    /// sessions: the same key a restore reserves a session by
+    /// (`AgentResumePlan::dedupe_key`), so no second registry can drift.
+    /// A pane holds a session while its agent runs, while its resume is
+    /// starting, and, with `count_suspended`, while it is suspended (the
+    /// agent it ran may still run). A suspended pane resuming itself passes
+    /// `false`, so two suspended panes never block each other.
+    pub(crate) fn agent_session_holder(
+        &self,
+        pane_id: crate::layout::PaneId,
+        count_suspended: bool,
+    ) -> Option<AgentSessionHolder> {
+        let key = self.pane_agent_resume_plan(pane_id)?.dedupe_key;
+        let own_terminal = self.find_pane(pane_id)?.1.attached_terminal_id.clone();
+        self.state
+            .workspaces
+            .iter()
+            .enumerate()
+            .flat_map(|(ws_idx, ws)| {
+                ws.tabs.iter().flat_map(move |tab| {
+                    tab.panes
+                        .iter()
+                        .map(move |(other, pane)| (ws_idx, *other, &pane.attached_terminal_id))
+                })
+            })
+            .filter(|(_, other, terminal_id)| *other != pane_id && **terminal_id != own_terminal)
+            .find_map(|(ws_idx, other, terminal_id)| {
+                let terminal = self.state.terminals.get(terminal_id)?;
+                let suspended = terminal.is_suspended();
+                let holds = if suspended {
+                    count_suspended
+                } else {
+                    terminal.detected_agent.is_some()
+                        || terminal.pending_agent_resume_plan.is_some()
+                };
+                (holds && terminal.restore_plan_preview()?.dedupe_key == key).then(|| {
+                    AgentSessionHolder {
+                        public_pane_id: self
+                            .public_pane_id(ws_idx, other)
+                            .unwrap_or_else(|| format!("pane {}", other.raw())),
+                        suspended,
+                    }
+                })
+            })
+    }
+
+    /// Restart a pane's process onto this server and resume its agent the way
+    /// a restore does: a fresh shell in the pane's directory types the agent's
+    /// resume command, with its session, name and launch flags. Keeps
+    /// the pane id, terminal id, label, todos and the agent's records.
+    /// Returns the agent's label, or `None` (nothing changed) when the pane has
+    /// no agent session herdr can resume
+    /// (fork issue 238).
+    pub(crate) fn respawn_pane_agent(&mut self, pane_id: crate::layout::PaneId) -> Option<String> {
+        if self.pane_resume_launching(pane_id) {
+            return None;
+        }
+        // Its shell would type the resume command on this Mac (core-phase5 D5).
+        if self.pane_machine(pane_id).is_some() {
+            return None;
+        }
+        let plan = self.pane_agent_resume_plan(pane_id)?;
+        let (ws_idx, pane_state) = self.find_pane(pane_id)?;
+        let terminal_id = pane_state.attached_terminal_id.clone();
+        if !self.state.terminals.contains_key(&terminal_id) {
+            return None;
+        }
+        // The directory the agent runs in now, as a session save records it.
+        let cwd = self
+            .terminal_runtimes
+            .get(&terminal_id)
+            .and_then(|runtime| runtime.cwd_for_persistence())
+            .or_else(|| {
+                self.state
+                    .terminals
+                    .get(&terminal_id)
+                    .map(|t| t.cwd.clone())
+            })?;
+        let (rows, cols) = self.respawn_size(ws_idx, pane_id, &terminal_id);
+        if let Some(replaced) = self.terminal_runtimes.remove(&terminal_id) {
+            // Same as a respawn: absorb the exit the stopped process reports.
+            if replaced.child_pid().is_some() {
+                self.respawn_replaced_runtimes.insert(pane_id);
+            }
+            let unended = replaced.shutdown();
+            self.report_unended_core_program(unended);
+        }
+        let agent = plan.agent.clone();
+        let terminal = self.mark_agent_respawned(&terminal_id, cwd, &agent)?;
+        terminal.pending_agent_resume_plan = Some(plan);
+        if !self.start_pending_agent_resume_for_terminal(&terminal_id, rows, cols, true) {
+            // Not started yet (for example no screen size): the pending-resume
+            // loop starts it as it does after a restore.
+            self.sync_pending_agent_resume_deadline(std::time::Instant::now());
+        }
+        self.schedule_session_save();
+        Some(agent)
+    }
+
+    /// What an agent respawn records on the pane before its shell types
+    /// the resume command: its directory, no hold or error, and the agent,
+    /// shown idle at once as a restored pane is.
+    pub(super) fn mark_agent_respawned(
+        &mut self,
+        terminal_id: &crate::terminal::TerminalId,
+        cwd: std::path::PathBuf,
+        agent: &str,
+    ) -> Option<&mut crate::terminal::TerminalState> {
+        let detected = crate::detect::parse_agent_label(agent);
+        let terminal = self.state.terminals.get_mut(terminal_id)?;
+        terminal.cwd = cwd;
+        terminal.restore_error = None;
+        terminal.hold = None;
+        if let Some(detected) = detected {
+            let _ = terminal.set_detected_state_with_screen_signals_at(
+                Some(detected),
+                crate::detect::AgentState::Idle,
+                false,
+                false,
+                false,
+                false,
+                std::time::Instant::now(),
+            );
+        }
+        terminal.revision = terminal.revision.saturating_add(1);
+        Some(terminal)
     }
 
     pub(crate) fn claim_worktree_runtime_restore_failure(
@@ -731,6 +1208,8 @@ impl App {
             });
         }
 
+        self.mirror_pane_core_status(update.ws_idx, update.pane_id);
+
         let previous_agent_status = pane_agent_status(update.previous_state, update.previous_seen);
         let agent_status = self
             .state
@@ -759,18 +1238,114 @@ impl App {
         }
     }
 
+    /// Emit `notification.posted` for log entries appended since the last
+    /// call. Every `post_notification` site is followed by
+    /// `sync_toast_deadline` (required to arm the toast timer), which calls
+    /// this, so posts cannot go unemitted.
+    pub(crate) fn emit_pending_notification_events(&mut self) {
+        for entry in self.state.notification_log.take_pending_events() {
+            let notification = self.notification_info(&entry);
+            self.emit_event(crate::api::schema::EventEnvelope {
+                event: crate::api::schema::EventKind::NotificationPosted,
+                data: crate::api::schema::EventData::NotificationPosted { notification },
+            });
+        }
+    }
+
+    fn notification_info(
+        &self,
+        entry: &crate::app::state::NotificationEntry,
+    ) -> crate::api::schema::NotificationInfo {
+        let kind = match entry.kind {
+            ToastKind::NeedsAttention => crate::api::schema::NotificationKind::NeedsAttention,
+            ToastKind::Finished => crate::api::schema::NotificationKind::Finished,
+            ToastKind::UpdateInstalled => crate::api::schema::NotificationKind::UpdateInstalled,
+        };
+        let workspace_id = entry
+            .target
+            .as_ref()
+            .map(|target| target.workspace_id.clone());
+        let pane_id = entry.target.as_ref().and_then(|target| {
+            let ws_idx = self
+                .state
+                .workspaces
+                .iter()
+                .position(|workspace| workspace.id == target.workspace_id)?;
+            self.public_pane_id(ws_idx, target.pane_id)
+        });
+        crate::api::schema::NotificationInfo {
+            id: entry.id,
+            kind,
+            title: entry.title.clone(),
+            context: entry.context.clone(),
+            workspace_id,
+            pane_id,
+            posted_at_unix: entry.posted_at_unix,
+            read: entry.read,
+        }
+    }
+
+    fn handle_notification_list(&mut self, id: String) -> String {
+        let entries: Vec<crate::app::state::NotificationEntry> = self
+            .state
+            .notification_log
+            .entries_newest_first()
+            .cloned()
+            .collect();
+        let notifications = entries
+            .iter()
+            .map(|entry| self.notification_info(entry))
+            .collect();
+        responses::encode_success(
+            id,
+            crate::api::schema::ResponseResult::NotificationList {
+                notifications,
+                unread_count: self.state.notification_log.unread_count() as u64,
+            },
+        )
+    }
+
+    fn handle_notification_mark_seen(
+        &mut self,
+        id: String,
+        params: crate::api::schema::NotificationMarkSeenParams,
+    ) -> String {
+        let changed = match params.id {
+            Some(entry_id) => self.state.notification_log.mark_read(entry_id),
+            None => self.state.notification_log.mark_all_seen(),
+        };
+        responses::encode_success(
+            id,
+            crate::api::schema::ResponseResult::NotificationMarkSeen {
+                changed,
+                unread_count: self.state.notification_log.unread_count() as u64,
+            },
+        )
+    }
+
+    fn handle_notification_clear(&mut self, id: String) -> String {
+        let cleared = self.state.notification_log.clear() as u64;
+        responses::encode_success(
+            id,
+            crate::api::schema::ResponseResult::NotificationCleared { cleared },
+        )
+    }
+
     pub(crate) fn sync_toast_deadline(
         &mut self,
         previous_toast: Option<crate::app::state::ToastNotification>,
     ) {
+        self.emit_pending_notification_events();
         if self.state.toast != previous_toast {
-            self.toast_deadline = self.state.toast.as_ref().map(|toast| {
-                let duration = match toast.kind {
-                    ToastKind::NeedsAttention => Duration::from_secs(8),
-                    ToastKind::Finished => Duration::from_secs(5),
-                    ToastKind::UpdateInstalled => Duration::from_secs(3),
+            let durations = self.state.toast_config.herdr;
+            self.toast_deadline = self.state.toast.as_ref().and_then(|toast| {
+                let seconds = match toast.kind {
+                    ToastKind::NeedsAttention => durations.needs_attention_seconds,
+                    ToastKind::Finished => durations.finished_seconds,
+                    ToastKind::UpdateInstalled => durations.update_seconds,
                 };
-                Instant::now() + duration
+                // 0 keeps the toast visible until clicked or replaced.
+                (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds))
             });
         }
     }
@@ -1071,6 +1646,79 @@ impl App {
             Method::CommandInvoke(params) => {
                 return self.handle_command_invoke(request.id, params);
             }
+            Method::NotificationList(_) => {
+                return self.handle_notification_list(request.id);
+            }
+            Method::NotificationMarkSeen(params) => {
+                return self.handle_notification_mark_seen(request.id, params);
+            }
+            Method::NotificationClear(_) => {
+                return self.handle_notification_clear(request.id);
+            }
+            Method::TodoList(params) => {
+                return self.handle_todo_list(request.id, params);
+            }
+            Method::TodoAdd(params) => {
+                return self.handle_todo_add(request.id, params);
+            }
+            Method::TodoUpdate(params) => {
+                return self.handle_todo_update(request.id, params);
+            }
+            Method::TodoRemove(params) => {
+                return self.handle_todo_remove(request.id, params);
+            }
+            Method::TodoClear(params) => {
+                return self.handle_todo_clear(request.id, params);
+            }
+            Method::TaskList(params) => {
+                return self.handle_task_list(request.id, params);
+            }
+            Method::TaskShow(params) => {
+                return self.handle_task_show(request.id, params);
+            }
+            Method::TaskAdd(params) => {
+                return self.handle_task_add(request.id, params);
+            }
+            Method::TaskUpdate(params) => {
+                return self.handle_task_update(request.id, params);
+            }
+            Method::TaskDone(params) => {
+                return self.handle_task_done(request.id, params);
+            }
+            Method::TaskDrop(params) => {
+                return self.handle_task_drop(request.id, params);
+            }
+            Method::TaskReopen(params) => {
+                return self.handle_task_reopen(request.id, params);
+            }
+            Method::TaskBind(params) => {
+                return self.handle_task_bind(request.id, params);
+            }
+            Method::TaskWriteStatus(params) => {
+                return self.handle_task_write_status(request.id, params);
+            }
+            Method::TaskMigrateTodos(params) => {
+                return self.handle_task_migrate_todos(request.id, params);
+            }
+            Method::TaskConflicts(_) => {
+                return self.handle_task_conflicts(request.id);
+            }
+            Method::IssueList(params) => {
+                return self.handle_issue_list(request.id, params);
+            }
+            Method::AskList(params) => {
+                return self.handle_ask_list(request.id, params);
+            }
+            Method::AskAnswerTask(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "ask.answer_task requests are handled asynchronously by the app runtime",
+                );
+            }
+            Method::TaskResolveConflict(params) => {
+                return self.handle_task_resolve_conflict(request.id, params);
+            }
             Method::ClientWindowTitleSet(_) | Method::ClientWindowTitleClear(_) => {
                 return responses::encode_success(
                     request.id,
@@ -1080,14 +1728,31 @@ impl App {
                     },
                 );
             }
+            // The client table lives on the headless server; without one nothing is attached.
+            Method::ClientList(_) => {
+                return responses::encode_success(
+                    request.id,
+                    ResponseResult::ClientList {
+                        clients: Vec::new(),
+                    },
+                );
+            }
             Method::SessionSnapshot(_) => return self.handle_session_snapshot(request.id),
             Method::WorkspaceList(_) => return self.handle_workspace_list(request.id),
             Method::WorkspaceGet(target) => return self.handle_workspace_get(request.id, target),
             Method::WorkspaceCreate(params) => {
-                return self.handle_workspace_create(request.id, params);
+                let on_machine = params.on.is_some();
+                let response = self.handle_workspace_create(request.id, params);
+                return self.after_machine_spawn(on_machine, response);
             }
             Method::WorkspaceFocus(target) => {
                 return self.handle_workspace_focus(request.id, target);
+            }
+            Method::WorkspacePin(target) => {
+                return self.handle_workspace_pin(request.id, target, true);
+            }
+            Method::WorkspaceUnpin(target) => {
+                return self.handle_workspace_pin(request.id, target, false);
             }
             Method::WorkspaceRename(params) => {
                 return self.handle_workspace_rename(request.id, params);
@@ -1129,14 +1794,23 @@ impl App {
             }
             Method::TabList(params) => return self.handle_tab_list(request.id, params),
             Method::TabGet(target) => return self.handle_tab_get(request.id, target),
-            Method::TabCreate(params) => return self.handle_tab_create(request.id, params),
+            Method::TabCreate(params) => {
+                let on_machine = params.on.is_some();
+                let response = self.handle_tab_create(request.id, params);
+                return self.after_machine_spawn(on_machine, response);
+            }
             Method::TabFocus(target) => return self.handle_tab_focus(request.id, target),
             Method::TabRename(params) => return self.handle_tab_rename(request.id, params),
+            Method::TabSync(params) => return self.handle_tab_sync(request.id, params),
+            Method::PaneSync(params) => return self.handle_pane_sync(request.id, params),
+            Method::PaneSyncPair(params) => return self.handle_pane_sync_pair(request.id, params),
             Method::TabMove(params) => return self.handle_tab_move(request.id, params),
-            Method::TabClose(target) => return self.handle_tab_close(request.id, target),
-            Method::AgentList(_) => return self.handle_agent_list(request.id),
+            Method::TabClose(params) => return self.handle_tab_close(request.id, params),
+            Method::AgentList(params) => return self.handle_agent_list(request.id, params),
             Method::AgentGet(target) => return self.handle_agent_get(request.id, target),
             Method::AgentFocus(target) => return self.handle_agent_focus(request.id, target),
+            Method::AgentPin(target) => return self.handle_agent_pin(request.id, target, true),
+            Method::AgentUnpin(target) => return self.handle_agent_pin(request.id, target, false),
             Method::AgentRename(params) => return self.handle_agent_rename(request.id, params),
             Method::AgentViewSet(params) => return self.handle_agent_view_set(request.id, params),
             Method::AgentViewClear(params) => {
@@ -1148,6 +1822,13 @@ impl App {
                     request.id,
                     "invalid_request",
                     "agent.prompt is handled asynchronously by the app runtime",
+                );
+            }
+            Method::AgentMessage(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "agent.message is handled asynchronously by the app runtime",
                 );
             }
             Method::AgentWait(_) => {
@@ -1162,7 +1843,11 @@ impl App {
             Method::AgentSendKeys(params) => {
                 return self.handle_agent_send_keys(request.id, params);
             }
-            Method::PaneSplit(params) => return self.handle_pane_split(request.id, params),
+            Method::PaneSplit(params) => {
+                let on_machine = params.on.is_some();
+                let response = self.handle_pane_split(request.id, params);
+                return self.after_machine_spawn(on_machine, response);
+            }
             Method::PaneSwap(params) => return self.handle_pane_swap(request.id, params),
             Method::PaneMove(params) => return self.handle_pane_move(request.id, params),
             Method::PaneZoom(params) => return self.handle_pane_zoom(request.id, params),
@@ -1175,6 +1860,15 @@ impl App {
             Method::LayoutSetSplitRatio(params) => {
                 return self.handle_layout_set_split_ratio(request.id, params);
             }
+            Method::LayoutBalance(params) => {
+                return self.handle_layout_balance(request.id, params);
+            }
+            Method::LayoutApplyPreset(params) => {
+                return self.handle_layout_apply_preset(request.id, params);
+            }
+            Method::LayoutSetPreset(params) => {
+                return self.handle_layout_set_preset(request.id, params);
+            }
             Method::PaneNeighbor(params) => return self.handle_pane_neighbor(request.id, params),
             Method::PaneEdges(params) => return self.handle_pane_edges(request.id, params),
             Method::PaneFocusDirection(params) => {
@@ -1182,6 +1876,16 @@ impl App {
             }
             Method::PaneResize(params) => return self.handle_pane_resize(request.id, params),
             Method::PaneScroll(params) => return self.handle_pane_scroll(request.id, params),
+            Method::PaneScrollApplication(params) => {
+                return self.handle_pane_scroll_application(request.id, params);
+            }
+            Method::PaneScrollToLastAnswer(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "pane.scroll_to_last_answer is handled by the server loop",
+                );
+            }
             Method::PaneClear(target) => return self.handle_pane_clear(request.id, target),
             Method::PaneEditScrollback(target) => {
                 return self.handle_pane_edit_scrollback(request.id, target);
@@ -1196,6 +1900,7 @@ impl App {
                 return self.handle_pane_copy_search(request.id, params);
             }
             Method::PaneList(params) => return self.handle_pane_list(request.id, params),
+            Method::PaneMarkSeen(params) => return self.handle_pane_mark_seen(request.id, params),
             Method::PaneCurrent(params) => return self.handle_pane_current(request.id, params),
             Method::PaneGet(target) => return self.handle_pane_get(request.id, target),
             Method::PaneFocus(target) => return self.handle_pane_focus(request.id, target),
@@ -1217,6 +1922,9 @@ impl App {
             Method::PaneReportMetadata(params) => {
                 return self.handle_pane_report_metadata(request.id, params);
             }
+            Method::PaneReportHint(params) => {
+                return self.handle_pane_report_hint(request.id, params);
+            }
             Method::PaneClearAgentAuthority(params) => {
                 return self.handle_pane_clear_agent_authority(request.id, params);
             }
@@ -1227,7 +1935,36 @@ impl App {
             Method::PaneSendInput(params) => {
                 return self.handle_pane_send_input(request.id, params);
             }
-            Method::PaneClose(target) => return self.handle_pane_close(request.id, target),
+            Method::PaneClearScrollback(target) => {
+                return self.handle_pane_clear_scrollback(request.id, target)
+            }
+            Method::PaneRedraw(params) => return self.handle_pane_redraw(request.id, params),
+            Method::PaneClose(params) => return self.handle_pane_close(request.id, params),
+            Method::PaneRespawn(target) => {
+                return self.handle_pane_respawn(request.id, target, false)
+            }
+            Method::PaneRespawnAgent(target) => {
+                return self.handle_pane_respawn(request.id, target, true)
+            }
+            Method::PaneRespawnIfIdle(params) => {
+                return self.handle_pane_respawn_if_idle(request.id, params)
+            }
+            Method::PaneCloseIfTerminal(params) => {
+                return self.handle_pane_close_if_terminal(request.id, params)
+            }
+            Method::PaneSplitIfTerminal(params) => {
+                return self.handle_pane_split_if_terminal(request.id, params)
+            }
+            Method::PaneRenameIfTerminal(params) => {
+                return self.handle_pane_rename_if_terminal(request.id, params)
+            }
+            Method::PaneOrphanList(_) | Method::PaneOrphanAdopt(_) | Method::PaneOrphanEnd(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "pane.orphan requests are handled asynchronously by the app runtime",
+                );
+            }
             Method::PopupClose(_) => {
                 return if self.close_popup_pane() {
                     responses::encode_success(request.id, ResponseResult::Ok {})
@@ -1278,6 +2015,9 @@ impl App {
             Method::PluginPaneClose(params) => {
                 return self.handle_plugin_pane_close(request.id, params);
             }
+            Method::PluginPopupClose(params) => {
+                return self.handle_plugin_popup_close(request.id, params);
+            }
             _ => {
                 return responses::encode_error(
                     request.id,
@@ -1315,13 +2055,15 @@ impl App {
                 } else {
                     let previous_toast = self.state.toast.clone();
                     self.mark_api_notification_shown(Instant::now());
-                    self.state.toast = Some(crate::app::state::ToastNotification {
-                        kind: ToastKind::UpdateInstalled,
-                        title,
-                        context: body.unwrap_or_default(),
-                        position: params.position,
-                        target: None,
-                    });
+                    self.state
+                        .post_notification(crate::app::state::ToastNotification {
+                            kind: ToastKind::UpdateInstalled,
+                            title,
+                            context: body.unwrap_or_default(),
+                            position: params.position,
+                            target: None,
+                            anchor_pane: None,
+                        });
                     self.sync_toast_deadline(previous_toast);
                     NotificationShowReason::Shown
                 }
@@ -1348,6 +2090,14 @@ impl App {
     pub(crate) fn mark_api_notification_shown(&mut self, now: Instant) {
         self.last_api_notification_at = Some(now);
     }
+}
+
+/// Where a runtime's program runs in herdr-core: its session and address.
+pub(super) fn core_location(
+    runtime: &crate::terminal::TerminalRuntime,
+) -> Option<(String, String)> {
+    let link = runtime.core_terminal()?;
+    Some((link.session, link.address))
 }
 
 fn sanitized_notification_text(value: &str, max_chars: usize) -> Option<String> {
@@ -1429,12 +2179,7 @@ mod tests {
 
     #[cfg(unix)]
     fn init_repo(path: &std::path::Path) {
-        let status = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(path)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git init failed for {}", path.display());
+        crate::test_git::run_git(path, &["init", "-q"]);
     }
 
     fn app_with_overlay(
@@ -1812,6 +2557,15 @@ mod tests {
 
         assert_eq!(response["result"]["type"], "pane_process_info");
         assert_eq!(response["result"]["process_info"]["pane_id"], target);
+        // No process to inspect: never claimed to be at a prompt.
+        assert_eq!(response["result"]["process_info"]["shell_at_prompt"], false);
+        // A test terminal has seen no OSC 133 marks: unknown, so absent.
+        assert!(response["result"]["process_info"]
+            .get("line_empty")
+            .is_none());
+        assert!(response["result"]["process_info"]
+            .get("nested_foreground_processes")
+            .is_none());
     }
 
     #[test]
@@ -1901,6 +2655,7 @@ mod tests {
             None,
             crate::pane::PaneShellConfig::new("/bin/sh", crate::config::ShellModeConfig::NonLogin),
             &crate::pane::PaneLaunchEnv::default(),
+            crate::pane::RuntimeChoice::Preferred,
             events,
             std::sync::Arc::new(tokio::sync::Notify::new()),
             std::sync::Arc::new(crate::render_signal::RenderSignal::new()),
@@ -1918,6 +2673,8 @@ mod tests {
             state: AgentState::Working,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -1927,6 +2684,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -1994,6 +2753,7 @@ mod tests {
             None,
             crate::pane::PaneShellConfig::new("/bin/sh", crate::config::ShellModeConfig::NonLogin),
             &crate::pane::PaneLaunchEnv::default(),
+            crate::pane::RuntimeChoice::Preferred,
             events,
             std::sync::Arc::new(tokio::sync::Notify::new()),
             std::sync::Arc::new(crate::render_signal::RenderSignal::new()),
@@ -2011,6 +2771,8 @@ mod tests {
             state: AgentState::Working,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -2020,6 +2782,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -2136,6 +2900,8 @@ mod tests {
                 state: AgentState::Idle,
                 visible_blocker: false,
                 visible_working: false,
+                background_work: false,
+                blocked_reason: None,
                 process_exited: true,
                 observed_at: std::time::Instant::now(),
             });
@@ -2196,6 +2962,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: true,
             observed_at,
         });
@@ -2354,6 +3122,666 @@ mod tests {
         }
     }
 
+    fn app_with_single_pane_workspace() -> (App, crate::layout::PaneId, crate::terminal::TerminalId)
+    {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let workspace = crate::workspace::Workspace::test_new("respawn");
+        let pane_id = workspace.tabs[0].root_pane;
+        let terminal_id = workspace
+            .terminal_id(pane_id)
+            .cloned()
+            .expect("test pane should have a terminal");
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.ensure_test_terminals();
+        (app, pane_id, terminal_id)
+    }
+
+    fn shutdown_test_runtimes(app: &mut App) {
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
+    /// The resume command herdr would type for this pane, made harmless: the
+    /// command name is not a real program, so the shell only reports it.
+    #[cfg(unix)]
+    fn give_pane_a_resumable_agent(app: &mut App, terminal_id: &crate::terminal::TerminalId) {
+        let terminal = app
+            .state
+            .terminals
+            .get_mut(terminal_id)
+            .expect("test terminal should exist");
+        let _ = terminal.set_detected_state_with_screen_signals_at(
+            Some(crate::detect::Agent::Claude),
+            crate::detect::AgentState::Working,
+            false,
+            false,
+            false,
+            false,
+            Instant::now(),
+        );
+        terminal.restore_reported_resume(crate::agent_resume::ReportedAgentResume {
+            source: "herdr-test".into(),
+            agent: "claude".into(),
+            argv: vec![
+                "herdr-respawn-resume-238".into(),
+                "--resume".into(),
+                "sid-238".into(),
+            ],
+        });
+        terminal.set_manual_label("keep me".into());
+        terminal
+            .add_todo(
+                "unfinished",
+                crate::terminal::todo::TodoPriority::Normal,
+                None,
+                100,
+            )
+            .expect("todo should be added");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn respawn_pane_agent_types_the_agent_s_resume_command_and_keeps_its_records() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+        // `cat` as the pane's shell: the typed command is echoed on the
+        // screen and run by nothing, and no shell history records it.
+        app.state.default_shell = "/bin/cat".into();
+        give_pane_a_resumable_agent(&mut app, &terminal_id);
+
+        assert_eq!(app.respawn_pane_agent(pane_id).as_deref(), Some("claude"));
+
+        let runtime = app
+            .terminal_runtimes
+            .get(&terminal_id)
+            .expect("the resume should have started a shell in the pane");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut screen = String::new();
+        while Instant::now() < deadline {
+            screen = runtime.visible_text();
+            if screen.contains("herdr-respawn-resume-238 --resume sid-238") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            screen.contains("herdr-respawn-resume-238 --resume sid-238"),
+            "the shell should have been given the agent's resume command, got: {screen}"
+        );
+        assert_eq!(
+            app.state
+                .workspaces
+                .first()
+                .and_then(|ws| ws.terminal_id(pane_id)),
+            Some(&terminal_id),
+            "pane should keep its terminal id"
+        );
+        let terminal = app
+            .state
+            .terminals
+            .get(&terminal_id)
+            .expect("terminal should survive the respawn");
+        assert!(terminal.pending_agent_resume_plan.is_none());
+        assert_eq!(terminal.manual_label.as_deref(), Some("keep me"));
+        assert_eq!(terminal.outstanding_todo_count(), 1);
+        assert_eq!(
+            terminal.reported_resume().map(|resume| resume.argv.clone()),
+            Some(vec![
+                "herdr-respawn-resume-238".to_string(),
+                "--resume".to_string(),
+                "sid-238".to_string(),
+            ]),
+            "the agent's records stay, so a later restore resumes it too"
+        );
+
+        shutdown_test_runtimes(&mut app);
+    }
+
+    /// Two panes in one tab that both record the agent session `sid-426`,
+    /// in the same directory so a restore would key them alike. Returns the
+    /// app, the first pane and the second pane, with their terminals.
+    fn app_with_two_panes_on_one_session() -> (
+        App,
+        (crate::layout::PaneId, crate::terminal::TerminalId),
+        (crate::layout::PaneId, crate::terminal::TerminalId),
+    ) {
+        let (mut app, first, first_terminal) = app_with_single_pane_workspace();
+        let second = app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+        app.state.ensure_test_terminals();
+        let second_terminal = app.state.workspaces[0]
+            .terminal_id(second)
+            .cloned()
+            .expect("split pane should have a terminal");
+        for terminal_id in [&first_terminal, &second_terminal] {
+            let terminal = app
+                .state
+                .terminals
+                .get_mut(terminal_id)
+                .expect("test terminal should exist");
+            terminal.cwd = std::path::PathBuf::from("/herdr-test-426");
+            terminal.restore_reported_resume(crate::agent_resume::ReportedAgentResume {
+                source: "herdr-test".into(),
+                agent: "claude".into(),
+                argv: vec![
+                    "herdr-respawn-resume-426".into(),
+                    "--resume".into(),
+                    "sid-426".into(),
+                ],
+            });
+        }
+        (app, (first, first_terminal), (second, second_terminal))
+    }
+
+    fn respawn_resume(app: &mut App, pane_id: crate::layout::PaneId, force: bool) -> String {
+        app.handle_pane_respawn(
+            "req".into(),
+            crate::api::schema::PaneRespawnParams {
+                pane_id: app.public_pane_id(0, pane_id).expect("public pane id"),
+                force,
+            },
+            true,
+        )
+    }
+
+    fn run_claude_in(app: &mut App, terminal_id: &crate::terminal::TerminalId) {
+        let _ = app
+            .state
+            .terminals
+            .get_mut(terminal_id)
+            .expect("test terminal should exist")
+            .set_detected_state_with_screen_signals_at(
+                Some(crate::detect::Agent::Claude),
+                crate::detect::AgentState::Working,
+                false,
+                false,
+                false,
+                false,
+                Instant::now(),
+            );
+    }
+
+    // Fork issue 426: the refusal comes from the guard in `handle_pane_respawn`.
+    #[tokio::test]
+    async fn resume_is_refused_while_another_pane_runs_the_session() {
+        let (mut app, (first, first_terminal), (second, second_terminal)) =
+            app_with_two_panes_on_one_session();
+        run_claude_in(&mut app, &first_terminal);
+        let first_public = app.public_pane_id(0, first).expect("public pane id");
+
+        let response = respawn_resume(&mut app, second, false);
+
+        let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "agent_session_held");
+        assert!(
+            error
+                .error
+                .message
+                .contains(&format!("pane {first_public} runs it")),
+            "the refusal names the other pane: {}",
+            error.error.message
+        );
+        assert!(app.terminal_runtimes.get(&second_terminal).is_none());
+        assert!(app.state.terminals[&second_terminal]
+            .pending_agent_resume_plan
+            .is_none());
+    }
+
+    // Fork issue 426: the same guard, for a pane that holds the session suspended.
+    #[tokio::test]
+    async fn resume_is_refused_while_a_suspended_pane_holds_the_session() {
+        let (mut app, (first, first_terminal), (second, second_terminal)) =
+            app_with_two_panes_on_one_session();
+        app.state
+            .terminals
+            .get_mut(&first_terminal)
+            .expect("test terminal should exist")
+            .suspend(
+                Instant::now(),
+                crate::terminal::state::Suspension::new(
+                    crate::platform::SuspendCause::PaneJobEnded,
+                ),
+            );
+        let first_public = app.public_pane_id(0, first).expect("public pane id");
+
+        let response = respawn_resume(&mut app, second, false);
+
+        let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "agent_session_held");
+        assert!(
+            error
+                .error
+                .message
+                .contains(&format!("pane {first_public} holds it suspended")),
+            "the refusal names the suspended pane: {}",
+            error.error.message
+        );
+        assert!(app.terminal_runtimes.get(&second_terminal).is_none());
+        assert!(app.state.terminals[&second_terminal]
+            .pending_agent_resume_plan
+            .is_none());
+        // A suspended pane resuming itself does not count its own kind.
+        assert_eq!(app.agent_session_holder(first, false), None);
+    }
+
+    #[tokio::test]
+    async fn a_pane_that_no_longer_runs_the_session_does_not_hold_it() {
+        let (app, (_, _), (second, _)) = app_with_two_panes_on_one_session();
+
+        // The first pane records the session but its agent is gone and it is
+        // not suspended: nothing runs it.
+        assert_eq!(app.agent_session_holder(second, true), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_forced_resume_starts_even_while_another_pane_runs_the_session() {
+        let (mut app, (_, first_terminal), (second, second_terminal)) =
+            app_with_two_panes_on_one_session();
+        app.state.default_shell = "/bin/cat".into();
+        // A resume into a directory that is gone settles with a restore error
+        // and starts nothing, so this one needs a real directory.
+        for terminal in [&first_terminal, &second_terminal] {
+            app.state
+                .terminals
+                .get_mut(terminal)
+                .expect("test terminal should exist")
+                .cwd = std::env::temp_dir();
+        }
+        run_claude_in(&mut app, &first_terminal);
+
+        let response = respawn_resume(&mut app, second, true);
+
+        assert!(
+            !response.contains("agent_session_held"),
+            "force resumes it anyway: {response}"
+        );
+        // The resume starts at once when the pane has a screen size, else
+        // waits as a pending resume; either way it went ahead.
+        let pending = app
+            .state
+            .terminals
+            .get(&second_terminal)
+            .is_some_and(|terminal| terminal.pending_agent_resume_plan.is_some());
+        assert!(
+            app.terminal_runtimes.get(&second_terminal).is_some() || pending,
+            "the forced resume started the pane or queued its start"
+        );
+        shutdown_test_runtimes(&mut app);
+    }
+
+    #[tokio::test]
+    async fn respawn_pane_agent_leaves_a_pane_without_an_agent_session_alone() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+
+        assert!(app.pane_agent_resume_plan(pane_id).is_none());
+        assert_eq!(app.respawn_pane_agent(pane_id), None);
+        assert!(
+            app.terminal_runtimes.get(&terminal_id).is_none(),
+            "nothing should have been started"
+        );
+
+        let response = app.handle_pane_respawn(
+            "req".into(),
+            crate::api::schema::PaneRespawnParams {
+                pane_id: app.public_pane_id(0, pane_id).expect("public pane id"),
+                force: true,
+            },
+            true,
+        );
+        assert!(
+            response.contains("\"no_agent_session\""),
+            "a forced resume of a pane with no agent session is refused: {response}"
+        );
+        assert!(app.terminal_runtimes.get(&terminal_id).is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn respawn_pane_runtime_reruns_the_recorded_launch_argv() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+        let marker = std::env::temp_dir().join(format!(
+            "herdr-respawn-argv-{}-{}",
+            std::process::id(),
+            pane_id.raw()
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let argv = vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            format!("printf ok > {}; sleep 30", marker.display()),
+        ];
+
+        let terminal = app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("test terminal should exist");
+        terminal.launch_argv = Some(argv.clone());
+        terminal.set_manual_label("keep me".into());
+        terminal
+            .add_todo(
+                "unfinished",
+                crate::terminal::todo::TodoPriority::Normal,
+                None,
+                100,
+            )
+            .expect("todo should be added");
+
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::LaunchArgv));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !marker.exists() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            marker.exists(),
+            "respawned pane should have re-run its recorded launch argv"
+        );
+        let _ = std::fs::remove_file(&marker);
+
+        assert!(app.find_pane(pane_id).is_some(), "pane should survive");
+        assert_eq!(
+            app.state
+                .workspaces
+                .first()
+                .and_then(|ws| ws.terminal_id(pane_id)),
+            Some(&terminal_id),
+            "pane should keep its terminal id"
+        );
+        let terminal = app
+            .state
+            .terminals
+            .get(&terminal_id)
+            .expect("terminal should survive the respawn");
+        assert_eq!(
+            terminal.launch_argv.as_ref(),
+            Some(&argv),
+            "the launch argv must survive so a second respawn re-runs it too"
+        );
+        assert_eq!(terminal.manual_label.as_deref(), Some("keep me"));
+        assert_eq!(terminal.outstanding_todo_count(), 1);
+
+        shutdown_test_runtimes(&mut app);
+    }
+
+    #[tokio::test]
+    async fn respawn_pane_runtime_falls_back_to_a_shell_without_launch_argv() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+        assert!(app
+            .state
+            .terminals
+            .get(&terminal_id)
+            .is_some_and(|terminal| terminal.launch_argv.is_none()));
+
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::LaunchArgv));
+
+        assert!(
+            app.terminal_runtimes
+                .get(&terminal_id)
+                .and_then(|runtime| runtime.child_pid())
+                .is_some(),
+            "a shell pane should come back with a live child"
+        );
+        assert!(app
+            .state
+            .terminals
+            .get(&terminal_id)
+            .is_some_and(|terminal| terminal.launch_argv.is_none()));
+
+        shutdown_test_runtimes(&mut app);
+    }
+
+    #[tokio::test]
+    async fn respawn_pane_runtime_clears_agent_runtime_identity() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+        let terminal = app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("test terminal should exist");
+        terminal.set_agent_name("codex".into());
+        terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+            source: "herdr:codex".into(),
+            agent: "codex".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id("codex-session")
+                .expect("test session id should be valid"),
+        });
+
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::LaunchArgv));
+
+        let terminal = app
+            .state
+            .terminals
+            .get(&terminal_id)
+            .expect("terminal should survive the respawn");
+        assert!(terminal.agent_name.is_none());
+        assert!(terminal.persisted_agent_session.is_none());
+
+        shutdown_test_runtimes(&mut app);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn respawn_restarts_in_the_pane_s_current_directory() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+        let moved_to = std::env::temp_dir()
+            .join(format!("herdr-respawn-cwd-{}", std::process::id()))
+            .join("deeper");
+        std::fs::create_dir_all(&moved_to).expect("test directory should be creatable");
+        let moved_to =
+            std::fs::canonicalize(&moved_to).expect("test directory should canonicalize");
+        let marker = moved_to.join("pwd");
+        // `pwd > marker` creates the file before it writes, so `exists()` can
+        // be true while the file is still empty (fork issue 115): wait for the
+        // finished line instead.
+        fn marker_written(marker: &std::path::Path) -> bool {
+            std::fs::read_to_string(marker).is_ok_and(|text| text.ends_with('\n'))
+        }
+
+        // A shell that has been `cd`-ed away from its launch directory without
+        // reporting it, which is what leaves `terminal.cwd` stale.
+        let terminal = app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("test terminal should exist");
+        terminal.cwd = std::path::PathBuf::from("/");
+        terminal.launch_argv = Some(vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            format!(
+                "cd {}; pwd > {}; sleep 30",
+                moved_to.display(),
+                marker.display()
+            ),
+        ]);
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::LaunchArgv));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !marker_written(&marker) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            marker_written(&marker),
+            "the first respawn should have started"
+        );
+
+        // The second respawn must land in the directory the pane is in now,
+        // not the stale launch directory.
+        let _ = std::fs::remove_file(&marker);
+        let terminal = app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("test terminal should exist");
+        terminal.launch_argv = Some(vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            format!("pwd > {}; sleep 30", marker.display()),
+        ]);
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::LaunchArgv));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !marker_written(&marker) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let reported = std::fs::read_to_string(&marker).unwrap_or_default();
+        assert_eq!(
+            reported.trim(),
+            moved_to.to_string_lossy(),
+            "the respawn must restart where the pane actually is"
+        );
+        assert_eq!(
+            app.state
+                .terminals
+                .get(&terminal_id)
+                .map(|terminal| terminal.cwd.clone()),
+            Some(moved_to.clone()),
+            "the recorded cwd follows the pane rather than staying stale"
+        );
+
+        shutdown_test_runtimes(&mut app);
+        let _ = std::fs::remove_dir_all(moved_to.parent().unwrap_or(&moved_to));
+    }
+
+    #[tokio::test]
+    async fn respawn_does_not_pull_focus_to_the_pane_s_workspace() {
+        let (mut app, pane_id, _) = app_with_single_pane_workspace();
+        app.state
+            .workspaces
+            .push(crate::workspace::Workspace::test_new("elsewhere"));
+        app.state.active = Some(1);
+        app.state.selected = 1;
+
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::LaunchArgv));
+
+        assert_eq!(
+            app.state.active,
+            Some(1),
+            "a scripted respawn of a background pane must not move the UI"
+        );
+
+        shutdown_test_runtimes(&mut app);
+    }
+
+    #[tokio::test]
+    async fn replaced_runtime_exit_does_not_close_the_respawned_pane() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+
+        // The first respawn installs a runtime; the second replaces a live one,
+        // which is the case that produces a stale exit for this pane.
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::LaunchArgv));
+        assert!(app
+            .terminal_runtimes
+            .get(&terminal_id)
+            .and_then(|runtime| runtime.child_pid())
+            .is_some());
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::LaunchArgv));
+        assert!(
+            app.respawn_replaced_runtimes.contains(&pane_id),
+            "the replaced runtime's exit is expected and must be absorbed"
+        );
+
+        app.handle_internal_event(AppEvent::PaneDied {
+            pane_id,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+
+        assert!(
+            app.find_pane(pane_id).is_some(),
+            "the pane is already running its replacement, so it must not close"
+        );
+        assert!(
+            !app.respawn_replaced_runtimes.contains(&pane_id),
+            "one entry absorbs exactly one exit"
+        );
+
+        shutdown_test_runtimes(&mut app);
+    }
+
+    // Fork issue 301: a mark whose runtime never reported its exit (a core
+    // stream forgotten before its CLOSE) does not swallow the exit of the
+    // runtime the pane runs now.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stale_replaced_mark_does_not_swallow_the_current_runtimes_exit() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+        app.state.default_shell = "/bin/cat".into();
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::Shell));
+        app.respawn_replaced_runtimes.insert(pane_id);
+        let runtime = app.terminal_runtimes.get(&terminal_id).unwrap();
+        let pid = runtime.child_pid().expect("a running shell");
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.find_pane(pane_id).is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the current runtime's exit was swallowed"
+            );
+            app.drain_internal_events();
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!app.respawn_replaced_runtimes.contains(&pane_id));
+        shutdown_test_runtimes(&mut app);
+    }
+
+    // Fork issue 301: a pane with no runtime that waits to start again
+    // (suspended) runs nothing an exit could be about, so an exit keeps it;
+    // a pane that waits for nothing still closes.
+    #[test]
+    fn an_exit_while_the_pane_waits_to_resume_keeps_it() {
+        let (mut app, pane_id, _) = app_with_single_pane_workspace();
+        assert!(app.state.suspend_pane(
+            pane_id,
+            std::time::Instant::now(),
+            crate::terminal::state::Suspension::new(crate::platform::SuspendCause::TerminalGone),
+        ));
+        app.handle_internal_event(AppEvent::PaneDied {
+            pane_id,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+        assert!(app.find_pane(pane_id).is_some(), "the suspended pane stays");
+
+        let (mut app, pane_id, _) = app_with_single_pane_workspace();
+        app.handle_internal_event(AppEvent::PaneDied {
+            pane_id,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+        assert!(app.find_pane(pane_id).is_none(), "other exits still close");
+    }
+
+    #[tokio::test]
+    async fn respawn_pane_runtime_shell_target_ignores_the_launch_argv() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+        let terminal = app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("test terminal should exist");
+        terminal.launch_argv = Some(vec!["definitely-not-a-real-command".to_string()]);
+
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::Shell));
+
+        assert!(
+            app.state
+                .terminals
+                .get(&terminal_id)
+                .is_some_and(|terminal| terminal.launch_argv.is_none()),
+            "the agent-exit path leaves a shell behind, so the argv is dropped"
+        );
+
+        shutdown_test_runtimes(&mut app);
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_powershell_exit_after_agent_process_exit_respawns_shell() {
@@ -2378,6 +3806,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: true,
             observed_at: std::time::Instant::now(),
         });
@@ -2502,6 +3932,8 @@ mod tests {
             state: AgentState::Working,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -2514,6 +3946,7 @@ mod tests {
                 workspace_id,
                 pane_id: root,
             }),
+            anchor_pane: None,
         });
 
         app.handle_internal_event(AppEvent::StateChanged {
@@ -2522,6 +3955,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });

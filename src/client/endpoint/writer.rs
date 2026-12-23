@@ -215,14 +215,19 @@ fn write_batch(
     Ok(())
 }
 
-fn write_frame(
+fn write_frame(writer: &mut impl io::Write, frame: &[u8], stopped: &AtomicBool) -> io::Result<()> {
+    write_frame_with_stall_timeout(writer, frame, stopped, WRITE_TIMEOUT)
+}
+
+/// `stall_timeout` is a stall deadline: it restarts whenever a write makes progress, so a slow
+/// but steady peer receives a large frame while a peer that stops reading still fails.
+fn write_frame_with_stall_timeout(
     writer: &mut impl io::Write,
     mut frame: &[u8],
     stopped: &AtomicBool,
+    stall_timeout: Duration,
 ) -> io::Result<()> {
-    let deadline = Instant::now() + WRITE_TIMEOUT;
-    #[cfg(windows)]
-    let mut deadline = deadline;
+    let mut deadline = Instant::now() + stall_timeout;
     while !frame.is_empty() && !stopped.load(Ordering::Acquire) {
         // Match interprocess's 512-byte pipe buffer hint: larger nonblocking Windows
         // writes can make no progress when the peer polls instead of blocking on read.
@@ -234,10 +239,7 @@ fn write_frame(
             Ok(0) => {}
             Ok(written) => {
                 frame = &frame[written..];
-                #[cfg(windows)]
-                {
-                    deadline = Instant::now() + WRITE_TIMEOUT;
-                }
+                deadline = Instant::now() + stall_timeout;
                 continue;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -274,6 +276,71 @@ mod tests {
         let accepting = std::thread::spawn(move || listener.accept().unwrap());
         let client = crate::ipc::connect_local_stream(&path).unwrap();
         (client, accepting.join().unwrap(), path)
+    }
+
+    /// Accepts one byte per `interval` and reports `WouldBlock` in between, like a slow peer.
+    struct SlowWriter {
+        interval: Duration,
+        last: Option<Instant>,
+        received: Vec<u8>,
+        stalled: bool,
+    }
+
+    impl io::Write for SlowWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let ready =
+                !self.stalled && self.last.is_none_or(|last| last.elapsed() >= self.interval);
+            if !ready || buf.is_empty() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.last = Some(Instant::now());
+            self.received.push(buf[0]);
+            Ok(1)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_frame_survives_a_slow_peer_that_keeps_making_progress() {
+        // Total transfer time (8 bytes * 100 ms) far exceeds the stall timeout (300 ms), but no
+        // single gap does.
+        let mut writer = SlowWriter {
+            interval: Duration::from_millis(100),
+            last: None,
+            received: Vec::new(),
+            stalled: false,
+        };
+        let frame = [7u8; 8];
+        write_frame_with_stall_timeout(
+            &mut writer,
+            &frame,
+            &AtomicBool::new(false),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        assert_eq!(writer.received, frame);
+    }
+
+    #[test]
+    fn write_frame_times_out_when_the_peer_stops_reading() {
+        let mut writer = SlowWriter {
+            interval: Duration::from_millis(10),
+            last: None,
+            received: Vec::new(),
+            stalled: true,
+        };
+        let error = write_frame_with_stall_timeout(
+            &mut writer,
+            &[1u8; 8],
+            &AtomicBool::new(false),
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(writer.received.is_empty());
     }
 
     #[test]
@@ -482,87 +549,54 @@ mod tests {
     }
 
     #[test]
-    fn stdin_burst_is_queued_in_order_without_worker_progress() {
-        let (mut transport, receiver) = queued_transport(MAX_QUEUED_BATCHES);
-        let input = (0..128)
+    fn a_stdin_burst_and_the_frames_after_a_flush_reach_the_peer_in_order() {
+        const BURST: usize = 128;
+        let (stream, mut peer, path) = streams();
+        let mut transport = NativeEndpointTransport::with_lifetime(stream, ()).unwrap();
+        let input = (0..BURST)
             .map(|index| format!("{index:04}: ordered input burst\n"))
             .collect::<String>();
         let mut framer = crate::raw_input::RawInputByteFramer::for_host_input();
-        let mut expected = Vec::new();
-        for data in framer.push(input.as_bytes()) {
-            let message = ClientMessage::Input { data };
-            crate::protocol::write_message(&mut expected, &message).unwrap();
+        let burst: Vec<ClientMessage> = framer
+            .push(input.as_bytes())
+            .into_iter()
+            .map(|data| ClientMessage::Input { data })
+            .collect();
+        let expected: Vec<ClientMessage> = burst
+            .iter()
+            .cloned()
+            .chain([ClientMessage::ClientShellFocus { focused: true }])
+            .chain([ClientMessage::Detach])
+            .collect();
+        let count = expected.len();
+        let (done, received) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let messages: Vec<ClientMessage> = (0..count)
+                .map(|_| {
+                    crate::protocol::read_message(&mut peer, crate::protocol::MAX_FRAME_SIZE)
+                        .unwrap()
+                })
+                .collect();
+            done.send(messages).unwrap();
+        });
+        for message in &burst {
             transport
-                .send(&message)
+                .send(message)
                 .expect("a small stdin burst must fit");
         }
-        let queued_bytes = transport.queued_bytes.clone();
-        assert_eq!(queued_bytes.load(Ordering::Acquire), expected.len());
-        let mut received = Vec::new();
-        for command in receiver.try_iter() {
-            let WriterCommand::Frames(batch) = command else {
-                panic!("unexpected flush");
-            };
-            assert!(batch.lock().unwrap().bytes <= MAX_BATCH_BYTES);
-            write_batch(&mut received, &batch, &transport.stopped, &queued_bytes).unwrap();
-        }
-        assert_eq!(received, expected);
-        assert_eq!(queued_bytes.load(Ordering::Acquire), 0);
-
-        // The producer still holds the last claimed batch; new input must get a new command.
+        transport
+            .send(&ClientMessage::ClientShellFocus { focused: true })
+            .unwrap();
+        transport
+            .flush(Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        // Sent after the flush: it must not overtake or merge into the earlier frames.
         transport.send(&ClientMessage::Detach).unwrap();
-        let WriterCommand::Frames(batch) = receiver.try_recv().unwrap() else {
-            panic!("expected a new batch after the worker claimed the previous one");
-        };
-        write_batch(&mut received, &batch, &transport.stopped, &queued_bytes).unwrap();
-        crate::protocol::write_message(&mut expected, &ClientMessage::Detach).unwrap();
-        assert_eq!(received, expected);
-        assert_eq!(queued_bytes.load(Ordering::Acquire), 0);
-    }
-
-    #[test]
-    fn later_frames_cannot_join_a_batch_before_a_flush() {
-        let (mut transport, receiver) = queued_transport(3);
-        let first = ClientMessage::ClientShellFocus { focused: true };
-        let last = ClientMessage::Detach;
-        transport.send(&first).unwrap();
-        assert_eq!(
-            transport.flush(Instant::now()).unwrap_err().kind(),
-            io::ErrorKind::TimedOut
-        );
-        transport.send(&last).unwrap();
-
-        let mut received = Vec::new();
-        let WriterCommand::Frames(batch) = receiver.try_recv().unwrap() else {
-            panic!("expected first batch");
-        };
-        write_batch(
-            &mut received,
-            &batch,
-            &transport.stopped,
-            &transport.queued_bytes,
-        )
-        .unwrap();
-        let mut expected = Vec::new();
-        crate::protocol::write_message(&mut expected, &first).unwrap();
-        assert_eq!(received, expected);
-        assert!(matches!(
-            receiver.try_recv().unwrap(),
-            WriterCommand::Flush(_)
-        ));
-        let WriterCommand::Frames(batch) = receiver.try_recv().unwrap() else {
-            panic!("expected a separate batch after flush");
-        };
-        write_batch(
-            &mut received,
-            &batch,
-            &transport.stopped,
-            &transport.queued_bytes,
-        )
-        .unwrap();
-        crate::protocol::write_message(&mut expected, &last).unwrap();
-        assert_eq!(received, expected);
-        assert_eq!(transport.queued_bytes.load(Ordering::Acquire), 0);
+        let messages = received.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(messages, expected);
+        reader.join().unwrap();
+        drop(transport);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

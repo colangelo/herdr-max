@@ -3,12 +3,12 @@ use std::{
     sync::{Arc, Mutex, OnceLock, RwLock},
 };
 
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 
 use super::{
     agent_label, manifest_update::ManifestVersion, parse_agent_label, Agent, AgentDetection,
-    AgentState,
+    AgentState, BlockedReason,
 };
 
 pub const DEFAULT_KNOWN_AGENT_IDLE_FALLBACK: &str = "default_known_agent_idle_fallback";
@@ -34,6 +34,9 @@ pub struct DetectionExplain {
     pub visible_idle: bool,
     pub visible_blocker: bool,
     pub visible_working: bool,
+    /// Why the state is Blocked (the matched rule's `blocked_reason`, else
+    /// `Other`); `None` when the state is not Blocked.
+    pub blocked_reason: Option<BlockedReason>,
     pub skip_state_update: bool,
     pub skipped_update_reason: Option<String>,
     pub fallback_reason: Option<String>,
@@ -125,6 +128,7 @@ struct LoadedManifest {
     manifest: AgentManifest,
     // Keep Regex search caches warm across manifest loads and pane polling.
     compiled_rules: Arc<[CompiledRule]>,
+    answer_anchor: Option<Arc<super::answer_anchor::AnswerAnchor>>,
     source: ManifestSource,
     warning: Option<String>,
     cached_remote_version: Option<String>,
@@ -146,8 +150,18 @@ pub(crate) struct AgentManifest {
     _updated_at: Option<String>,
     #[serde(default)]
     aliases: Vec<String>,
+    /// Set on a bundled manifest that carries this fork's own rules (fork
+    /// issue 139): a downloaded manifest for the same agent never shadows it,
+    /// however new its version. Read from the bundled manifest only; a remote
+    /// file that sets it changes nothing.
+    #[serde(default)]
+    fork: bool,
     #[serde(default)]
     rules: Vec<ManifestRule>,
+    /// How a turn looks on the agent's screen, for the scroll to the last
+    /// answer (fork issue 325). Optional.
+    #[serde(default)]
+    answer_anchor: Option<super::answer_anchor::ManifestAnswerAnchor>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -165,6 +179,9 @@ struct ManifestRule {
     visible_blocker: bool,
     #[serde(default)]
     visible_working: bool,
+    /// Why the agent is blocked when this rule matches (fork issue 137).
+    /// Only valid on a `state = "blocked"` rule; unset reads as `other`.
+    blocked_reason: Option<BlockedReason>,
     #[serde(default)]
     skip_state_update: bool,
     #[serde(default)]
@@ -271,6 +288,12 @@ const MAX_TOTAL_GATES: usize = 512;
 const MAX_MATCHERS_PER_GATE: usize = 32;
 const MAX_TOTAL_MATCHERS: usize = 1024;
 const MAX_MATCHER_CHARS: usize = 512;
+/// Compiled-program cap per manifest regex (the regex crate default is about
+/// 10 MB). Bundled and remote manifests share it, so it is sized with room
+/// over the largest bundled pattern while rejecting `\w{500}`-style bombs.
+pub(super) const MAX_REGEX_SIZE_BYTES: usize = 2 * 1024 * 1024;
+/// Lazy-DFA cache cap per manifest regex, kept at the regex crate default.
+pub(super) const MAX_REGEX_DFA_SIZE_BYTES: usize = 2 * 1024 * 1024;
 
 pub(crate) fn reload_manifests() -> Vec<AgentManifestSummary> {
     let _reload_guard = MANIFEST_RELOAD_LOCK
@@ -401,6 +424,7 @@ pub fn explain_for_label(agent_label: &str, screen_content: &str) -> DetectionEx
             visible_idle: false,
             visible_blocker: false,
             visible_working: false,
+            blocked_reason: None,
             skip_state_update: false,
             skipped_update_reason: None,
             fallback_reason: Some("unknown_agent".to_string()),
@@ -418,14 +442,65 @@ pub fn explain_for_label(agent_label: &str, screen_content: &str) -> DetectionEx
 
 impl DetectionExplain {
     fn into_detection(self) -> AgentDetection {
+        let background_work = self.state == AgentState::Working
+            && self
+                .matched_rule
+                .as_ref()
+                .is_some_and(|rule| is_background_work_rule(&rule.id));
         AgentDetection {
             state: self.state,
             skip_state_update: self.skip_state_update,
             visible_idle: self.visible_idle,
             visible_blocker: self.visible_blocker,
             visible_working: self.visible_working,
+            background_work,
+            blocked_reason: self.blocked_reason,
         }
     }
+}
+
+/// Rules that report work the agent launched rather than work it is doing:
+/// the manifests name them `background_agents_working` and
+/// `background_mcp_task_working`; a background shell is no longer one (the
+/// fork follows upstream 987b070f and counts shells for the sidebar mark
+/// instead, see `detect::background_count`). Matching on the
+/// prefix keeps new siblings working without a code change; a manifest that
+/// renames them only costs the distinct icon, never correctness.
+fn is_background_work_rule(rule_id: &str) -> bool {
+    rule_id.starts_with("background_")
+}
+
+/// Whether `agent`'s loaded manifest declares the idle move's facts
+/// (core-phase3 D9): a rule on the `prompt_box_body` region, which shows
+/// whether the input box is empty, and a background rule, which shows
+/// background work. A manifest that gains both becomes movable without code.
+pub(crate) fn has_move_facts(agent: Agent) -> bool {
+    let cache = manifest_cache()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache
+        .manifests
+        .iter()
+        .find(|(cached, _)| *cached == agent)
+        .and_then(|(_, loaded)| loaded.as_ref())
+        .is_some_and(|loaded| manifest_has_move_facts(&loaded.manifest))
+}
+
+/// `agent`'s answer anchor from its active manifest (fork issue 325), or
+/// `None` when it declares none.
+pub(crate) fn answer_anchor(agent: Agent) -> Option<Arc<super::answer_anchor::AnswerAnchor>> {
+    load_manifest(agent)?.answer_anchor
+}
+
+fn manifest_has_move_facts(manifest: &AgentManifest) -> bool {
+    manifest
+        .rules
+        .iter()
+        .any(|rule| rule.region == "prompt_box_body")
+        && manifest
+            .rules
+            .iter()
+            .any(|rule| is_background_work_rule(&rule.id))
 }
 
 fn evaluate_loaded_manifest(
@@ -501,6 +576,8 @@ fn evaluate_loaded_manifest(
         visible_idle: rule.visible_idle && state == AgentState::Idle,
         visible_blocker: rule.visible_blocker && state == AgentState::Blocked,
         visible_working: rule.visible_working && state == AgentState::Working,
+        blocked_reason: (state == AgentState::Blocked)
+            .then(|| rule.blocked_reason.unwrap_or(BlockedReason::Other)),
         skip_state_update: rule.skip_state_update,
         skipped_update_reason,
         fallback_reason: None,
@@ -558,6 +635,7 @@ fn fallback_explain(
         visible_idle: false,
         visible_blocker: false,
         visible_working: false,
+        blocked_reason: None,
         skip_state_update: false,
         skipped_update_reason: None,
         fallback_reason: known_agent.then(|| DEFAULT_KNOWN_AGENT_IDLE_FALLBACK.to_string()),
@@ -693,9 +771,15 @@ fn loaded_manifest(
     local_override_shadowing_remote: bool,
 ) -> Result<LoadedManifest, String> {
     let compiled_rules = compile_manifest(&manifest)?.into();
+    let answer_anchor = manifest
+        .answer_anchor
+        .as_ref()
+        .map(|anchor| anchor.compile().map(Arc::new))
+        .transpose()?;
     Ok(LoadedManifest {
         manifest,
         compiled_rules,
+        answer_anchor,
         source,
         warning,
         cached_remote_version,
@@ -757,6 +841,18 @@ fn read_remote_manifest(agent: Agent, bundled: &AgentManifest) -> Option<LoadedM
                 .as_ref()
                 .map(ToString::to_string)
                 .unwrap_or_else(|| "unknown".to_string());
+            if bundled.fork {
+                return Some(bundled_loaded_manifest(
+                    agent,
+                    bundled.clone(),
+                    Some(format!(
+                        "fork-owned bundled manifest wins: cached remote manifest {} (version {version}) is not used because the bundled one carries fork rules",
+                        path.display()
+                    )),
+                    Some(version),
+                    false,
+                ));
+            }
             if let (Some(remote_version), Some(bundled_version)) =
                 (manifest.version.as_ref(), bundled.version.as_ref())
             {
@@ -863,6 +959,7 @@ pub fn explain_to_json_value(explain: &DetectionExplain) -> serde_json::Value {
         "matched_rule": matched_rule,
         "visible_idle": explain.visible_idle,
         "visible_blocker": explain.visible_blocker,
+        "blocked_reason": explain.blocked_reason,
         "visible_working": explain.visible_working,
         "screen_detection_skipped": explain.screen_detection_skipped,
         "skip_state_update": explain.skip_state_update,
@@ -942,6 +1039,23 @@ fn validate_manifest(manifest: &AgentManifest) -> Result<(), String> {
                 ));
             }
         }
+        if rule.blocked_reason.is_some() {
+            if rule.state != Some(ManifestState::Blocked) {
+                return Err(format!(
+                    "rule {} uses blocked_reason without state = \"blocked\"",
+                    rule.id
+                ));
+            }
+            if manifest
+                .min_engine_version
+                .is_some_and(|version| version < BLOCKED_REASON_ENGINE_VERSION)
+            {
+                return Err(format!(
+                    "rule {} uses blocked_reason but min_engine_version is below {}",
+                    rule.id, BLOCKED_REASON_ENGINE_VERSION
+                ));
+            }
+        }
         validate_region_name(&rule.region)
             .map_err(|err| format!("rule {} uses invalid region: {err}", rule.id))?;
         if rule.region.trim().starts_with("top_non_empty_lines(")
@@ -956,6 +1070,9 @@ fn validate_manifest(manifest: &AgentManifest) -> Result<(), String> {
         }
         validate_rule_gate(rule, &mut complexity)
             .map_err(|err| format!("rule {} has invalid matcher gates: {err}", rule.id))?;
+    }
+    if let Some(anchor) = &manifest.answer_anchor {
+        anchor.validate()?;
     }
 
     Ok(())
@@ -1070,9 +1187,18 @@ fn validate_matcher_limits(
     Ok(())
 }
 
+/// Single entry point for compiling a manifest regex, with explicit size caps
+/// so a remote or cached manifest cannot make the server hold huge programs.
+pub(super) fn compile_manifest_regex(pattern: &str) -> Result<Regex, regex::Error> {
+    RegexBuilder::new(pattern)
+        .size_limit(MAX_REGEX_SIZE_BYTES)
+        .dfa_size_limit(MAX_REGEX_DFA_SIZE_BYTES)
+        .build()
+}
+
 fn validate_regex_patterns(patterns: &[String], context: &str, field: &str) -> Result<(), String> {
     for pattern in patterns {
-        Regex::new(pattern).map_err(|err| {
+        compile_manifest_regex(pattern).map_err(|err| {
             format!("{context} contains invalid {field} pattern {pattern:?}: {err}")
         })?;
     }
@@ -1187,12 +1313,12 @@ fn compile_gate(gate: &ManifestGate) -> Result<CompiledGate, String> {
         regex: gate
             .regex
             .iter()
-            .map(|pattern| Regex::new(pattern).map_err(|err| err.to_string()))
+            .map(|pattern| compile_manifest_regex(pattern).map_err(|err| err.to_string()))
             .collect::<Result<_, _>>()?,
         line_regex: gate
             .line_regex
             .iter()
-            .map(|pattern| Regex::new(pattern).map_err(|err| err.to_string()))
+            .map(|pattern| compile_manifest_regex(pattern).map_err(|err| err.to_string()))
             .collect::<Result<_, _>>()?,
     })
 }
@@ -1321,6 +1447,7 @@ fn region_count(spec: &str, name: &str) -> Option<usize> {
 }
 
 const TOP_NON_EMPTY_LINES_ENGINE_VERSION: u32 = 3;
+const BLOCKED_REASON_ENGINE_VERSION: u32 = 4;
 const MAX_TOP_REGION_LINE_COUNT: usize = u16::MAX as usize;
 
 fn top_region_count(spec: &str) -> Option<usize> {
@@ -1372,7 +1499,7 @@ fn top_non_empty_lines(content: &str, count: usize) -> &str {
         return "";
     };
     let byte_offset = line_start_offset(content, &lines, end_index + 1);
-    &content[..byte_offset]
+    content.get(..byte_offset).unwrap_or("")
 }
 
 fn after_last_prompt_marker(content: &str) -> &str {
@@ -1392,7 +1519,7 @@ fn before_current_prompt_marker(content: &str) -> &str {
         .iter()
         .map(|line| line.len() + 1)
         .sum::<usize>();
-    &content[..byte_offset.min(content.len())]
+    content.get(..byte_offset.min(content.len())).unwrap_or("")
 }
 
 fn whole_recent_without_current_prompt_marker(content: &str) -> &str {
@@ -1452,29 +1579,87 @@ fn prompt_box_body(content: &str) -> Option<&str> {
         .map(|relative| top + 1 + relative)
         .unwrap_or(lines.len());
     let end = line_start_offset(content, &lines, end_index);
-    Some(&content[start.min(content.len())..end.min(content.len())])
+    content.get(start.min(content.len())..end.min(content.len()))
 }
 
-fn above_prompt_box(content: &str) -> &str {
+/// The grey Claude Code draws a command's argument hint in (`/compact
+/// <optional custom summarization instructions>`): a fixed true-colour
+/// foreground, not SGR 2 (measured on a real pane, fork issue 146).
+const CLAUDE_HINT_FG: [u8; 3] = [153, 153, 153];
+
+/// What is typed in a Claude Code input box (fork issue 146), from the
+/// detection buffer with its styling: the faint runs (the grey reply
+/// suggestion, the `/compact` argument hint) are not text, `[Pasted text #N]`
+/// is. The box body is `prompt_box_body`, the region the `live_prompt_box`
+/// rule reads. The leading `❯` goes, continuation lines lose the box's
+/// two-column indent, the ends are trimmed and a multi-line draft stays
+/// multi-line. `None` when the screen has no prompt box; `Some("")` for an
+/// empty one.
+pub(crate) fn claude_input_box_text(detection_ansi: &str) -> Option<String> {
+    // The styled snapshot ends its rows with CRLF; the region helpers count one
+    // byte per line break, so work on LF text.
+    let text = crate::api::dim::drop_runs(detection_ansi, false, Some(CLAUDE_HINT_FG))
+        .replace("\r\n", "\n");
+    let body = prompt_box_body(&text)?;
+    let lines: Vec<&str> = body.lines().collect();
+    let mut draft = Vec::with_capacity(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        let line = line.trim_end();
+        let line = if index == 0 {
+            let line = line.trim_start();
+            let line = line.strip_prefix('❯').unwrap_or(line);
+            line.strip_prefix(' ').unwrap_or(line)
+        } else {
+            line.strip_prefix("  ").unwrap_or(line)
+        };
+        draft.push(line);
+    }
+    Some(draft.join("\n").trim().to_string())
+}
+
+pub(super) fn above_prompt_box(content: &str) -> &str {
     let lines: Vec<&str> = content.lines().collect();
     let Some(top) = prompt_box_top_border_index(&lines) else {
         return content;
     };
     let end = line_start_offset(content, &lines, top);
-    &content[..end.min(content.len())]
+    content.get(..end.min(content.len())).unwrap_or(content)
 }
 
+/// Everything after the last horizontal rule. A labelled rule
+/// (`──── desk ─`) with nothing but blank lines after it is skipped:
+/// a named Claude Code session draws its name in such a rule under a
+/// dialog's footer, and taking it as the boundary would leave the region
+/// empty and the dialog unseen (fork issue 137). Every other rule, labelled
+/// ones followed by text included, is a boundary as before.
 fn after_last_horizontal_rule(content: &str) -> &str {
     let mut last_rule_end = 0usize;
+    // The boundary before a labelled rule, in case nothing follows it.
+    let mut before_trailing_label: Option<usize> = None;
     let mut offset = 0usize;
     for line in content.lines() {
         let next_offset = offset + line.len() + 1;
         if is_horizontal_rule(line) {
+            before_trailing_label = is_labelled_rule(line).then_some(last_rule_end);
             last_rule_end = next_offset.min(content.len());
+        } else if !line.trim().is_empty() {
+            before_trailing_label = None;
         }
         offset = next_offset;
     }
-    &content[last_rule_end..]
+    content
+        .get(before_trailing_label.unwrap_or(last_rule_end)..)
+        .unwrap_or("")
+}
+
+/// A horizontal rule carrying text after its run of `─`.
+fn is_labelled_rule(line: &str) -> bool {
+    let trimmed = line.trim();
+    let rule_end = trimmed
+        .char_indices()
+        .find(|&(_, ch)| ch != '─')
+        .map_or(trimmed.len(), |(index, _)| index);
+    !trimmed[rule_end..].trim().is_empty()
 }
 
 fn last_non_empty_line(content: &str) -> &str {
@@ -1521,7 +1706,7 @@ fn is_horizontal_rule(line: &str) -> bool {
 
 fn slice_from_line_index<'a>(content: &'a str, lines: &[&str], index: usize) -> &'a str {
     let byte_offset = line_start_offset(content, lines, index);
-    &content[byte_offset.min(content.len())..]
+    content.get(byte_offset.min(content.len())..).unwrap_or("")
 }
 
 fn line_start_offset(content: &str, lines: &[&str], index: usize) -> usize {

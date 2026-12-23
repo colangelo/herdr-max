@@ -40,7 +40,18 @@ jobs:
 
       - name: Validate commit subjects
         if: github.event_name == 'push'
-        run: python3 scripts/conventional_commits.py --range "${{ github.event.before }}..${{ github.event.after }}"
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+        # fork: upstream syncs force-push master, making the before SHA unreachable;
+        # fall back to validating only the head commit subject in that case.
+        run: |
+          if git cat-file -e "$BEFORE_SHA" 2>/dev/null; then
+            python3 scripts/conventional_commits.py --range "$BEFORE_SHA..$AFTER_SHA"
+          else
+            echo "before SHA unreachable (force-push upstream sync); validating head commit only"
+            python3 scripts/conventional_commits.py "$(git log -1 --pretty=format:%s "$AFTER_SHA")"
+          fi
 
       - name: Validate PR title
         if: github.event_name == 'pull_request'
@@ -57,13 +68,23 @@ jobs:
           - os: ubuntu-latest
             kind: unix
             nextest_filter: all()
+          # macOS is advisory: GitHub often never hands the job a hosted
+          # arm64 runner and drops it after ~15 min in the queue. The macOS
+          # gate is the local `just check` before every push, and betas build
+          # on the always-on Mac. fork issue 285
           - os: macos-latest
             kind: unix
             nextest_filter: not binary(live_handoff)
+            advisory: true
+          # Pinned to windows-2022 like the ConPTY package job: windows-latest
+          # moved to VS 18 / MSVC 14.52 on 2026-11-19, whose STL headers zig's
+          # clang rejects when it builds vendored libghostty-vt.
+          # fork issue 292
           - os: windows-2022
             kind: windows
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    continue-on-error: ${{ matrix.advisory == true }}
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -175,6 +196,15 @@ jobs:
       - name: Run Linux tests
         if: runner.os == 'Linux'
         run: CARGO_INCREMENTAL=1 just ci-tests '${{ matrix.nextest_filter }}'
+
+      # Ignored in the run above because it needs dbus-daemon; the build is
+      # shared with the tests above.
+      # fork issue 387
+      - name: Run host shutdown proof
+        if: runner.os == 'Linux'
+        run: |
+          command -v dbus-daemon >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus; }
+          CARGO_INCREMENTAL=1 just test-host-shutdown
 
       - name: Run macOS checks
         if: runner.os == 'macOS'

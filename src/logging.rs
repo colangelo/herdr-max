@@ -202,6 +202,30 @@ pub(crate) fn pane_exited(pane_id: u32, status: &str) {
     );
 }
 
+/// A handed-off pane's terminal closed and nothing reported how its program
+/// ended (fork issue 323): `program` and `launcher` ("running", "gone" or
+/// "unknown") say whether it and the process that started it still run.
+#[cfg(unix)]
+pub(crate) fn pane_exit_unreported(
+    pane_id: u32,
+    pid: u32,
+    program: &str,
+    launcher_pid: u32,
+    launcher: &str,
+) {
+    tracing::warn!(
+        event = "pane.exit",
+        subsystem = "pane",
+        outcome = "unreported",
+        pane_id,
+        pid,
+        program,
+        launcher_pid,
+        launcher,
+        "pane terminal closed with no exit report"
+    );
+}
+
 pub(crate) fn pane_exit_failed(pane_id: u32, err: &str) {
     tracing::error!(
         event = "pane.exit",

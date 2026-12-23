@@ -9,8 +9,8 @@ use crate::api::schema::{
     InstalledPluginInfo, PaneLinkActivateParams, PluginActionInfo, PluginActionInvokeParams,
     PluginActionListParams, PluginLinkParams, PluginListParams, PluginLogListParams,
     PluginManifestAction, PluginManifestLinkHandler, PluginPaneCloseParams, PluginPaneFocusParams,
-    PluginPaneInfo, PluginPaneOpenParams, PluginPanePlacement, PluginSetEnabledParams,
-    PluginUnlinkParams, ResponseResult,
+    PluginPaneInfo, PluginPaneOpenParams, PluginPanePlacement, PluginPopupCloseParams,
+    PluginSetEnabledParams, PluginUnlinkParams, ResponseResult,
 };
 use crate::app::App;
 pub(super) use manifest::normalize_plugin_id;
@@ -499,7 +499,11 @@ impl App {
             );
         }
         if placement == PluginPanePlacement::Popup && self.state.popup_pane.is_some() {
-            return encode_error(id, "ui_busy", "a popup pane is already open");
+            return encode_error(
+                id,
+                "ui_busy",
+                self.popup_busy_message("a popup pane is already open"),
+            );
         }
         match placement {
             PluginPanePlacement::Overlay | PluginPanePlacement::Popup => {
@@ -589,15 +593,34 @@ impl App {
             return encode_error(id, "plugin_pane_not_found", "plugin pane not found");
         }
         let pane_id = params.pane_id;
-        if let Err(response) = self.close_pane(
-            id.clone(),
-            &crate::api::schema::PaneTarget {
-                pane_id: pane_id.clone(),
-            },
-        ) {
+        if let Err(response) = self.close_pane(id.clone(), &pane_id, false) {
             return response;
         }
         encode_success(id, ResponseResult::PluginPaneClosed { pane_id })
+    }
+
+    /// Close the open popup only when `params.plugin_id` opened it. Anything
+    /// else (another plugin's popup, one opened from a keybinding) stays open.
+    pub(super) fn handle_plugin_popup_close(
+        &mut self,
+        id: String,
+        params: PluginPopupCloseParams,
+    ) -> String {
+        let Some(plugin_id) = normalize_plugin_id(&params.plugin_id) else {
+            return invalid_plugin_id(id);
+        };
+        let Some(popup) = self.state.popup_pane.as_ref() else {
+            return encode_error(id, "popup_not_open", "no popup is open");
+        };
+        if popup.plugin_id.as_deref() != Some(plugin_id.as_str()) {
+            return encode_error(
+                id,
+                "popup_not_owned",
+                format!("the open popup was not opened by plugin {plugin_id}; it was left open"),
+            );
+        }
+        self.close_popup_pane();
+        encode_success(id, ResponseResult::Ok {})
     }
 
     fn find_plugin_action(
@@ -980,6 +1003,11 @@ action = "open"
     /// `pump` advances any event loop the command depends on.
     fn read_capture_when_ready(path: &std::path::Path, mut pump: impl FnMut()) -> String {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Fork: a cold powershell.exe on a loaded Windows CI runner can take more
+        // than 5 s to write its first file
+        // (fork issue 224).
+        #[cfg(windows)]
+        let deadline = deadline + std::time::Duration::from_secs(25);
         loop {
             pump();
             if let Ok(contents) = std::fs::read_to_string(path) {
@@ -1483,7 +1511,7 @@ command = ["echo", "b"]
     }
 
     #[test]
-    fn startup_hook_manifest_loads() {
+    fn manifest_with_startup_action_event_and_pane_loads() {
         let root = unique_temp_path("plugin-startup-manifest");
         write_manifest_content(
             &root,
@@ -1497,11 +1525,31 @@ platforms = ["linux", "macos", "windows"]
 [[startup]]
 command = ["node", "restore.js"]
 platforms = ["linux", "macos"]
+
+[[actions]]
+id = "workspace-list"
+title = "List workspaces"
+contexts = ["workspace"]
+command = ["herdr", "workspace", "list"]
+
+[[events]]
+on = "worktree.created"
+command = ["herdr", "plugin", "log", "list", "--plugin", "example.startup-manifest"]
+
+[[panes]]
+id = "board"
+title = "Board"
+placement = "overlay"
+command = ["herdr", "workspace", "list"]
 "#,
         );
 
         let plugin = load_plugin_manifest(&root.display().to_string(), true).unwrap();
 
+        assert_eq!(plugin.actions.len(), 1);
+        assert_eq!(plugin.events.len(), 1);
+        assert_eq!(plugin.panes.len(), 1);
+        assert!(plugin.warnings.is_empty());
         assert_eq!(plugin.startup.len(), 1);
         assert_eq!(plugin.startup[0].command, ["node", "restore.js"]);
         assert_eq!(
@@ -1512,17 +1560,6 @@ platforms = ["linux", "macos"]
             ])
         );
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn smoke_fixture_manifest_loads() {
-        let plugin = load_plugin_manifest("tests/fixtures/plugin-smoke", true)
-            .expect("smoke fixture should load");
-        assert_eq!(plugin.plugin_id, "example.smoke");
-        assert_eq!(plugin.actions.len(), 1);
-        assert_eq!(plugin.events.len(), 1);
-        assert_eq!(plugin.panes.len(), 1);
-        assert!(plugin.warnings.is_empty());
     }
 
     #[test]
@@ -1946,7 +1983,7 @@ platforms = ["linux", "macos"]
 [[panes]]
 id = "board"
 title = "Plugin Board"
-command = ["sh", "-c", "printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \"$PWD\" \"$HERDR_PLUGIN_ID\" \"$HERDR_PLUGIN_ENTRYPOINT_ID\" \"$HERDR_WORKSPACE_ID\" \"$HERDR_PANE_ID\" \"$HERDR_BIN_PATH\" \"$HERDR_PLUGIN_CONTEXT_JSON\" \"${{HERDR_CELL_WIDTH_PX-unset}}\" \"${{HERDR_CELL_HEIGHT_PX-unset}}\" > {}"]
+command = ["sh", "-c", "printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \"$PWD\" \"$HERDR_PLUGIN_ID\" \"$HERDR_PLUGIN_ENTRYPOINT_ID\" \"$HERDR_WORKSPACE_ID\" \"$HERDR_PANE_ID\" \"$HERDR_BIN_PATH\" \"$HERDR_PLUGIN_CONTEXT_JSON\" \"${{HERDR_CELL_WIDTH_PX-unset}}\" \"${{HERDR_CELL_HEIGHT_PX-unset}}\" > {0}.tmp && mv {0}.tmp {0}"]
 "#,
                 capture.display()
             ),
@@ -2053,7 +2090,7 @@ platforms = ["linux", "macos"]
 [[panes]]
 id = "board"
 title = "Plugin Board"
-command = ["sh", "-c", "printf '%s\n%s\n%s\n' \"$HERDR_PLUGIN_ROOT\" \"$HERDR_PLUGIN_CONFIG_DIR\" \"$HERDR_PLUGIN_STATE_DIR\" > {}"]
+command = ["sh", "-c", "printf '%s\n%s\n%s\n' \"$HERDR_PLUGIN_ROOT\" \"$HERDR_PLUGIN_CONFIG_DIR\" \"$HERDR_PLUGIN_STATE_DIR\" > {0}.tmp && mv {0}.tmp {0}"]
 "#,
                 capture.display()
             ),
@@ -2403,7 +2440,7 @@ title = "Plugin Popup"
 placement = "popup"
 width = "80%"
 height = "40%"
-command = ["sh", "-c", "printf %s ${{HERDR_PANE_ID-unset}} > '{}'; sleep 1"]
+command = ["sh", "-c", "printf %s ${{HERDR_PANE_ID-unset}} > '{0}.tmp' && mv '{0}.tmp' '{0}'; sleep 1"]
 "#,
             env_capture.display()
         );
@@ -3013,7 +3050,7 @@ min_herdr_version = "0.6.10"
 platforms = ["linux", "macos"]
 
 [[startup]]
-command = ["sh", "-c", "printf '%s:%s' \"$HERDR_PLUGIN_ID\" \"$HERDR_PLUGIN_EVENT\" > {}"]
+command = ["sh", "-c", "printf '%s:%s' \"$HERDR_PLUGIN_ID\" \"$HERDR_PLUGIN_EVENT\" > {0}.tmp && mv {0}.tmp {0}"]
 "#,
                 capture.display()
             ),
@@ -3061,7 +3098,7 @@ platforms = ["linux", "macos"]
 
 [[events]]
 on = "worktree.created"
-command = ["sh", "-c", "printf '%s' \"$HERDR_PLUGIN_CONTEXT_JSON\" > {}"]
+command = ["sh", "-c", "printf '%s' \"$HERDR_PLUGIN_CONTEXT_JSON\" > {0}.tmp && mv {0}.tmp {0}"]
 "#,
                 capture.display()
             ),
