@@ -32,6 +32,8 @@ If the Herdr server stops and starts again, the original pane processes are gone
 
 Snapshot restore does not preserve running shells, servers, tests, or arbitrary processes. Panes that cannot use a stronger restore path come back as new shells in their saved directories.
 
+With `[experimental] runtime = "core"`, a restored pane whose program no longer runs starts its new shell or agent in Herdr Core, as a new pane does. Pane screen history shows in Herdr. The Herdr apps show the pane's screen from the restart on, without the earlier history. A pane that `core_pty_panes` names restores on the PTY. A pane whose program still runs in Herdr Core attaches to that program again, and a program that a live handoff keeps stays where it runs.
+
 If a saved directory is unavailable or the shell cannot start, the pane stays in the layout with an error instead of disappearing or moving to your home directory. Its saved directory and agent session reference remain intact. Fix the directory or shell configuration and restart the server to retry, or explicitly close the pane to remove it.
 
 When saving, Herdr prefers the live shell's directory where the operating system exposes it, and retains the last confirmed directory after the shell exits. Shell-reported directories remain the fallback on other platforms.
@@ -108,7 +110,7 @@ Native session restore requires these Herdr integration versions or newer:
 | Hermes Agent | `2` | `hermes --resume <id>` |
 | MastraCode | `1` | `mastracode --thread <id>` |
 
-Run `herdr integration status` to check installed integration versions. Reinstall outdated integrations with `herdr integration install <agent>`.
+Run `herdr integration status` to check installed integration versions. An integration also shows as outdated when its hook script is current but the agent's own config no longer registers it (for example after a settings reset); reinstalling restores the registration. Reinstall outdated integrations with `herdr integration install <agent>`.
 
 Unsupported, missing, invalid, duplicated, or stale session references restore as normal shells in the saved pane directory.
 
@@ -124,6 +126,10 @@ A successful handoff preserves long-lived server-owned session state: pane PTYs 
 
 Updated Unix servers can send more than 64 panes in one handoff by transferring them in batches. The sending server must already contain this support: an older running server still enforces its 64-pane limit on the first upgrade. That limit may require a normal server restart, which ends pane processes. Batching does not change update installation order or remove other handoff compatibility requirements.
 
+A popup is not part of a handoff: it belongs to no tab, so its program would end when the old server exits. While a popup is open the handoff is refused with a message naming the popup, and nothing is paused. Close the popup and retry, or run `herdr server live-handoff --force` to hand off anyway and end the popup's program. An older server that does not know `--force` ignores it and never refuses.
+
+After a successful handoff, agent panes keep their pre-restart agent state: panes whose agents were working show the working indicator immediately, and the new server sweeps every pane in the background — nudging each agent to repaint and re-running detection — so agent states are re-verified across all workspaces within a few seconds without opening or clicking any pane.
+
 Live handoff is experimental and opt-in:
 
 ```bash
@@ -134,3 +140,153 @@ herdr --remote workbox --handoff
 Plain `herdr update` installs the new client and keeps endpoint-generation-1 servers running. Plain `herdr --remote workbox` also keeps a compatible remote server running across version differences. A stop is required only for the one-time upgrade from a pre-generation-1 server; use `--handoff` when you explicitly want to replace a supported running server without losing its pane processes.
 
 `herdr update --handoff` only applies to installs managed by Herdr's own updater. Homebrew, mise, and Nix installs are updated through their package managers, so `herdr update` is disabled there and cannot perform live handoff.
+
+## Herdr Core panes: when the core stops or crashes
+
+With `[experimental] runtime = "core"`, a pane's program runs in Herdr Core. The process that Activity Monitor shows as Herdr Core holds every core pane's program. When it quits or crashes, when the login session ends, or when a core restart loses programs, Herdr keeps each affected pane in its place. The pane shows that it is suspended. When the old program has ended, the pane starts again in place, and its agent resumes by its resume plan. Herdr shows one notice for each such event, with the number of panes.
+
+Before a pane starts again, Herdr checks that the old program, and the agent that detection saw in the pane, have ended. If either still runs, the pane stays suspended and names the process. If Herdr cannot confirm that the program ended, the pane stays suspended and Herdr checks again by itself, after 10 seconds at first and at most every 5 minutes, so the pane starts again once the check can confirm that the program ended. `herdr pane respawn` on a suspended pane, with or without `--resume`, makes the same check first: while the old program still runs, or Herdr cannot confirm that it ended, it answers `confirmation_required` and starts nothing. `--force` starts the pane anyway. Suspended panes start again in batches of eight, and the server keeps answering while they start.
+
+A pane attaches again only to the program it attached to. If Herdr Core comes back without its state, or a terminal someone kept (`keep`) gets a new program, the pane's address can hold another program, even one with the pane's labels. Herdr compares the pid and the `herdr.launch` label first. On a mismatch, the pane does not attach to the other program, does not send it your input and does not read its output. The pane is suspended with the notice `Herdr Core runs another program at this pane's terminal now`, and it starts again in place when its own program has ended. Closing such a pane leaves the other program running: Herdr does not kill it or signal anything by the pane's old pid. A pane on a core machine waits instead, as for any terminal there that is not its program. A restore and a live handoff make the same check, and a restore then starts the pane fresh. It does not take another terminal labelled for the pane in its place unless that one shows the same pid and `herdr.launch` label. A pane saved by an older Herdr, which kept neither, attaches only when one Herdr Core terminal is labelled for it; when several are, the pane names them and starts nothing, as below. The API's `suspend_cause` is then `terminal_replaced`.
+
+If Herdr Core does not answer, the program keeps running. The pane keeps retrying, and after a minute it shows that Herdr Core is not answering. It attaches again as soon as the core answers. Herdr never starts a second copy of a program that may still run. A restored pane whose core does not answer shows `Waiting for Herdr Core (session <name>)` and starts nothing. It attaches when that core answers. To start it fresh instead, run `herdr pane respawn` on it.
+
+Herdr counts a program as ended only when the process table says no such process runs. A lookup that fails counts as "may still run". The same holds for the agent that detection saw in a core pane, which Herdr saves with the pane. A restored pane also waits when a Herdr Core session that might hold its program does not answer. When more than one Herdr Core terminal is labelled for the pane, the pane names them and starts nothing. Close the ones that are not the pane's, and the pane attaches to the one that is left. A restored pane whose directory is gone attaches to its program if it still runs in Herdr Core, and otherwise starts nothing. In each case the pane keeps its link to the program across saves, restarts and live handoffs.
+
+When Herdr Core may have started a program but did not answer, Herdr does not start the program on the PTY. It looks for the program in Herdr Core and attaches to it. While a suspended pane is starting again, `herdr pane respawn` on it is refused, and so is a live handoff. Try again a few seconds later.
+
+When the core's socket has been missing or refusing connections for at least 3 seconds, Herdr starts its core again. This happens when the core server was killed. Its programs keep running, and the panes attach to them again. A planned core restart or update is shorter than 3 seconds, so Herdr does not start a core during one.
+
+If you stop the core with `hc server stop`, the core panes wait for it, and Herdr does not start it. The panes start again after you run `hc server start`, or at the next Herdr start.
+
+If Herdr Core ends panes three times within ten minutes, Herdr stops using it. Panes then start again on the PTY, new panes also use the PTY, and `herdr status server` shows `core: gave_up`. Run `herdr server reload-config` to use Herdr Core again. A live handoff or a server restart starts a new server, which uses Herdr Core again.
+
+Quitting Herdr Core in Activity Monitor ends every core pane's program, so those panes start again. A macOS app started from a pane can appear in the Dock as "Running in Background". Do not stop such an entry: on macOS, stopping it can end every program in the same core.
+
+### Which core session a pane runs in
+
+Herdr Core keeps separate sessions, and each session holds its own programs. Herdr runs the core panes of each herdr session in one Herdr Core session:
+
+| Herdr session | Herdr Core session |
+|---|---|
+| The default session (`herdr`) | `default` |
+| A named session (`herdr --session work`) | `herdr-work` |
+
+`default` is Herdr Core's own session, which Herdr Mobile and the Herdr apps show, so the default session's panes appear there. Other programs can also run terminals in `default`. Herdr marks its own terminals with the label `herdr.session=herdr` (`herdr.session=herdr-work` for a named session). Herdr never attaches to, lists, or ends a terminal without its label.
+
+Earlier versions ran the default session's core panes in the Herdr Core session `herdr`. After an update, a restart, or a live handoff, Herdr finds those panes in `herdr` and attaches to them again. New panes start in `default`. Herdr does not start the `herdr` session.
+
+If the Herdr Core in `default` was started over SSH, Herdr shows the notice `Herdr Core in session default was started over SSH; restart it from a desktop terminal`. Herdr does not restart that core, because other programs share it.
+
+### What Herdr shares with the Herdr apps
+
+Herdr can share three things with Herdr Mobile and the other Herdr apps. Each one has its own switch, and each is off until you turn it on:
+
+```toml
+[experimental]
+core_status_mirror = true
+core_spaces_doc = true
+core_label_sync = true
+```
+
+- `core_status_mirror` shows each agent's state (working, blocked, done, idle) in the apps' Inbox. The state is Herdr's own, from hooks and screen detection. Herdr does not read any state back from Herdr Core.
+- `core_spaces_doc` shows your workspaces and tabs as spaces in the apps.
+- `core_label_sync` shares which agents you have read, and which agents are pinned, through the `herdr.seen` and `herdr.pinned` labels on each core terminal.
+
+With `core_label_sync` on, reading an agent anywhere clears its `done` mark everywhere:
+
+- When a focused Herdr window shows a core pane, Herdr marks the pane's latest turn as seen. Herdr marks each turn once while the pane stays on screen. A window without focus, and a pane hidden behind a zoomed pane, do not count. `herdr pane mark-seen` marks the panes it reads as seen too.
+- When you read an agent on the phone, Herdr marks it read. When you mark an agent unread on the phone, Herdr shows it as `done` again.
+- Pinning or unpinning an agent in Herdr pins or unpins it in the apps, and the other way round. When Herdr connects, an agent that is pinned on either side ends up pinned on both.
+
+A label lives on its terminal. Panes on the PTY have no labels, so these panes are not shared.
+
+A fourth switch, `core_extras_doc`, publishes what only Herdr Max keeps (space pins, custom names, metadata tokens, pane labels, agent names and open todo references) as the `herdr-max` document in Herdr Core, for readers on other machines. Herdr never reads it back. It is off by default.
+
+### Rolling back with core panes open
+
+Rolling back to the previous version (the one that reads both `default` and `herdr`) is safe: it attaches to the panes in both sessions again. An older version, beta 202 or earlier, looks only in `herdr`. It starts each pane from `default` again as a new program and leaves the old program running. Before such a rollback, close the core panes, or list their terminals:
+
+```sh
+HC_SESSION=default hc ls --label herdr.session=herdr
+HC_SESSION=herdr hc ls --label herdr.session=herdr
+```
+
+When you return to this version, a notice names the terminals that were left running without a pane. Herdr leaves them running. `herdr pane orphans` lists them, `herdr pane adopt <address>` shows one in a new pane, and `herdr pane end-orphan <address>` ends one.
+
+### Programs without a pane
+
+Closing a pane, a tab or a workspace ends the Herdr Core programs of the panes it closes. When Herdr Core does not confirm that a program ended (it did not answer, or the kill did not take), a notice names the terminal, and the program may still run without a pane. A move of a pane to another workspace keeps its program and gives the pane a new id. Herdr labels the program's terminal with that id, so the next server attaches the pane to it again. A pane moved before this version still attaches, through the id it had before the move. A restart keeps only the programs of the panes the session saves, so a popup's program ends with the server.
+
+Herdr never ends a program without a pane by itself, since it may hold someone's work. At startup it names them in a notice. At any time, `herdr pane orphans` lists them, `herdr pane adopt <address>` shows one in a new pane, and `herdr pane end-orphan <address>` ends one.
+
+### Keeping a pane on the PTY
+
+Some programs must not move to Herdr Core. On macOS, a privacy grant such as Screen Recording or Accessibility belongs to the process that asked for it, and a program in Herdr Core asks as Herdr Core. To keep such panes on the PTY, list their names in `[experimental] core_pty_panes`:
+
+```toml
+[experimental]
+runtime = "core"
+core_pty_panes = ["*-hlp"]
+```
+
+Each entry is a pattern: `*` matches any run of characters, and `?` matches one character. Matching is case-sensitive. A pattern matches a pane's stable name. The stable name is the `--name` that the pane's agent was started with, for example `claude --name helper-a-hlp`. When the agent was started without one, it is the agent name set with `herdr agent rename`. A terminal title, or a name that the agent reports about itself, is never a stable name. A pane without a stable name always uses `runtime`.
+
+A matching pane starts on the PTY when it is created with a command that names its agent, when it is restored, when it starts again after a suspension, and when it is respawned. A new pane that starts as a shell has no name yet, so it uses `runtime`. Name it, then run `herdr pane respawn` on it. A pane that already runs in Herdr Core stays there after you add a pattern. Run `herdr pane respawn` on it to move it to the PTY. `herdr server reload-config` applies changes to the list to the next pane that starts.
+
+### Moving idle panes onto Herdr Core
+
+Panes that already run on the PTY, or in the older Herdr Core session `herdr`, stay where they are. `herdr pane respawn <pane_id> --if-idle` moves one onto the session where new panes start, only when nothing happens in it. The server checks the pane and kills its old program in one step, and it starts the replacement only after Herdr Core confirms that the old program ended.
+
+The server refuses a move, and changes nothing, for each of these reasons:
+
+| Refusal | Meaning |
+|---|---|
+| `on_machine` | The pane's program runs on a Herdr Core machine. A move would end it there and start its replacement on this host, so such a pane never moves. |
+| `already_on_primary` | The pane already runs where new panes start. |
+| `excluded` | The pane matches `core_pty_panes`. |
+| `core_off` | `runtime` is not `core`, or Herdr gave up on Herdr Core. |
+| `not_movable` | The pane is suspended, waits for Herdr Core, is starting again, is an overlay, or a worktree removal is stopping it. |
+| `recent_input` | Input reached the pane in the last 60 seconds. This includes keys, text from the API, a message still waiting to be submitted, and a note sent to its agent. |
+| `unsupported_agent` | Herdr cannot tell when this agent is idle. Today only Claude Code can move. |
+| `agent_busy` | The agent has not been idle for 60 seconds. A Claude Code subagent keeps it busy. |
+| `background_work` | The agent shows background work: shells, monitors, background agents, or MCP tasks. |
+| `draft_in_box` | The agent's input box holds text, or Herdr cannot see it. |
+| `no_resume_plan` | Herdr has no command to resume the agent's session. |
+| `foreign_process` | Something other than the agent runs in the pane, for example a job that a shell escape left running. |
+| `shell_busy` | The shell is not at its prompt, or runs a job. |
+| `shell_recent` | Input reached the shell pane in the last 10 minutes. |
+| `core_unreachable` | Herdr Core answered that the old program still runs after the kill. The pane keeps its program. |
+| `cwd_missing` | The directory the pane started in no longer exists, for example after `wt remove`. Herdr checks this before it signals anything, so the pane keeps its program. Restore the directory, or restart the agent from another one. |
+
+Before a moved agent's pane is killed, Herdr sends the agent SIGTERM, so it saves its conversation, and kills it if it has not exited after 3 seconds. Once Herdr has sent a signal, the move does not close the pane or leave it as it was. If the old program still runs, or Herdr Core does not answer, the move still answers `moved`, and the pane waits, suspended, until the old program is gone. Then it starts again in place, as after a lost session. A server restart or a live handoff in the meantime keeps the pane waiting: the restored pane starts nothing while the old program may still run, or while Herdr cannot confirm that it ended. No other restored pane resumes the agent session that the old agent may still hold.
+
+A moved agent starts again through its resume command, the same command that `pane respawn --resume` types, so it keeps its conversation, name, model, effort, and permission mode. A moved shell starts again in the same directory with the pane's scrollback. It loses its process state: shell variables, jobs, and the history in its memory. That is why a shell must be quiet for 10 minutes before it moves.
+
+`scripts/core_move_idle_panes.sh` moves every pane that can move, one at a time. Without `--move`, it lists the panes and the reason the server gives for each. With `--move`, it moves one pane first, checks it, then moves the rest. It stops at the first pane whose check fails, whose move answers anything but `moved`, or that is gone or holds another agent than the one it listed. Before an agent moves, the bell command must report no queued message for its session: `--bell <cmd>` names a tool that answers `<cmd> inbox --session <id> --peek --json` with a JSON list, and with no `--bell` an agent does not move. `--exclude <glob>` skips more names for that run. `--allow-queued` lets an agent with queued messages move: the messages wait in the bell tool's durable inbox keyed by its session, and the resumed agent reads them at its next turn. `--settle <seconds>` sets how long the check after each move keeps trying before it fails (default 120). Use `--herdr herdr-beta` to drive a beta build.
+
+## macOS: after a logout
+
+On macOS, a server that Herdr starts in the background (the usual `herdr` launch) runs in your account's per-user context, which survives logging out. A server started another way, or carried forward by live handoffs from such a server, can run in a login session's context instead. When that login ends, for example after a crash logs you out, every pane the server starts can no longer resolve host names, read the keychain, or use `launchctl`.
+
+`herdr status server` shows which context the server runs in:
+
+- `macos_services: user context, reachable`: survives a logout.
+- `session context`: tied to a login session, so it breaks at the next logout.
+- `unreachable`: it already broke. Every attached window then shows a warning line.
+
+To recover, run this in a terminal that still works, such as Terminal.app:
+
+```bash
+herdr server restart
+```
+
+It asks first, because every pane's running process ends. Workspaces, tabs, panes, todos and agent sessions come back as after any restart, and open windows reattach on their own. Pass `--yes` to skip the question. It refuses to run in a terminal that has lost its session too, because a server started from there would be just as broken.
+
+A live handoff keeps the old server's context. To move a server from a session context to the per-user one without ending its panes, hand it off with `--user-context` before the next logout:
+
+```bash
+herdr server live-handoff --user-context
+```
+
+Panes that already lost their session stay broken after a handoff. Only a restart replaces them.

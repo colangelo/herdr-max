@@ -370,7 +370,8 @@ pub(crate) fn integration_update_instructions(
         .iter()
         .map(|target| {
             format!(
-                "`herdr integration install {}`",
+                "`{} integration install {}`",
+                crate::build_info::program_name(),
                 integration_target_label(*target)
             )
         })
@@ -393,7 +394,7 @@ pub(crate) fn print_outdated_update_notice() -> bool {
         .iter()
         .map(|integration| integration.target)
         .collect::<Vec<_>>();
-    eprintln!(
+    crate::build_info::named_eprintln!(
         "installed herdr integrations need updating; {}.",
         integration_update_instructions(&targets).replace('`', "")
     );
@@ -481,6 +482,15 @@ pub(crate) fn integration_status_at(
     if target == crate::api::schema::IntegrationTarget::Opencode
         && state == super::IntegrationStatusKind::Current
         && !opencode_tui_integration_is_valid(&path, expected_version)
+    {
+        state = super::IntegrationStatusKind::Outdated;
+    }
+
+    // A current hook script only works while the agent's own config still
+    // registers it. When that registration is gone or points elsewhere, report
+    // the install as outdated so status flags it and a reinstall restores it.
+    if state == super::IntegrationStatusKind::Current
+        && !super::registration::hook_registered(target, &path)
     {
         state = super::IntegrationStatusKind::Outdated;
     }

@@ -1,11 +1,12 @@
 //! Self-update mechanism.
 //!
-//! Checks the hosted herdr.dev update manifest for newer versions.
+//! Checks this fork's update manifest (served via raw GitHub) for newer versions.
 //! Manual `herdr update` downloads and installs the binary.
 //! Background checks only surface availability and release notes.
 //! Uses `curl` as a subprocess for HTTP — no additional Rust HTTP dependencies.
 //! JSON parsing uses serde_json (already in deps for persistence).
 
+use crate::build_info::named_eprintln;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -22,10 +23,17 @@ use std::time::{Duration, Instant};
 use interprocess::local_socket::traits::Stream as _;
 use serde::{Deserialize, Deserializer};
 
-const STABLE_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/latest.json";
-const PREVIEW_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/preview.json";
+// Fork-aware update check: point at this fork's own checked-in manifests served
+// via raw GitHub, not upstream herdr.dev. `distribution/latest.json` is rewritten
+// by the release workflow on each stable fork release (which also keeps a copy at
+// `website/latest.json` for binaries from before the v0.9.3 sync).
+const STABLE_UPDATE_MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/colangelo/herdr-max/master/distribution/latest.json";
+const PREVIEW_UPDATE_MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/colangelo/herdr-max/master/distribution/preview.json";
 const HOMEBREW_FORMULA_API_URL: &str = "https://formulae.brew.sh/api/formula/herdr.json";
 const HERDR_UPDATE_COMMAND: &str = "herdr update";
+const HERDR_MAX_UPDATE_COMMAND: &str = "herdr-max update";
 const HOMEBREW_UPDATE_COMMAND: &str = "brew update && brew upgrade herdr";
 const MISE_UPDATE_COMMAND: &str = "mise upgrade herdr";
 const NIX_UPDATE_COMMAND: &str = "update through Nix";
@@ -1078,7 +1086,7 @@ fn running_update_targets() -> Result<Vec<RunningUpdateTarget>, String> {
         }]);
     }
 
-    if let Some(socket_path) = std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR) {
+    if let Some(socket_path) = crate::config::path_env(crate::api::SOCKET_PATH_ENV_VAR) {
         let socket_path = PathBuf::from(socket_path);
         return Ok(vec![RunningUpdateTarget {
             name: None,
@@ -1133,7 +1141,7 @@ fn running_update_targets() -> Result<Vec<RunningUpdateTarget>, String> {
 #[cfg(not(windows))]
 fn target_client_protocol_server_is_running() -> Result<bool, String> {
     if crate::session::explicit_session_requested()
-        || std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR).is_some()
+        || crate::config::path_env(crate::api::SOCKET_PATH_ENV_VAR).is_some()
     {
         return Ok(client_protocol_server_is_running());
     }
@@ -1181,20 +1189,22 @@ fn prompt_to_stop_old_servers_before_update(
         );
     }
 
-    eprintln!(
+    named_eprintln!(
         "Running sessions that must stop to use {}:",
         release.label()
     );
     for plan in plans {
-        eprintln!(
+        named_eprintln!(
             "  {}: server v{}",
             plan.label(),
             version_label(plan.server.version.as_deref())
         );
     }
-    eprintln!();
-    eprintln!("If you choose no, these sessions keep using the old server until you stop them.");
-    eprintln!("Stop the old server after installing? Stopping exits pane processes.");
+    named_eprintln!();
+    named_eprintln!(
+        "If you choose no, these sessions keep using the old server until you stop them."
+    );
+    named_eprintln!("Stop the old server after installing? Stopping exits pane processes.");
 
     loop {
         eprint!("stop after installing? [y/N] ");
@@ -1213,7 +1223,7 @@ fn prompt_to_stop_old_servers_before_update(
         match input.trim().to_ascii_lowercase().as_str() {
             "y" | "yes" => return Ok(true),
             "" | "n" | "no" => return Ok(false),
-            _ => eprintln!("please answer y or n"),
+            _ => named_eprintln!("please answer y or n"),
         }
     }
 }
@@ -1306,14 +1316,14 @@ fn prompt_to_complete_plain_update(
 
     let (singular, plural) = target_group_nouns(&plans);
     let noun = if plans.len() == 1 { singular } else { plural };
-    eprintln!(
+    named_eprintln!(
         "To complete the update, Herdr must stop {} running {}.",
         plans.len(),
         noun
     );
-    eprintln!("This stops active pane processes, including shells, dev servers, and tests.");
+    named_eprintln!("This stops active pane processes, including shells, dev servers, and tests.");
     for plan in plans {
-        eprintln!(
+        named_eprintln!(
             "  {} {}: server v{}",
             plan.target_noun(),
             plan.label(),
@@ -1342,7 +1352,7 @@ fn prompt_to_complete_plain_update(
         if let Some(answer) = parse_stop_old_servers_after_update_response(&input, false) {
             return Ok(answer);
         }
-        eprintln!("please answer y or n");
+        named_eprintln!("please answer y or n");
     }
 }
 
@@ -1367,7 +1377,7 @@ fn print_running_session_update_summary(
     release: &ReleaseInfo,
     options: SelfUpdateOptions,
 ) {
-    eprintln!("running herdr targets:");
+    named_eprintln!("running herdr targets:");
     for plan in plans {
         if options.live_handoff {
             let capability = if server_supports_live_handoff(&plan.server) {
@@ -1375,22 +1385,22 @@ fn print_running_session_update_summary(
             } else {
                 "too old for handoff"
             };
-            eprintln!(
+            named_eprintln!(
                 "  {}: server v{} ({})",
                 plan.label(),
                 version_label(plan.server.version.as_deref()),
                 capability
             );
         } else {
-            eprintln!(
+            named_eprintln!(
                 "  {}: server v{}",
                 plan.label(),
                 version_label(plan.server.version.as_deref())
             );
         }
     }
-    eprintln!("  update: {}", release.label());
-    eprintln!();
+    named_eprintln!("  update: {}", release.label());
+    named_eprintln!();
 }
 
 #[cfg(not(windows))]
@@ -1399,14 +1409,14 @@ fn live_handoff_running_server_for_update(
     release: &ReleaseInfo,
     updated_exe: &Path,
 ) -> Result<(), String> {
-    eprintln!(
+    named_eprintln!(
         "asking {} {} to hand off live panes to the updated server...",
         plan.target_noun(),
         plan.label()
     );
     live_handoff_server_via_api_for_update_at(plan.socket_path(), updated_exe, release)?;
     wait_for_server_handoff_at(plan.socket_path(), SERVER_HANDOFF_CONFIRM_TIMEOUT, release)?;
-    eprintln!(
+    named_eprintln!(
         "live handoff complete for {} {}; pane processes should still be running.",
         plan.target_noun(),
         plan.label()
@@ -1444,21 +1454,21 @@ fn prompt_to_stop_old_server_after_failed_handoff(
     release: &ReleaseInfo,
     status: &crate::api::RuntimeStatus,
 ) -> Result<bool, String> {
-    eprintln!(
+    named_eprintln!(
         "live handoff failed, but {} {} is still running with your panes.",
         plan.target_noun(),
         plan.label()
     );
-    eprintln!("  server: v{}", version_label(status.version.as_deref()));
-    eprintln!("  installed: {}", release.label());
-    eprintln!(
+    named_eprintln!("  server: v{}", version_label(status.version.as_deref()));
+    named_eprintln!("  installed: {}", release.label());
+    named_eprintln!(
         "you can keep using the old server, or stop it now so the next `herdr` start uses {}.",
         release.label()
     );
-    eprintln!("stopping the old server will exit its pane processes.");
+    named_eprintln!("stopping the old server will exit its pane processes.");
 
     if !io::stdin().is_terminal() {
-        eprintln!(
+        named_eprintln!(
             "not stopping the old server from a non-interactive update; run `{}` when you are ready.",
             plan.stop_command()
         );
@@ -1482,7 +1492,7 @@ fn prompt_to_stop_old_server_after_failed_handoff(
         match input.trim().to_ascii_lowercase().as_str() {
             "y" | "yes" => return Ok(true),
             "" | "n" | "no" => return Ok(false),
-            _ => eprintln!("please answer y or n"),
+            _ => named_eprintln!("please answer y or n"),
         }
     }
 }
@@ -1493,7 +1503,7 @@ fn recover_failed_live_handoff_for_update(
     release: &ReleaseInfo,
     error: &str,
 ) -> Result<RunningServerUpdateOutcome, String> {
-    eprintln!(
+    named_eprintln!(
         "live handoff failed for {} {}: {error}",
         plan.target_noun(),
         plan.label()
@@ -1501,7 +1511,7 @@ fn recover_failed_live_handoff_for_update(
 
     match classify_failed_live_handoff_state_at(plan.socket_path(), release) {
         FailedHandoffServerState::UpdatedServerRunning => {
-            eprintln!(
+            named_eprintln!(
                 "the updated server is running for {} {}.",
                 plan.target_noun(),
                 plan.label()
@@ -1518,13 +1528,13 @@ fn recover_failed_live_handoff_for_update(
         }
         FailedHandoffServerState::NoServerResponding => {
             if let Some(command) = plan.attach_command() {
-                eprintln!(
+                named_eprintln!(
                     "no herdr server is responding for session {}. the binary was updated; run `{command}` to start {}.",
                     plan.label(),
                     release.label()
                 );
             } else {
-                eprintln!(
+                named_eprintln!(
                     "no herdr server is responding at {}. the binary was updated; restart with the same socket override to use {}.",
                     plan.socket_path().display(),
                     release.label()
@@ -1533,12 +1543,12 @@ fn recover_failed_live_handoff_for_update(
             Ok(RunningServerUpdateOutcome::FailedHandoffNoServer)
         }
         FailedHandoffServerState::Unknown(status_error) => {
-            eprintln!(
+            named_eprintln!(
                 "herdr could not determine server state for {} {} after the failed handoff: {status_error}",
                 plan.target_noun(),
                 plan.label()
             );
-            eprintln!("{}", reconnect_or_stop_guidance(plan));
+            named_eprintln!("{}", reconnect_or_stop_guidance(plan));
             Ok(RunningServerUpdateOutcome::FailedHandoffUnknown)
         }
     }
@@ -1654,6 +1664,7 @@ fn live_handoff_server_via_api_for_release_at(
         import_exe: Some(updated_exe.display().to_string()),
         expected_protocol: release.target_protocol,
         expected_version: Some(release.label().to_string()),
+        force: false,
     };
 
     send_server_update_method_at(
@@ -1724,7 +1735,7 @@ fn wait_for_server_shutdown_at(socket_path: &Path, timeout: Duration) -> Result<
 
 #[cfg(not(windows))]
 fn stop_running_server_for_update(plan: &RunningServerUpdatePlan) -> Result<(), String> {
-    eprintln!("stopping herdr {} {}...", plan.target_noun(), plan.label());
+    named_eprintln!("stopping herdr {} {}...", plan.target_noun(), plan.label());
     stop_server_via_api_at(plan.socket_path(), SERVER_STOP_RESPONSE_TIMEOUT)?;
     wait_for_server_shutdown_at(plan.socket_path(), SERVER_HANDOFF_CONFIRM_TIMEOUT)?;
     Ok(())
@@ -1824,7 +1835,7 @@ fn print_running_session_update_outcomes(
     release: &ReleaseInfo,
 ) {
     if outcomes.is_empty() {
-        eprintln!("run herdr again.");
+        named_eprintln!("run herdr again.");
         return;
     }
 
@@ -1839,7 +1850,7 @@ fn print_running_session_update_outcomes(
         })
         .collect();
     for line in kept_server_notice_lines(&kept, release.label()) {
-        eprintln!("{line}");
+        named_eprintln!("{line}");
     }
 
     for outcome in outcomes {
@@ -1847,30 +1858,31 @@ fn print_running_session_update_outcomes(
             RunningServerUpdateOutcome::CompatibleServerKept => {}
             RunningServerUpdateOutcome::LiveHandoffComplete => {
                 if let Some(command) = &outcome.attach_command {
-                    eprintln!(
+                    named_eprintln!(
                         "session {} was replaced; reconnect clients with `{command}`.",
                         outcome.session_label
                     );
                 } else {
-                    eprintln!(
+                    named_eprintln!(
                         "server {} was replaced; reconnect using the same socket override.",
                         outcome.session_label
                     );
                 }
             }
             RunningServerUpdateOutcome::RestartDeferred => {
-                eprintln!(
+                named_eprintln!(
                     "{} {} kept running.",
-                    outcome.target_noun, outcome.session_label
+                    outcome.target_noun,
+                    outcome.session_label
                 );
-                eprintln!("Stopping exits active pane processes.");
+                named_eprintln!("Stopping exits active pane processes.");
                 match &outcome.attach_command {
-                    Some(command) => eprintln!(
+                    Some(command) => named_eprintln!(
                         "Run `{}`, then run `{command}` when ready to use {}.",
                         outcome.stop_command,
                         release.label()
                     ),
-                    None => eprintln!(
+                    None => named_eprintln!(
                         "Run `{}`, then restart Herdr with the same socket override when ready to use {}.",
                         outcome.stop_command,
                         release.label()
@@ -1881,25 +1893,25 @@ fn print_running_session_update_outcomes(
             | RunningServerUpdateOutcome::FailedHandoffOldServerStopped
             | RunningServerUpdateOutcome::FailedHandoffNoServer => {
                 if let Some(command) = &outcome.attach_command {
-                    eprintln!(
+                    named_eprintln!(
                         "session {} is stopped; run `{command}` again.",
                         outcome.session_label
                     );
                 } else {
-                    eprintln!(
+                    named_eprintln!(
                         "server {} is stopped; restart it with the same socket override.",
                         outcome.session_label
                     );
                 }
             }
             RunningServerUpdateOutcome::FailedHandoffOldServerKept => {
-                eprintln!(
+                named_eprintln!(
                     "{} {} is still running server v{}.",
                     outcome.target_noun,
                     outcome.session_label,
                     version_label(outcome.server_version.as_deref())
                 );
-                eprintln!(
+                named_eprintln!(
                     "{}",
                     crate::session::restart_after_update_guidance(
                         &outcome.stop_command,
@@ -1909,12 +1921,12 @@ fn print_running_session_update_outcomes(
             }
             RunningServerUpdateOutcome::FailedHandoffUnknown => {
                 if let Some(command) = &outcome.attach_command {
-                    eprintln!(
+                    named_eprintln!(
                         "session {} state is unclear; run `{command}`, or stop the old server with `{}` if reconnect fails.",
                         outcome.session_label, outcome.stop_command
                     );
                 } else {
-                    eprintln!(
+                    named_eprintln!(
                         "server {} state is unclear; reconnect with the same socket override, or stop it with `{}` if reconnect fails.",
                         outcome.session_label, outcome.stop_command
                     );
@@ -1935,6 +1947,8 @@ pub(crate) fn update_install_command() -> &'static str {
         MISE_UPDATE_COMMAND
     } else if is_nix_managed_install() {
         NIX_UPDATE_COMMAND
+    } else if crate::build_info::program_name() == "herdr-max" {
+        HERDR_MAX_UPDATE_COMMAND
     } else {
         HERDR_UPDATE_COMMAND
     }
@@ -2220,14 +2234,14 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
         return Err("run `herdr update` outside herdr after detaching from the session".into());
     }
 
-    eprintln!("checking {} channel for updates...", channel.as_str());
+    named_eprintln!("checking {} channel for updates...", channel.as_str());
 
     let current = Version::current();
 
     let release = match check_latest()? {
         Some(r) => r,
         None => {
-            eprintln!("already up to date ({})", crate::build_info::version());
+            named_eprintln!("already up to date ({})", crate::build_info::version());
             return Ok(current);
         }
     };
@@ -2243,16 +2257,16 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
     {
         let _ = options;
 
-        eprintln!(
+        named_eprintln!(
             "installing {} with the Windows installer...",
             release.label()
         );
         if let Some(sha256) = &release.sha256 {
             tracing::debug!(sha256 = %sha256, "selected Windows update asset has checksum");
         }
-        eprintln!("downloading {}...", release.label());
+        named_eprintln!("downloading {}...", release.label());
         let downloaded_update = download_windows_update(&release)?;
-        eprintln!("downloaded {}", release.label());
+        named_eprintln!("downloaded {}", release.label());
         preserve_preview_channel_for_install(
             &crate::config::config_path(),
             channel,
@@ -2260,9 +2274,9 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
         )?;
         install_windows_update_with_installer(&release, &downloaded_update)?;
         let updated_exe = windows_installed_herdr_exe_path()?;
-        eprintln!("installed {}", release.label());
+        named_eprintln!("installed {}", release.label());
         print_outdated_integration_notice_with_updated_binary(&updated_exe);
-        eprintln!(
+        named_eprintln!(
             "Open a new terminal, or reconnect SSH, then start Herdr again to use the updated client. Running servers remain active; restart them later only if you need server-side changes from {}.",
             release.label()
         );
@@ -2275,19 +2289,21 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
         let server_update_decisions =
             confirm_running_server_update_action(running_server_plans, &release, options)?;
 
-        eprintln!("downloading {}...", release.label());
+        named_eprintln!("downloading {}...", release.label());
         let downloaded_update = download_update(&release)?;
         let updated_exe = downloaded_update.current_exe.clone();
-        eprintln!("downloaded {}", release.label());
+        named_eprintln!("downloaded {}", release.label());
         if !options.live_handoff
             && !prompt_to_complete_plain_update(&server_update_decisions, &release)?
         {
-            eprintln!("Herdr was not updated.");
-            eprintln!("Stop running Herdr sessions when ready, then run `herdr update` again.");
+            named_eprintln!("Herdr was not updated.");
+            named_eprintln!(
+                "Stop running Herdr sessions when ready, then run `herdr update` again."
+            );
             return Ok(current);
         }
         install_downloaded_update(downloaded_update)?;
-        eprintln!("installed {}", release.label());
+        named_eprintln!("installed {}", release.label());
         let server_update_decisions = if options.live_handoff {
             server_update_decisions
         } else {
@@ -2316,7 +2332,7 @@ fn print_saved_machine_update_notice() {
         }
     };
     for line in saved_machine_update_notice_lines(&profiles) {
-        eprintln!("{line}");
+        named_eprintln!("{line}");
     }
 }
 
@@ -2358,7 +2374,10 @@ impl KeptServer<'_> {
     fn reconnect(&self) -> String {
         match self.attach_command {
             Some(attach) => format!("`{attach}`"),
-            None => "herdr with the same socket override".to_string(),
+            None => format!(
+                "{} with the same socket override",
+                crate::build_info::program_name()
+            ),
         }
     }
 }
@@ -3346,7 +3365,11 @@ mod tests {
                 surface_interest: true,
                 health_check: true,
                 ssh_agent_registration: false,
+                spawn_on_machine: false,
             }),
+            exe: None,
+            macos_services: None,
+            core: None,
         };
         let missing_baseline = crate::api::RuntimeStatus {
             capabilities: None,
@@ -3421,7 +3444,11 @@ mod tests {
                     surface_interest: true,
                     health_check: true,
                     ssh_agent_registration: false,
+                    spawn_on_machine: false,
                 }),
+                exe: None,
+                macos_services: None,
+                core: None,
             },
         };
 
@@ -3606,6 +3633,9 @@ mod tests {
             version: Some("0.5.5".to_string()),
             protocol: Some(2),
             capabilities: None,
+            exe: None,
+            macos_services: None,
+            core: None,
         };
         let release = ReleaseInfo {
             version: Version::parse("0.5.6").unwrap(),
@@ -3680,7 +3710,11 @@ mod tests {
                     surface_interest: true,
                     health_check: true,
                     ssh_agent_registration: false,
+                    spawn_on_machine: false,
                 }),
+                exe: None,
+                macos_services: None,
+                core: None,
             },
         };
         let decisions = confirm_running_server_update_action(
@@ -3892,6 +3926,16 @@ mod tests {
             patch: 0,
         };
         assert_eq!(v.to_string(), "0.1.0");
+    }
+
+    #[test]
+    fn herdr_max_0_10_0_is_newer_than_the_last_herdr_beta_base() {
+        // Numeric, not textual: 10 is above 9 (fork issue 330).
+        let first_max = Version::parse("0.10.0").unwrap();
+        assert!(first_max > Version::parse("0.9.5").unwrap());
+        assert!(first_max > Version::parse("0.9.99").unwrap());
+        assert!(Version::parse("0.10.1").unwrap() > first_max);
+        assert!(Version::parse("0.11.0").unwrap() > Version::parse("0.10.9").unwrap());
     }
 
     #[test]
@@ -4207,6 +4251,28 @@ mod tests {
         assert!(!first_windows_stable_is_pending(&with_windows, true, true));
     }
 
+    /// Fork manifest: the binary/version is the base semver, but releases are
+    /// tagged `v{version}-ac` (optionally `-ac.N`) on colangelo/herdr. Right
+    /// after an upstream sync the file is still upstream's (herdrdev assets,
+    /// `v{version}` tags) until the fork release flow rewrites it.
+    fn assert_release_url(url: &str, version: &str, target: &str) {
+        if url.contains("github.com/herdrdev/herdr/") {
+            assert!(
+                url.contains(&format!("/releases/download/v{version}/")),
+                "unexpected release URL for {version} {target}: {url}"
+            );
+        } else {
+            assert!(
+                url.contains("github.com/colangelo/herdr"),
+                "expected a fork asset URL for {version} {target}: {url}"
+            );
+            assert!(
+                url.contains(&format!("/releases/download/v{version}-ac")),
+                "unexpected release URL for {version} {target}: {url}"
+            );
+        }
+    }
+
     #[test]
     fn checked_in_distribution_manifest_matches_update_schema() {
         #[derive(Deserialize)]
@@ -4250,10 +4316,7 @@ mod tests {
                 Some(64),
                 "missing SHA-256 checksum for {target}"
             );
-            assert!(
-                url.contains(&format!("/releases/download/v{}/", manifest.version)),
-                "unexpected release URL for {target}: {url}"
-            );
+            assert_release_url(url, &manifest.version, target);
             assert!(
                 url.ends_with(&format!("herdr-{target}")),
                 "unexpected asset name for {target}: {url}"
@@ -4287,10 +4350,7 @@ mod tests {
                 let asset: AssetRef = serde_json::from_value(asset)
                     .unwrap_or_else(|_| panic!("invalid asset for {version} {target}"));
                 let url = &asset.url;
-                assert!(
-                    url.contains(&format!("/releases/download/v{version}/")),
-                    "unexpected release URL for {version} {target}: {url}"
-                );
+                assert_release_url(url, version, target);
                 assert!(
                     url.ends_with(&format!("herdr-{target}")),
                     "unexpected asset name for {version} {target}: {url}"

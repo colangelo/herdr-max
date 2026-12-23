@@ -907,3 +907,234 @@ contains = ["active"]
 "#;
     assert!(parse_manifest(manifest).is_err());
 }
+
+// Synthetic protocol: an idle prompt-box rule, a low-priority "background"
+// footer rule that reads working, a live-turn rule and a blocker rule.
+#[test]
+fn prompt_box_idle_live_turn_and_blocker_outrank_a_background_footer() {
+    with_manifest_dirs("background-footer-priority", || {
+        write_local_codex(&rules_manifest(
+            r#"
+[[rules]]
+id = "background_footer"
+state = "working"
+priority = 100
+region = "whole_recent"
+regex = ['\d+ tasks?\b']
+
+[[rules]]
+id = "prompt_box_idle"
+state = "idle"
+priority = 500
+region = "prompt_box_body"
+line_regex = ['^\s*>']
+
+[[rules]]
+id = "live_turn"
+state = "working"
+priority = 600
+contains = ["interrupt-marker"]
+
+[[rules]]
+id = "blocker"
+state = "blocked"
+priority = 700
+contains = ["confirm-marker"]
+"#,
+        ));
+        let rule_id = |screen: &str| {
+            let result = explain(Agent::Codex, screen);
+            (result.state, result.matched_rule.map(|rule| rule.id))
+        };
+        let boxed = |footer: &str| format!("──────\n>\n──────\n{footer}\n");
+
+        // The footer alone reads working by its own rule.
+        assert_eq!(
+            rule_id("footer: 2 tasks\n"),
+            (AgentState::Working, Some("background_footer".to_string()))
+        );
+        // An idle prompt box outranks the same footer.
+        assert_eq!(
+            rule_id(&boxed("footer: 2 tasks")),
+            (AgentState::Idle, Some("prompt_box_idle".to_string()))
+        );
+        // A live-turn marker outranks the idle prompt box and the footer.
+        assert_eq!(
+            rule_id(&boxed("footer: 2 tasks interrupt-marker")),
+            (AgentState::Working, Some("live_turn".to_string()))
+        );
+        // A blocker outranks everything.
+        assert_eq!(
+            rule_id(&format!("confirm-marker\n{}", boxed("footer: 2 tasks"))),
+            (AgentState::Blocked, Some("blocker".to_string()))
+        );
+    });
+}
+
+#[test]
+fn move_facts_need_a_prompt_box_region_and_a_background_rule() {
+    let manifest = |rules: &str| parse_manifest(&format!("id = \"x\"\n{rules}")).unwrap();
+    let box_rule = "[[rules]]\nid = \"box\"\nstate = \"idle\"\nregion = \"prompt_box_body\"\ncontains = [\"> \"]\n";
+    let background = "[[rules]]\nid = \"background_agents_working\"\nstate = \"working\"\ncontains = [\"Waiting\"]\n";
+    assert!(manifest_has_move_facts(&manifest(&format!(
+        "{box_rule}{background}"
+    ))));
+    assert!(!manifest_has_move_facts(&manifest(box_rule)));
+    assert!(!manifest_has_move_facts(&manifest(background)));
+}
+
+// Fork issue 325: the optional `[answer_anchor]` table.
+fn anchor_manifest(anchor: &str) -> String {
+    format!(
+        r#"
+id = "codex"
+
+[[rules]]
+id = "test"
+state = "idle"
+contains = ["ready"]
+
+[answer_anchor]
+{anchor}
+"#
+    )
+}
+
+#[test]
+fn answer_anchor_loads_from_an_override_and_follows_reload() {
+    with_manifest_dirs("answer-anchor-reload", || {
+        write_local_codex(&local_manifest("idle", "ready"));
+        assert!(answer_anchor(Agent::Codex).is_none());
+
+        write_local_codex(&anchor_manifest(
+            "region = \"whole_recent\"\nprompt_line_regex = ['^> ']\nanswer_line_regex = ['^\\* ']\npinned_top_rows = 1\nbottom = \"ctrl_end\"",
+        ));
+        let anchor = answer_anchor(Agent::Codex).expect("anchor after reload");
+        assert_eq!(anchor.pinned_top_rows(), 1);
+        assert_eq!(
+            anchor.bottom_intent(),
+            crate::api::schema::PaneApplicationScrollIntent::CtrlEnd
+        );
+        let rows = ["> pinned", "> asked", "* answer"];
+        assert_eq!(
+            anchor
+                .last_turn(&rows, false)
+                .and_then(|turn| turn.answer_row),
+            Some(2)
+        );
+    });
+}
+
+#[test]
+fn invalid_answer_anchor_refuses_the_manifest() {
+    for (anchor, expected) in [
+        (
+            "prompt_line_regex = []\nanswer_line_regex = ['^\\* ']",
+            "prompt_line_regex",
+        ),
+        (
+            "region = \"prompt_box_body\"\nprompt_line_regex = ['^> ']\nanswer_line_regex = ['^\\* ']",
+            "region",
+        ),
+        (
+            "prompt_line_regex = ['^> ']\nanswer_line_regex = ['^\\* ']\nbottom = \"home\"",
+            "bottom",
+        ),
+        (
+            "prompt_line_regex = ['^> ']\nanswer_line_regex = ['^\\* ']\nextra = 1",
+            "extra",
+        ),
+    ] {
+        let err = parse_manifest(&anchor_manifest(anchor)).unwrap_err();
+        assert!(err.contains(expected), "{anchor}: {err}");
+    }
+    // Anchor regexes compile at parse, under the manifest size cap, so a bad
+    // one is refused before a cached manifest replaces a working one.
+    for pattern in ["(", r"\p{L}{100}"] {
+        let content = anchor_manifest(&format!(
+            "prompt_line_regex = ['{pattern}']\nanswer_line_regex = ['^\\* ']"
+        ));
+        let err = parse_manifest(&content).unwrap_err();
+        assert!(err.contains("prompt_line_regex"), "{pattern}: {err}");
+    }
+}
+
+/// The checker (scripts/agent_detection_manifest_check.py) holds the same bounds.
+#[test]
+fn answer_anchor_bounds_refuse_the_manifest_and_the_region_is_trimmed() {
+    let nine = format!("[{}]", ["'a'"; 9].join(", "));
+    let long = format!("['{}']", "a".repeat(513));
+    for (anchor, expected) in [
+        (
+            format!("prompt_line_regex = {nine}\nanswer_line_regex = ['^x']"),
+            "max is 8",
+        ),
+        (
+            format!("prompt_line_regex = ['^> ']\nanswer_line_regex = {long}"),
+            "max length 512",
+        ),
+    ] {
+        let err = parse_manifest(&anchor_manifest(&anchor)).unwrap_err();
+        assert!(err.contains(expected), "{anchor}: {err}");
+    }
+    let padded = anchor_manifest(
+        "region = \" whole_recent\"\nprompt_line_regex = ['^> ']\nanswer_line_regex = ['^x']",
+    );
+    let manifest = parse_manifest(&padded).expect("parses");
+    loaded_manifest(manifest, ManifestSource::Bundled, None, None, false).expect("trimmed region");
+}
+
+#[test]
+fn bundled_answer_anchors_compile() {
+    for agent in Agent::SCREEN_MANIFEST_AGENTS {
+        if let Some(manifest) = bundled_manifest(agent) {
+            if let Some(anchor) = &manifest.answer_anchor {
+                anchor
+                    .validate()
+                    .expect("bundled anchor is within the bounds");
+                anchor.compile().expect("bundled anchor compiles");
+            }
+        }
+    }
+}
+
+// Fork issue 454: manifest regexes compile under an explicit size cap.
+fn regex_rule_manifest(pattern: &str) -> String {
+    format!(
+        r#"
+id = "codex"
+version = "9999.01.01.1"
+min_engine_version = 1
+updated_at = "2026-06-10T12:00:00Z"
+
+[[rules]]
+id = "test"
+state = "blocked"
+regex = ['{pattern}']
+"#
+    )
+}
+
+// `\p{L}{100}` compiles under the regex crate's default 10 MiB cap but not
+// under MAX_REGEX_SIZE_BYTES, so these tests fail without the cap.
+#[test]
+fn manifest_regex_over_the_size_cap_is_refused_at_parse() {
+    let err = parse_manifest(&regex_rule_manifest(r"\p{L}{100}"))
+        .expect_err("an oversized compiled regex must be refused");
+    assert!(err.contains("invalid regex pattern"), "{err}");
+
+    parse_manifest(&regex_rule_manifest(r"(?i)ready\s+to\s+go[ \t]*$"))
+        .expect("an ordinary pattern still parses");
+}
+
+#[test]
+fn cached_remote_manifest_with_oversized_regex_keeps_the_bundled_manifest() {
+    with_manifest_dirs("oversized-regex-remote", || {
+        write_remote_codex(&regex_rule_manifest(r"\p{L}{100}"));
+
+        let explain = explain(Agent::Codex, "anything");
+
+        assert!(matches!(explain.source, Some(ManifestSource::Bundled)));
+        assert!(explain.warning.is_some());
+    });
+}

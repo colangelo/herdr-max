@@ -128,14 +128,37 @@ pub(super) fn read_config_with_user_paths(
     )
 }
 
+/// Every `remote.<name>.url` that applies to the repo behind `info`, in the
+/// order git reads its config files (user files first, then the repo's own).
+/// A linked worktree reads its main repo's config.
+pub(super) fn read_remote_urls(info: &GitWorktreeInfo) -> Vec<(String, String)> {
+    let mut reader = ConfigReader::default();
+    let mut remote_urls = Vec::new();
+    let paths = git_user_config_paths()
+        .into_iter()
+        .chain(std::iter::once(info.git_common_dir.join("config")));
+    for path in paths {
+        let mut include_stack = Vec::new();
+        collect_remote_urls(
+            &path,
+            info,
+            "",
+            &mut remote_urls,
+            &mut include_stack,
+            &mut reader,
+        );
+    }
+    remote_urls
+}
+
 fn git_user_config_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Some(xdg_config_home) = std::env::var_os("XDG_CONFIG_HOME") {
+    if let Some(xdg_config_home) = crate::config::path_env("XDG_CONFIG_HOME") {
         paths.push(PathBuf::from(xdg_config_home).join("git/config"));
-    } else if let Some(home) = std::env::var_os("HOME") {
+    } else if let Some(home) = crate::config::home_env() {
         paths.push(PathBuf::from(home).join(".config/git/config"));
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = crate::config::home_env() {
         paths.push(PathBuf::from(home).join(".gitconfig"));
     }
     paths
@@ -562,7 +585,7 @@ fn normalize_branch_include_pattern(pattern: &str) -> String {
 
 fn normalize_gitdir_include_pattern(pattern: &str, config_path: &Path) -> String {
     let mut pattern = if let Some(rest) = pattern.strip_prefix("~/") {
-        std::env::var_os("HOME")
+        crate::config::home_env()
             .map(PathBuf::from)
             .unwrap_or_default()
             .join(rest)
@@ -629,7 +652,7 @@ fn resolve_include_path(config_path: &Path, include_path: &str) -> PathBuf {
     let include_path = include_path.strip_prefix("~/").map_or_else(
         || PathBuf::from(include_path),
         |rest| {
-            std::env::var_os("HOME")
+            crate::config::home_env()
                 .map(PathBuf::from)
                 .unwrap_or_default()
                 .join(rest)

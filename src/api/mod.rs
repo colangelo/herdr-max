@@ -1,4 +1,5 @@
 pub mod client;
+pub(crate) mod dim;
 mod event_hub;
 pub mod schema;
 mod server;
@@ -7,8 +8,12 @@ mod subscriptions;
 mod wait;
 
 pub use event_hub::EventHub;
+#[cfg(all(test, unix))]
+pub(crate) use server::unparsed_request_response;
 pub use server::ServerHandle;
-pub(crate) use server::{api_method_name, start_server_with_stop_control};
+pub(crate) use server::{
+    api_method_name, start_server_with_stop_control, MAX_INITIAL_REQUEST_BYTES as MAX_REQUEST_LINE,
+};
 pub use status::{read_runtime_status_at, RuntimeStatus};
 
 use std::path::PathBuf;

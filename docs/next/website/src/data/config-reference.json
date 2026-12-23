@@ -33,6 +33,12 @@
           "type": "integer",
           "default": "40",
           "description": "Virtual terminal height used for layout and newly created panes when no client is attached. Must be greater than zero."
+        },
+        {
+          "key": "server.remember_client_size",
+          "type": "boolean",
+          "default": "true",
+          "description": "Lay out panes at the last attached client's size while no client is attached, and keep that size across restarts. Clients smaller than 80x24 are not remembered. false uses the headless size every time."
         }
       ]
     },
@@ -530,6 +536,42 @@
           "description": "Rename the selected workspace."
         },
         {
+          "key": "keys.toggle_sync_panes",
+          "type": "keybinding",
+          "default": "\"prefix+shift+s\"",
+          "description": "Type into every pane of the current tab at once, or stop."
+        },
+        {
+          "key": "keys.redraw_panes",
+          "type": "keybinding",
+          "default": "\"prefix+ctrl+l\"",
+          "description": "Make every pane's program repaint at herdr's size, for example after a smaller client sized the panes. Your client also takes its tab's size. Nothing is typed into the panes."
+        },
+        {
+          "key": "keys.toggle_pane_sync",
+          "type": "keybinding",
+          "default": "\"ctrl+space\"",
+          "description": "While the focused tab syncs, take the focused pane out of the synced group or put it back. Outside sync mode the key goes to the pane."
+        },
+        {
+          "key": "keys.toggle_pin_workspace",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Pin or unpin the selected workspace to the top of the list."
+        },
+        {
+          "key": "keys.toggle_pin_agent",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Pin or unpin the focused pane's agent to the top of the agent panel."
+        },
+        {
+          "key": "keys.mark_all_read",
+          "type": "keybinding",
+          "default": "\"prefix+shift+m\"",
+          "description": "Mark every done agent on the active machine as read."
+        },
+        {
           "key": "keys.close_workspace",
           "type": "keybinding",
           "default": "\"prefix+shift+d\"",
@@ -600,6 +642,54 @@
           "type": "keybinding",
           "default": "\"prefix+o\"",
           "description": "Focus the currently visible notification target."
+        },
+        {
+          "key": "keys.open_notification_center",
+          "type": "keybinding",
+          "default": "\"prefix+ctrl+n\"",
+          "description": "Open the notification center panel."
+        },
+        {
+          "key": "keys.open_pane_todos",
+          "type": "keybinding",
+          "default": "\"prefix+ctrl+t\"",
+          "description": "Open the focused pane's todo panel."
+        },
+        {
+          "key": "keys.add_pane_todo",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Open the todo editor on a new todo for the focused pane. Unbound by default."
+        },
+        {
+          "key": "keys.open_todo_board",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Open the session-wide todo board. Unbound by default."
+        },
+        {
+          "key": "keys.open_work_panel",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Open the work panel: forge issues, what needs a decision, what is in flight and the tasks of the agents. Unbound by default."
+        },
+        {
+          "key": "keys.command_palette",
+          "type": "keybinding",
+          "default": "\"prefix+:\"",
+          "description": "Open the command bar: every Herdr command with its shortcut, typed to filter, enter to run."
+        },
+        {
+          "key": "keys.display_panes",
+          "type": "keybinding",
+          "default": "\"prefix+i\"",
+          "description": "Show every pane's number, address, name and size in characters, and the window size, until the next key or for 3 seconds."
+        },
+        {
+          "key": "keys.info_mode",
+          "type": "keybinding",
+          "default": "\"alt+i\"",
+          "description": "Open the pane labels (number, size and version of every pane) directly, without the prefix. r in it enters resize mode."
         },
         {
           "key": "keys.previous_workspace",
@@ -683,7 +773,7 @@
           "key": "keys.switch_workspace",
           "type": "keybinding",
           "default": "unset",
-          "description": "Switch to workspace 1-9 from prefix mode. Unset by default."
+          "description": "Switch to workspace 1-9 by digit, then 10, 11, ... by each listed letter in order. Unset by default."
         },
         {
           "key": "keys.close_tab",
@@ -710,10 +800,58 @@
           "description": "Clear the focused pane screen and scrollback, keeping the current cursor line and its visible soft-wrapped rows. Sends no input to the running program and does nothing on the alternate screen (for example, Vim). Unset by default; for example, clear_pane = \"prefix+ctrl+k\"."
         },
         {
+          "key": "keys.clear_scrollback",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Purge the focused pane's saved scrollback (tmux clear-history). Unset by default."
+        },
+        {
           "key": "keys.copy_mode",
           "type": "keybinding",
           "default": "\"prefix+[\"",
           "description": "Enter keyboard copy mode for the focused pane."
+        },
+        {
+          "key": "keys.copy_mode_page_up",
+          "type": "keybinding",
+          "default": "\"prefix+pageup\"",
+          "description": "Enter copy mode and scroll up one page in the same gesture (tmux copy-mode -u)."
+        },
+        {
+          "key": "keys.copy_mode_half_page_up",
+          "type": "keybinding",
+          "default": "\"prefix+ctrl+u\"",
+          "description": "Enter copy mode and scroll up half a page."
+        },
+        {
+          "key": "keys.copy_mode_line_up",
+          "type": "keybinding",
+          "default": "\"prefix+ctrl+k\"",
+          "description": "Enter copy mode and scroll the viewport up one line."
+        },
+        {
+          "key": "keys.copy_mode_page_down",
+          "type": "keybinding",
+          "default": "\"prefix+pagedown\"",
+          "description": "Scroll the focused pane down a page."
+        },
+        {
+          "key": "keys.copy_mode_half_page_down",
+          "type": "keybinding",
+          "default": "\"prefix+ctrl+d\"",
+          "description": "Scroll the focused pane down half a page."
+        },
+        {
+          "key": "keys.copy_mode_line_down",
+          "type": "keybinding",
+          "default": "\"prefix+ctrl+j\"",
+          "description": "Scroll the focused pane down one line."
+        },
+        {
+          "key": "keys.scroll_to_last_answer",
+          "type": "keybinding",
+          "default": "\"prefix+shift+u\"",
+          "description": "Scroll an agent pane (Claude Code) so its last answer starts at the top, then stay in the scroll mode."
         },
         {
           "key": "keys.focus_pane_left",
@@ -798,6 +936,48 @@
           "type": "keybinding",
           "default": "\"prefix+x\"",
           "description": "Close the focused pane."
+        },
+        {
+          "key": "keys.respawn_pane",
+          "type": "keybinding",
+          "default": "\"prefix+ctrl+x\"",
+          "description": "Restart the focused pane's process in place."
+        },
+        {
+          "key": "keys.break_pane",
+          "type": "keybinding",
+          "default": "\"prefix+!\"",
+          "description": "Break the focused pane into a new tab."
+        },
+        {
+          "key": "keys.move_pane_to_tab",
+          "type": "keybinding",
+          "default": "\"prefix+m\"",
+          "description": "Move the focused pane to another tab or space via a picker."
+        },
+        {
+          "key": "keys.move_pane_next_tab",
+          "type": "keybinding",
+          "default": "\"prefix+>\"",
+          "description": "Move the focused pane to the next tab without wrapping."
+        },
+        {
+          "key": "keys.move_pane_prev_tab",
+          "type": "keybinding",
+          "default": "\"prefix+<\"",
+          "description": "Move the focused pane to the previous tab without wrapping."
+        },
+        {
+          "key": "keys.balance_panes",
+          "type": "keybinding",
+          "default": "\"prefix+=\"",
+          "description": "Balance all panes in the current tab to equal sizes."
+        },
+        {
+          "key": "keys.next_layout",
+          "type": "keybinding",
+          "default": "\"prefix+space\"",
+          "description": "Cycle the tab through layout presets (even-h -> even-v -> tiled -> main-vertical (when supported))."
         },
         {
           "key": "keys.zoom",
@@ -947,6 +1127,12 @@
           "description": "Lines to scroll per mouse wheel notch."
         },
         {
+          "key": "ui.smooth_scroll",
+          "type": "boolean",
+          "default": "false",
+          "description": "Ease mouse wheel scrolling of pane scrollback: each notch's ui.mouse_scroll_lines rows arrive over a few frames, fast at first and slowing to one row at a time, instead of all at once. Panes whose app takes the wheel itself (mouse reporting or the alternate screen) and popups keep one wheel event per notch."
+        },
+        {
           "key": "ui.confirm_close",
           "type": "boolean",
           "default": "true",
@@ -994,6 +1180,77 @@
           "description": "Keep split panes visually separated instead of sharing divider borders."
         },
         {
+          "key": "ui.pane_border_active_color",
+          "type": "color",
+          "default": "unset",
+          "description": "Override color for the focused (active) pane border. Same syntax as `accent`. Unset uses the theme accent."
+        },
+        {
+          "key": "ui.pane_border_inactive_color",
+          "type": "color",
+          "default": "unset",
+          "description": "Override color for unfocused (inactive) pane borders. Same syntax as `accent`. Unset uses the theme's muted border color."
+        },
+        {
+          "key": "ui.pane_border_active_style",
+          "type": "enum",
+          "default": "\"light\"",
+          "description": "Box-drawing weight for the focused pane border: \"light\", \"heavy\", or \"double\".",
+          "values": [
+            "light",
+            "heavy",
+            "double"
+          ]
+        },
+        {
+          "key": "ui.pane_title_active_color",
+          "type": "color",
+          "default": "unset",
+          "description": "Override color for the focused pane's border title. Same syntax as `accent`. Unset follows `pane_border_active_color`, then the theme accent."
+        },
+        {
+          "key": "ui.pane_title_inactive_color",
+          "type": "color",
+          "default": "unset",
+          "description": "Override color for unfocused panes' border titles. Same syntax as `accent`. Unset follows `pane_border_inactive_color`, then the theme's muted color."
+        },
+        {
+          "key": "ui.show_pane_todo_indicator",
+          "type": "boolean",
+          "default": "true",
+          "description": "Show a todo indicator at the far right of a split pane's top border, carrying the pane's outstanding todo count."
+        },
+        {
+          "key": "ui.pane_todo_color",
+          "type": "color",
+          "default": "unset",
+          "description": "Override color for the pane todo indicator while todos are outstanding. Same syntax as `accent`. Unset colors it by the highest outstanding priority (high red, normal yellow, low blue); an all-done indicator is always muted."
+        },
+        {
+          "key": "ui.pane_active_bg",
+          "type": "color",
+          "default": "unset",
+          "description": "Default background for the focused pane's cells (tmux `window-active-style` bg). Same syntax as `accent`. Only cells without an explicit app-painted background are tinted. Unset keeps the terminal default."
+        },
+        {
+          "key": "ui.pane_inactive_bg",
+          "type": "color",
+          "default": "unset",
+          "description": "Default background for unfocused panes' cells (tmux `window-style` bg). Same syntax and semantics as `pane_active_bg`."
+        },
+        {
+          "key": "ui.dim_inactive_panes",
+          "type": "boolean",
+          "default": "false",
+          "description": "Dim unfocused pane content in all modes, not only while a herdr mode (prefix/navigate) is active."
+        },
+        {
+          "key": "ui.inactive_pane_dim",
+          "type": "integer",
+          "default": "0",
+          "description": "How far the text colour of an unfocused pane moves toward the colour behind it, in percent, 0..=90 (clamped with a diagnostic; 0 is off). A real colour change that stays lighter than the faint `dim_inactive_panes` and prefix mode use, so the two states stay different. The colour behind is the cell's own background, else `pane_inactive_bg`, else the terminal's. Reloads live."
+        },
+        {
           "key": "ui.show_agent_labels_on_pane_borders",
           "type": "boolean",
           "default": "false",
@@ -1019,13 +1276,18 @@
           "key": "ui.tab_bar_right",
           "type": "array",
           "default": "[]",
-          "description": "Configure ordered right-aligned tab bar entries. Supported types are zoom, hostname, datetime, text, and command.",
+          "description": "Configure ordered right-aligned tab bar entries. Supported types are zoom, hostname, datetime, text, command, load, uptime, cpu, memory, and notification. Any entry takes optional icon, fg, bg, value_fg, and italic keys; a hostname entry also takes a hosts table of per-machine aliases and colours.",
           "values": [
             "zoom",
             "hostname",
             "datetime",
             "text",
-            "command"
+            "command",
+            "load",
+            "uptime",
+            "memory",
+            "cpu",
+            "notification"
           ]
         },
         {
@@ -1033,6 +1295,28 @@
           "type": "string",
           "default": "\" \"",
           "description": "Text inserted between visible right-aligned tab bar entries."
+        },
+        {
+          "key": "ui.tab_bar_right_look",
+          "type": "enum",
+          "default": "\"pill\"",
+          "description": "Look of the right-aligned tab bar entries. \"pill\" draws each entry as one pill in its own colour. \"chip\" colours only a chip holding the icon and puts the value on a shared neutral area. Reloads live.",
+          "values": [
+            "pill",
+            "chip"
+          ]
+        },
+        {
+          "key": "ui.tab_bar_right_value_bg",
+          "type": "color",
+          "default": "\"#31353f\"",
+          "description": "Background of the value area in the chip look. Same syntax as `accent`; an invalid colour is reported and the default is used."
+        },
+        {
+          "key": "ui.tab_bar_right_value_fg",
+          "type": "color",
+          "default": "\"#abb2bf\"",
+          "description": "Text colour of the value in the chip look. Same syntax as `accent`; an entry's own `value_fg` overrides it."
         },
         {
           "key": "ui.window_title",
@@ -1051,6 +1335,12 @@
           ]
         },
         {
+          "key": "ui.agent_panel_order",
+          "type": "string",
+          "default": "unset",
+          "description": "Slot order of the agent panel under agent_panel_sort = \"priority\": a comma list of blocked, working, background, done and idle. An agent takes the slot of the first token it matches; background matches any agent with background activity. Tokens left out follow in the usual order; unknown and repeated tokens are skipped with a warning."
+        },
+        {
           "key": "ui.status_indicators",
           "type": "enum",
           "default": "\"dots\"",
@@ -1059,6 +1349,44 @@
             "dots",
             "symbols"
           ]
+        },
+        {
+          "key": "ui.status_spinner",
+          "type": "enum",
+          "default": "\"on\"",
+          "description": "Working icon motion in sidebar agent rows: `on` steps a spinner on a slow shared tick while any agent is working; `off` keeps the static working glyph.",
+          "values": [
+            "on",
+            "off"
+          ]
+        },
+        {
+          "key": "ui.status_spinner_ms",
+          "type": "integer",
+          "default": "200",
+          "description": "Milliseconds between working-spinner frames, clamped to 50..=2000."
+        },
+        {
+          "key": "ui.background_mark",
+          "type": "enum",
+          "default": "\"frames\"",
+          "description": "How sidebar agent rows show background work (shells, monitors, agents and MCP tasks an agent launched and left running). `frames` keeps the two-frame pulse for an agent held working by it; `braille` alternates the small dot (`ui.state_symbols.background`, default `·`) with a braille cell of one dot per item, `⠁` to `⣿` (eight or more), on idle and done rows too, at the spinner's speed. Reloads live.",
+          "values": [
+            "frames",
+            "braille"
+          ]
+        },
+        {
+          "key": "ui.repeat_time_ms",
+          "type": "integer",
+          "default": "0",
+          "description": "Milliseconds after a prefix pane move (focus or swap, h/j/k/l) during which the same keys keep moving without the prefix, like tmux repeat-time. 0 is off; clamped to 0..=10000."
+        },
+        {
+          "key": "ui.display_panes_ms",
+          "type": "integer",
+          "default": "3000",
+          "description": "Milliseconds the `prefix+i` labels and the resize labels stay up, clamped to 500..=60000."
         },
         {
           "key": "ui.sidebar.agents.row_gap",
@@ -1070,7 +1398,7 @@
           "key": "ui.sidebar.agents.rows",
           "type": "list of token rows",
           "default": "[[\"state_icon\", \"machine\", \"workspace\", \"tab\"], [\"agent\"]]",
-          "description": "Default expanded Agent sidebar layout. Entries may be token strings or inline { token, fg, bold, dim, rules } style tables. Text-valued built-ins and $name metadata tokens accept up to 16 ordered rules using equals, contains, starts_with, gt, or lt; the first match overrides specified styles. Text conditions optionally accept ignore_case for ASCII matching; numeric conditions require full finite numbers. state_icon accepts fixed styles only. At most 16 rows and 16 tokens per row."
+          "description": "Default expanded Agent sidebar layout. Entries may be token strings or inline { token, fg, bold, dim, italic, keep, truncate, rules } style tables. Text-valued built-ins and $name metadata tokens accept up to 16 ordered rules using equals, contains, starts_with, gt, or lt; the first match overrides specified styles. Text conditions optionally accept ignore_case for ASCII matching; numeric conditions require full finite numbers. state_icon accepts fixed styles only. At most 16 rows and 16 tokens per row."
         },
         {
           "key": "ui.sidebar.agents.rows_by_agent",
@@ -1087,8 +1415,8 @@
         {
           "key": "ui.sidebar.spaces.rows",
           "type": "list of token rows",
-          "default": "[[\"state_icon\", \"workspace\"], [\"branch\", \"git_status\"]]",
-          "description": "Expanded Space sidebar layout. Entries may be token strings or inline { token, fg, bold, dim, rules } style tables. Text-valued built-ins and $name metadata tokens accept up to 16 ordered rules using equals, contains, starts_with, gt, or lt; the first match overrides specified styles. Text conditions optionally accept ignore_case for ASCII matching; numeric conditions require full finite numbers. state_icon and git_status accept fixed styles only. At most 16 rows and 16 tokens per row."
+          "default": "[[\"state_icon\", \"machine\", \"workspace\"], [\"branch\", \"git_status\"]]",
+          "description": "Expanded Space sidebar layout. Entries may be token strings or inline { token, fg, bold, dim, italic, keep, truncate, rules } style tables. Text-valued built-ins and $name metadata tokens accept up to 16 ordered rules using equals, contains, starts_with, gt, or lt; the first match overrides specified styles. Text conditions optionally accept ignore_case for ASCII matching; numeric conditions require full finite numbers. state_icon and git_status accept fixed styles only. The `machine` token shows the machine's label and has a value only when `spaces_grouping = \"merged\"`; custom rows need it added. At most 16 rows and 16 tokens per row."}, { "key": "ui.show_workspace_numbers", "type": "boolean", "default": "false", "description": "Show the workspace jump symbol on the sidebar branch line: 1-9, then the letter of the `switch_workspace` binding that reaches the space, if one does." }, { "key": "ui.show_agent_numbers", "type": "boolean", "default": "false", "description": "Show each agent's jump symbol (1-9, then a-z; the `focus_agent` target) on the agent panel status line." }, { "key": "ui.show_host", "type": "boolean", "default": "true", "description": "Show the herdr server's short host name, right-aligned on the sidebar \"SPACES\" header row." }, { "key": "ui.workspace_number_color", "type": "color", "default": "unset", "description": "Color for `show_workspace_numbers` labels. Same syntax as `accent`. Unset uses the theme's muted number color." }, { "key": "ui.agent_number_color", "type": "color", "default": "unset", "description": "Color for `show_agent_numbers` labels. Same syntax as `accent`. Unset uses the theme's muted number color." }, { "key": "ui.workspace_number_prefix", "type": "string", "default": "\"\"", "description": "Leader glyph(s) shown before the workspace jump number when sidebar_style is \"editorial\", e.g. \"\u20bd\" to hint the prefix+N chord. Rendered in workspace_number_color. Empty leaves the bare number." }, { "key": "ui.agent_number_prefix", "type": "string", "default": "\"\"", "description": "Leader glyph(s) shown before the agent jump number when sidebar_style is \"editorial\", e.g. \"\u20bd\u2325\" to hint the prefix+alt+N chord. Rendered in agent_number_color. Empty leaves the bare number." }, { "key": "ui.workspace_sort", "type": "enum", "default": "\"manual\"", "description": "Sidebar workspace list ordering. \"manual\" keeps the user's drag order, \"priority\" bubbles attention-needing workspaces to the top.", "values": [ "manual", "priority" ] }, { "key": "ui.workspace_order", "type": "string", "default": "unset", "description": "Slot order of the spaces list under workspace_sort = \"priority\", same tokens as agent_panel_order. A space takes the slot of its best agent." }, { "key": "ui.spaces_grouping", "type": "enum", "default": "\"per-host\"", "description": "How the spaces list is grouped when the client knows more than one machine. \"per-host\" draws one group of spaces per machine, each sorted by that machine's own rules. \"merged\" draws one list across the connected machines, sorted by this client's `workspace_sort` (pins first, then priority or manual order), with the machine shown by the `machine` row token; a machine that is not online keeps its status row and its cached spaces at the end. The jump numbers and `switch_workspace`, `previous_workspace` and `next_workspace` follow the merged list. Reloads live.", "values": [ "per-host", "merged" ] }, { "key": "ui.sort_motion", "type": "enum", "default": "\"bubble\"", "description": "How priority-sorted lists (spaces, agents panel) apply reorders. \"bubble\" holds a row in place for `sort_motion_settle_ms`, then moves it one position per `sort_motion_step_ms` so the list never teleports under the cursor; \"instant\" re-sorts immediately.", "values": [ "bubble", "instant" ] }, { "key": "ui.sort_motion_settle_ms", "type": "integer", "default": "2000", "description": "How long a row holds its position after its sort position changes before it starts bubbling, in milliseconds." }, { "key": "ui.sort_motion_step_ms", "type": "integer", "default": "150", "description": "Interval between one-position bubble steps, in milliseconds." }, { "key": "ui.sort_motion_easing", "type": "enum", "default": "\"linear\"", "description": "Step cadence across a reshuffle. \"linear\" spaces every step evenly; \"bubble\" eases in and out \u2014 slow to break away, quickest mid-flight, slowing into the final slot. The curve stretches over the reshuffle, so it only reads as acceleration when rows travel several positions.", "values": [ "linear", "bubble" ] }, { "key": "ui.sidebar_style", "type": "enum", "default": "\"default\"", "description": "Sidebar entry composition. \"default\" keeps the current layout; \"editorial\" right-aligns jump numbers on the name row, renders thin uppercase section headers, and dims inactive meta lines.", "values": [ "default", "editorial" ] }, { "key": "ui.state_colors.working", "type": "color", "default": "unset", "description": "Color for working state glyphs and state text (spinner, working dot). Same syntax as `accent`; unset follows the theme." }, { "key": "ui.state_colors.idle", "type": "color", "default": "unset", "description": "Color for idle (finished and seen) state glyphs and state text. Same syntax as `accent`; unset follows the theme." }, { "key": "ui.state_colors.done", "type": "color", "default": "unset", "description": "Color for done (finished, unseen) state glyphs and state text. Same syntax as `accent`; unset follows the theme." }, { "key": "ui.state_colors.blocked", "type": "color", "default": "unset", "description": "Color for blocked state glyphs and state text. Same syntax as `accent`; unset follows the theme." }, { "key": "ui.state_colors.unknown", "type": "color", "default": "unset", "description": "Color for unknown state glyphs and state text. Same syntax as `accent`; unset follows the theme." }, { "key": "ui.state_colors.background", "type": "color", "default": "unset", "description": "Color for agents parked at their prompt while work they launched keeps running (state glyph and state text). Same syntax as `accent`; unset follows `working`." }, { "key": "ui.state_symbols.working", "type": "string", "default": "unset", "description": "Glyph for the working state icon. Exactly one terminal cell wide; unset keeps the glyph from `ui.status_indicators`." }, { "key": "ui.state_symbols.idle", "type": "string", "default": "unset", "description": "Glyph for the idle (finished and seen) state icon. Exactly one terminal cell wide; unset keeps the glyph from `ui.status_indicators`." }, { "key": "ui.state_symbols.done", "type": "string", "default": "unset", "description": "Glyph for the done (finished, not yet seen) state icon. Exactly one terminal cell wide; unset keeps the glyph from `ui.status_indicators`." }, { "key": "ui.state_symbols.blocked", "type": "string", "default": "unset", "description": "Glyph for the blocked state icon. Exactly one terminal cell wide; unset keeps the glyph from `ui.status_indicators`." }, { "key": "ui.state_symbols.unknown", "type": "string", "default": "unset", "description": "Glyph for the unknown state icon. Exactly one terminal cell wide; unset keeps the glyph from `ui.status_indicators`." }, { "key": "ui.state_symbols.background", "type": "string", "default": "unset", "description": "First frame of the pulse drawn for an agent parked at its prompt while work it launched keeps running. Exactly one terminal cell wide; unset keeps the built-in glyph." }, { "key": "ui.state_symbols.background_alt", "type": "string", "default": "unset", "description": "Second frame of that pulse; the two swap once per eight spinner ticks. Exactly one terminal cell wide; unset keeps the built-in glyph." }, { "key": "ui.notification_center_position", "type": "enum", "default": "\"top-right\"", "description": "Notification center position. \"top-right\" puts the indicator in the tab bar with the dropdown under its right edge; \"bottom-right\" floats the indicator in the frame's bottom-right corner with the dropdown opening above it.", "values": [ "top-right", "bottom-right" ] }, { "key": "ui.sidebar_active_border", "type": "enum", "default": "\"off\"", "description": "Highlight pattern for the active space and agent in the sidebar, using `pane_border_active_color` and `pane_border_active_style`. Accepts \"off\", \"above\", \"below\", \"both\", \"left\", \"right\" \u2014 or a bool for backward compatibility (true = \"both\"). \"left\"/\"right\" also apply in the collapsed sidebar, which reserves one extra edge column for the bar; \"above\"/\"below\"/\"both\" draw nothing there (no spacer rows).", "values": [ "off", "above", "below", "both", "left", "right" ] }, { "key": "ui.sidebar_overflow", "type": "enum", "default": "\"both\"", "description": "How the spaces list and the agent panel show rows scrolled out of view. \"rows\" puts a dim summary row at an edge with rows hidden past it (`\u2191 2 pinned \u00b7 3 more` above, `\u2193 5 more \u00b7 \u25cf 1 blocked` below; click it to scroll a page toward it). \"fog\" lifts the background of the two rows next to that edge, the nearest the most, toward the text colour, with a faint tint of the most urgent hidden state; the focused and selected rows never fog. \"both\" does both, \"off\" neither. Reloads live.", "values": [ "both", "rows", "fog", "off" ] }, { "key": "ui.sidebar_fog", "type": "array", "default": "[17, 7]", "description": "How far the `sidebar_overflow` fog lifts the two rows next to a hidden edge, in percent of the way from the background to the text colour, nearest row first. 0 to 2 entries, each clamped to 0..=60 with a diagnostic; 0 (or a missing entry) means no fog on that row. Reloads live." }, { "key": "ui.sidebar_fog_tint", "type": "integer", "default": "70", "description": "How much of the most urgent hidden state's colour (blocked, or finished and unseen) the fog takes, 0..=100, clamped with a diagnostic. 0 keeps the fog neutral. Reloads live." }, { "key": "ui.sidebar_fog_style", "type": "string", "default": "\"lift\"", "description": "What the `sidebar_overflow` fog does: `lift` (a lighter background), `dim` (the text of the fogged rows fades toward the background, by `sidebar_fade`, by recolouring rather than the terminal dim attribute) or `both`. An unknown value is reported and uses `lift`. Reloads live." }, { "key": "ui.sidebar_fade", "type": "array", "default": "[85, 55]", "description": "How far the `dim` and `both` fog styles move the text of the two fogged rows toward the fog base, in percent, nearest row first. 0 to 2 entries, each clamped to 0..=95 with a diagnostic; 0 (or a missing entry) means no fade on that row. Reloads live." 
         },
         {
           "key": "ui.accent",
@@ -1129,8 +1457,54 @@
             "top-left",
             "top-right",
             "bottom-left",
-            "bottom-right"
+            "bottom-right",
+            "center"
           ]
+        },
+        {
+          "key": "ui.toast.herdr.size",
+          "type": "enum",
+          "default": "\"auto\"",
+          "description": "Toast box size preset: \"auto\" hugs the text, \"medium\" and \"large\" widen the box relative to the anchor area.",
+          "values": [
+            "auto",
+            "medium",
+            "large"
+          ]
+        },
+        {
+          "key": "ui.toast.herdr.needs_attention_seconds",
+          "type": "integer",
+          "default": "8",
+          "description": "How long a needs-attention toast stays visible, in seconds. 0 keeps it visible until clicked or replaced."
+        },
+        {
+          "key": "ui.toast.herdr.finished_seconds",
+          "type": "integer",
+          "default": "5",
+          "description": "How long a finished toast stays visible, in seconds. 0 keeps it visible until clicked or replaced."
+        },
+        {
+          "key": "ui.toast.herdr.update_seconds",
+          "type": "integer",
+          "default": "3",
+          "description": "How long an update-installed toast stays visible, in seconds. 0 keeps it visible until clicked or replaced."
+        },
+        {
+          "key": "ui.toast.herdr.pane_feedback",
+          "type": "enum",
+          "default": "\"corner\"",
+          "description": "Where notes about a pane action (a refused pane move, a failed clear scrollback or todo save) show: \"corner\" uses the position above, \"pane\" centers them in the pane acted on and falls back to the corner when that pane is not in view or is too small.",
+          "values": [
+            "corner",
+            "pane"
+          ]
+        },
+        {
+          "key": "ui.toast.herdr.in_tab_bar",
+          "type": "boolean",
+          "default": "false",
+          "description": "Show the visible notification as the tab bar's notification chip instead of the floating card, while a notification entry of ui.tab_bar_right is shown there. A click on the chip does what a click on the card does. Without such an entry, or on a narrow bar that drops it, the card is drawn as usual."
         },
         {
           "key": "ui.toast.clipboard.enabled",
@@ -1142,14 +1516,15 @@
           "key": "ui.toast.clipboard.position",
           "type": "enum",
           "default": "\"bottom-center\"",
-          "description": "Copied-to-clipboard popup position.",
+          "description": "Copied-to-clipboard popup position. \"pane\" centers it in the pane the text came from (a mouse or copy-mode copy, or an app's OSC 52 write) and falls back to bottom-center when that pane is not in view or is too small.",
           "values": [
             "top-left",
             "top-center",
             "top-right",
             "bottom-left",
             "bottom-center",
-            "bottom-right"
+            "bottom-right",
+            "pane"
           ]
         }
       ]
@@ -1181,6 +1556,18 @@
           "type": "path",
           "default": "unset",
           "description": "Optional mp3 file path for \"request\" notifications. Relative paths are resolved from the config file's directory."
+        },
+        {
+          "key": "ui.sound.done",
+          "type": "boolean",
+          "default": "true",
+          "description": "Play the \"done\" sound. false turns it off without starting any audio player."
+        },
+        {
+          "key": "ui.sound.request",
+          "type": "boolean",
+          "default": "true",
+          "description": "Play the \"request\" sound. false turns it off without starting any audio player."
         },
         {
           "key": "ui.sound.agents.pi",
@@ -1445,6 +1832,30 @@
       ]
     },
     {
+      "id": "agents",
+      "title": "Agents",
+      "keys": [
+        {
+          "key": "agents.codex.app_server",
+          "type": "boolean",
+          "default": "false",
+          "description": "Launch and resume Codex panes on the shared Codex app-server daemon: herdr adds `--remote unix://<app_server_socket>` and `-C <pane cwd>` to `agent start --kind codex` and to restored `codex resume`. Arguments you pass yourself win. Unix only."
+        },
+        {
+          "key": "agents.codex.app_server_socket",
+          "type": "string",
+          "default": "\"~/.codex/app-server-control/app-server-control.sock\"",
+          "description": "The Codex app-server daemon's control socket. `~` expands to your home directory."
+        },
+        {
+          "key": "agents.codex.name_threads",
+          "type": "boolean",
+          "default": "false",
+          "description": "Name each Codex pane's daemon thread after the pane's agent name, and rename it when the agent is renamed. Needs `agents.codex.app_server`. Ephemeral threads are skipped."
+        }
+      ]
+    },
+    {
       "id": "worktrees",
       "title": "Worktrees",
       "keys": [
@@ -1464,7 +1875,107 @@
           "key": "remote.manage_ssh_config",
           "type": "boolean",
           "default": "true",
-          "description": "Add keepalive fallbacks and private connection reuse for `herdr --remote`. Set false to run plain ssh unchanged."
+          "description": "Use a generated ssh config with private connection reuse for `herdr --remote`. Set false to run plain ssh unchanged."
+        },
+        {
+          "key": "remote.prefer",
+          "type": "enum",
+          "default": "\"ssh\"",
+          "description": "Which path `herdr --machine <name>` takes when a saved herdr machine and a Herdr Core machine share the name: `ssh` (the saved machine) or `core`.",
+          "values": [
+            "ssh",
+            "core"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "palette",
+      "title": "Command bar",
+      "keys": [
+        {
+          "key": "palette.send.default_mode",
+          "type": "enum",
+          "default": "\"typed\"",
+          "description": "How a message goes out when the command bar offers both ways: typed into the session as you, or sent as a note.",
+          "values": [
+            "typed",
+            "note"
+          ]
+        },
+        {
+          "key": "palette.send.busy",
+          "type": "enum",
+          "default": "\"queue\"",
+          "description": "What the command bar does when the target session is working: queue the message (alt+enter interrupts first), or ask which before sending.",
+          "values": [
+            "queue",
+            "ask"
+          ]
+        },
+        {
+          "key": "palette.send.cross_machine_typed",
+          "type": "boolean",
+          "default": "false",
+          "description": "Reserved. Typing as you into a session on another machine is not built yet, and this has no effect."
+        },
+        {
+          "key": "palette.send.note_command",
+          "type": "string",
+          "default": "\"\"",
+          "description": "The command that delivers a note. It is run as `<command> send --to NAME --from herdr-palette TEXT`. Unset turns notes off: a note is refused with a message that names this setting."
+        },
+        {
+          "key": "palette.send.directory_command",
+          "type": "string",
+          "default": "\"\"",
+          "description": "Reserved. The command that lists note targets; nothing reads it yet."
+        }
+      ]
+    },
+    {
+      "id": "tasks",
+      "title": "Tasks",
+      "keys": [
+        {
+          "key": "tasks.backend",
+          "type": "enum",
+          "default": "\"file\"",
+          "description": "Where tasks are kept: in this session's data dir (`file`), or in a NATS JetStream KV bucket shared by both Macs (`kv`, which needs a build with the `tasks-kv` feature).",
+          "values": [
+            "file",
+            "kv"
+          ]
+        },
+        {
+          "key": "tasks.host_id",
+          "type": "string",
+          "default": "\"\"",
+          "description": "A stable name for this machine, written once, such as `studio` or `laptop`. It is the owner part of every task key, so it never follows the live hostname. Lowercase letters, digits and `-`. The `kv` backend needs it."
+        },
+        {
+          "key": "tasks.bus_session",
+          "type": "string",
+          "default": "\"\"",
+          "description": "The session that talks to the bus. Other sessions on this machine refuse task writes. The `kv` backend needs it."
+        },
+        {
+          "key": "tasks.bus_env",
+          "type": "string",
+          "default": "\"bus.env\"",
+          "description": "The file that holds the bus credential (`NATS_URL`, `NATS_USER`, `NATS_PASSWORD`, optional `NATS_JS_DOMAIN`), relative to herdr's config dir or absolute. It must be a file of your user that no one else can read. Only the bus session reads it, when it starts: a new file is picked up by a restart or a live handoff, not by a config reload."
+        },
+        {
+          "key": "tasks.forge_accounts",
+          "type": "table",
+          "default": "{}",
+          "description": "Which account is ac on each forge, as `forge_id = \"account\"` (for example `gitea-lab = \"ac\"`). An issue assigned to that account is marked as ac's in the work panel and counts as needing ac. A config reload picks changes up."
+        },
+        {
+          "key": "tasks.asks_py",
+          "type": "string",
+          "default": "\"\"",
+          "description": "The asks desk's `asks.py`, which the done and not-doing keys of the work panel run on this machine, in a fixed environment that holds no bus credential of herdr's. A leading `~/` is your home folder. A config reload picks changes up. Unset turns those keys off: they are refused with a message that names this setting."
         }
       ]
     },
@@ -1501,6 +2012,52 @@
           "type": "boolean",
           "default": "false",
           "description": "Persist pane screen history to session-history.json."
+        },
+        {
+          "key": "experimental.runtime",
+          "type": "enum",
+          "default": "\"pty\"",
+          "description": "Which backend new panes run on: \"pty\" or \"core\" (a herdr-core terminal; Unix only; falls back to the PTY when herdr-core is not usable). A restored pane whose program no longer runs starts a new one on the same terms as a new pane, unless core_pty_panes names it; a pane whose program still runs, in herdr-core or kept by a live handoff, keeps its backend. A pane whose program Herdr Core ended is kept and starts again in place (see Session state). The default herdr session runs core panes in the Herdr Core session default, and a named session in herdr-<name> (see Session state). Before rolling back to beta 202 or older with core panes open, close them, or list their terminals (HC_SESSION=default hc ls --label herdr.session=herdr): that herdr does not see them, and their programs keep running.",
+          "values": [
+            "pty",
+            "core"
+          ]
+        },
+        {
+          "key": "experimental.pane_jobs",
+          "type": "boolean",
+          "default": "false",
+          "description": "Start each new macOS PTY pane under its own launchd job, so stopping an app launched from one pane (for example from the Dock) can end at most that pane. A pane whose job macOS ends (a logout, a stop) is kept, shown as suspended, and starts again in place with its agent resumed once macOS accepts new pane jobs. Panes already open keep how they started until respawned. macOS only. Default: false."
+        },
+        {
+          "key": "experimental.core_status_mirror",
+          "type": "boolean",
+          "default": "false",
+          "description": "Mirror each herdr-core pane's agent status (working, blocked, done, idle) into herdr-core as an OSC 7501 record written to the program's terminal, so clients of herdr-core such as Herdr Mobile's Inbox see it. herdr still takes no status from herdr-core. Applies on reload: turning it on mirrors current status, turning it off clears it. PTY panes are not affected. Unix only. Default: false."
+        },
+        {
+          "key": "experimental.core_spaces_doc",
+          "type": "boolean",
+          "default": "false",
+          "description": "Publish herdr's workspaces, tabs and splits into herdr-core as the `herdr-app` document, so the Herdr apps such as Herdr Mobile show them as spaces, with each herdr-core pane as a terminal. PTY panes are left out. herdr's layout is the source: a change made to the spaces in an app is replaced at herdr's next layout change. Applies on reload: turning it on publishes the layout, turning it off removes the document. Unix only. Default: false."
+        },
+        {
+          "key": "experimental.core_extras_doc",
+          "type": "boolean",
+          "default": "false",
+          "description": "Publish what herdr keeps beyond the herdr-app document into herdr-core as the herdr-max document: space pins, custom space and tab names, workspace metadata tokens with their expiry, pane labels, agent names, and references to open todos (id and priority, not the text). It uses the same space, tab and pane ids as the herdr-app document, so a reader on another machine can join the two. herdr never reads it back: session.json stays the source. Applies on reload: turning it on publishes, turning it off removes the document. Unix only. Default: false."
+        },
+        {
+          "key": "experimental.core_label_sync",
+          "type": "boolean",
+          "default": "false",
+          "description": "Share which agents you have seen, and which are pinned, with the Herdr apps, such as Herdr Mobile, through the herdr.seen and herdr.pinned labels on herdr-core terminals. When a focused herdr client shows a herdr-core pane, herdr raises herdr.seen to the terminal's turn once per turn, and herdr pane mark-seen raises it too, so the apps stop showing the agent as done. An agent read or marked unread in an app is read or done in herdr. Pins follow in both directions. New herdr-core panes start with herdr.seen=0. herdr still takes no status from herdr-core. Applies on reload. See Session state. Unix only. Default: false."
+        },
+        {
+          "key": "experimental.core_pty_panes",
+          "type": "list of strings",
+          "default": "[]",
+          "description": "Panes that always start on the PTY, even with runtime = \"core\", for example [\"*-hlp\"]. Each entry is a pattern (* matches any run of characters, ? one character; case-sensitive) matched against a pane's stable name: the --name its agent was started with, else the agent name set with herdr agent rename. A terminal title is never a stable name. Applies to new panes started with a command that names their agent, restores, resumes after a suspension, and respawns. A pane already in herdr-core stays there until respawned. Applies on reload. See Session state. Default: []."
         },
         {
           "key": "experimental.reveal_hidden_cursor_for_cjk_ime",

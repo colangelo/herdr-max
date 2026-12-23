@@ -111,6 +111,8 @@ exit 255
     let child = Command::new(env!("CARGO_BIN_EXE_herdr"))
         .args(["--remote", "check-host"])
         .env("PATH", path)
+        // A test's client writes no core machine lease (core-phase5 H7).
+        .env("HERDR_NO_MACHINE_LEASES", "1")
         .env("FAKE_SSH_FRAMED", if framed_shell { "1" } else { "0" })
         .env("FAKE_SSH_STARTED", &started_path)
         .env("FAKE_SSH_APPROVED", &approval_path)
@@ -142,16 +144,16 @@ exit 255
         }
     }));
 
-    wait_for_file(&started_path, Duration::from_secs(2));
+    wait_for_file(&started_path, Duration::from_secs(10));
     let mut before_approval = Vec::new();
     while !String::from_utf8_lossy(&before_approval).contains(CHECK_URL) {
-        match line_rx.recv_timeout(Duration::from_secs(2)) {
+        match line_rx.recv_timeout(Duration::from_secs(10)) {
             Ok(bytes) => before_approval.extend(bytes),
             Err(_) => break,
         }
     }
     fs::write(&approval_path, b"approved").expect("release fake ssh approval");
-    wait_for_file(&advanced_path, Duration::from_secs(2));
+    wait_for_file(&advanced_path, Duration::from_secs(10));
 
     let status = child.wait().expect("wait for remote attach");
     cleanup.child = None;

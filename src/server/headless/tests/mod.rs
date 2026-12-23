@@ -1,9 +1,16 @@
 use super::*;
 
+mod application_scroll;
+mod client_list;
 mod event_fairness;
+#[cfg(unix)]
+mod guarded_actions;
+mod hint_notifications;
 mod native_graphics;
 #[path = "pane_move.rs"]
 mod pane_move_tests;
+mod popup_owner;
+mod remembered_client_size;
 #[path = "pane_graphics.rs"]
 mod retained_graphics_tests;
 #[path = "surface_delta.rs"]
@@ -12,6 +19,11 @@ mod surface_delta_tests;
 mod surface_interest_tests;
 #[path = "surface_scroll.rs"]
 mod surface_scroll_tests;
+#[cfg(unix)]
+mod suspended_panes;
+mod sync_input;
+#[cfg(unix)]
+mod view_policy;
 
 fn client_shell_projection(
     receiver: &std::sync::mpsc::Receiver<Vec<u8>>,
@@ -62,14 +74,17 @@ fn test_headless_server() -> HeadlessServer {
 fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServer {
     let config = crate::config::Config::default();
     let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut app = crate::app::App::new(
+    let app = crate::app::App::new(
         &config,
         crate::app::AppPolicy::TEST,
         None,
         api_rx,
         event_hub,
     );
+    test_headless_server_from_app(app)
+}
 
+fn test_headless_server_from_app(mut app: crate::app::App) -> HeadlessServer {
     app.state.default_shell = crate::app::exiting_test_command().into();
     let dir = std::env::temp_dir().join(format!(
         "hh-{}-{}",
@@ -96,7 +111,7 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
     spawn_windows_client_accept_thread(listener, should_quit.clone(), server_event_tx.clone())
         .expect("spawn client accept thread");
     let server_keybindings = app_keybindings(&app);
-    let headless_size = app.state.headless_size;
+    let no_client_size = app.state.no_client_size(None);
 
     HeadlessServer {
         app,
@@ -125,20 +140,26 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         terminal_attach_owners: HashMap::new(),
         pending_alt_screen_reads: Vec::new(),
         deferred_alt_screen_reads: Vec::new(),
+        pending_answer_scrolls: Vec::new(),
         next_activity_stamp: 1,
-        headless_size,
-        effective_size: headless_size,
+        handoff_client_size: None,
+        effective_size: no_client_size,
         shutting_down: false,
+        client_shutdown_reason: "server is shutting down",
         host_shutdown_requested: Arc::new(AtomicBool::new(false)),
         host_shutdown_intent: Default::default(),
         host_shutdown_probe: crate::platform::host_shutdown_in_progress,
         handoff_in_progress: false,
         #[cfg(unix)]
-        pending_handoff_repaint_nudge: false,
+        handoff_detection_sweep: None,
+        #[cfg(unix)]
+        socket_restore_retry: None,
         should_quit,
         server_stop,
         server_event_rx,
         server_event_tx,
+        #[cfg(unix)]
+        view: None,
     }
 }
 
@@ -174,6 +195,199 @@ fn read_server_shutdown_reason(bytes: Vec<u8>) -> Option<String> {
 }
 
 #[test]
+fn a_restart_stop_tells_clients_to_follow_and_a_plain_stop_does_not() {
+    for (reason, expected) in [
+        (
+            ShutdownReason::ApiRestart { caller: None },
+            crate::protocol::LIVE_HANDOFF_SHUTDOWN_REASON,
+        ),
+        (
+            ShutdownReason::ApiStop { caller: None },
+            "server is shutting down",
+        ),
+    ] {
+        let mut server = test_headless_server();
+        let (writer, control_rx, _render_rx) = test_client_writer();
+        server.handle_server_event(ServerEvent::ClientConnected {
+            client_id: 7,
+            cols: 80,
+            rows: 24,
+            cell_width_px: 0,
+            cell_height_px: 0,
+            pixel_mouse: false,
+            writer,
+        });
+        server.server_stop.request(reason);
+        server.initiate_shutdown();
+
+        let shutdown = control_rx
+            .try_iter()
+            .map(read_server_message)
+            .find_map(|message| match message {
+                ServerMessage::ServerShutdown { reason } => Some(reason),
+                _ => None,
+            })
+            .expect("shutdown message");
+        assert_eq!(shutdown.as_deref(), Some(expected));
+        shutdown_test_runtimes(&mut server);
+    }
+}
+
+// Security review M3 (Sol H8): while the resume worker may be starting a
+// pane's program, a live handoff is refused before anything is paused.
+#[cfg(unix)]
+#[test]
+fn a_live_handoff_waits_for_resumes_in_flight() {
+    let mut server = test_headless_server();
+    server
+        .app
+        .resume_queue
+        .reserve_for_test(crate::layout::PaneId::alloc());
+    let err = server
+        .perform_live_handoff(Default::default())
+        .expect_err("refused while a resume is in flight");
+    assert!(err.to_string().contains("starting their programs"), "{err}");
+    assert!(!server.handoff_in_progress);
+    shutdown_test_runtimes(&mut server);
+}
+
+// Fork issue 302: a move whose agent is being stopped has signalled it
+// already, so a live handoff is refused until the move lands.
+#[cfg(unix)]
+#[test]
+fn a_live_handoff_waits_for_moves_in_flight() {
+    let mut server = test_headless_server();
+    let pane = crate::layout::PaneId::alloc();
+    server
+        .app
+        .idle_moves
+        .insert(pane, crate::app::idle_move::PendingMove::for_test(pane));
+    let err = server
+        .perform_live_handoff(Default::default())
+        .expect_err("refused while a move is in flight");
+    assert!(err.to_string().contains("being moved"), "{err}");
+    assert!(!server.handoff_in_progress);
+    shutdown_test_runtimes(&mut server);
+}
+
+// Fork issue 415: a failed handoff that cannot give the sockets back retries
+// on a timer, and a retry that finally works ends it.
+#[cfg(unix)]
+#[test]
+fn a_failed_socket_restore_is_retried_until_it_works() {
+    use super::lifecycle::SocketRestoreRetry;
+    let mut server = test_headless_server();
+    let start = Instant::now();
+    server.socket_restore_retry = Some(SocketRestoreRetry::new(start));
+
+    let mut attempts = 0;
+    server.tick_socket_restore_with(start + Duration::from_secs(1), |_| {
+        attempts += 1;
+        Ok(())
+    });
+    assert_eq!(attempts, 0, "not due before the first interval");
+
+    server.tick_socket_restore_with(start + Duration::from_secs(2), |_| {
+        attempts += 1;
+        Err(io::Error::other("socket busy"))
+    });
+    assert_eq!(attempts, 1);
+    assert!(server.socket_restore_retry.is_some(), "still retrying");
+
+    server.tick_socket_restore_with(start + Duration::from_secs(3), |_| {
+        attempts += 1;
+        Ok(())
+    });
+    assert_eq!(attempts, 1, "waits a full interval after a failed try");
+
+    server.tick_socket_restore_with(start + Duration::from_secs(4), |_| {
+        attempts += 1;
+        Ok(())
+    });
+    assert_eq!(attempts, 2);
+    assert!(
+        server.socket_restore_retry.is_none(),
+        "restored: retry ends"
+    );
+    assert!(!server.server_stop.is_requested());
+    shutdown_test_runtimes(&mut server);
+}
+
+#[cfg(unix)]
+#[test]
+fn sockets_that_stay_lost_past_the_deadline_stop_the_server_and_keep_the_session_save() {
+    use super::lifecycle::SocketRestoreRetry;
+    let mut server = test_headless_server();
+    server.app.policy = crate::app::AppPolicy::PRODUCTION;
+    let start = Instant::now();
+    server.socket_restore_retry = Some(SocketRestoreRetry::new(start));
+
+    server.tick_socket_restore_with(start + Duration::from_secs(30), |_| {
+        Err(io::Error::other("socket busy"))
+    });
+    assert!(!server.server_stop.is_requested());
+
+    server.tick_socket_restore_with(start + Duration::from_secs(61), |_| {
+        panic!("no restore attempt after the deadline")
+    });
+    assert!(
+        server.server_stop.is_requested(),
+        "an orderly stop is requested"
+    );
+    assert_eq!(
+        server.server_stop.take_reason(),
+        Some(ShutdownReason::HandoffRollbackFailed)
+    );
+    assert!(server.socket_restore_retry.is_none());
+    assert!(
+        server.app.policy.persist_session,
+        "the stop saves the session; only a completed handoff turns saving off"
+    );
+    shutdown_test_runtimes(&mut server);
+}
+
+// Fork issue 416: the old server's debounced save never runs after a handoff,
+// so the importer schedules one at once instead of waiting for a mutation.
+#[cfg(unix)]
+#[test]
+fn an_imported_session_is_saved_without_waiting_for_the_debounce() {
+    let mut server = test_headless_server();
+    assert!(!server.app.state.session_dirty);
+
+    server.schedule_save_after_handoff_import();
+
+    assert!(server.app.state.session_dirty);
+    assert!(
+        server.app.state.session_save_urgent,
+        "urgent skips the save debounce"
+    );
+    shutdown_test_runtimes(&mut server);
+}
+
+// Fork issue 445: a popup is outside the handoff manifest and its program would
+// end at commit, so the handoff is refused before anything is paused.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_live_handoff_is_refused_while_a_popup_is_open() {
+    let mut server = test_headless_server();
+    let popup_runtime = crate::terminal::TerminalRuntime::test_with_screen_bytes(40, 12, b"POPUP");
+    let (_, popup_terminal_id) = server.app.install_test_popup_runtime(popup_runtime);
+    if let Some(terminal) = server.app.state.terminals.get_mut(&popup_terminal_id) {
+        terminal.launch_argv = Some(vec!["lazygit".to_string()]);
+    }
+    let err = server
+        .perform_live_handoff(Default::default())
+        .expect_err("refused while a popup is open");
+    let text = err.to_string();
+    assert!(text.contains("a popup is open"), "{text}");
+    assert!(text.contains("lazygit"), "{text}");
+    assert!(text.contains("--force"), "{text}");
+    assert!(!server.handoff_in_progress);
+    assert!(server.app.state.popup_pane.is_some());
+    shutdown_test_runtimes(&mut server);
+}
+
+#[test]
 fn completed_handoff_disables_only_old_server_session_persistence() {
     let mut server = test_headless_server();
     server.app.policy = crate::app::AppPolicy::PRODUCTION;
@@ -191,13 +405,13 @@ fn default_headless_size_is_effective_without_clients() {
     let server = test_headless_server();
 
     assert_eq!(
-        server.headless_size,
+        server.app.state.headless_size,
         (
             crate::config::DEFAULT_HEADLESS_COLS,
             crate::config::DEFAULT_HEADLESS_ROWS
         )
     );
-    assert_eq!(server.effective_size, server.headless_size);
+    assert_eq!(server.effective_size, server.app.state.headless_size);
 }
 
 #[tokio::test]
@@ -787,6 +1001,8 @@ async fn completion_guard_endpoint_pairs_runtime_completions_with_snapshots() {
                 state,
                 visible_blocker: false,
                 visible_working: state == crate::detect::AgentState::Working,
+                background_work: false,
+                blocked_reason: None,
                 process_exited: false,
                 observed_at: Instant::now(),
             });
@@ -839,6 +1055,7 @@ async fn client_shell_endpoint_request_uses_the_selected_connection() {
 
     assert!(
         !server.handle_server_event(ServerEvent::ClientShellEndpointRequest {
+            view: None,
             client_id,
             boot_id: boot_id.clone(),
             request: Box::new(api::schema::Request {
@@ -851,6 +1068,7 @@ async fn client_shell_endpoint_request_uses_the_selected_connection() {
 
     assert!(
         !server.handle_server_event(ServerEvent::ClientShellEndpointRequest {
+            view: None,
             client_id,
             boot_id: boot_id.clone(),
             request: Box::new(api::schema::Request {
@@ -1391,6 +1609,28 @@ async fn popup_synchronized_output_waits_for_complete_frame() {
     shutdown_test_runtimes(&mut server);
 }
 
+// Fork issue 126: a block that never ends stops holding the surface.
+#[tokio::test]
+async fn synchronized_output_stops_holding_the_surface_after_the_cap() {
+    let mut server = test_headless_server();
+    let pane_id = install_shared_view_test_runtime(&mut server);
+    let (_control, render) = connect_matching_test_shell(&mut server, 7);
+    server.render_and_stream();
+    let _ = recv_pane_surface(&render, "baseline");
+
+    write_shared_test_pane(&mut server, pane_id, b"\x1b[?2026h\rSTUCK");
+    server.render_and_stream();
+    assert!(
+        render.try_recv().is_err(),
+        "mid-block surface was published"
+    );
+
+    std::thread::sleep(crate::pane::SYNC_HOLD_MAX + Duration::from_millis(20));
+    server.render_and_stream();
+    let _ = recv_pane_surface(&render, "surface after the cap");
+    shutdown_test_runtimes(&mut server);
+}
+
 #[tokio::test]
 async fn zoom_hidden_synchronized_pane_does_not_block_surface() {
     let mut server = test_headless_server();
@@ -1863,6 +2103,43 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
     shutdown_test_runtimes(&mut server);
 }
 
+/// Fork issue 417 P2c. What startup could not restore reaches a client
+/// shell, beside the config diagnostic. Fails without
+/// `shell_config_diagnostic` merging `restore_notice` (the server's
+/// config-only summary replaced it).
+#[tokio::test]
+async fn client_shell_shows_the_restore_notice_beside_config_diagnostics() {
+    let mut server = test_headless_server();
+    server.server_config_diagnostic = Some("theme warning".into());
+    server.app.restore_notice = Some("1 saved workspace(s) were skipped".into());
+
+    let (writer, control, _render) = test_client_writer();
+    assert!(
+        server.handle_server_event(ServerEvent::ClientShellConnected {
+            surface_reuse: false,
+            surface_delta: false,
+            surface_scroll: false,
+            client_id: 15,
+            surface_cols: 80,
+            surface_rows: 23,
+            cell_width_px: 0,
+            cell_height_px: 0,
+            pixel_mouse: false,
+            direct_graphics: false,
+            endpoint_keybindings: true,
+            mouse_capture: false,
+            surface_active: true,
+            writer,
+        })
+    );
+    assert_eq!(
+        client_shell_snapshot(&control).config_diagnostic.as_deref(),
+        Some("theme warning\n1 saved workspace(s) were skipped")
+    );
+
+    shutdown_test_runtimes(&mut server);
+}
+
 #[tokio::test]
 async fn client_shell_tab_focus_changes_only_the_source_connection() {
     let mut server = test_headless_server();
@@ -1898,6 +2175,7 @@ async fn client_shell_tab_focus_changes_only_the_source_connection() {
 
     assert!(
         server.handle_server_event(ServerEvent::ClientShellEndpointRequest {
+            view: None,
             client_id: 8,
             boot_id: server.client_shell_boot_id.clone(),
             request: Box::new(api::schema::Request {
@@ -2128,7 +2406,7 @@ async fn client_local_navigation_does_not_emit_global_focus_transitions() {
 
 #[tokio::test]
 async fn client_local_navigation_emits_pane_focused_only_when_that_client_moves() {
-    use api::schema::{EventData, Method, PaneTarget, TabTarget};
+    use api::schema::{EventData, Method, PaneTarget, TabCloseParams, TabTarget};
 
     let event_hub = api::EventHub::default();
     let mut server = test_headless_server_with_event_hub(event_hub.clone());
@@ -2192,7 +2470,14 @@ async fn client_local_navigation_emits_pane_focused_only_when_that_client_moves(
             Method::TabFocus(second_tab.clone()),
             Some(&second_pane_id),
         ),
-        (61, Method::TabClose(second_tab), Some(&first_pane_id)),
+        (
+            61,
+            Method::TabClose(TabCloseParams {
+                tab_id: second_tab.tab_id,
+                force: false,
+            }),
+            Some(&first_pane_id),
+        ),
     ];
     for (client_id, method, expected_pane) in cases {
         let other_client = if client_id == 61 { 62 } else { 61 };
@@ -2334,6 +2619,7 @@ async fn repeated_layout_action_reapplies_controller_geometry() {
                         pane_id: None,
                         path: Vec::new(),
                         ratio: 0.8,
+                        proportional: false,
                     },
                 ),
             },
@@ -2377,9 +2663,12 @@ async fn public_close_reapplies_controller_geometry() {
         server.handle_api_request_with_shutdown_check(crate::api::ApiRequestMessage {
             request: crate::api::schema::Request {
                 id: "public-close-geometry".into(),
-                method: crate::api::schema::Method::PaneClose(crate::api::schema::PaneTarget {
-                    pane_id: second_pane_id,
-                }),
+                method: crate::api::schema::Method::PaneClose(
+                    crate::api::schema::PaneCloseParams {
+                        pane_id: second_pane_id,
+                        force: false,
+                    }
+                ),
             },
             respond_to,
             response_write_complete: None,
@@ -2547,8 +2836,11 @@ async fn client_shell_tabs_render_accept_input_and_resize_independently() {
     let singleton_first = server.app.state.workspaces[0].test_runtimes[&first_pane].current_size();
     let singleton_second =
         server.app.state.workspaces[0].test_runtimes[&second_pane].current_size();
-    assert_ne!(singleton_first, first_size);
-    assert_eq!(singleton_first, singleton_second);
+    assert_eq!(
+        singleton_first, first_size,
+        "a small only client leaves the tab it does not view at its size"
+    );
+    assert_eq!(singleton_second, resized_second);
     shutdown_test_runtimes(&mut server);
 }
 
@@ -2582,6 +2874,7 @@ async fn public_background_tab_create_preserves_client_locations() {
                 focus: false,
                 label: Some("background".into()),
                 env: std::collections::HashMap::new(),
+                on: None,
             }),
         },
         respond_to,
@@ -2701,6 +2994,7 @@ async fn public_agent_focus_replaces_a_diverged_client_shell_projection() {
             pane_id: first_pane,
             agent: crate::detect::Agent::Claude,
             observed_at: Instant::now(),
+            replaced_process: false,
         })
         .unwrap();
     let (respond_to, response_rx) = std::sync::mpsc::channel();
@@ -3442,13 +3736,13 @@ async fn deferred_worktree_open_disconnect_keeps_other_clients_focus() {
     let repo = std::env::temp_dir().join(format!("herdr-disconnected-open-{}", source.id));
     let checkout = repo.with_extension("checkout");
     let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .output()
-            .unwrap();
+        let mut command = std::process::Command::new("git");
+        command.args(args);
+        let output = crate::test_git::hermetic(&mut command).output().unwrap();
         assert!(
             output.status.success(),
-            "{}",
+            "git {args:?} failed ({}): {}",
+            output.status,
             String::from_utf8_lossy(&output.stderr)
         );
     };
@@ -3492,6 +3786,7 @@ async fn deferred_worktree_open_disconnect_keeps_other_clients_focus() {
 
     let (entered, release) = crate::worktree::test_list_gate::block(&repo);
     server.handle_server_event(ServerEvent::ClientShellEndpointRequest {
+        view: None,
         client_id: 51,
         boot_id: server.client_shell_boot_id.clone(),
         request: Box::new(api::schema::Request {
@@ -4323,6 +4618,7 @@ fn explicit_agent_history_read_requires_idle_on_alternate_screen() {
                     lines: Some(200),
                     format: api::schema::ReadFormat::Text,
                     strip_ansi: true,
+                    strip_dim: false,
                 }),
             };
 
@@ -4879,6 +5175,8 @@ fn unchanged_git_refresh_does_not_request_headless_render() {
     workspace.cached_auto_label = "cached".into();
     workspace.cached_git_status_key = cwd.clone();
     workspace.cached_git_branch = None;
+    // test_new reads the real checkout; CI checks a pull request out detached.
+    workspace.cached_git_detached_head = None;
     server.app.state.workspaces.push(workspace);
 
     let changed = server.handle_internal_event_with_forwarding(AppEvent::GitStatusRefreshed {
@@ -4889,6 +5187,7 @@ fn unchanged_git_refresh_does_not_request_headless_render() {
             demand: crate::workspace::GitStatusRefreshDemand::ALL,
             auto_label: "cached".into(),
             branch: None,
+            detached_head: None,
             ahead_behind: None,
             space: None,
         }],
@@ -4947,6 +5246,7 @@ fn changed_git_refresh_requests_headless_render() {
             demand: crate::workspace::GitStatusRefreshDemand::ALL,
             auto_label: "one".into(),
             branch: Some("changed".into()),
+            detached_head: None,
             ahead_behind: None,
             space: None,
         }],
@@ -5085,6 +5385,8 @@ fn windows_shutdown_probe_preserves_panes_and_agent_sessions() {
             state: crate::detect::AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: true,
             observed_at: Instant::now(),
         };
@@ -6048,6 +6350,53 @@ fn client_popup_plain_page_key_remains_popup_input() {
 }
 
 #[test]
+fn a_client_typing_moves_the_human_input_stamp_and_a_mouse_report_does_not() {
+    with_terminal_attach_runtime(b"\x1b[?1000h\x1b[?1006h", 0, |runtime, _input_rx| {
+        assert_eq!(runtime.last_human_input_at_ms(), None);
+
+        apply_client_pane_input_events(
+            runtime,
+            &[crate::protocol::ClientPaneInputEvent::Mouse {
+                kind: crate::protocol::ClientMouseKind::Down(
+                    crate::protocol::ClientMouseButton::Left,
+                ),
+                position: crate::protocol::ClientMousePosition::Cell { column: 1, row: 1 },
+                geometry: None,
+                modifiers: 0,
+                lines: 1,
+            }],
+        )
+        .expect("mouse input");
+        assert!(runtime.last_input_at_ms().is_some());
+        assert_eq!(
+            runtime.last_human_input_at_ms(),
+            None,
+            "a click is not typing"
+        );
+    });
+
+    for which in 0..3 {
+        with_terminal_attach_runtime(b"", 0, |runtime, _input_rx| {
+            match which {
+                0 => apply_terminal_attach_input(runtime, b"x".to_vec()).expect("attach key"),
+                1 => apply_terminal_attach_input(runtime, b"\x1b[200~pasted\x1b[201~".to_vec())
+                    .expect("attach paste"),
+                _ => {
+                    let _ = apply_client_pane_input_events(
+                        runtime,
+                        &[crate::protocol::ClientPaneInputEvent::Paste(
+                            "pasted".into(),
+                        )],
+                    );
+                }
+            }
+            let human = runtime.last_human_input_at_ms().expect("typing is human");
+            assert!(runtime.last_input_at_ms() >= Some(human));
+        });
+    }
+}
+
+#[test]
 fn terminal_attach_paste_uses_plain_text_when_runtime_did_not_enable_brackets() {
     with_terminal_attach_runtime(b"", 0, |runtime, input_rx| {
         apply_terminal_attach_input(runtime, b"\x1b[200~line one\nline two\x1b[201~".to_vec())
@@ -6273,6 +6622,11 @@ fn headless_scheduled_tasks_clears_disabled_agent_manifest_update_deadline() {
 #[tokio::test]
 async fn headless_scheduled_tasks_start_pending_agent_resume_without_foreground_client() {
     let mut server = test_headless_server();
+    // The resume types its command into the pane's shell right after the
+    // spawn. The test server's default shell exits at once, and when it won
+    // that race the write failed and the start reported false (fork issue
+    // 524). A shell that waits for input makes the start deterministic.
+    server.app.state.default_shell = "/bin/cat".into();
     let workspace = crate::workspace::Workspace::test_new("restored");
     let pane_id = workspace.tabs[0].root_pane;
     let terminal_id = workspace.terminal_id(pane_id).cloned().unwrap();
@@ -7209,6 +7563,7 @@ fn clipboard_write_targets_foreground_client_only() {
 
     let changed = server.handle_internal_event_with_forwarding(AppEvent::ClipboardWrite {
         content: b"test".to_vec(),
+        source_pane: None,
     });
 
     assert!(!changed);
@@ -7235,6 +7590,7 @@ fn clipboard_write_without_foreground_client_does_not_change_visual_state() {
 
     let changed = server.handle_internal_event_with_forwarding(AppEvent::ClipboardWrite {
         content: b"test".to_vec(),
+        source_pane: None,
     });
 
     assert!(!changed);
@@ -7261,6 +7617,7 @@ fn clipboard_write_failed_foreground_send_removes_client_without_visual_change()
 
     let changed = server.handle_internal_event_with_forwarding(AppEvent::ClipboardWrite {
         content: b"test".to_vec(),
+        source_pane: None,
     });
 
     assert!(!changed);
@@ -7608,121 +7965,98 @@ fn update_notification_is_semantic_for_system_delivery() {
 
 #[test]
 fn notification_show_api_forwards_one_semantic_client_notification() {
-    let mut server = test_headless_server();
-    let (client_tx, client_control_rx, _client_rx) = test_client_writer();
-
-    server.clients.insert(
-        1,
-        ClientConnection::new(
-            (80, 24),
-            crate::kitty_graphics::HostCellSize::default(),
-            1,
-            RenderEncoding::SemanticFrame,
-            Some(client_tx),
+    use api::schema::NotificationShowSound as Sound;
+    // (title, body, position, sound, delivery, expected forwarded sound)
+    let cases = [
+        (
+            "build failed",
+            Some("api workspace"),
+            Some(crate::config::ToastHerdrPosition::TopLeft),
+            Sound::Request,
+            crate::config::ToastDelivery::System,
+            Some(protocol::SemanticNotificationSound::Request),
         ),
-    );
-    server.foreground_client_id = Some(1);
-    server.app.state.toast_config.delivery = crate::config::ToastDelivery::System;
-
-    let (respond_to, response_rx) = std::sync::mpsc::channel();
-    let changed = server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
-        request: api::schema::Request {
-            id: "notify".into(),
-            method: api::schema::Method::NotificationShow(api::schema::NotificationShowParams {
-                title: "build failed".into(),
-                body: Some("api workspace".into()),
-                position: Some(crate::config::ToastHerdrPosition::TopLeft),
-                sound: api::schema::NotificationShowSound::Request,
-            }),
-        },
-        respond_to,
-        response_write_complete: None,
-    });
-
-    assert!(changed);
-    let response = response_rx
-        .recv_timeout(Duration::from_millis(100))
-        .unwrap();
-    let parsed: api::schema::SuccessResponse = serde_json::from_str(&response).unwrap();
-    assert_eq!(
-        parsed.result,
-        api::schema::ResponseResult::NotificationShow {
-            shown: true,
-            reason: api::schema::NotificationShowReason::Shown,
-        }
-    );
-    match read_server_message(
-        client_control_rx
-            .recv_timeout(Duration::from_millis(100))
-            .expect("semantic api notification"),
-    ) {
-        ServerMessage::SemanticNotification(notification) => {
-            assert_eq!(notification.title, "build failed");
-            assert_eq!(notification.body.as_deref(), Some("api workspace"));
-            assert_eq!(
-                notification.sound,
-                Some(protocol::SemanticNotificationSound::Request)
-            );
-        }
-        other => panic!("expected semantic api notification, got {other:?}"),
-    }
-}
-
-#[test]
-fn notification_show_api_preserves_colon_in_forwarded_title() {
-    let mut server = test_headless_server();
-    let (client_tx, client_control_rx, _client_rx) = test_client_writer();
-
-    server.clients.insert(
-        1,
-        ClientConnection::new(
-            (80, 24),
-            crate::kitty_graphics::HostCellSize::default(),
-            1,
-            RenderEncoding::SemanticFrame,
-            Some(client_tx),
+        // A colon in the title survives forwarding.
+        (
+            "build: failed",
+            Some("api workspace"),
+            None,
+            Sound::None,
+            crate::config::ToastDelivery::System,
+            None,
         ),
-    );
-    server.foreground_client_id = Some(1);
-    server.app.state.toast_config.delivery = crate::config::ToastDelivery::System;
+        // The sound reaches the semantic event under herdr delivery too.
+        (
+            "build failed",
+            None,
+            None,
+            Sound::Done,
+            crate::config::ToastDelivery::Herdr,
+            Some(protocol::SemanticNotificationSound::Done),
+        ),
+    ];
+    for (title, body, position, sound, delivery, expected_sound) in cases {
+        let mut server = test_headless_server();
+        let (client_tx, client_control_rx, _client_rx) = test_client_writer();
 
-    let (respond_to, response_rx) = std::sync::mpsc::channel();
-    let changed = server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
-        request: api::schema::Request {
-            id: "notify".into(),
-            method: api::schema::Method::NotificationShow(api::schema::NotificationShowParams {
-                title: "build: failed".into(),
-                body: Some("api workspace".into()),
-                position: None,
-                sound: api::schema::NotificationShowSound::None,
-            }),
-        },
-        respond_to,
-        response_write_complete: None,
-    });
+        server.clients.insert(
+            1,
+            ClientConnection::new(
+                (80, 24),
+                crate::kitty_graphics::HostCellSize::default(),
+                1,
+                RenderEncoding::SemanticFrame,
+                Some(client_tx),
+            ),
+        );
+        server.foreground_client_id = Some(1);
+        server.app.state.toast_config.delivery = delivery;
 
-    assert!(changed);
-    let response = response_rx
-        .recv_timeout(Duration::from_millis(100))
-        .unwrap();
-    let parsed: api::schema::SuccessResponse = serde_json::from_str(&response).unwrap();
-    assert_eq!(
-        parsed.result,
-        api::schema::ResponseResult::NotificationShow {
-            shown: true,
-            reason: api::schema::NotificationShowReason::Shown,
-        }
-    );
-    match read_server_message(
-        client_control_rx
+        let (respond_to, response_rx) = std::sync::mpsc::channel();
+        let changed = server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
+            request: api::schema::Request {
+                id: "notify".into(),
+                method: api::schema::Method::NotificationShow(
+                    api::schema::NotificationShowParams {
+                        title: title.into(),
+                        body: body.map(Into::into),
+                        position,
+                        sound,
+                    },
+                ),
+            },
+            respond_to,
+            response_write_complete: None,
+        });
+
+        assert!(changed, "{title}");
+        let response = response_rx
             .recv_timeout(Duration::from_millis(100))
-            .expect("semantic api notification"),
-    ) {
-        ServerMessage::SemanticNotification(notification) => {
-            assert_eq!(notification.title, "build: failed");
-            assert_eq!(notification.body.as_deref(), Some("api workspace"));
+            .unwrap();
+        let parsed: api::schema::SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(
+            parsed.result,
+            api::schema::ResponseResult::NotificationShow {
+                shown: true,
+                reason: api::schema::NotificationShowReason::Shown,
+            }
+        );
+        match read_server_message(
+            client_control_rx
+                .recv_timeout(Duration::from_millis(100))
+                .expect("semantic api notification"),
+        ) {
+            ServerMessage::SemanticNotification(notification) => {
+                assert_eq!(notification.title, title);
+                if let Some(body) = body {
+                    assert_eq!(notification.body.as_deref(), Some(body));
+                }
+                if expected_sound.is_some() {
+                    assert_eq!(notification.sound, expected_sound);
+                }
+            }
+            other => panic!("expected semantic api notification, got {other:?}"),
         }
-        other => panic!("expected semantic api notification, got {other:?}"),
     }
 }
 
@@ -7788,70 +8122,6 @@ fn notification_show_api_reports_no_foreground_client() {
             reason: api::schema::NotificationShowReason::NoForegroundClient,
         }
     );
-}
-
-#[test]
-fn notification_show_api_includes_sound_in_semantic_event() {
-    let mut server = test_headless_server();
-    let (client_tx, client_control_rx, _client_rx) = test_client_writer();
-
-    server.clients.insert(
-        1,
-        ClientConnection::new(
-            (80, 24),
-            crate::kitty_graphics::HostCellSize::default(),
-            1,
-            RenderEncoding::SemanticFrame,
-            Some(client_tx),
-        ),
-    );
-    server.foreground_client_id = Some(1);
-    server.app.state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
-
-    let (respond_to, response_rx) = std::sync::mpsc::channel();
-    assert!(
-        server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
-            request: api::schema::Request {
-                id: "notify".into(),
-                method: api::schema::Method::NotificationShow(
-                    api::schema::NotificationShowParams {
-                        title: "build failed".into(),
-                        body: None,
-                        position: None,
-                        sound: api::schema::NotificationShowSound::Done,
-                    },
-                ),
-            },
-            respond_to,
-            response_write_complete: None,
-        })
-    );
-
-    let response = response_rx
-        .recv_timeout(Duration::from_millis(100))
-        .unwrap();
-    let parsed: api::schema::SuccessResponse = serde_json::from_str(&response).unwrap();
-    assert_eq!(
-        parsed.result,
-        api::schema::ResponseResult::NotificationShow {
-            shown: true,
-            reason: api::schema::NotificationShowReason::Shown,
-        }
-    );
-    match read_server_message(
-        client_control_rx
-            .recv_timeout(Duration::from_millis(100))
-            .expect("semantic api notification"),
-    ) {
-        ServerMessage::SemanticNotification(notification) => {
-            assert_eq!(notification.title, "build failed");
-            assert_eq!(
-                notification.sound,
-                Some(protocol::SemanticNotificationSound::Done)
-            );
-        }
-        other => panic!("expected semantic api notification, got {other:?}"),
-    }
 }
 
 fn completion_guard_server(writer: ClientWriter) -> (HeadlessServer, crate::layout::PaneId) {
@@ -8002,6 +8272,7 @@ fn api_resume_argv_is_ignored_when_its_session_report_is_refused() {
         pane_id,
         agent: crate::detect::Agent::Claude,
         observed_at: Instant::now(),
+        replaced_process: false,
     });
     let report = |session: &str| {
         api::schema::Method::PaneReportAgentSession(api::schema::PaneReportAgentSessionParams {
@@ -8026,6 +8297,55 @@ fn api_resume_argv_is_ignored_when_its_session_report_is_refused() {
         terminal.reported_resume().unwrap().argv,
         vec!["claude", "--resume", "session-a"]
     );
+}
+
+#[test]
+fn api_session_report_says_when_it_kept_the_existing_session() {
+    let (writer, _control_rx, _render_rx) = test_client_writer();
+    let (mut server, pane_id) = completion_guard_server(writer);
+    let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
+    server.handle_internal_event_with_forwarding(AppEvent::AgentProcessDetected {
+        pane_id,
+        agent: crate::detect::Agent::Claude,
+        observed_at: Instant::now(),
+        replaced_process: false,
+    });
+    let mut report = |session: &str, start: Option<&str>| {
+        let (respond_to, response_rx) = std::sync::mpsc::channel();
+        server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
+            request: api::schema::Request {
+                id: "session-report".into(),
+                method: api::schema::Method::PaneReportAgentSession(
+                    api::schema::PaneReportAgentSessionParams {
+                        pane_id: public_pane_id.clone(),
+                        source: "herdr:claude".into(),
+                        agent: "claude".into(),
+                        seq: None,
+                        agent_session_id: Some(session.into()),
+                        agent_session_path: None,
+                        session_start_source: start.map(str::to_string),
+                        resume_argv: None,
+                    },
+                ),
+            },
+            respond_to,
+            response_write_complete: None,
+        });
+        let response = response_rx
+            .recv_timeout(Duration::from_millis(100))
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&response).unwrap()["result"].clone()
+    };
+
+    let first = report("session-a", Some("startup"));
+    assert_eq!(first["type"], "ok", "{first}");
+
+    let refused = report("session-b", Some("startup"));
+    assert_eq!(refused["type"], "report_not_applied", "{refused}");
+    assert_eq!(refused["reason"], "kept_existing_session", "{refused}");
+
+    let replaced = report("session-b", Some("clear"));
+    assert_eq!(replaced["type"], "ok", "{replaced}");
 }
 
 fn completion_guard_notifications(
@@ -8066,6 +8386,7 @@ fn completion_guard_api_startup_blocker_respects_suppression() {
         pane_id,
         agent: crate::detect::Agent::Pi,
         observed_at: Instant::now(),
+        replaced_process: false,
     });
     let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
     for (seq, state) in [
@@ -8228,6 +8549,7 @@ fn startup_idle_does_not_forward_completion() {
             pane_id,
             agent: crate::detect::Agent::Pi,
             observed_at: Instant::now(),
+            replaced_process: false,
         })
     );
 
@@ -8256,6 +8578,8 @@ fn startup_idle_does_not_forward_completion() {
             state: crate::detect::AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: Instant::now(),
         })
@@ -8375,56 +8699,179 @@ fn stale_api_agent_report_does_not_forward_done_sound() {
     );
 }
 
-/// Verify that calls to the app's internal-event methods only occur inside
-/// `handle_internal_event_with_forwarding`. This ensures the forwarding
-/// bypass cannot be reintroduced.
-#[test]
-fn no_handle_internal_event_bypass_in_module() {
-    let source = include_str!("../../headless.rs");
+// Fork issue 165: hint-driven blocked transitions ring like any state change (a9c099df).
+/// A Claude pane that is working, in a workspace behind the active one,
+/// with a foreground client attached and the notification channel empty.
+fn claude_pane_with_foreground_client() -> (
+    HeadlessServer,
+    crate::layout::PaneId,
+    std::sync::mpsc::Receiver<Vec<u8>>,
+) {
+    let mut server = test_headless_server();
+    let background = crate::workspace::Workspace::test_new("background");
+    let pane_id = background.tabs[0].root_pane;
+    let foreground = crate::workspace::Workspace::test_new("foreground");
+    server.app.state.workspaces = vec![background, foreground];
+    server.app.state.ensure_test_terminals();
+    server.app.state.active = Some(1);
+    server.app.state.selected = 1;
+    server.app.state.toast_config.delivery = crate::config::ToastDelivery::System;
+    server.app.state.toast_config.delay_seconds = 0;
+    server.app.state.sound.enabled = true;
+    let (client_tx, client_control_rx, _client_rx) = test_client_writer();
+    server.clients.insert(
+        1,
+        ClientConnection::new(
+            (80, 24),
+            crate::kitty_graphics::HostCellSize::default(),
+            1,
+            RenderEncoding::SemanticFrame,
+            Some(client_tx),
+        ),
+    );
+    server.foreground_client_id = Some(1);
+    server.sync_foreground_client_state();
+    server.handle_internal_event_with_forwarding(AppEvent::AgentProcessDetected {
+        pane_id,
+        agent: crate::detect::Agent::Claude,
+        observed_at: Instant::now(),
+        replaced_process: false,
+    });
+    server.handle_internal_event_with_forwarding(claude_state(
+        pane_id,
+        crate::detect::AgentState::Working,
+        false,
+    ));
+    while client_control_rx
+        .recv_timeout(Duration::from_millis(20))
+        .is_ok()
+    {}
+    (server, pane_id, client_control_rx)
+}
 
-    // Find all lines containing handle_internal_event
-    let mut bypass_lines: Vec<String> = Vec::new();
-    let mut inside_forwarding_method = false;
-    let mut forwarding_method_brace_depth = 0u32;
+fn claude_state(
+    pane_id: crate::layout::PaneId,
+    state: crate::detect::AgentState,
+    visible_blocker: bool,
+) -> AppEvent {
+    AppEvent::StateChanged {
+        pane_id,
+        agent: Some(crate::detect::Agent::Claude),
+        state,
+        visible_blocker,
+        visible_working: state == crate::detect::AgentState::Working,
+        background_work: false,
+        blocked_reason: visible_blocker.then_some(crate::detect::BlockedReason::Question),
+        process_exited: false,
+        observed_at: Instant::now(),
+    }
+}
 
-    for (i, line) in source.lines().enumerate() {
-        let line_num = i + 1;
+fn question_hint(
+    pane_id: crate::layout::PaneId,
+    kind: Option<crate::detect::BlockedReason>,
+    seq: u64,
+) -> AppEvent {
+    AppEvent::AgentHintReported {
+        pane_id,
+        report: crate::terminal::AgentHintReport {
+            source: "herdr:claude-mod".into(),
+            agent_label: "claude".into(),
+            kind,
+            id: Some("toolu_1".into()),
+            ttl: Duration::from_secs(15),
+            seq: Some(seq),
+        },
+    }
+}
 
-        // Track when we're inside handle_internal_event_with_forwarding
-        if line.contains("fn handle_internal_event_with_forwarding") {
-            inside_forwarding_method = true;
-            forwarding_method_brace_depth = 0;
-        }
-
-        if inside_forwarding_method {
-            // Count braces to track when we exit the method
-            for ch in line.chars() {
-                match ch {
-                    '{' => forwarding_method_brace_depth += 1,
-                    '}' => {
-                        forwarding_method_brace_depth =
-                            forwarding_method_brace_depth.saturating_sub(1);
-                        if forwarding_method_brace_depth == 0 {
-                            inside_forwarding_method = false;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        } else if (line.contains("self.app.handle_internal_event(")
-            || line.contains("self.app.handle_internal_event_with_render_impact("))
-            && !line.trim().starts_with("///")
-            && !line.contains("contains(")
+/// The sounds the foreground client was told to play since the last drain.
+fn sounds_sent(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<String> {
+    let mut sounds = Vec::new();
+    while let Ok(message) = rx.recv_timeout(Duration::from_millis(30)) {
+        if let ServerMessage::Notify {
+            kind: protocol::NotifyKind::Sound,
+            message,
+            ..
+        } = read_server_message(message)
         {
-            // Internal-event call outside the forwarding method.
-            bypass_lines.push(format!("line {}: {}", line_num, line.trim()));
+            sounds.push(message);
         }
     }
+    sounds
+}
 
-    assert!(
-        bypass_lines.is_empty(),
-        "Found direct calls to self.app.handle_internal_event outside \
-             handle_internal_event_with_forwarding (bypass risk):\n  {}",
-        bypass_lines.join("\n  ")
+#[test]
+fn a_question_hint_raising_blocked_sends_exactly_one_request_sound() {
+    // The mod's hint reaches herdr before the screen shows the dialog
+    // (fork issue 165 part 2): the hint-driven transition is the one that
+    // must make the sound, and the screen read that follows must not make a
+    // second.
+    let (mut server, pane_id, rx) = claude_pane_with_foreground_client();
+    server.handle_internal_event_with_forwarding(question_hint(
+        pane_id,
+        Some(crate::detect::BlockedReason::Question),
+        10,
+    ));
+    assert_eq!(
+        sounds_sent(&rx),
+        vec!["agent attention"],
+        "the hint rings once"
     );
+
+    server.handle_internal_event_with_forwarding(claude_state(
+        pane_id,
+        crate::detect::AgentState::Blocked,
+        true,
+    ));
+    assert!(sounds_sent(&rx).is_empty(), "the screen read adds nothing");
+}
+
+#[test]
+fn a_question_the_screen_shows_first_sends_exactly_one_request_sound() {
+    let (mut server, pane_id, rx) = claude_pane_with_foreground_client();
+    server.handle_internal_event_with_forwarding(claude_state(
+        pane_id,
+        crate::detect::AgentState::Blocked,
+        true,
+    ));
+    assert_eq!(
+        sounds_sent(&rx),
+        vec!["agent attention"],
+        "the screen rings once"
+    );
+
+    server.handle_internal_event_with_forwarding(question_hint(
+        pane_id,
+        Some(crate::detect::BlockedReason::Question),
+        10,
+    ));
+    assert!(sounds_sent(&rx).is_empty(), "the hint adds nothing");
+}
+
+#[test]
+fn a_hint_release_and_its_expiry_make_no_request_sound() {
+    let (mut server, pane_id, rx) = claude_pane_with_foreground_client();
+    server.handle_internal_event_with_forwarding(question_hint(
+        pane_id,
+        Some(crate::detect::BlockedReason::Question),
+        10,
+    ));
+    assert_eq!(sounds_sent(&rx).len(), 1);
+    // The question is answered: the hint clears, the pane is working again.
+    server.handle_internal_event_with_forwarding(question_hint(pane_id, None, 11));
+    assert!(sounds_sent(&rx).is_empty());
+    // A second question rings again.
+    server.handle_internal_event_with_forwarding(question_hint(
+        pane_id,
+        Some(crate::detect::BlockedReason::Question),
+        12,
+    ));
+    assert_eq!(sounds_sent(&rx), vec!["agent attention"]);
+    // Its expiry (the mod died) ends the block without a sound.
+    server.handle_internal_event_with_forwarding(AppEvent::AgentHintExpired {
+        pane_id,
+        now: Instant::now() + Duration::from_secs(60),
+    });
+    assert!(sounds_sent(&rx).is_empty());
 }

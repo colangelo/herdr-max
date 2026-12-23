@@ -552,6 +552,42 @@ fn startup_config_diagnostics_are_client_rendered_and_persist_until_replaced() {
 }
 
 #[test]
+fn a_server_that_lost_its_macos_session_shows_a_standing_warning() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut lost = snapshot();
+    lost.config_diagnostic = Some("endpoint config warning".into());
+    lost.resource_facts = Some(crate::protocol::ClientShellResourceFacts {
+        macos_services_lost: Some(true),
+        ..Default::default()
+    });
+    state.set_snapshot(Box::new(lost));
+    state.set_pane_surface(surface());
+    let notice = crate::client::shell::config::MACOS_SERVICES_LOST_NOTICE;
+    assert_eq!(
+        state.config_diagnostic.as_deref(),
+        Some(format!("{notice}\nendpoint config warning").as_str())
+    );
+
+    let frame = state.compose(200, 20).expect("warning frame");
+    let text = frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("server lost its macOS session"), "{text}");
+    assert!(text.contains("herdr server restart"), "{text}");
+
+    // The warning goes as soon as the server reaches macOS again.
+    state.set_snapshot(Box::new(snapshot()));
+    assert_eq!(state.config_diagnostic, None);
+}
+
+#[test]
 fn config_diagnostic_offsets_only_the_pane_rows_it_overlaps() {
     let mut config = ClientShellConfig::from_config(&Config::default());
     config.toast_delay_seconds = 0;
@@ -573,7 +609,7 @@ fn config_diagnostic_offsets_only_the_pane_rows_it_overlaps() {
             pane_id: None,
             position: Some(crate::config::ToastHerdrPosition::TopRight),
         },
-        deadline: std::time::Instant::now(),
+        deadline: Some(std::time::Instant::now()),
     });
 
     state.compose(106, 20).expect("one-line frame");
@@ -592,7 +628,8 @@ fn config_diagnostic_offsets_only_the_pane_rows_it_overlaps() {
     endpoint_snapshot.config_diagnostic = Some("first warning\nsecond warning".into());
     state.set_snapshot(Box::new(endpoint_snapshot));
     state.compose(106, 20).expect("two-line frame");
-    assert_eq!(state.hits.notification_toast.y, pane_area.y);
+    // The second warning line sits on the first pane row, so the card steps below it.
+    assert_eq!(state.hits.notification_toast.y, pane_area.y + 1);
 
     state
         .visible_notification
@@ -616,6 +653,7 @@ fn endpoint_reload_result_does_not_override_snapshot_diagnostic_authority() {
             boot_id: "boot-1".into(),
             method_name: "server.reload_config".into(),
             confirmation_workspace_id: None,
+            force_target: None,
             kind: PendingEndpointKind::ReloadConfig,
         },
     );
@@ -1196,7 +1234,7 @@ fn client_settings_preview_restore_and_endpoint_integrations_are_owned_by_overla
 
     state.open_settings_overlay();
     state.compose(106, 30).expect("settings overlay");
-    for _ in 0..3 {
+    for _ in 0..4 {
         let next = state.handle_input_bytes(b"\t");
         assert!(next.actions.is_empty());
     }
@@ -1248,21 +1286,11 @@ fn client_settings_preview_restore_and_endpoint_integrations_are_owned_by_overla
         .join("\n");
     assert!(text.contains("update available"));
     assert!(text.contains("not found"));
-    assert!(!text.contains("pane labels"));
+    assert!(text.contains("pane labels"));
 
-    let popup = state.hits.settings_popup;
-    let blank_click =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: popup.right().saturating_sub(2),
-            row: popup.y + 3,
-            modifiers: KeyModifiers::empty(),
-        })]);
-    assert!(!blank_click.repaint);
-    assert!(matches!(
-        state.overlay,
-        Some(ClientShellOverlay::Settings(_))
-    ));
+    // A click on the blank interior cancels, as the fork's does; see
+    // `settings_blank_interior_click_cancels_and_restores_the_theme` in
+    // tests/fork_modals.rs.
 
     let install = state.handle_input_bytes(b"\r");
     assert_eq!(install.actions.len(), 1);
@@ -1313,4 +1341,129 @@ fn client_settings_preview_restore_and_endpoint_integrations_are_owned_by_overla
             ..
         })) if integration_messages == &["installed codex"]
     ));
+}
+
+fn onboarding_state_with_temp_config(tag: &str) -> (ClientShellState, std::path::PathBuf) {
+    let mut config =
+        ClientShellConfig::from_config(&Config::default()).with_startup_onboarding(true);
+    let path = std::env::temp_dir().join(format!(
+        "herdr-client-onboarding-{tag}-{}-{}.toml",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    config.local_config_path = path.clone();
+    (ClientShellState::new(config), path)
+}
+
+fn frame_text(frame: &crate::client::frame_output::ComposedFrame) -> String {
+    frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// Never drawn offline, so Esc hides it without saving: the next start shows it.
+#[test]
+fn onboarding_esc_without_a_snapshot_hides_it_without_saving_it_as_done() {
+    let (mut state, path) = onboarding_state_with_temp_config("esc-offline");
+    assert!(state.snapshot.is_none());
+
+    let outcome = state.handle_input_bytes(b"\x1b");
+
+    assert!(state.overlay.is_none());
+    assert!(state.config.startup_onboarding);
+    assert!(outcome.actions.is_empty());
+    assert!(!path.exists(), "nothing persisted");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn onboarding_esc_closes_it_with_a_snapshot_without_opening_settings() {
+    let (mut state, path) = onboarding_state_with_temp_config("esc-online");
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+
+    let outcome = state.handle_input_bytes(b"\x1b");
+
+    assert!(state.overlay.is_none());
+    assert!(outcome.actions.is_empty());
+    assert!(!state.config.startup_onboarding);
+    let persisted = std::fs::read_to_string(&path).expect("read onboarding config");
+    assert!(persisted.contains("onboarding = false"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn onboarding_enter_without_a_snapshot_says_it_is_waiting_for_the_server() {
+    let (mut state, path) = onboarding_state_with_temp_config("enter-offline");
+
+    let outcome = state.handle_input_bytes(b"\r");
+
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::Onboarding)
+    ));
+    assert!(outcome.repaint);
+    assert!(!path.exists());
+    let frame = state.compose(106, 20).expect("unavailable frame");
+    assert!(frame_text(&frame).contains("waiting for the server"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn onboarding_other_keys_without_a_snapshot_are_not_silently_eaten() {
+    let (mut state, path) = onboarding_state_with_temp_config("key-offline");
+
+    let outcome = state.handle_input_bytes(b"x");
+
+    assert!(outcome.repaint);
+    assert!(state
+        .visible_endpoint_notice
+        .as_ref()
+        .is_some_and(|notice| notice.title == "waiting for the server"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn onboarding_footer_names_the_esc_skip() {
+    let (mut state, path) = onboarding_state_with_temp_config("footer");
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+
+    let frame = state.compose(106, 20).expect("onboarding frame");
+
+    assert!(frame_text(&frame).contains("esc skip"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn onboarding_click_on_esc_skip_closes_it() {
+    let (mut state, path) = onboarding_state_with_temp_config("click-skip");
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("onboarding frame");
+    let skip = state.hits.overlay_cancel;
+    assert!(skip.width > 0, "esc skip has a click target");
+
+    state.handle_raw_events(vec![crate::raw_input::RawInputEvent::Mouse(
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: skip.x,
+            row: skip.y,
+            modifiers: crossterm::event::KeyModifiers::empty(),
+        },
+    )]);
+
+    assert!(state.overlay.is_none());
+    assert!(!state.config.startup_onboarding);
+    let _ = std::fs::remove_file(path);
 }

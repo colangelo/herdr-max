@@ -5,10 +5,19 @@ use crate::protocol::{
     PaneSurfaceSplit, PaneSurfaceSplitDirection, SurfaceRect,
 };
 use crossterm::event::MouseEvent;
+mod port_clear_scrollback;
+mod port_input;
+mod port_layout;
+mod port_layout_cycle;
+mod port_navigate;
+mod port_scroll;
+mod port_sync;
 mod text_editing;
 
 pub(super) fn snapshot() -> ClientShellSnapshot {
     ClientShellSnapshot {
+        resource_facts: None,
+        view_binding: None,
         boot_id: "boot-1".into(),
         revision: 1,
         config_diagnostic: None,
@@ -88,7 +97,7 @@ fn worktree_list_result(open_workspace_id: Option<&str>) -> crate::api::schema::
     }
 }
 
-fn surface() -> PaneSurfaceFrame {
+pub(super) fn surface() -> PaneSurfaceFrame {
     let surface_buffer = Buffer::with_lines(["LIVE", "PANE"]);
     PaneSurfaceFrame {
         boot_id: "boot-1".into(),
@@ -184,6 +193,16 @@ fn pane_scroll_result(
             cwd: None,
             foreground_cwd: None,
             restore_error: None,
+            suspended: false,
+            core_waiting: false,
+            core_unreachable_since: None,
+            core_waiting_cause: None,
+            machine: None,
+            core_address: None,
+            core_session: None,
+            machine_address: None,
+            machine_core_session: None,
+            suspend_cause: None,
             label: None,
             agent: None,
             title: None,
@@ -191,13 +210,22 @@ fn pane_scroll_result(
             terminal_title_stripped: None,
             display_agent: None,
             agent_status: crate::api::schema::AgentStatus::Unknown,
+            pinned: false,
+            synced: false,
+            blocked_reason: None,
+            blocked_since: None,
             state_labels: HashMap::new(),
             tokens: HashMap::new(),
             agent_session: None,
+            last_input_at_unix: None,
+            last_human_input_at_unix: None,
+            pane_key: None,
+            run_id: None,
             scroll: Some(crate::api::schema::PaneScrollInfo {
                 offset_from_bottom,
                 max_offset_from_bottom,
                 viewport_rows,
+                alternate_screen: false,
             }),
             revision: 0,
         },
@@ -250,15 +278,149 @@ mod chrome_context;
 mod close_pane;
 mod close_tab;
 mod copy;
+#[cfg(unix)]
+mod core_machine_split;
 mod endpoint_requests;
 mod endpoints;
+mod force_confirm;
+mod fork_modals;
 mod graphics;
+mod indicator_clicks;
+mod info_resize;
 mod input_conformance;
 #[path = "input.rs"]
 mod input_domain;
 mod keybindings_settings;
 mod link_hover;
+mod mark_read;
+mod merged_spaces;
 mod mobile;
 mod mouse_selection;
+mod move_picker;
+mod navigator_overlays;
+mod notification_center;
+mod palette;
 mod popup_focus_projection;
+#[cfg(unix)]
+mod quiet_reconnect;
 mod startup_overlays;
+mod tab_bar_stats;
+mod todo_board;
+mod todo_overlays;
+mod tui_look;
+mod wheel_glide;
+mod work_panel;
+
+#[test]
+fn resize_summary_survives_composition_with_connected_version() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_endpoint_server_version(&ClientEndpointId::Local, Some("connected-build".into()));
+    let layout = state.layout(180, 30);
+    let mut surface = surface();
+    let area = Rect::new(0, 0, layout.pane_surface.width, layout.pane_surface.height);
+    surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&Buffer::empty(area), None, &[]);
+    surface.panes[0].rect.width = area.width;
+    surface.panes[0].rect.height = area.height;
+    surface.panes[0].inner_rect = surface.panes[0].rect;
+    state.set_pane_surface(surface);
+    state.mode = ClientShellMode::Resize;
+    let frame = state.compose(180, 30).unwrap();
+    let text = frame_rows(&frame).join("\n");
+    assert!(text.contains(" RESIZE   window  180x30 "), "{text}");
+    // A dim `version` label, then the version as a green chip (fork issues 174, 264).
+    assert!(
+        text.contains(
+            "  version  connected-build     h/l width  j/k height  1 focus  i info  esc done"
+        ),
+        "the hints come after the version (fork issue 268): {text}"
+    );
+    assert!(!text.contains("VERSION"), "{text}");
+    // RESIZE keeps its own colour for everything it paints: the chip, the keys and the size badges.
+    let violet = crate::protocol::color_to_u32(state.config.palette.resize_violet());
+    let (x, y) = cell_symbol_position(&frame, Rect::new(0, 0, 180, 30), "h/l width");
+    assert_eq!(
+        frame.cells[usize::from(y) * 180 + usize::from(x)].fg,
+        violet
+    );
+    let (x, y) = cell_symbol_position(&frame, Rect::new(0, 0, 180, 30), " RESIZE ");
+    assert_eq!(
+        frame.cells[usize::from(y) * 180 + usize::from(x)].bg,
+        violet
+    );
+    let (spaces, _) =
+        crate::ui::expanded_sidebar_sections(layout.sidebar, state.sidebar_section_split);
+    assert!(spaces.height > 0, "the test layout shows the sidebar");
+    let badge =
+        &frame.cells[usize::from(spaces.bottom() - 1) * 180 + usize::from(spaces.right() - 2)];
+    assert_eq!(badge.bg, violet, "sidebar size badge in RESIZE");
+}
+
+#[test]
+fn display_panes_digits_follow_server_layout_order_and_key_releases_keep_labels_open() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut snapshot = snapshot();
+    let pane = snapshot.panes[0].clone();
+    snapshot.panes = (1..=9)
+        .map(|index| ClientShellPane {
+            pane_id: format!("pane_{index}"),
+            focused: index == 1,
+            ..pane.clone()
+        })
+        .collect();
+    state.set_snapshot(Box::new(snapshot));
+    let mut surface = surface();
+    let pane = surface.panes[0].clone();
+    surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
+        &Buffer::empty(Rect::new(0, 0, 60, 20)),
+        None,
+        &[],
+    );
+    surface.panes = (1..=9)
+        .rev()
+        .map(|index| {
+            let rect = SurfaceRect {
+                x: (index - 1) * 6,
+                y: 0,
+                width: 6,
+                height: 20,
+            };
+            PaneSurfacePane {
+                pane_id: format!("pane_{index}"),
+                rect,
+                inner_rect: rect,
+                focused: index == 1,
+                ..pane.clone()
+            }
+        })
+        .collect();
+    state.set_pane_surface(surface);
+    state.compose(140, 30).unwrap();
+    for (digit, expected) in ('1'..='9').zip((1..=9).rev()) {
+        state.arm_pane_labels(true, std::time::Instant::now());
+        let release = state.handle_raw_events(vec![RawInputEvent::Key(
+            crate::input::TerminalKey::new(KeyCode::Char('i'), KeyModifiers::NONE)
+                .with_kind(crossterm::event::KeyEventKind::Release),
+        )]);
+        assert!(
+            state.pane_labels_explicit,
+            "prefix+i release must not close its view"
+        );
+        assert!(release.actions.is_empty() && release.requests.is_empty());
+        let press = state.handle_raw_events(vec![RawInputEvent::Key(
+            crate::input::TerminalKey::new(KeyCode::Char(digit), KeyModifiers::NONE),
+        )]);
+        assert!(!state.pane_labels_explicit);
+        assert!(
+            matches!(&press.actions[..], [ClientShellAction::Endpoint { request, .. }] if matches!(&request.method, crate::api::schema::Method::PaneFocus(target) if target.pane_id == format!("pane_{expected}")))
+        );
+        let release = state.handle_raw_events(vec![RawInputEvent::Key(
+            crate::input::TerminalKey::new(KeyCode::Char(digit), KeyModifiers::NONE)
+                .with_kind(crossterm::event::KeyEventKind::Release),
+        )]);
+        assert!(
+            release.actions.is_empty() && release.requests.is_empty(),
+            "consumed digit release never reaches the PTY"
+        );
+    }
+}

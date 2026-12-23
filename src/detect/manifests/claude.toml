@@ -1,8 +1,11 @@
 id = "claude"
-version = "2026.10.11.1"
-min_engine_version = 2
-updated_at = "2026-10-11T00:00:00Z"
+version = "2026.11.28.1"
+min_engine_version = 4
+updated_at = "2026-11-28T00:00:00Z"
 aliases = ["claude-code"]
+# This fork's rules (ask_user_question_dialog, blocked_reason, named-session fix)
+# live only here: a downloaded claude manifest never replaces it.
+fork = true
 
 [[rules]]
 id = "osc_title_working"
@@ -22,6 +25,12 @@ visible_working = true
 any = [
   { line_regex = ['^\s*[⏸⏵].*esc to interrupt(?:\s|·|$)'] },
   { line_regex = ['^\s*[\x{002A}\x{00B7}\x{2722}\x{2733}\x{2736}\x{273B}\x{273D}]\s+\S.*…(?:\s+\(\d+[smh](?:\s|·)|\s*$)'] },
+  # Claude Code 2.1.325 draws the busy line with the same glyph it uses for a
+  # finished reply bullet. The busy line is one spinner word glued to the
+  # ellipsis, so require that shape: `● Churning…`, `● Doodling… (55s · ...`,
+  # `● Frosting… (running PostToolUse hooks… 4/5 · 2s · ...`. A reply bullet
+  # is prose, so it never has a single word before the ellipsis (fork issue 278).
+  { line_regex = ['^\s*\x{25CF}\s+\p{L}[\p{L}\x{2019}\x{0027}-]*…(?:\s+\((?:\d+[smh](?:\s|·)|running\s)|\s*$)'] },
 ]
 
 [[rules]]
@@ -61,6 +70,16 @@ line_regex = [
   '(?i)esc to close\s*$',
 ]
 
+# The detailed transcript (ctrl+o) hides a waiting permission prompt or
+# question, and a scrolled transcript can hide it far up; its footer still
+# says "dialog waiting" (fork issue 251).
+[[rules]]
+id = "transcript_viewer_dialog_waiting"
+state = "blocked"
+priority = 1001
+region = "bottom_non_empty_lines(3)"
+contains = ["showing detailed transcript", "dialog waiting"]
+
 [[rules]]
 id = "transcript_viewer"
 state = "unknown"
@@ -76,12 +95,35 @@ any = [
   { contains = ["? for shortcuts"] },
 ]
 
+# AskUserQuestion: the select footer plus an option only a question dialog
+# offers, a free-text "Type something." or "Chat about this". Claude draws a
+# rule between those two options, so the region may hold either one (fork
+# issue 137).
+[[rules]]
+id = "ask_user_question_dialog"
+state = "blocked"
+priority = 981
+region = "after_last_horizontal_rule"
+visible_blocker = true
+blocked_reason = "question"
+# Regexes, not contains: a narrow pane wraps the footer between words
+# ("Esc" / "to cancel"), so each gap may be one line break.
+regex = [
+  '(?i)enter(?:[ \t]+|\n[ \t]*)to(?:[ \t]+|\n[ \t]*)select',
+  '(?i)esc(?:[ \t]+|\n[ \t]*)to(?:[ \t]+|\n[ \t]*)cancel',
+]
+any = [
+  { regex = ['(?i)type(?:[ \t]+|\n[ \t]*)something\.'] },
+  { regex = ['(?i)chat(?:[ \t]+|\n[ \t]*)about(?:[ \t]+|\n[ \t]*)this'] },
+]
+
 [[rules]]
 id = "live_blocked_form"
 state = "blocked"
 priority = 980
 region = "after_last_horizontal_rule"
 visible_blocker = true
+blocked_reason = "form"
 contains = ["esc to cancel"]
 any = [
   { contains = ["enter to confirm"] },
@@ -134,6 +176,26 @@ all = [
 ]
 
 [[rules]]
+id = "mcp_elicitation_prompt"
+state = "blocked"
+priority = 980
+region = "whole_recent"
+visible_blocker = true
+blocked_reason = "form"
+# MCP elicitation dialogs (elicitation/create) show Accept/Decline controls
+# with an "Esc to cancel" footer but no Enter hint, so live_blocked_form
+# cannot see them (issue #3283). Gate on the invariant header line, the
+# Accept/Decline control line, and the cancel footer.
+contains = ["esc to cancel"]
+line_regex = ['(?i)^\s*MCP server ["\x{201C}].+["\x{201D}] requests your input\s*$']
+all = [
+  { any = [
+    { line_regex = ['^\s*\x{276F}?\s*Accept\b'] },
+    { line_regex = ['^\s*\x{276F}?\s*Decline\b'] },
+  ] },
+]
+
+[[rules]]
 id = "live_prompt_box"
 state = "idle"
 priority = 950
@@ -166,6 +228,7 @@ state = "blocked"
 priority = 850
 region = "whole_recent"
 visible_blocker = true
+blocked_reason = "permission"
 contains = ["do you want to proceed?"]
 any = [
   { contains = ["bash command"] },
@@ -196,6 +259,7 @@ state = "blocked"
 priority = 840
 region = "after_last_horizontal_rule"
 visible_blocker = true
+blocked_reason = "permission"
 contains = ["do you want to proceed?", "esc to cancel"]
 all = [
   { any = [
@@ -240,3 +304,15 @@ state = "idle"
 priority = 250
 region = "osc_progress"
 regex = ['^4;0']
+
+# Where the last answer starts, for pane.scroll_to_last_answer (fork issue
+# 325). Measured on Claude Code 2.1.332 fullscreen: a submitted prompt row
+# starts "❯ " at column 0, every answer block starts "⏺ " (● in some builds),
+# a scrolled transcript pins the current turn's prompt on row 0, and
+# scroll:bottom is ctrl+end.
+[answer_anchor]
+region = "above_prompt_box"
+prompt_line_regex = ['^❯\s+\S']
+answer_line_regex = ['^[⏺●]\s+\S']
+pinned_top_rows = 1
+bottom = "ctrl_end"

@@ -30,10 +30,7 @@ fn unique_test_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    PathBuf::from(format!(
-        "/tmp/herdr-client-test-{}-{nanos}",
-        std::process::id()
-    ))
+    support::test_tmp_dir(&format!("herdr-client-test-{}-{nanos}", std::process::id()))
 }
 
 struct SpawnedHerdr {
@@ -126,6 +123,7 @@ fn spawn_client_process_with_args_and_env(
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.args(args);
     cmd.env("HERDR_DISABLE_SOUND", "1");
     cmd.env("XDG_STATE_HOME", runtime_dir.join("state"));
@@ -187,6 +185,7 @@ fn spawn_server_with_config(
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
@@ -195,6 +194,8 @@ fn spawn_server_with_config(
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
 
+    // Read the server's terminal so a chatty server never blocks on a full pty buffer.
+    crate::support::PtyTail::drain(pair.master.try_clone_reader().unwrap());
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
     drop(pair.slave);
@@ -268,8 +269,8 @@ fn client_connects_and_receives_pane_surface() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut stream = UnixStream::connect(&client_socket).expect("should connect to client socket");
     let (version, error) = client_shell_handshake(&mut stream, CURRENT_PROTOCOL, 54, 23)
@@ -299,8 +300,8 @@ fn direct_attach_initial_mouse_capture_follows_config() {
         &client_socket,
         "onboarding = false\n[ui]\nmouse_capture = false\n",
     );
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
     let created = send_json_request(
         &api_socket,
         &serde_json::json!({
@@ -438,6 +439,7 @@ fn client_sees_headless_startup_config_diagnostic() {
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", &config_home);
     cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
@@ -446,6 +448,8 @@ fn client_sees_headless_startup_config_diagnostic() {
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
 
+    // Read the server's terminal so a chatty server never blocks on a full pty buffer.
+    crate::support::PtyTail::drain(pair.master.try_clone_reader().unwrap());
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
     drop(pair.slave);
@@ -454,8 +458,8 @@ fn client_sees_headless_startup_config_diagnostic() {
         _master: Some(pair.master),
         child,
     };
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let client = spawn_client_shell_process(&config_home, &runtime_dir, &api_socket);
     let output = spawn_pty_drain(
@@ -500,6 +504,7 @@ fn server_unreachable_shows_clear_error() {
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_herdr"))
         .arg("client")
+        .env(support::NO_MACHINE_LEASES_ENV, "1")
         .env("HERDR_DISABLE_SOUND", "1")
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_RUNTIME_DIR", &runtime_dir)
@@ -543,8 +548,8 @@ fn server_crash_after_attach_causes_lost_connection_error() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let mut spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     // Attach a real thin client (client subcommand) through PTY so handshake and
     // terminal setup paths are exercised.
@@ -671,6 +676,8 @@ struct PtyOutput {
     bytes: Vec<u8>,
     // Keep legacy raw-string watermarks stable even across split UTF-8 reads.
     text: String,
+    /// Set by the reader thread once the PTY reports end of output.
+    eof: bool,
 }
 
 type SharedOutput = std::sync::Arc<Mutex<PtyOutput>>;
@@ -691,6 +698,7 @@ fn spawn_pty_drain(mut reader: Box<dyn Read + Send>) -> SharedOutput {
                 Err(_) => break,
             }
         }
+        thread_output.lock().unwrap_or_else(|p| p.into_inner()).eof = true;
     });
     output
 }
@@ -732,8 +740,8 @@ fn sigwinch_refreshes_host_palette_without_resizing() {
         &client_socket,
         "onboarding = false\n[theme]\nname = \"terminal\"\n",
     );
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
     let client = spawn_client_shell_process(&config_home, &runtime_dir, &api_socket);
     let master = client._master.as_ref().expect("client PTY");
     let output = spawn_pty_drain(master.try_clone_reader().unwrap());
@@ -756,17 +764,17 @@ fn sigwinch_refreshes_host_palette_without_resizing() {
     }
     writer.write_all(light.as_bytes()).unwrap();
     writer.flush().unwrap();
-    // Let startup settle and the resize watcher install its signal handler.
-    thread::sleep(Duration::from_millis(250));
+    let size_before = master.get_size().unwrap();
 
+    // SIGWINCH is ignored until the client installs its handler, so a signal
+    // sent too early is lost. Send it again until the refresh shows up: that
+    // output is the handler's own readiness signal.
     for _ in 0..2 {
         let watermark = output_len(&output);
-        assert_eq!(
-            unsafe { libc::kill(client.child.process_id().unwrap() as i32, libc::SIGWINCH) },
-            0
-        );
+        let pid = client.child.process_id().unwrap() as i32;
         assert!(
-            wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            wait_until(Duration::from_secs(10), Duration::from_millis(50), || {
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGWINCH) }, 0);
                 let captured = read_output(&output);
                 let refreshed = &captured[watermark..];
                 refreshed.contains(queries) && refreshed.contains("\x1b]4;15;?\x1b\\")
@@ -778,6 +786,11 @@ fn sigwinch_refreshes_host_palette_without_resizing() {
             .unwrap();
         writer.flush().unwrap();
     }
+    assert_eq!(
+        master.get_size().unwrap(),
+        size_before,
+        "SIGWINCH must not resize the PTY"
+    );
 
     drop(writer);
     drop(client);
@@ -865,8 +878,8 @@ fn attach_thin_client_with_config(
 ) -> (SpawnedHerdr, SpawnedHerdr, SharedOutput) {
     let spawned_server =
         spawn_server_with_config(config_home, runtime_dir, api_socket, client_socket, config);
-    wait_for_socket(api_socket, Duration::from_secs(10));
-    wait_for_socket(client_socket, Duration::from_secs(10));
+    wait_for_socket(api_socket);
+    wait_for_socket(client_socket);
 
     let thin_client = spawn_client_process(config_home, runtime_dir, api_socket);
     let reader = thin_client
@@ -950,7 +963,7 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
             );
             let output =
                 spawn_pty_drain(client._master.as_ref().unwrap().try_clone_reader().unwrap());
-            wait_for_socket(&api_socket, Duration::from_secs(10));
+            wait_for_socket(&api_socket);
             assert!(wait_until(
                 Duration::from_secs(10),
                 Duration::from_millis(20),
@@ -960,13 +973,14 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
             // Input is gated until Local's active surface is ready, and that readiness can lag
             // the first rendered frame (the unavailable remote must not extend the wait). Retry
             // the write instead of assuming a single write lands, matching the recovered-Local
-            // path below.
+            // path below, with a line a fragment cannot break (see the note above
+            // REMOTE_READY_TIMEOUT).
             assert!(wait_until(Duration::from_secs(10), Duration::from_millis(20), || {
-                if read_output(&output).contains("LOCAL_DIRECT_READY") {
+                if read_output(&output).contains("LOCAL_DIRECT-READY") {
                     return true;
                 }
                 input
-                    .write_all(b"printf 'LOCAL_%s\\n' DIRECT_READY\r")
+                    .write_all(b"echo LOCAL_DIRECT$herdr_test_unset-READY\r")
                     .unwrap();
                 false
             }), "Local must accept input without waiting for SSH (remote selected: {select_remote}): {}", read_output(&output));
@@ -983,6 +997,12 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
         cleanup_test_base(&base);
     }
 }
+
+// The input loops in these tests retype a line until its output appears. Keys are gated one at
+// a time while a surface is not ready, so a retry can reach the shell as a fragment of its line.
+// The lines therefore hold no quotes, braces or operators: a fragment of a quoted line leaves
+// the shell inside a continuation that no later full line closes, and every retry after it is
+// swallowed. `$herdr_test_unset` expands to nothing, so the output differs from the echoed line.
 
 /// CI runners are heavily loaded, and a saved remote can need several connection
 /// attempts plus activation retries (each activation phase has its own deadline)
@@ -1007,8 +1027,8 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     let remote_client = remote_runtime.join("herdr-client.sock");
     let mut remote_server =
         spawn_server(&remote_config, &remote_runtime, &remote_api, &remote_client);
-    wait_for_socket(&remote_api, Duration::from_secs(10));
-    wait_for_socket(&remote_client, Duration::from_secs(10));
+    wait_for_socket(&remote_api);
+    wait_for_socket(&remote_client);
     let created = send_json_request(
         &remote_api,
         &serde_json::json!({
@@ -1106,22 +1126,22 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         );
         assert!(
             wait_until(REMOTE_INPUT_TIMEOUT, Duration::from_millis(100), || {
-                if screen_text().contains(&format!("REMOTE_ALIVE_INPUT_{cycle}")) {
+                if screen_text().contains(&format!("REMOTE_ALIVE-INPUT-{cycle}")) {
                     return true;
                 }
-                write!(
-                    input,
-                    "printf 'REMOTE_%s_INPUT_{cycle}\\n' \"$reconnect_survivor\"\r"
-                )
-                .unwrap();
+                write!(input, "echo REMOTE_$reconnect_survivor-INPUT-{cycle}\r").unwrap();
                 false
             }),
-            "remote reconnect {cycle} must restore visible input and preserve the shell"
+            "remote reconnect {cycle} must restore visible input and preserve the shell: {}\n\
+             remote pane history:\n{}\nssh commands:\n{}",
+            screen_text(),
+            remote_pane_history(&remote_api, remote_pane),
+            fs::read_to_string(&ssh_commands).unwrap_or_default()
         );
     }
 
     let mut local = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
     let created = send_json_request(
         &api_socket,
         &serde_json::json!({
@@ -1131,22 +1151,24 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         .to_string(),
     );
     assert_eq!(created["result"]["type"], "workspace_created");
-    assert!(wait_until(
-        Duration::from_secs(10),
-        Duration::from_millis(20),
-        || screen_text().contains("local-online")
-    ));
+    assert!(
+        wait_until(Duration::from_secs(10), Duration::from_millis(20), || {
+            screen_text().contains("local-online")
+        }),
+        "Local recovery must show its workspace: {}",
+        screen_text()
+    );
 
     support::stop_spawned_herdr(&mut *local.child);
     local.close_master();
     drop(local);
     assert!(
         wait_until(REMOTE_INPUT_TIMEOUT, Duration::from_millis(20), || {
-            if screen_text().contains("REMOTE_SURVIVED") {
+            if screen_text().contains("REMOTE-SURVIVED") {
                 return true;
             }
             input
-                .write_all(b"printf 'REMOTE_%s\\n' SURVIVED\r")
+                .write_all(b"echo REMOTE$herdr_test_unset-SURVIVED\r")
                 .unwrap();
             false
         }),
@@ -1156,7 +1178,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     assert!(client.child.try_wait().unwrap().is_none());
 
     let restarted = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
     let created = send_json_request(
         &api_socket,
         &serde_json::json!({
@@ -1214,11 +1236,11 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         );
         assert!(
             wait_until(Duration::from_secs(3), Duration::from_millis(100), || {
-                if screen_text().contains("LOCAL_INPUT_WHILE_REMOTE_STALLED") {
+                if screen_text().contains("LOCAL_INPUT-WHILE_REMOTE_STALLED") {
                     return true;
                 }
                 input
-                    .write_all(b"printf 'LOCAL_%s\\n' INPUT_WHILE_REMOTE_STALLED\r")
+                    .write_all(b"echo LOCAL_INPUT$herdr_test_unset-WHILE_REMOTE_STALLED\r")
                     .unwrap();
                 false
             }),
@@ -1268,11 +1290,11 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     // A coherent frame precedes the final host-effects fence; input stays gated until then.
     assert!(
         wait_until(REMOTE_INPUT_TIMEOUT, Duration::from_millis(100), || {
-            if screen_text().contains("LOCAL_INPUT_RECOVERED") {
+            if screen_text().contains("LOCAL_INPUT-RECOVERED") {
                 return true;
             }
             input
-                .write_all(b"printf 'LOCAL_%s\\n' INPUT_RECOVERED\r")
+                .write_all(b"echo LOCAL_INPUT$herdr_test_unset-RECOVERED\r")
                 .unwrap();
             false
         }),
@@ -1296,8 +1318,8 @@ fn client_shell_detaches_restores_and_freshly_reattaches_to_current_state() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let mut server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let created = send_json_request(
         &api_socket,
@@ -1445,6 +1467,20 @@ fn wait_for_pane_terminal_title(socket_path: &PathBuf, pane_id: &str, expected: 
         thread::sleep(Duration::from_millis(20));
     }
     panic!("pane {pane_id} did not report terminal title {expected:?}");
+}
+
+/// The pane's recent lines as its own server holds them, for a failure message: the client's
+/// screen shows only the last rows, not the input that put the shell in its state.
+fn remote_pane_history(socket_path: &PathBuf, pane_id: &str) -> String {
+    let request = serde_json::json!({
+        "id": "pane-history",
+        "method": "pane.read",
+        "params": {"pane_id": pane_id, "source": "recent", "lines": 400},
+    });
+    let response = send_json_request(socket_path, &request.to_string());
+    response["result"]["read"]["text"]
+        .as_str()
+        .map_or_else(|| response.to_string(), str::to_string)
 }
 
 fn send_pane_shell_command(socket_path: &PathBuf, pane_id: &str, command: &str) {
@@ -1597,8 +1633,12 @@ fn drain_until_client_exits(
         }
         thread::sleep(Duration::from_millis(20));
     }
-    // Give the reader thread a beat to flush trailing teardown bytes.
-    thread::sleep(Duration::from_millis(100));
+    // The reader thread flags end of output once the PTY is drained, so the
+    // trailing teardown bytes are in. Bounded: a descendant holding the slave
+    // open keeps the PTY alive, and the bytes read so far are what counts.
+    wait_until(Duration::from_secs(2), Duration::from_millis(10), || {
+        output.lock().unwrap_or_else(|p| p.into_inner()).eof
+    });
     let full = read_output(output);
     assert!(exited, "thin client should exit; output: {full:?}");
     full.get(since..).unwrap_or_default().to_string()
@@ -1710,8 +1750,8 @@ fn client_exits_cleanly_when_terminal_and_transport_hang_up() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let mut spawned_server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut thin_client = spawn_client_process(&config_home, &runtime_dir, &api_socket);
     read_until_client_attaches(&thin_client);
@@ -1769,8 +1809,8 @@ fn client_exits_cleanly_when_terminal_hangs_up() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned_server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut thin_client = spawn_client_process(&config_home, &runtime_dir, &api_socket);
     let attached_output = read_until_client_attaches(&thin_client);
@@ -1816,8 +1856,8 @@ fn client_receives_pane_surface_after_pane_output() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut stream = UnixStream::connect(&client_socket).expect("should connect to client socket");
     let (version, error) = client_shell_handshake(&mut stream, CURRENT_PROTOCOL, 54, 23)
@@ -1904,8 +1944,8 @@ fn unavailable_restored_pane_keeps_saved_cwd_in_server() {
     .unwrap();
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let workspaces = send_json_request(
         &api_socket,
@@ -1967,7 +2007,7 @@ fn unavailable_restored_pane_keeps_saved_cwd_in_server() {
 
     fs::create_dir(missing_cwd).unwrap();
     let restarted = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
     let recovered = send_json_request(
         &api_socket,
         &format!(r#"{{"id":"recovered","method":"pane.get","params":{{"pane_id":"{pane_id}"}}}}"#),
@@ -1988,6 +2028,76 @@ fn unavailable_restored_pane_keeps_saved_cwd_in_server() {
     cleanup_spawned_herdr(restarted, base);
 }
 
+/// runtime-seam V15: a pane restored from `session.json` runs its program in
+/// the saved directory, not only reports it (the spawn goes through the pane
+/// backend seam like a new pane).
+#[test]
+fn restored_pane_program_runs_in_the_saved_cwd() {
+    let _lock = test_lock();
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let api_socket = runtime_dir.join("herdr.sock");
+    let client_socket = runtime_dir.join("herdr-client.sock");
+    let data_dir = config_home.join(app_dir_name());
+    let saved_cwd = base.join("saved-cwd-for-test");
+    fs::create_dir_all(&saved_cwd).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+    let saved_cwd_text = saved_cwd.to_str().expect("test cwd should be UTF-8");
+    let session = serde_json::json!({
+        "version": 2,
+        "workspaces": [{
+            "custom_name": "saved-cwd",
+            "layout": { "Pane": 0 },
+            "panes": { "0": { "cwd": saved_cwd_text } },
+            "zoomed": false,
+            "focused": 0,
+            "root_pane": 0
+        }],
+        "active": 0,
+        "selected": 0
+    });
+    fs::write(
+        data_dir.join("session.json"),
+        serde_json::to_vec_pretty(&session).unwrap(),
+    )
+    .unwrap();
+
+    let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
+    wait_for_socket(&api_socket);
+    let workspaces = send_json_request(
+        &api_socket,
+        r#"{"id":"workspace_list","method":"workspace.list","params":{}}"#,
+    );
+    let workspace_id = workspaces["result"]["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|workspace| workspace["label"] == "saved-cwd")
+        .and_then(|workspace| workspace["workspace_id"].as_str())
+        .expect("server should restore the saved workspace")
+        .to_owned();
+    let pane_id = first_pane_id_in_workspace(&api_socket, &workspace_id);
+
+    let marker = base.join("restored-pwd.txt");
+    send_pane_shell_command(
+        &api_socket,
+        &pane_id,
+        &format!("pwd -P > '{}'", marker.display()),
+    );
+    assert!(
+        wait_until(Duration::from_secs(10), Duration::from_millis(20), || {
+            fs::read_to_string(&marker).is_ok_and(|text| text.ends_with('\n'))
+        }),
+        "the restored pane's shell never wrote its directory"
+    );
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap().trim_end(),
+        fs::canonicalize(&saved_cwd).unwrap().to_str().unwrap()
+    );
+    cleanup_spawned_herdr(spawned, base);
+}
+
 #[test]
 fn graceful_shutdown_sends_server_shutdown_to_client() {
     // Issue 2 fix: SIGINT triggers initiate_shutdown → ServerShutdown
@@ -2000,8 +2110,8 @@ fn graceful_shutdown_sends_server_shutdown_to_client() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let mut spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut stream = UnixStream::connect(&client_socket).expect("should connect to client socket");
     let (version, error) = client_shell_handshake(&mut stream, CURRENT_PROTOCOL, 54, 23)
@@ -2079,6 +2189,7 @@ fn client_receives_notify_on_agent_state_change() {
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", &config_home);
     cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
@@ -2087,6 +2198,8 @@ fn client_receives_notify_on_agent_state_change() {
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
 
+    // Read the server's terminal so a chatty server never blocks on a full pty buffer.
+    crate::support::PtyTail::drain(pair.master.try_clone_reader().unwrap());
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
     drop(pair.slave);
@@ -2095,8 +2208,8 @@ fn client_receives_notify_on_agent_state_change() {
         _master: Some(pair.master),
         child,
     };
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut stream = UnixStream::connect(&client_socket).expect("should connect");
     let (version, error) = client_shell_handshake(&mut stream, CURRENT_PROTOCOL, 54, 23)

@@ -15,6 +15,30 @@ pub(super) fn merged_config_diagnostic(
     }
 }
 
+/// Shown while the endpoint's server cannot reach macOS services, as after a
+/// logout took its login session (fork issue 228).
+pub(super) const MACOS_SERVICES_LOST_NOTICE: &str = "server lost its macOS session: DNS, keychain and launchctl fail in its panes; run `herdr server restart` from Terminal.app";
+
+/// The endpoint's warning line: a server that lost its macOS session, then its
+/// config diagnostic.
+pub(super) fn endpoint_diagnostic(
+    snapshot: &crate::protocol::ClientShellSnapshot,
+) -> Option<String> {
+    let lost = snapshot
+        .resource_facts
+        .as_ref()
+        .and_then(|facts| facts.macos_services_lost)
+        .unwrap_or(false);
+    match (lost, snapshot.config_diagnostic.as_deref()) {
+        (true, Some(config)) => Some(format!(
+            "{}\n{config}",
+            crate::build_info::named(MACOS_SERVICES_LOST_NOTICE)
+        )),
+        (true, None) => Some(crate::build_info::named(MACOS_SERVICES_LOST_NOTICE).into_owned()),
+        (false, config) => config.map(str::to_owned),
+    }
+}
+
 impl ClientShellState {
     pub(super) fn refresh_host_palette(&mut self) -> bool {
         let effective = crate::app::client_palette_for_appearance(
@@ -46,12 +70,9 @@ impl ClientShellState {
 
     pub(super) fn set_local_config_diagnostic(&mut self, diagnostic: Option<String>) {
         self.local_config_diagnostic = diagnostic;
-        self.config_diagnostic = merged_config_diagnostic(
-            self.local_config_diagnostic.as_deref(),
-            self.snapshot
-                .as_deref()
-                .and_then(|snapshot| snapshot.config_diagnostic.as_deref()),
-        );
+        let endpoint = self.snapshot.as_deref().and_then(endpoint_diagnostic);
+        self.config_diagnostic =
+            merged_config_diagnostic(self.local_config_diagnostic.as_deref(), endpoint.as_deref());
     }
 
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
@@ -136,6 +157,52 @@ impl ClientShellConfig {
     pub(crate) fn from_config(config: &Config) -> Self {
         let theme_runtime = crate::app::client_theme_runtime_from_config(config);
         Self {
+            show_host: config.ui.show_host,
+            notification_center_position: config.ui.notification_center_position,
+            show_pane_todos: config.ui.show_pane_todo_indicator,
+            todo_color: config
+                .ui
+                .pane_todo_color
+                .as_deref()
+                .map(crate::config::parse_color),
+            display_panes_duration: std::time::Duration::from_millis(
+                crate::config::clamp_display_panes_ms(config.ui.display_panes_ms),
+            ),
+            repeat_time: std::time::Duration::from_millis(crate::config::clamp_repeat_time_ms(
+                config.ui.repeat_time_ms,
+            )),
+            follow_workspace: true,
+            follow_agent: true,
+            host_background: None,
+            sidebar_overflow: config.ui.sidebar_overflow,
+            sidebar_fog: config.sidebar_fog().0,
+            sidebar_fog_tint: config.sidebar_fog().1,
+            sidebar_fade: config.sidebar_fade(),
+            sidebar_fog_style: config.sidebar_fog_style(),
+
+            sidebar_style: config.ui.sidebar_style,
+            sidebar_active_border: config.ui.sidebar_active_border,
+            sidebar_border_style: config.ui.pane_border_active_style,
+            sidebar_border_color: config
+                .ui
+                .pane_border_active_color
+                .as_deref()
+                .map(crate::config::parse_color),
+            show_workspace_numbers: config.ui.show_workspace_numbers,
+            show_agent_numbers: config.ui.show_agent_numbers,
+            workspace_number_color: config
+                .ui
+                .workspace_number_color
+                .as_deref()
+                .map(crate::config::parse_color),
+            agent_number_color: config
+                .ui
+                .agent_number_color
+                .as_deref()
+                .map(crate::config::parse_color),
+            workspace_number_prefix: config.ui.workspace_number_prefix.clone(),
+            agent_number_prefix: config.ui.agent_number_prefix.clone(),
+
             sidebar_width: config.ui.sidebar_width,
             sidebar_min_width: config.ui.sidebar_min_width,
             sidebar_max_width: config.ui.sidebar_max_width,
@@ -147,10 +214,25 @@ impl ClientShellConfig {
             spaces: config.ui.sidebar.spaces.clone(),
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
+            agent_panel_order: config.ui.agent_panel_status_order(),
+            spaces_grouping: config.ui.spaces_grouping,
+            workspace_sort: config.ui.workspace_sort,
+            state_presentation: super::state_presentation::StatePresentation::from_config(config),
+            status_spinner: config.ui.status_spinner,
+            status_spinner_interval: std::time::Duration::from_millis(
+                config.ui.status_spinner_ms.clamp(
+                    crate::config::MIN_STATUS_SPINNER_MS,
+                    crate::config::MAX_STATUS_SPINNER_MS,
+                ),
+            ),
+            spinner_frame: 0,
+            sort_motion: super::sort_motion::SortMotion::from_config(config),
             status_indicators: config.ui.status_indicators,
             sound_enabled: config.ui.sound.enabled,
+            show_agent_labels_on_pane_borders: config.ui.show_agent_labels_on_pane_borders,
             toast_delivery: config.ui.toast.delivery,
             toast_delay_seconds: config.ui.toast.delay_seconds,
+            herdr_toast: config.ui.toast.herdr,
             toast_position: config.ui.toast.herdr.position,
             copy_on_select: config.ui.copy_on_select,
             clipboard_toast_enabled: config.ui.toast.clipboard.enabled,
@@ -170,8 +252,11 @@ impl ClientShellConfig {
             prompt_new_tab_name: config.ui.prompt_new_tab_name,
             prompt_new_workspace_name: config.ui.prompt_new_workspace_name,
             confirm_close: config.ui.confirm_close,
+            palette_send_default_mode: config.palette.send.default_mode,
+            palette_send_busy: config.palette.send.busy,
             mouse_capture: config.ui.mouse_capture,
             mouse_scroll_lines: config.ui.mouse_scroll_lines(),
+            smooth_scroll: config.ui.smooth_scroll,
             right_click_passthrough_modifiers: config.ui.right_click_passthrough_modifiers(),
             redraw_on_focus_gained: config.ui.redraw_on_focus_gained,
             switch_ascii_input_source_in_prefix: config
@@ -358,11 +443,58 @@ impl ClientShellConfig {
             }
         }
 
+        if !invalid_section("palette") {
+            self.palette_send_default_mode = config.palette.send.default_mode;
+            self.palette_send_busy = config.palette.send.busy;
+        }
+
         if !invalid_section("ui") {
             if let Some(diagnostic) = config.invalid_sidebar_bounds_diagnostic() {
                 diagnostics.push(format!("{diagnostic}; keeping previous [ui] settings"));
             } else {
                 let ui = &config.ui;
+                self.display_panes_duration = std::time::Duration::from_millis(
+                    crate::config::clamp_display_panes_ms(ui.display_panes_ms),
+                );
+                self.repeat_time = std::time::Duration::from_millis(
+                    crate::config::clamp_repeat_time_ms(ui.repeat_time_ms),
+                );
+                self.show_host = ui.show_host;
+                self.notification_center_position = ui.notification_center_position;
+                self.show_pane_todos = ui.show_pane_todo_indicator;
+                self.todo_color = ui
+                    .pane_todo_color
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.sidebar_overflow = config.ui.sidebar_overflow;
+                self.sidebar_fog = config.sidebar_fog().0;
+                self.sidebar_fog_tint = config.sidebar_fog().1;
+                self.sidebar_fade = config.sidebar_fade();
+                self.sidebar_fog_style = config.sidebar_fog_style();
+
+                self.sidebar_style = config.ui.sidebar_style;
+                self.sidebar_active_border = config.ui.sidebar_active_border;
+                self.sidebar_border_style = config.ui.pane_border_active_style;
+                self.sidebar_border_color = config
+                    .ui
+                    .pane_border_active_color
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.show_workspace_numbers = config.ui.show_workspace_numbers;
+                self.show_agent_numbers = config.ui.show_agent_numbers;
+                self.workspace_number_color = config
+                    .ui
+                    .workspace_number_color
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.agent_number_color = config
+                    .ui
+                    .agent_number_color
+                    .as_deref()
+                    .map(crate::config::parse_color);
+                self.workspace_number_prefix = config.ui.workspace_number_prefix.clone();
+                self.agent_number_prefix = config.ui.agent_number_prefix.clone();
+
                 diagnostics.extend(ui.sound.diagnostics());
                 self.sidebar_width = ui.sidebar_width;
                 self.sidebar_min_width = ui.sidebar_min_width;
@@ -374,10 +506,25 @@ impl ClientShellConfig {
                 self.spaces = ui.sidebar.spaces.clone();
                 self.agents = ui.sidebar.agents.clone();
                 self.agent_panel_sort = ui.agent_panel_sort;
+                self.agent_panel_order = ui.agent_panel_status_order();
+                self.spaces_grouping = ui.spaces_grouping;
+                self.workspace_sort = ui.workspace_sort;
+                diagnostics.extend(ui.status_order_diagnostics());
+                self.state_presentation =
+                    super::state_presentation::StatePresentation::from_config(config);
+                self.status_spinner = ui.status_spinner;
+                self.status_spinner_interval =
+                    std::time::Duration::from_millis(ui.status_spinner_ms.clamp(
+                        crate::config::MIN_STATUS_SPINNER_MS,
+                        crate::config::MAX_STATUS_SPINNER_MS,
+                    ));
+                self.sort_motion.apply_live_config(config);
                 self.status_indicators = ui.status_indicators;
                 self.sound_enabled = ui.sound.enabled;
+                self.show_agent_labels_on_pane_borders = ui.show_agent_labels_on_pane_borders;
                 self.toast_delivery = ui.toast.delivery;
                 self.toast_delay_seconds = ui.toast.delay_seconds;
+                self.herdr_toast = ui.toast.herdr;
                 self.toast_position = ui.toast.herdr.position;
                 self.copy_on_select = ui.copy_on_select;
                 self.clipboard_toast_enabled = ui.toast.clipboard.enabled;
@@ -387,6 +534,7 @@ impl ClientShellConfig {
                 self.confirm_close = ui.confirm_close;
                 self.mouse_capture = ui.mouse_capture;
                 self.mouse_scroll_lines = ui.mouse_scroll_lines();
+                self.smooth_scroll = ui.smooth_scroll;
                 self.right_click_passthrough_modifiers = ui.right_click_passthrough_modifiers();
                 self.redraw_on_focus_gained = ui.redraw_on_focus_gained;
             }
@@ -425,7 +573,13 @@ impl ClientShellConfig {
 
         let sidebar_width = if sidebar_collapsed {
             match self.sidebar_collapsed_mode {
-                SidebarCollapsedModeConfig::Compact => 4,
+                SidebarCollapsedModeConfig::Compact => {
+                    4 + u16::from(matches!(
+                        self.sidebar_active_border,
+                        crate::config::SidebarActiveBorderConfig::Left
+                            | crate::config::SidebarActiveBorderConfig::Right
+                    ))
+                }
                 SidebarCollapsedModeConfig::Hidden => 0,
             }
         } else {
@@ -506,6 +660,7 @@ mod tests {
         next.ui.tab_bar_position = TabBarPositionConfig::Bottom;
         next.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
         next.ui.status_indicators = crate::config::StatusIndicatorStyle::Symbols;
+        next.ui.show_agent_labels_on_pane_borders = true;
         next.ui.sidebar.agents = toml::from_str("rows = [[{ token = 'machine', rules = [{ equals = 'Local', bold = true }] }]]\nrow_gap = 2").unwrap();
         next.keys.prefix = crate::config::BindingConfig::one("ctrl+a");
 
@@ -523,6 +678,7 @@ mod tests {
             crate::config::StatusIndicatorStyle::Symbols
         );
         assert_eq!(shell.agents.row_gap, 2);
+        assert!(shell.show_agent_labels_on_pane_borders);
         assert_eq!(
             shell.agents.rows[0][0]
                 .style_for_value("Local")
@@ -537,10 +693,40 @@ mod tests {
             &["ui".to_owned(), "keys".to_owned()],
         );
         assert_eq!(shell.agents, previous);
+        assert!(shell.show_agent_labels_on_pane_borders);
         assert_eq!(
             shell.keybinds.prefix,
             vec![(KeyCode::Char('a'), KeyModifiers::CONTROL)]
         );
+        shell.apply_live_config(&Config::default(), &[], &[]);
+        assert!(!shell.show_agent_labels_on_pane_borders);
+    }
+
+    #[test]
+    fn repeat_time_above_the_bound_is_held_to_ten_seconds() {
+        let mut config = Config::default();
+        config.ui.repeat_time_ms = 999_999;
+        let shell = ClientShellConfig::from_config(&config);
+        assert_eq!(shell.repeat_time, std::time::Duration::from_secs(10));
+
+        let mut live = ClientShellConfig::from_config(&Config::default());
+        live.apply_live_config(&config, &[], &[]);
+        assert_eq!(live.repeat_time, std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn live_reload_turns_the_repeat_window_on_and_off() {
+        let mut shell = ClientShellConfig::from_config(&Config::default());
+        assert!(shell.repeat_time.is_zero());
+        let mut on = Config::default();
+        on.ui.repeat_time_ms = 400;
+        shell.apply_live_config(&on, &[], &[]);
+        assert_eq!(shell.repeat_time, std::time::Duration::from_millis(400));
+        // An invalid [ui] section keeps the window as it was.
+        shell.apply_live_config(&Config::default(), &[], &["ui".to_owned()]);
+        assert_eq!(shell.repeat_time, std::time::Duration::from_millis(400));
+        shell.apply_live_config(&Config::default(), &[], &[]);
+        assert!(shell.repeat_time.is_zero());
     }
 
     #[test]

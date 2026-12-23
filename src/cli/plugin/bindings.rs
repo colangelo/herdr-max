@@ -8,7 +8,9 @@ use crate::api::schema::plugins::{
     PluginPaneFocusProjection, PluginPaneOpenProjection, PluginSetEnabledProjection,
     PluginUnlinkProjection,
 };
-use crate::api::schema::{Method, PluginInvocationContext, PluginPanePlacement, SplitDirection};
+use crate::api::schema::{
+    Method, PluginInvocationContext, PluginPanePlacement, PluginPopupCloseParams, SplitDirection,
+};
 use crate::cli::projection::{self, Input, ParseError};
 use crate::popup_size::PopupSize;
 
@@ -67,6 +69,9 @@ pub(crate) fn limit() -> Input<Option<usize>> {
     })
 }
 
+// Fork #208 explicitly makes popup discoverable in help and completions.
+const FORK_VISIBLE_PLACEMENTS: &[&str] = &["popup"];
+
 const PLACEMENTS: [(&str, PluginPanePlacement, bool); 6] = [
     ("overlay", PluginPanePlacement::Overlay, false),
     ("popup", PluginPanePlacement::Popup, true),
@@ -94,9 +99,9 @@ pub(crate) fn placement() -> Input<Option<PluginPanePlacement>> {
     })
     .configure(|arg| {
         arg.value_parser(clap::builder::PossibleValuesParser::new(
-            PLACEMENTS
-                .iter()
-                .map(|(name, _, hidden)| PossibleValue::new(*name).hide(*hidden)),
+            PLACEMENTS.iter().map(|(name, _, hidden)| {
+                PossibleValue::new(*name).hide(*hidden && !FORK_VISIBLE_PLACEMENTS.contains(name))
+            }),
         ))
     })
 }
@@ -448,9 +453,13 @@ mod tests {
             .unwrap()
             .render_long_help()
             .to_string();
-        for hidden in ["--width", "--height", "popup", "fullscreen"] {
+        for hidden in ["--width", "--height", "popup", "fullscreen"]
+            .into_iter()
+            .filter(|value| !FORK_VISIBLE_PLACEMENTS.contains(value))
+        {
             assert!(!help.contains(hidden), "{help}");
         }
+        assert!(help.contains("popup"), "{help}");
         for placement in ["popup", "fullscreen"] {
             assert!(matches!(
                 parse(&[
@@ -481,4 +490,36 @@ mod tests {
             matches!(parse(&["pane", "open", "--help"]), Err(ParseError::Clap(error)) if error.kind() == clap::error::ErrorKind::DisplayHelp)
         );
     }
+}
+
+projection::cli_projection! { pub(crate) PluginPopupCloseProjection for PluginPopupCloseParams {
+    plugin_id => projection::Field::new(String::new()).input(Input::value("plugin", "ID", |slot, value| {
+        *slot = value.to_owned(); Ok(())
+    }).once().help("Close the popup only if this plugin opened it")),
+} }
+
+const POPUP_LEAVES: &[projection::Leaf] = &[projection::Leaf {
+    name: "close",
+    about: "Close the open popup",
+    id: "cli:popup:close",
+    arguments: PluginPopupCloseProjection::arguments,
+    method: |matches| {
+        if matches.value_source("plugin") == Some(clap::parser::ValueSource::CommandLine) {
+            PluginPopupCloseProjection::from_matches(matches).map(Method::PluginPopupClose)
+        } else {
+            Ok(Method::PopupClose(
+                crate::api::schema::EmptyParams::default(),
+            ))
+        }
+    },
+}];
+pub(crate) fn popup_command() -> Command {
+    Command::new("popup")
+        .about("Manage the session popup over the socket API")
+        .override_usage("herdr popup [COMMAND]")
+        .subcommand_required(true)
+        .subcommands(POPUP_LEAVES.iter().map(projection::Leaf::command))
+}
+pub(crate) fn popup_request(args: &[String]) -> Result<crate::api::schema::Request, ParseError> {
+    projection::group_request(popup_command(), POPUP_LEAVES, args)
 }

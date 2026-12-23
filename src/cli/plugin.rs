@@ -1,3 +1,4 @@
+use crate::build_info::{named_eprintln, named_println};
 use std::fmt;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -37,7 +38,7 @@ pub(super) fn run_plugin_command(args: &[String]) -> std::io::Result<i32> {
         Ok(parsed) => parsed,
         Err(ParseError::Io(error)) => return Err(error),
         Err(ParseError::Usage(message)) => {
-            eprintln!("{message}");
+            named_eprintln!("{message}");
             return Ok(2);
         }
         Err(ParseError::Clap(error)) => return super::print_clap_error(&error),
@@ -63,11 +64,11 @@ fn plugin_link(params: PluginLinkParams) -> std::io::Result<i32> {
 
 fn plugin_config_dir_command(args: &[String]) -> std::io::Result<i32> {
     let Some(plugin_id) = args.first() else {
-        eprintln!("usage: herdr plugin config-dir <plugin_id>");
+        named_eprintln!("usage: herdr plugin config-dir <plugin_id>");
         return Ok(2);
     };
     if args.len() != 1 {
-        eprintln!("usage: herdr plugin config-dir <plugin_id>");
+        named_eprintln!("usage: herdr plugin config-dir <plugin_id>");
         return Ok(2);
     }
     let path = crate::plugin_paths::plugin_config_dir(plugin_id);
@@ -139,20 +140,20 @@ fn plugin_install(args: &[String]) -> std::io::Result<i32> {
     } = match parse_plugin_install_args(args) {
         Ok(args) => args,
         Err(err) => {
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             return Ok(2);
         }
     };
 
     if !yes && !io::stdin().is_terminal() {
-        eprintln!("remote plugin install requires --yes when stdin is not interactive");
+        named_eprintln!("remote plugin install requires --yes when stdin is not interactive");
         return Ok(2);
     }
 
     match install_github_plugin(source, requested_ref, yes, true, None) {
         Ok(code) => Ok(code),
         Err(err) => {
-            eprintln!("{err}");
+            named_eprintln!("{err}");
             Ok(1)
         }
     }
@@ -165,7 +166,7 @@ fn plugin_update(args: &[String]) -> std::io::Result<i32> {
         match arg.as_str() {
             "--yes" | "-y" => yes = true,
             other if other.starts_with('-') => {
-                eprintln!("unknown option: {other}");
+                named_eprintln!("unknown option: {other}");
                 return Ok(2);
             }
             _ => targets.push(arg.as_str()),
@@ -189,7 +190,7 @@ fn plugin_update(args: &[String]) -> std::io::Result<i32> {
                 let source = match GithubPluginSource::parse(target) {
                     Ok(source) => source,
                     Err(err) => {
-                        eprintln!("{err}");
+                        named_eprintln!("{err}");
                         return Ok(2);
                     }
                 };
@@ -200,11 +201,11 @@ fn plugin_update(args: &[String]) -> std::io::Result<i32> {
                 installed.iter().find(|plugin| plugin.plugin_id == target)
             };
             let Some(plugin) = plugin else {
-                eprintln!("plugin not installed: {target}");
+                named_eprintln!("plugin not installed: {target}");
                 return Ok(1);
             };
             if plugin.source.kind != PluginSourceKind::Github {
-                eprintln!("plugin is locally linked and cannot be updated: {target}");
+                named_eprintln!("plugin is locally linked and cannot be updated: {target}");
                 return Ok(1);
             }
             if !plugins
@@ -218,11 +219,11 @@ fn plugin_update(args: &[String]) -> std::io::Result<i32> {
     };
 
     if plugins.is_empty() {
-        println!("No GitHub-managed plugins installed.");
+        named_println!("No GitHub-managed plugins installed.");
         return Ok(0);
     }
     if !yes && !io::stdin().is_terminal() {
-        eprintln!("plugin update requires --yes when stdin is not interactive");
+        named_eprintln!("plugin update requires --yes when stdin is not interactive");
         return Ok(2);
     }
 
@@ -232,7 +233,7 @@ fn plugin_update(args: &[String]) -> std::io::Result<i32> {
         let source = match GithubPluginSource::from_installed(&plugin) {
             Ok(source) => source,
             Err(err) => {
-                eprintln!("error updating {plugin_id}: {err}");
+                named_eprintln!("error updating {plugin_id}: {err}");
                 exit_code = 1;
                 continue;
             }
@@ -246,7 +247,7 @@ fn plugin_update(args: &[String]) -> std::io::Result<i32> {
         ) {
             Ok(code) => exit_code = exit_code.max(code),
             Err(err) => {
-                eprintln!("error updating {plugin_id}: {err}");
+                named_eprintln!("error updating {plugin_id}: {err}");
                 exit_code = 1;
             }
         }
@@ -289,7 +290,7 @@ fn install_github_plugin(
                 .and_then(|plugin| plugin.source.resolved_commit.as_deref())
                 == Some(resolved_commit.as_str())
         {
-            println!("{} is already up to date.", preview_plugin.plugin_id);
+            named_println!("{} is already up to date.", preview_plugin.plugin_id);
             return Ok(true);
         }
 
@@ -302,7 +303,7 @@ fn install_github_plugin(
             "Install this plugin?"
         };
         if !yes && !confirm(prompt)? {
-            eprintln!(
+            named_eprintln!(
                 "plugin {} cancelled",
                 if updating { "update" } else { "install" }
             );
@@ -363,13 +364,13 @@ fn install_github_plugin(
                 return Err(err);
             }
         };
-        println!(
+        named_println!(
             "{} {} from {}.",
             if updating { "Updated" } else { "Installed" },
             plugin.plugin_id,
             source.display()
         );
-        println!(
+        named_println!(
             "Config: {}",
             crate::plugin_paths::plugin_config_dir(&plugin.plugin_id).display()
         );
@@ -379,7 +380,7 @@ fn install_github_plugin(
     install_result.map(|cleanup| {
         if cleanup {
             if let Err(err) = crate::plugin_installations::cleanup() {
-                eprintln!("Plugin cleanup deferred: {err}");
+                named_eprintln!("Plugin cleanup deferred: {err}");
             }
         }
         0
@@ -388,11 +389,11 @@ fn install_github_plugin(
 
 fn plugin_uninstall(args: &[String]) -> std::io::Result<i32> {
     let Some(target) = args.first() else {
-        eprintln!("usage: herdr plugin uninstall <plugin_id|owner/repo[/subdir...]>");
+        named_eprintln!("usage: herdr plugin uninstall <plugin_id|owner/repo[/subdir...]>");
         return Ok(2);
     };
     if args.len() != 1 {
-        eprintln!("usage: herdr plugin uninstall <plugin_id|owner/repo[/subdir...]>");
+        named_eprintln!("usage: herdr plugin uninstall <plugin_id|owner/repo[/subdir...]>");
         return Ok(2);
     }
 
@@ -400,7 +401,7 @@ fn plugin_uninstall(args: &[String]) -> std::io::Result<i32> {
         Ok(source) => {
             let existing = installed_plugin_by_github_source(&source)?;
             let Some(existing) = existing else {
-                eprintln!("plugin not installed: {}", source.display());
+                named_eprintln!("plugin not installed: {}", source.display());
                 return Ok(1);
             };
             (existing.plugin_id.clone(), Some(existing))
@@ -431,7 +432,7 @@ fn plugin_uninstall(args: &[String]) -> std::io::Result<i32> {
                 return super::print_response(&response);
             }
             if response["result"]["removed"].as_bool() == Some(false) {
-                eprintln!("plugin not installed: {target}");
+                named_eprintln!("plugin not installed: {target}");
                 return Ok(1);
             }
         }
@@ -442,14 +443,14 @@ fn plugin_uninstall(args: &[String]) -> std::io::Result<i32> {
                 before != plugins.len()
             })?;
             if !removed {
-                eprintln!("plugin not installed: {target}");
+                named_eprintln!("plugin not installed: {target}");
                 return Ok(1);
             }
         }
         Err(err) => return Err(err),
     }
 
-    println!("Uninstalled {plugin_id}.");
+    named_println!("Uninstalled {plugin_id}.");
     Ok(0)
 }
 
@@ -764,9 +765,7 @@ fn live_installed_plugin_info(plugin_id: &str) -> std::io::Result<Option<Install
         }),
     })?;
     if response.get("error").is_some() {
-        return Err(std::io::Error::other(
-            serde_json::to_string(&response).unwrap(),
-        ));
+        return Err(std::io::Error::other(super::json_text(&response)));
     }
     plugin_info_from_list_response(response)
 }
@@ -788,9 +787,7 @@ fn live_installed_plugins() -> std::io::Result<Vec<InstalledPluginInfo>> {
         method: Method::PluginList(PluginListParams { plugin_id: None }),
     })?;
     if response.get("error").is_some() {
-        return Err(std::io::Error::other(
-            serde_json::to_string(&response).unwrap(),
-        ));
+        return Err(std::io::Error::other(super::json_text(&response)));
     }
     plugin_list_from_response(response)
 }
@@ -890,10 +887,22 @@ fn print_plugin_list_human(response: &serde_json::Value) -> std::io::Result<i32>
         return super::print_response(response);
     };
     if plugins.is_empty() {
-        println!("No plugins installed.");
+        named_println!("No plugins installed.");
         return Ok(0);
     }
-    println!(
+    print!("{}", plugin_list_text(&plugins));
+    Ok(0)
+}
+
+/// The installed-plugins list as printed. Far strings go through
+/// `target::shown`. The config folder is this Mac's, so a remote target
+/// omits it: the far reply does not carry the far one.
+fn plugin_list_text(plugins: &[InstalledPluginInfo]) -> String {
+    use super::target::shown;
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
         "{} plugin{} installed:",
         plugins.len(),
         if plugins.len() == 1 { "" } else { "s" }
@@ -909,45 +918,50 @@ fn print_plugin_list_human(response: &serde_json::Value) -> std::io::Result<i32>
         } else {
             format!("; {} warning(s)", plugin.warnings.len())
         };
-        println!(
+        let _ = writeln!(
+            out,
             "- {} ({}) {} [{}{}]",
-            plugin.plugin_id,
-            plugin.name,
+            shown(&plugin.plugin_id),
+            shown(&plugin.name),
             enabled,
-            source_display(&plugin),
+            source_display(plugin),
             warning
         );
-        println!(
-            "  config: {}",
-            crate::plugin_paths::plugin_config_dir(&plugin.plugin_id).display()
-        );
-        for warning in plugin.warnings {
-            println!("  warning: {warning}");
+        if !super::target::is_remote() {
+            let _ = writeln!(
+                out,
+                "  config: {}",
+                crate::plugin_paths::plugin_config_dir(&plugin.plugin_id).display()
+            );
+        }
+        for warning in &plugin.warnings {
+            let _ = writeln!(out, "  warning: {}", shown(warning));
         }
     }
-    Ok(0)
+    out
 }
 
 fn source_display(plugin: &InstalledPluginInfo) -> String {
     match plugin.source.kind {
         PluginSourceKind::Github => {
-            let owner = plugin.source.owner.as_deref().unwrap_or("unknown");
-            let repo = plugin.source.repo.as_deref().unwrap_or("unknown");
+            let owner = super::target::shown(plugin.source.owner.as_deref().unwrap_or("unknown"));
+            let repo = super::target::shown(plugin.source.repo.as_deref().unwrap_or("unknown"));
             let subdir = plugin
                 .source
                 .subdir
                 .as_deref()
-                .map(|subdir| format!("/{subdir}"))
+                .map(|subdir| format!("/{}", super::target::shown(subdir)))
                 .unwrap_or_default();
             let reference = plugin
                 .source
                 .requested_ref
                 .as_deref()
                 .or(plugin.source.resolved_commit.as_deref())
-                .unwrap_or("unknown");
+                .map(super::target::shown)
+                .unwrap_or("unknown".into());
             format!("github:{owner}/{repo}{subdir}@{reference}")
         }
-        PluginSourceKind::Local => format!("local:{}", plugin.plugin_root),
+        PluginSourceKind::Local => format!("local:{}", super::target::shown(&plugin.plugin_root)),
     }
 }
 
@@ -1369,8 +1383,45 @@ fn print_plugin_response(method: Method) -> std::io::Result<i32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::cli) mod tests {
     use super::*;
+
+    fn far_plugin() -> InstalledPluginInfo {
+        use crate::cli::target::FAR_CONTROLS as F;
+        let mut plugin = github_plugin(F, F, F, Some(F));
+        plugin.name = F.to_string();
+        plugin.warnings = vec![F.to_string()];
+        plugin.source.requested_ref = Some(F.to_string());
+        plugin
+    }
+
+    /// `plugin list` as printed, for the all-commands walk.
+    pub(in crate::cli) fn walk_text() -> String {
+        plugin_list_text(&[far_plugin()])
+    }
+
+    #[test]
+    fn a_remote_plugin_list_prints_escaped_and_a_local_one_raw() {
+        use crate::cli::target::{as_remote, assert_escaped, FAR_CONTROLS};
+        assert_escaped(&as_remote(walk_text));
+        assert!(walk_text().contains(FAR_CONTROLS));
+    }
+
+    #[test]
+    fn a_remote_plugin_list_does_not_print_this_macs_config_folder() {
+        let plugin = github_plugin("far.plugin", "o", "r", None);
+        let local_dir = crate::plugin_paths::plugin_config_dir("far.plugin");
+        let local_dir = local_dir.display().to_string();
+        let remote =
+            crate::cli::target::as_remote(|| plugin_list_text(std::slice::from_ref(&plugin)));
+        assert!(!remote.contains("config:"), "{remote}");
+        assert!(!remote.contains(&local_dir), "{remote}");
+        let local = plugin_list_text(&[plugin]);
+        assert!(
+            local.contains(&format!("  config: {local_dir}\n")),
+            "{local}"
+        );
+    }
 
     #[test]
     fn machine_plugin_connection_errors_never_use_local_offline_state() {

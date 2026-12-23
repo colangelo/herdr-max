@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 pub mod agents;
+pub mod clients;
 pub mod commands;
 pub mod common;
 pub mod events;
 pub mod integrations;
+pub mod notifications;
 pub(crate) mod operations;
 pub mod panes;
 pub mod plugins;
@@ -12,20 +14,38 @@ pub mod response;
 pub mod server;
 pub mod session;
 pub mod tabs;
+pub mod tasks;
+pub mod todos;
 pub mod workspaces;
 pub mod worktrees;
 
+/// What a `pane.respawn` refusal says about a suspended pane whose old program
+/// is still there. One text for the server that words the refusal and the
+/// client shell that recognises it, so the confirmation it opens cannot drift
+/// from the reason (fork issue 424).
+pub const RESPAWN_OLD_PROGRAM_STILL_RUNS: &str = "is suspended and the program it ran still runs";
+/// As above, for an old program that cannot be confirmed gone.
+pub const RESPAWN_OLD_PROGRAM_MAY_RUN: &str = "is suspended and the program it ran may still run";
+/// As above, for a pane waiting for its herdr-core, whose program may still
+/// run there (fork issue 425).
+pub const RESPAWN_CORE_WAITING: &str =
+    "is waiting for Herdr Core and the program it ran may still run there";
+
 pub use agents::*;
+pub use clients::*;
 pub use commands::*;
 pub use common::*;
 pub use events::*;
 pub use integrations::*;
+pub use notifications::*;
 pub use panes::*;
 pub use plugins::*;
 pub use response::*;
 pub use server::*;
 pub use session::*;
 pub use tabs::*;
+pub use tasks::*;
+pub use todos::*;
 pub use workspaces::*;
 pub use worktrees::*;
 
@@ -54,14 +74,25 @@ operations::define_operations! {
     ProductAnnouncementDismiss(ProductAnnouncementDismissParams) => "product_announcement.dismiss", true, true;
     ReleaseNotesDismiss(ReleaseNotesDismissParams) => "release_notes.dismiss", true, true;
     CommandInvoke(CommandInvokeParams) => "command.invoke", true, true;
+    NotificationList(EmptyParams) => "notification.list", false, true;
+    NotificationMarkSeen(NotificationMarkSeenParams) => "notification.mark_seen", true, true;
+    NotificationClear(EmptyParams) => "notification.clear", true, true;
+    TodoList(TodoListParams) => "todo.list", false, true;
+    TodoAdd(TodoAddParams) => "todo.add", false, true;
+    TodoUpdate(TodoUpdateParams) => "todo.update", false, true;
+    TodoRemove(TodoRemoveParams) => "todo.remove", false, true;
+    TodoClear(TodoClearParams) => "todo.clear", false, true;
     ClientWindowTitleSet(ClientWindowTitleSetParams) => "client.window_title.set", false, false;
     ClientWindowTitleClear(EmptyParams) => "client.window_title.clear", false, false;
+    ClientList(EmptyParams) => "client.list", false, false;
     ClientShellSurfaceSet(ClientShellSurfaceSetParams) => "client_shell.surface.set", false, true;
     SessionSnapshot(EmptyParams) => "session.snapshot", false, false;
     WorkspaceCreate(WorkspaceCreateParams) => "workspace.create", true, true;
     WorkspaceList(EmptyParams) => "workspace.list", false, false;
     WorkspaceGet(WorkspaceTarget) => "workspace.get", false, false;
     WorkspaceFocus(WorkspaceTarget) => "workspace.focus", true, true;
+    WorkspacePin(WorkspaceTarget) => "workspace.pin", true, true;
+    WorkspaceUnpin(WorkspaceTarget) => "workspace.unpin", true, true;
     WorkspaceRename(WorkspaceRenameParams) => "workspace.rename", true, true;
     WorkspaceMove(WorkspaceMoveParams) => "workspace.move", true, true;
     WorkspaceMoveBlock(WorkspaceMoveBlockParams) => "workspace.move_block", true, true;
@@ -76,9 +107,10 @@ operations::define_operations! {
     TabGet(TabTarget) => "tab.get", false, false;
     TabFocus(TabTarget) => "tab.focus", true, true;
     TabRename(TabRenameParams) => "tab.rename", true, true;
+    TabSync(TabSyncParams) => "tab.sync", true, true;
     TabMove(TabMoveParams) => "tab.move", true, true;
-    TabClose(TabTarget) => "tab.close", true, true;
-    AgentList(EmptyParams) => "agent.list", false, false;
+    TabClose(TabCloseParams) => "tab.close", true, true;
+    AgentList(AgentListParams) => "agent.list", false, false;
     AgentGet(AgentTarget) => "agent.get", false, false;
     AgentRead(AgentReadParams) => "agent.read", false, false;
     AgentExplain(AgentTarget) => "agent.explain", false, false;
@@ -87,23 +119,32 @@ operations::define_operations! {
     AgentViewSet(AgentViewSetParams) => "agent.view.set", true, false;
     AgentViewClear(AgentViewClearParams) => "agent.view.clear", true, false;
     AgentFocus(AgentTarget) => "agent.focus", true, false;
+    AgentPin(AgentTarget) => "agent.pin", true, true;
+    AgentUnpin(AgentTarget) => "agent.unpin", true, true;
     AgentStart(AgentStartParams) => "agent.start", true, false;
     AgentPrompt(AgentPromptParams) => "agent.prompt", true, false;
+    AgentMessage(AgentMessageParams) => "agent.message", true, true;
     AgentWait(AgentWaitParams) => "agent.wait", false, false;
     PaneSplit(PaneSplitParams) => "pane.split", true, true;
     PaneSwap(PaneSwapParams) => "pane.swap", true, true;
-    PaneMove(PaneMoveParams) => "pane.move", true, false;
+    PaneMove(PaneMoveParams) => "pane.move", true, true;
     PaneZoom(PaneZoomParams) => "pane.zoom", true, true;
+    PaneSync(PaneSyncParams) => "pane.sync", true, true;
+    PaneSyncPair(PaneSyncPairParams) => "pane.sync_pair", true, true;
     PaneLayout(PaneLayoutParams) => "pane.layout", false, false;
     PaneProcessInfo(PaneProcessInfoParams) => "pane.process_info", false, false;
     LayoutExport(LayoutExportParams) => "layout.export", false, false;
     LayoutApply(LayoutApplyParams) => "layout.apply", true, false;
     LayoutSetSplitRatio(LayoutSetSplitRatioParams) => "layout.set_split_ratio", true, true;
+    LayoutBalance(LayoutBalanceParams) => "layout.balance", true, true;
+    LayoutSetPreset(LayoutSetPresetParams) => "layout.set_preset", true, true;
+    LayoutApplyPreset(LayoutApplyPresetParams) => "layout.apply_preset", true, true;
     PaneNeighbor(PaneNeighborParams) => "pane.neighbor", false, false;
     PaneEdges(PaneEdgesParams) => "pane.edges", false, false;
     PaneFocusDirection(PaneFocusDirectionParams) => "pane.focus_direction", true, true;
     PaneResize(PaneResizeParams) => "pane.resize", true, true;
     PaneScroll(PaneScrollParams) => "pane.scroll", true, true;
+    PaneScrollApplication(PaneScrollApplicationParams) => "pane.scroll_application", true, true;
     PaneClear(PaneTarget) => "pane.clear", true, true;
     PaneEditScrollback(PaneTarget) => "pane.edit_scrollback", true, true;
     PaneSelectionRead(PaneSelectionReadParams) => "pane.selection.read", false, true;
@@ -124,9 +165,13 @@ operations::define_operations! {
     PaneReportAgent(PaneReportAgentParams) => "pane.report_agent", true, false;
     PaneReportAgentSession(PaneReportAgentSessionParams) => "pane.report_agent_session", true, false;
     PaneReportMetadata(PaneReportMetadataParams) => "pane.report_metadata", true, false;
+    PaneReportHint(PaneReportHintParams) => "pane.report_hint", true, false;
     PaneClearAgentAuthority(PaneClearAgentAuthorityParams) => "pane.clear_agent_authority", true, false;
     PaneReleaseAgent(PaneReleaseAgentParams) => "pane.release_agent", true, false;
-    PaneClose(PaneTarget) => "pane.close", true, true;
+    PaneClearScrollback(PaneTarget) => "pane.clear_scrollback", true, true;
+    PaneMarkSeen(PaneMarkSeenParams) => "pane.mark_seen", true, true;
+    PaneClose(PaneCloseParams) => "pane.close", true, true;
+    PaneRespawn(PaneRespawnParams) => "pane.respawn", true, true;
     PopupClose(EmptyParams) => "popup.close", true, false;
     EventsSubscribe(EventsSubscribeParams) => "events.subscribe", false, false;
     EventsWait(EventsWaitParams) => "events.wait", false, false;
@@ -145,6 +190,63 @@ operations::define_operations! {
     PluginPaneOpen(PluginPaneOpenParams) => "plugin.pane.open", true, false;
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
+    PluginPopupClose(PluginPopupCloseParams) => "plugin.popup.close", true, false;
+    // Fork: a stop whose attached clients wait for the server the caller starts
+    // next (fork issue 227).
+    ServerStopForRestart(EmptyParams) => "server.stop_for_restart", false, false;
+    // Fork: a respawn that resumes the pane's agent session. Its own method so
+    // an older server answers "unknown method" instead of a plain respawn that
+    // stops the agent (fork issue 238).
+    PaneRespawnAgent(PaneRespawnParams) => "pane.respawn_agent", true, false;
+    // Fork: the idle move onto the primary herdr-core session. Its own method
+    // so an older server answers "unknown method" instead of a respawn of a
+    // busy agent (fork issue 295, D9).
+    PaneRespawnIfIdle(PaneRespawnIfIdleParams) => "pane.respawn_if_idle", true, false;
+    // Fork: a pane's close, split and rename bound to the program the caller
+    // saw there, checked in the same turn as the action (core-phase5 D7,
+    // fork issue 316). Their
+    // own methods, so an older server answers "unknown method" instead of
+    // acting on whatever pane has the id now.
+    PaneCloseIfTerminal(PaneCloseIfTerminalParams) => "pane.close_if_terminal", true, false;
+    PaneSplitIfTerminal(PaneSplitIfTerminalParams) => "pane.split_if_terminal", true, false;
+    PaneRenameIfTerminal(PaneRenameIfTerminalParams) => "pane.rename_if_terminal", true, false;
+    // Fork: the task store (fork issue 241).
+    // New names beside `todo.*`, which keep their meaning until they retire.
+    TaskList(TaskListParams) => "task.list", false, true;
+    TaskShow(TaskTarget) => "task.show", false, true;
+    TaskAdd(TaskAddParams) => "task.add", false, true;
+    TaskUpdate(TaskUpdateParams) => "task.update", false, true;
+    TaskDone(TaskMoveStatusParams) => "task.done", false, true;
+    TaskDrop(TaskMoveStatusParams) => "task.drop", false, true;
+    TaskReopen(TaskMoveStatusParams) => "task.reopen", false, true;
+    TaskBind(TaskBindParams) => "task.bind", false, true;
+    TaskConflicts(EmptyParams) => "task.conflicts", false, true;
+    // Not advertised to the client shell: the CLI polls it for a write's outcome.
+    TaskWriteStatus(TaskWriteStatusParams) => "task.write_status", false, false;
+    // Not advertised to the client shell: the todo migration is run from the CLI.
+    TaskMigrateTodos(TaskMigrateTodosParams) => "task.migrate_todos", false, false;
+    TaskResolveConflict(TaskResolveConflictParams) => "task.resolve_conflict", false, true;
+    // Read-only views of the buckets worklink and the asks desk fill (issue 241, 2.13).
+    IssueList(IssueListParams) => "issue.list", false, true;
+    AskList(AskListParams) => "ask.list", false, true;
+    // Fork: ac's done / not-doing on a task row, run by the server through the
+    // asks desk's asks.py in a fixed environment (issue 241, 3.8). Optional: a
+    // server without it hides the panel's keys.
+    AskAnswerTask(AskAnswerTaskParams) => "ask.answer_task", false, true;
+    // Fork: scroll an agent's own alternate-screen view to the start of its
+    // last answer, steering its scroll keys from the server
+    // (fork issue 325).
+    PaneScrollToLastAnswer(PaneTarget) => "pane.scroll_to_last_answer", true, true;
+    // Fork: herdr-core terminals of this session that no pane shows, to see,
+    // adopt into a new pane, or end
+    // (fork issue 347).
+    PaneOrphanList(EmptyParams) => "pane.orphan.list", false, false;
+    PaneOrphanAdopt(PaneOrphanParams) => "pane.orphan.adopt", true, false;
+    PaneOrphanEnd(PaneOrphanParams) => "pane.orphan.end", false, false;
+    // Fork: make one pane's program, or every pane's, repaint at herdr's
+    // size, for a screen left drawn at a small client's size. Advertised for
+    // the `redraw_panes` key (fork issue 522).
+    PaneRedraw(PaneRedrawParams) => "pane.redraw", false, true;
 }
 
 #[cfg(test)]

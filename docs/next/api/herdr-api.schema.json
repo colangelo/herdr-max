@@ -47,6 +47,16 @@
             "kind": {
               "$ref": "#/schemas/event/$defs/AgentSessionRefKind"
             },
+            "restore_argv": {
+              "description": "The command a restore would run in this pane now (herdr adds\n`--remote` for panes on its Codex app server). Absent when the pane\nwould not restore an agent, for example because the session on record\nbelongs to an agent that no longer runs there.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "source": {
               "type": "string"
             },
@@ -78,6 +88,31 @@
             "unknown"
           ],
           "type": "string"
+        },
+        "BlockedReason": {
+          "description": "Why an agent is blocked, as far as herdr can tell (fork issue 137). A\nmanifest rule names it with `blocked_reason`; a blocked state from a rule\nthat names none, or from a hook report, is `Other`.",
+          "oneOf": [
+            {
+              "const": "question",
+              "description": "The agent asked the user a question and waits for the answer.",
+              "type": "string"
+            },
+            {
+              "const": "permission",
+              "description": "The agent waits for approval to run a tool or command.",
+              "type": "string"
+            },
+            {
+              "const": "form",
+              "description": "The agent shows a form or selection that needs input.",
+              "type": "string"
+            },
+            {
+              "const": "other",
+              "description": "Blocked for a reason herdr cannot name.",
+              "type": "string"
+            }
+          ]
         },
         "EventData": {
           "oneOf": [
@@ -723,6 +758,98 @@
                 "layout"
               ],
               "type": "object"
+            },
+            {
+              "properties": {
+                "notification": {
+                  "$ref": "#/schemas/event/$defs/NotificationInfo"
+                },
+                "type": {
+                  "const": "notification_posted",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "notification"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Emitted once per mutating `todo.*` call, naming the affected pane. The\ntodos themselves are read back with `todo.list` so the event stays small\nand consumers see one shape.",
+              "properties": {
+                "pane_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "todo_changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "pane_id"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The task store changed. A change someone made names the task (`key`)\nand the store `revision` of the cache; a write that ended carries its\n`write_id` and `outcome`; a settled conflict carries its `ticket` and\n`resolution`. The tasks themselves are read back with `task.list`.",
+              "properties": {
+                "key": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "outcome": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/event/$defs/TaskOutcomeInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "resolution": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/event/$defs/TaskResolutionInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "revision": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "ticket": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "const": "task_changed",
+                  "type": "string"
+                },
+                "write_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "revision"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -753,7 +880,66 @@
             "pane_exited",
             "pane_agent_detected",
             "pane_agent_status_changed",
-            "layout_updated"
+            "layout_updated",
+            "notification_posted",
+            "todo_changed",
+            "task_changed"
+          ],
+          "type": "string"
+        },
+        "NotificationInfo": {
+          "description": "One entry of the server-owned notification log as exposed over the API.",
+          "properties": {
+            "context": {
+              "type": "string"
+            },
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "$ref": "#/schemas/event/$defs/NotificationKind"
+            },
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "posted_at_unix": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "read": {
+              "default": false,
+              "type": "boolean"
+            },
+            "title": {
+              "type": "string"
+            },
+            "workspace_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "title",
+            "context",
+            "posted_at_unix"
+          ],
+          "type": "object"
+        },
+        "NotificationKind": {
+          "enum": [
+            "needs_attention",
+            "finished",
+            "update_installed"
           ],
           "type": "string"
         },
@@ -777,6 +963,59 @@
             },
             "agent_status": {
               "$ref": "#/schemas/event/$defs/AgentStatus"
+            },
+            "blocked_reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/BlockedReason"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Why the agent is blocked: `question`, `permission`, `form` or\n`other`. Present only while `agent_status` is `blocked`."
+            },
+            "blocked_since": {
+              "description": "When the pane entered its current blocked spell, in unix\nmilliseconds. Present only while `agent_status` is `blocked`; it does\nnot move while the pane stays blocked and restarts after a server\nrestore or live handoff.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "core_address": {
+              "description": "The pane's terminal address as the primary herdr-core names it (`t7`,\nor `host-b/t7` on a machine). Absent for a pane outside herdr-core.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "core_session": {
+              "description": "The herdr-core session `core_address` is in (`default`, `herdr-<name>`,\n...). For a pane on a core machine it is still the primary's session:\nthe address `vm/t3` is the primary core's name for the machine's\nterminal. Absent for a pane outside herdr-core, and on an older server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "core_unreachable_since": {
+              "description": "Since when (unix ms) herdr-core has not answered this core pane; its\nprogram keeps running and the pane keeps retrying. Absent while core\nanswers.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "core_waiting": {
+              "description": "The pane's program may still run in a herdr-core session that does\nnot answer, so nothing was started for it; it attaches when that core\nanswers. Absent means false.",
+              "type": "boolean"
+            },
+            "core_waiting_cause": {
+              "description": "Why the pane waits, while `core_waiting`: `unreachable`, `conflict`,\n`directory_unavailable`, `machine_dormant` (its core machine sleeps:\na key in the pane wakes it), `machine_unreachable`,\n`machine_terminal_missing` (the machine is connected but core does\nnot list the pane's program there yet; asked again every 5 s), or\n`machine_ended` (core reports its program on the machine finished;\nnothing starts it again, and a person closes the pane); a newer\nserver may add others.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "cwd": {
               "type": [
@@ -805,8 +1044,56 @@
                 "null"
               ]
             },
+            "last_human_input_at_unix": {
+              "description": "When a person last typed or pasted into the pane from an attached\nclient (local, mobile or remote), in unix seconds. An API or agent\nwrite never moves it. Absent when none has been seen; treat that as\nunknown.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "last_input_at_unix": {
+              "description": "When input from a user or caller last reached the pane, in unix\nseconds. Absent when none has been recorded; treat that as unknown.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "machine": {
+              "description": "The core machine the pane's program runs on (`herdr machine add\n--core`, `pane.split {on}`). Absent for a pane on this Mac.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine_address": {
+              "description": "For a pane on a core machine: the terminal's address on that machine's\nown core (`t3` for `vm/t3`). Absent for a pane on this Mac, and on an\nolder server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine_core_session": {
+              "description": "For a pane on a core machine: the core session on that machine the\nterminal lives in, as `herdr machine add --remote-session` recorded\nit (`default` unless chosen). Absent for a pane on this Mac, when the\nmachine's record cannot be read, and on an older server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "pane_id": {
               "type": "string"
+            },
+            "pane_key": {
+              "description": "A stable id for the pane (a ULID). It stays the same across a restart,\na move to another space and a live handoff, while `pane_id` changes on\na move. Absent from servers that predate it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pinned": {
+              "description": "Pinned agents sit at the top of the agent panel in pin order.",
+              "type": "boolean"
             },
             "restore_error": {
               "type": [
@@ -818,6 +1105,13 @@
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
+            },
+            "run_id": {
+              "description": "The run the pane was started for, from `HERDR_RUN_ID` in the `env` of\n`pane.split` or `tab.create`. Absent for a pane started without one.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "scroll": {
               "anyOf": [
@@ -834,6 +1128,21 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "suspend_cause": {
+              "description": "Why the pane is suspended: `holder_lost`, `host_shutdown`,\n`core_stopped`, `stopped_by_restart`, `terminal_gone`,\n`terminal_replaced` (core runs another program at the pane's terminal)\nor `pane_job_ended`; a newer server may add others. Absent while the pane\nis not suspended and on an older server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "suspended": {
+              "description": "The session ended the pane's program (a logout, or its macOS pane job\nwas stopped). The pane keeps its place and starts again, resuming its\nagent, once launchd accepts pane jobs. Absent means false.",
+              "type": "boolean"
+            },
+            "synced": {
+              "description": "The pane's tab syncs input and this pane is in the synced set.",
+              "type": "boolean"
             },
             "tab_id": {
               "type": "string"
@@ -1004,7 +1313,12 @@
           "type": "object"
         },
         "PaneScrollInfo": {
+          "description": "Where a pane's terminal stands in its own scrollback.\n\nAn application on the alternate screen (a full-screen TUI, such as Claude\nCode with `\"tui\": \"fullscreen\"`) has no terminal scrollback and scrolls its\nown view, which herdr cannot see. Then both offsets are 0 and\n`alternate_screen` is true: `offset_from_bottom == 0` does not mean the\napplication shows its end (fork issue 251).",
           "properties": {
+            "alternate_screen": {
+              "description": "The terminal shows the alternate screen; absent means false.",
+              "type": "boolean"
+            },
             "max_offset_from_bottom": {
               "format": "uint64",
               "minimum": 0,
@@ -1038,7 +1352,8 @@
         "TabInfo": {
           "properties": {
             "agent_status": {
-              "$ref": "#/schemas/event/$defs/AgentStatus"
+              "$ref": "#/schemas/event/$defs/AgentStatus",
+              "description": "Aggregated over every pane in the tab by display ranking, so a tab\ncontaining a working agent reports `working` even when a sibling pane\nhas finished unseen. Blocked still outranks working. This is the state\nthe tab *is*, not the one that most wants attention."
             },
             "focused": {
               "type": "boolean"
@@ -1055,6 +1370,10 @@
               "format": "uint",
               "minimum": 0,
               "type": "integer"
+            },
+            "sync": {
+              "description": "Input typed into one pane goes to every synced pane of the tab.",
+              "type": "boolean"
             },
             "tab_id": {
               "type": "string"
@@ -1074,13 +1393,544 @@
           ],
           "type": "object"
         },
+        "TaskClosedInfo": {
+          "properties": {
+            "at": {
+              "type": "string"
+            },
+            "by": {
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "at",
+            "by"
+          ],
+          "type": "object"
+        },
+        "TaskInfo": {
+          "description": "One task as the API shows it.",
+          "properties": {
+            "body": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "client": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "closed": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/TaskClosedInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "conflict": {
+              "description": "A write for this task is held for a decision.",
+              "type": "boolean"
+            },
+            "created_at": {
+              "type": "string"
+            },
+            "created_by": {
+              "description": "Who made it, and through what (`cli`, `tui`, `api`, ...).",
+              "type": "string"
+            },
+            "created_via": {
+              "type": "string"
+            },
+            "horizon": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "key": {
+              "description": "`task.<owner_host>.<id>`.",
+              "type": "string"
+            },
+            "legacy": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/TaskLegacyInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The todo this task was migrated from."
+            },
+            "moved_from": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "moved_to": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "owner": {
+              "description": "The agent session that owns the task; absent when nobody does.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "owner_host": {
+              "type": "string"
+            },
+            "pane": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/TaskPaneInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pending": {
+              "description": "A write for this task is waiting for the store.",
+              "type": "boolean"
+            },
+            "priority": {
+              "$ref": "#/schemas/event/$defs/TaskPriorityInfo"
+            },
+            "refs": {
+              "items": {
+                "$ref": "#/schemas/event/$defs/TaskIssueRefInfo"
+              },
+              "type": "array"
+            },
+            "related_pane": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/TaskPaneInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rev": {
+              "description": "The store's revision of this version; the `expected_rev` of an edit.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "review": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "runs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "shown": {
+              "$ref": "#/schemas/event/$defs/TaskShownInfo"
+            },
+            "status": {
+              "$ref": "#/schemas/event/$defs/TaskStatusInfo"
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            },
+            "waits_on": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "waits_on_missing": {
+              "description": "`waits_on` names an asks row that no longer exists.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "key",
+            "id",
+            "owner_host",
+            "rev",
+            "title",
+            "status",
+            "shown",
+            "priority",
+            "created_by",
+            "created_via",
+            "created_at",
+            "updated_at"
+          ],
+          "type": "object"
+        },
+        "TaskIssueRefInfo": {
+          "description": "A forge issue a task refers to.",
+          "properties": {
+            "forge": {
+              "type": "string"
+            },
+            "forge_id": {
+              "type": "string"
+            },
+            "host": {
+              "type": "string"
+            },
+            "number": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project_path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "forge",
+            "forge_id",
+            "host",
+            "project_id",
+            "project_path",
+            "number"
+          ],
+          "type": "object"
+        },
+        "TaskLegacyInfo": {
+          "description": "The todo a task was migrated from, so an old todo number still names it.",
+          "properties": {
+            "created_at_unix": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "host": {
+              "type": "string"
+            },
+            "pane_key": {
+              "type": "string"
+            },
+            "todo_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "host",
+            "pane_key",
+            "todo_id",
+            "created_at_unix"
+          ],
+          "type": "object"
+        },
+        "TaskOutcomeInfo": {
+          "description": "How a write ended, in `task.changed`.",
+          "oneOf": [
+            {
+              "properties": {
+                "rev": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "status": {
+                  "const": "applied",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "rev"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The revision moved: what the store holds now.",
+              "properties": {
+                "current": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/event/$defs/TaskInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "const": "conflict",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A create found the key held.",
+              "properties": {
+                "current": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/event/$defs/TaskInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "const": "exists",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "status": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "message"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The write may or may not have been applied.",
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "status": {
+                  "const": "unknown",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "message"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A status a newer server added. Not `Unknown`: that one is a real\noutcome (the write may have landed), this one is a status this build\ncannot read, so a reader must not act on it.",
+              "properties": {
+                "status": {
+                  "const": "unrecognized",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "TaskPaneInfo": {
+          "description": "A pane a task sits on. `pane_id` is the public id while the pane still\nresolves on this server, and absent once it is gone or on another host.",
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "host",
+            "session",
+            "label"
+          ],
+          "type": "object"
+        },
+        "TaskPriorityInfo": {
+          "enum": [
+            "low",
+            "normal",
+            "high",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "TaskResolutionInfo": {
+          "description": "How a `task.resolve_conflict` ended, in `task.changed`.",
+          "oneOf": [
+            {
+              "description": "The held write was queued again; its own outcome follows.",
+              "properties": {
+                "status": {
+                  "const": "requeued",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The store's version stands; these queued writes came back as conflicts.",
+              "properties": {
+                "cancelled": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "status": {
+                  "const": "dropped",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "cancelled"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Someone settled it first, or the store moved again.",
+              "properties": {
+                "current": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/event/$defs/TaskInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "const": "stale",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "status": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "message"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A resolution a newer server added; this build cannot read it.",
+              "properties": {
+                "status": {
+                  "const": "unrecognized",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "TaskShownInfo": {
+          "description": "The status a reader shows: the stored one, as run records and the asks row\na task waits on change it. `run_unknown` is a run that is unknown or stuck\nin `starting`, never shown as running.",
+          "enum": [
+            "open",
+            "running",
+            "waiting",
+            "run_unknown",
+            "done",
+            "dropped",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "TaskStatusInfo": {
+          "description": "The status a task stores.",
+          "enum": [
+            "open",
+            "running",
+            "done",
+            "dropped",
+            "unknown"
+          ],
+          "type": "string"
+        },
         "WorkspaceInfo": {
           "properties": {
             "active_tab_id": {
               "type": "string"
             },
             "agent_status": {
-              "$ref": "#/schemas/event/$defs/AgentStatus"
+              "$ref": "#/schemas/event/$defs/AgentStatus",
+              "description": "Aggregated over every pane in the workspace by display ranking, so a\nworkspace containing a working agent reports `working` even when a\nsibling pane has finished unseen. Blocked still outranks working. This\nis the state the workspace *is*, not the one that most wants attention."
             },
             "focused": {
               "type": "boolean"
@@ -1097,6 +1947,10 @@
               "format": "uint",
               "minimum": 0,
               "type": "integer"
+            },
+            "pinned": {
+              "description": "Pinned workspaces sit at the top of the workspace list in pin order.",
+              "type": "boolean"
             },
             "tab_count": {
               "format": "uint",
@@ -1228,6 +2082,93 @@
     },
     "request": {
       "$defs": {
+        "AgentHintKind": {
+          "description": "What an agent waits for, as a source reports it (fork issue 157).",
+          "oneOf": [
+            {
+              "const": "question",
+              "description": "The agent asked the user a question.",
+              "type": "string"
+            },
+            {
+              "const": "permission",
+              "description": "The agent waits for approval to run a tool or command.",
+              "type": "string"
+            }
+          ]
+        },
+        "AgentListParams": {
+          "description": "`agent.list` parameters. `input_box` asks for each Claude Code agent's input\nbox draft, which reads every such pane's screen, so it is off by default\n(fork issue 146).",
+          "properties": {
+            "input_box": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "AgentMessageBusy": {
+          "description": "What `agent.message` does when the agent is working.",
+          "oneOf": [
+            {
+              "const": "queue",
+              "description": "Deliver now; the agent takes it at its next pause.",
+              "type": "string"
+            },
+            {
+              "const": "interrupt",
+              "description": "Interrupt the agent first (`esc` for a typed send, `--interrupt` for a note).",
+              "type": "string"
+            }
+          ]
+        },
+        "AgentMessageMode": {
+          "description": "How `agent.message` delivers the text (fork issue 182).",
+          "oneOf": [
+            {
+              "const": "typed",
+              "description": "Herdr types the text into the agent's pane, as if the user were there.",
+              "type": "string"
+            },
+            {
+              "const": "note",
+              "description": "A peer message through the configured note command. It approves nothing.",
+              "type": "string"
+            }
+          ]
+        },
+        "AgentMessageParams": {
+          "description": "Send one line of text to an agent without switching to it (fork issue 182).",
+          "properties": {
+            "answer": {
+              "description": "For an agent that is blocked on a prompt: the key of the option to\npress (for example `1`) instead of typing text.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "busy": {
+              "$ref": "#/schemas/request/$defs/AgentMessageBusy",
+              "default": "queue"
+            },
+            "mode": {
+              "$ref": "#/schemas/request/$defs/AgentMessageMode",
+              "default": "typed"
+            },
+            "target": {
+              "type": "string"
+            },
+            "text": {
+              "default": "",
+              "description": "One line, at most 4000 bytes. Empty only with `answer`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        },
         "AgentPromptParams": {
           "properties": {
             "target": {
@@ -1291,6 +2232,10 @@
             },
             "strip_ansi": {
               "default": true,
+              "type": "boolean"
+            },
+            "strip_dim": {
+              "description": "Leave out faint (SGR 2) cells, for every source (fork issue 146).",
               "type": "boolean"
             },
             "target": {
@@ -1694,6 +2639,100 @@
             "target"
           ],
           "type": "object"
+        },
+        "AppliedLayoutPreset": {
+          "description": "Presets accepted by the additive `layout.apply_preset` method. The original\n`LayoutPreset` remains closed to preserve the published endpoint contract.",
+          "oneOf": [
+            {
+              "const": "even_horizontal",
+              "description": "One equal-width row of panes.",
+              "type": "string"
+            },
+            {
+              "const": "even_vertical",
+              "description": "One equal-height column of panes.",
+              "type": "string"
+            },
+            {
+              "const": "tiled",
+              "description": "A near-square grid.",
+              "type": "string"
+            },
+            {
+              "const": "main_vertical",
+              "description": "Focused pane in the left half; others in one or two right columns.",
+              "type": "string"
+            }
+          ]
+        },
+        "AskAnswerTaskParams": {
+          "description": "Params for `ask.answer_task`: ac's done or not-doing on one of their own\ntask rows, or the answer taken back. The server runs the asks desk's\n`asks.py task-answer` on its own Mac; the request carries no credential.",
+          "properties": {
+            "answer": {
+              "$ref": "#/schemas/request/$defs/AskTaskAnswer"
+            },
+            "fingerprint": {
+              "description": "The row's `fingerprint` as it was shown: a changed row is refused.",
+              "type": "string"
+            },
+            "key": {
+              "description": "The row's key, `<desk>.<id>`.",
+              "type": "string"
+            },
+            "take_back": {
+              "description": "Take that answer back instead of giving it.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "key",
+            "answer",
+            "fingerprint"
+          ],
+          "type": "object"
+        },
+        "AskListParams": {
+          "description": "Params for `ask.list`: ac's rows in the asks bucket.",
+          "properties": {
+            "include_closed": {
+              "description": "Rows that are closed or dropped too.",
+              "type": "boolean"
+            },
+            "kind": {
+              "description": "Only rows of this kind. `task` when absent; `any` for every kind.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "description": "At most this many rows (500 when absent, 2000 at most).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Skip this many first, in key order.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "AskTaskAnswer": {
+          "description": "The two answers ac gives a task row.",
+          "enum": [
+            "done",
+            "not-doing"
+          ],
+          "type": "string"
         },
         "ClientShellSurfaceSetParams": {
           "description": "Updates whether the requesting client shell receives and controls pane presentation.",
@@ -2195,6 +3234,58 @@
           ],
           "type": "object"
         },
+        "IssueListParams": {
+          "description": "Params for `issue.list`: the forge issues worklink mirrors.",
+          "properties": {
+            "closed_since": {
+              "description": "Closed issues count only when touched at or after this time (RFC 3339).\nOpen issues are not affected.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "description": "At most this many issues (500 when absent, 2000 at most).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Skip this many first, in key order.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "pane": {
+              "description": "Only the issues of the repo this pane works in. The server reads the\npane's git remote (`internal`, then `origin`; a worktree resolves to\nits main repo) and answers `repo` with how that went.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "project": {
+              "description": "Only this project: its numeric id, or its path (`ac/worklink`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "description": "`open` (the default), `closed` or `all`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "LayoutApplyParams": {
           "properties": {
             "focus": {
@@ -2226,6 +3317,48 @@
           "required": [
             "root"
           ],
+          "type": "object"
+        },
+        "LayoutApplyPresetParams": {
+          "description": "Rebuild a tab into a preset, preserving focus. Select by `tab_id` or\n`pane_id` (mutually exclusive); neither selects the active tab.",
+          "properties": {
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "preset": {
+              "$ref": "#/schemas/request/$defs/AppliedLayoutPreset"
+            },
+            "tab_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "preset"
+          ],
+          "type": "object"
+        },
+        "LayoutBalanceParams": {
+          "description": "Rebalance every split in a layout so all panes become equally sized. Targets\na layout by `tab_id` or `pane_id`; with neither, the active tab is used.",
+          "properties": {
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tab_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           "type": "object"
         },
         "LayoutExportParams": {
@@ -2323,6 +3456,50 @@
             }
           ]
         },
+        "LayoutPreset": {
+          "description": "A tmux-style layout preset that rebuilds the pane tree.",
+          "oneOf": [
+            {
+              "const": "even_horizontal",
+              "description": "One equal-width row of panes.",
+              "type": "string"
+            },
+            {
+              "const": "even_vertical",
+              "description": "One equal-height column of panes.",
+              "type": "string"
+            },
+            {
+              "const": "tiled",
+              "description": "A near-square grid.",
+              "type": "string"
+            }
+          ]
+        },
+        "LayoutSetPresetParams": {
+          "description": "Rebuild a layout into a preset (`even_horizontal` / `even_vertical` /\n`tiled`). Targets a layout by `tab_id` or `pane_id`; with neither, the\nactive tab is used.",
+          "properties": {
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "preset": {
+              "$ref": "#/schemas/request/$defs/LayoutPreset"
+            },
+            "tab_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "preset"
+          ],
+          "type": "object"
+        },
         "LayoutSetSplitRatioParams": {
           "properties": {
             "pane_id": {
@@ -2336,6 +3513,9 @@
                 "type": "boolean"
               },
               "type": "array"
+            },
+            "proportional": {
+              "type": "boolean"
             },
             "ratio": {
               "format": "float",
@@ -2352,6 +3532,20 @@
             "path",
             "ratio"
           ],
+          "type": "object"
+        },
+        "NotificationMarkSeenParams": {
+          "description": "Params for `notification.mark_seen`: an `id` marks that one entry read,\nno `id` marks every entry read.",
+          "properties": {
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
           "type": "object"
         },
         "NotificationShowParams": {
@@ -2437,6 +3631,20 @@
           ],
           "type": "string"
         },
+        "PaneApplicationScrollIntent": {
+          "description": "Application-owned alternate-screen scroll input, distinct from host history\noffsets and ordinary typed input that may fan out to a sync group.",
+          "enum": [
+            "wheel_up",
+            "wheel_down",
+            "page_up",
+            "page_down",
+            "home",
+            "end",
+            "ctrl_home",
+            "ctrl_end"
+          ],
+          "type": "string"
+        },
         "PaneClearAgentAuthorityParams": {
           "properties": {
             "pane_id": {
@@ -2455,6 +3663,40 @@
                 "string",
                 "null"
               ]
+            }
+          },
+          "required": [
+            "pane_id"
+          ],
+          "type": "object"
+        },
+        "PaneCloseIfTerminalParams": {
+          "description": "`pane.close_if_terminal`: `pane.close` of a pane that still shows the\nprogram `expect` names, and only of that one pane. A close that would\nclose its workspace (the pane is the workspace's last), and with it a\nworktree group, is refused with `would_close_workspace`; a pane that\nshows another program is refused with `terminal_mismatch`. Its own\nmethod, so an older server answers that it does not know it instead of\nclosing whatever pane has the id now.",
+          "properties": {
+            "expect": {
+              "$ref": "#/schemas/request/$defs/PaneTerminalExpectation"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "expect"
+          ],
+          "type": "object"
+        },
+        "PaneCloseParams": {
+          "description": "`pane.close`. Without `force`, a close that would drop open todos or a\nworktree group is refused with `confirmation_required`; with it, the pane\ncloses and the result lists the todos it dropped.",
+          "properties": {
+            "force": {
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
             }
           },
           "required": [
@@ -2676,6 +3918,18 @@
           },
           "type": "object"
         },
+        "PaneMarkSeenParams": {
+          "description": "Params for `pane.mark_seen`: marks every unread pane read, in one space\n(`workspace_id`) or, when absent, in the whole session.",
+          "properties": {
+            "workspace_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "PaneMoveDestination": {
           "oneOf": [
             {
@@ -2797,6 +4051,33 @@
           ],
           "type": "object"
         },
+        "PaneOrphanParams": {
+          "description": "`pane.orphan.adopt` and `pane.orphan.end`: one herdr-core terminal of\nthis herdr session that no pane shows, as `pane.orphan.list` names it\n(fork issue 347). Only a terminal that is still such an orphan, on this\nMac's core, is adopted or ended.",
+          "properties": {
+            "core_session": {
+              "description": "The core session it lives in; needed only when two list `terminal`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "terminal": {
+              "description": "The terminal's address in its core session (`t7`).",
+              "type": "string"
+            },
+            "workspace_id": {
+              "description": "`pane.orphan.adopt` only: the workspace that shows it in a new tab. A\nnew workspace when absent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "terminal"
+          ],
+          "type": "object"
+        },
         "PaneProcessInfoParams": {
           "properties": {
             "pane_id": {
@@ -2831,12 +4112,28 @@
             "strip_ansi": {
               "default": true,
               "type": "boolean"
+            },
+            "strip_dim": {
+              "description": "Leave out faint (SGR 2) cells, for every source (fork issue 146).",
+              "type": "boolean"
             }
           },
           "required": [
             "pane_id",
             "source"
           ],
+          "type": "object"
+        },
+        "PaneRedrawParams": {
+          "description": "`pane.redraw` (fork issue 522): makes a pane's program repaint at\nherdr's size, or every pane's when `pane_id` is absent. A core terminal\nanother viewer sized takes herdr's size back first. Nothing is typed.",
+          "properties": {
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           "type": "object"
         },
         "PaneReleaseAgentParams": {
@@ -2863,6 +4160,28 @@
             "pane_id",
             "source",
             "agent"
+          ],
+          "type": "object"
+        },
+        "PaneRenameIfTerminalParams": {
+          "description": "`pane.rename_if_terminal`: `pane.rename` of a pane that still shows the\nprogram `expect` names.",
+          "properties": {
+            "expect": {
+              "$ref": "#/schemas/request/$defs/PaneTerminalExpectation"
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "expect"
           ],
           "type": "object"
         },
@@ -2997,6 +4316,67 @@
           ],
           "type": "object"
         },
+        "PaneReportHintParams": {
+          "description": "A source's claim that an agent waits on the user, or the end of it. A hint\nis evidence for the pane's state, not a state: it raises `blocked` with the\nreason and ages out unless it is repeated.",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "clear": {
+              "default": false,
+              "description": "End the source's hint.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "The source's own id for the dialog.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/AgentHintKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What the agent waits for. Required unless `clear` is set."
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "seq": {
+              "description": "Per-source ordering: a report with a `seq` not above the last accepted\none is ignored. A wall-clock based value survives a restart of the\nsource.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "ttl_ms": {
+              "description": "How long the hint lives without being repeated, in milliseconds.\nDefault 15000, at most 60000.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "pane_id",
+            "source",
+            "agent"
+          ],
+          "type": "object"
+        },
         "PaneReportMetadataParams": {
           "properties": {
             "agent": {
@@ -3108,12 +4488,64 @@
           ],
           "type": "object"
         },
+        "PaneRespawnIfIdleParams": {
+          "description": "`pane.respawn_if_idle`: moves a pane's program onto the primary\nherdr-core session only while the pane is idle (core-phase3 D9), deciding\nfrom what the server sees in one turn. With `check_only`, it only says\nwhether the pane would move.",
+          "properties": {
+            "check_only": {
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id"
+          ],
+          "type": "object"
+        },
+        "PaneRespawnParams": {
+          "description": "`pane.respawn` and `pane.respawn_agent`. Without `force`, a respawn that\nwould stop a running process or that leaves open todos behind is refused\nwith `confirmation_required`; with it, the pane respawns and the result says\nwhat it went ahead over. `pane.respawn_agent` starts the pane's agent again\nfrom its saved session, as a restore does, and is refused with\n`no_agent_session` when the pane has none.",
+          "properties": {
+            "force": {
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id"
+          ],
+          "type": "object"
+        },
         "PaneRightClickTarget": {
           "enum": [
             "herdr",
             "pane"
           ],
           "type": "string"
+        },
+        "PaneScrollApplicationParams": {
+          "properties": {
+            "count": {
+              "default": 1,
+              "format": "uint16",
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "intent": {
+              "$ref": "#/schemas/request/$defs/PaneApplicationScrollIntent"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "intent"
+          ],
+          "type": "object"
         },
         "PaneScrollParams": {
           "properties": {
@@ -3212,6 +4644,33 @@
           ],
           "type": "object"
         },
+        "PaneSplitIfTerminalParams": {
+          "description": "`pane.split_if_terminal`: `pane.split` of the pane `pane_id` while it\nstill shows the program `expect` names. The new pane starts in the\ntarget pane's folder and is not focused.",
+          "properties": {
+            "direction": {
+              "$ref": "#/schemas/request/$defs/SplitDirection"
+            },
+            "expect": {
+              "$ref": "#/schemas/request/$defs/PaneTerminalExpectation"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "ratio": {
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "pane_id",
+            "direction",
+            "expect"
+          ],
+          "type": "object"
+        },
         "PaneSplitParams": {
           "properties": {
             "cwd": {
@@ -3232,6 +4691,13 @@
             "focus": {
               "default": false,
               "type": "boolean"
+            },
+            "on": {
+              "description": "Runs the new pane on this core machine (`herdr machine add --core`)\ninstead of this Mac. Sent only to a server that advertises\n`spawn_on_machine`.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "ratio": {
               "format": "float",
@@ -3295,6 +4761,38 @@
           },
           "type": "object"
         },
+        "PaneSyncPairParams": {
+          "description": "Start input synchronization for two explicit panes in the same tab.",
+          "properties": {
+            "source_pane_id": {
+              "type": "string"
+            },
+            "target_pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "source_pane_id",
+            "target_pane_id"
+          ],
+          "type": "object"
+        },
+        "PaneSyncParams": {
+          "properties": {
+            "mode": {
+              "$ref": "#/schemas/request/$defs/SyncMode",
+              "default": "toggle",
+              "description": "`on` puts the pane in the synced set, `off` takes it out. The pane's\ntab must already sync (`sync_not_active` otherwise)."
+            },
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "PaneTarget": {
           "properties": {
             "pane_id": {
@@ -3303,6 +4801,32 @@
           },
           "required": [
             "pane_id"
+          ],
+          "type": "object"
+        },
+        "PaneTerminalExpectation": {
+          "description": "The program a guarded pane action is for (core-phase5 D7, fork issue\n316): the pane's terminal in the server's primary herdr-core session, as\nthe `herdr-app` document names it (`t7`), the pid core reported for its\nprogram, and the `herdr.launch` label of the run that started it; and\nthe tab the caller saw the pane in, by the server's public tab id\n(`w3:t2`, fork issue 317 M4). The server compares them all with the pane\nit resolves, in the same turn as the action.",
+          "properties": {
+            "launch": {
+              "type": "string"
+            },
+            "pid": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "terminal": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "terminal",
+            "pid",
+            "launch",
+            "tab"
           ],
           "type": "object"
         },
@@ -3717,6 +5241,17 @@
           ],
           "type": "string"
         },
+        "PluginPopupCloseParams": {
+          "properties": {
+            "plugin_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "plugin_id"
+          ],
+          "type": "object"
+        },
         "PluginSetEnabledParams": {
           "properties": {
             "plugin_id": {
@@ -3871,6 +5406,9 @@
                 "string",
                 "null"
               ]
+            },
+            "force": {
+              "type": "boolean"
             },
             "import_exe": {
               "type": [
@@ -4267,8 +5805,67 @@
                 "type"
               ],
               "type": "object"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "notification.posted",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "todo.changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "task.changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
             }
           ]
+        },
+        "SyncMode": {
+          "enum": [
+            "toggle",
+            "on",
+            "off"
+          ],
+          "type": "string"
+        },
+        "TabCloseParams": {
+          "description": "`tab.close`, with the same `force` as `pane.close`.",
+          "properties": {
+            "force": {
+              "type": "boolean"
+            },
+            "tab_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tab_id"
+          ],
+          "type": "object"
         },
         "TabCreateParams": {
           "properties": {
@@ -4289,6 +5886,13 @@
               "type": "boolean"
             },
             "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "on": {
+              "description": "Runs the new tab's pane on this core machine (`herdr machine add --core`)\ninstead of this Mac. Sent only to a server that advertises\n`spawn_on_machine`.",
               "type": [
                 "string",
                 "null"
@@ -4346,6 +5950,22 @@
           ],
           "type": "object"
         },
+        "TabSyncParams": {
+          "properties": {
+            "mode": {
+              "$ref": "#/schemas/request/$defs/SyncMode",
+              "default": "toggle"
+            },
+            "tab_id": {
+              "description": "The tab to change; the tab on screen when absent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "TabTarget": {
           "properties": {
             "tab_id": {
@@ -4357,18 +5977,559 @@
           ],
           "type": "object"
         },
+        "TaskAddParams": {
+          "properties": {
+            "body": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "by": {
+              "description": "Who is asking (`human:ac`, an agent session name); recorded as the\ntask's origin.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "horizon": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "owner": {
+              "description": "The agent session that owns it; none means nobody.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "description": "A pane on this server to bind the task to.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "priority": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/TaskPriorityInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "refs": {
+              "items": {
+                "$ref": "#/schemas/request/$defs/TaskIssueRefInfo"
+              },
+              "type": "array"
+            },
+            "title": {
+              "type": "string"
+            },
+            "via": {
+              "description": "Through what (`cli`, `tui`, `api`); `api` when left out.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "waits_on": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "type": "object"
+        },
+        "TaskBindParams": {
+          "description": "Params for `task.bind`: put a task on a pane of this server, or take it off.",
+          "properties": {
+            "clear": {
+              "description": "Remove the binding; wins over `pane_id`.",
+              "type": "boolean"
+            },
+            "expected_rev": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "key": {
+              "type": "string"
+            },
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "related": {
+              "description": "Bind the related pane (shown by label only) instead of the task's own.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "key",
+            "expected_rev"
+          ],
+          "type": "object"
+        },
+        "TaskConflictChoice": {
+          "enum": [
+            "mine",
+            "theirs",
+            "merged",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "TaskFields": {
+          "description": "The editable fields of a task. A field left out keeps its value; an empty\nstring clears `body`, `horizon`, `owner`, `waits_on` and `review`.",
+          "properties": {
+            "body": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "horizon": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "owner": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "priority": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/TaskPriorityInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "review": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "waits_on": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "TaskIssueRefInfo": {
+          "description": "A forge issue a task refers to.",
+          "properties": {
+            "forge": {
+              "type": "string"
+            },
+            "forge_id": {
+              "type": "string"
+            },
+            "host": {
+              "type": "string"
+            },
+            "number": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project_path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "forge",
+            "forge_id",
+            "host",
+            "project_id",
+            "project_path",
+            "number"
+          ],
+          "type": "object"
+        },
+        "TaskListParams": {
+          "description": "Params for `task.list`. Closed tasks are left out unless asked for.",
+          "properties": {
+            "include_closed": {
+              "type": "boolean"
+            },
+            "owner": {
+              "description": "Only the tasks of this agent session.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "description": "Only the tasks bound to this pane.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "TaskMigrateTodosParams": {
+          "description": "Params for `task.migrate_todos`: move every todo of this server into the\ntask store (fork issue 241, phase 5). Safe to send again: ids are fixed, a\ntask that exists is checked, never made twice.",
+          "properties": {
+            "dry_run": {
+              "description": "Report what would happen: no barrier, nothing written.",
+              "type": "boolean"
+            },
+            "restart": {
+              "description": "Begin a run again: todos whose write failed are written again. A call\nwithout it only follows the run in progress.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "TaskMoveStatusParams": {
+          "description": "Params for `task.done`, `task.drop` and `task.reopen`. Without\n`expected_rev` the move is checked against the version the server holds.",
+          "properties": {
+            "by": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_rev": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "key": {
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "type": "object"
+        },
+        "TaskPriorityInfo": {
+          "enum": [
+            "low",
+            "normal",
+            "high",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "TaskResolveConflictParams": {
+          "description": "Params for `task.resolve_conflict`. `expected_rev` is the store's revision\nthe caller saw in `task.conflicts` (`theirs_rev`): a resolver who looked at\nan older conflict gets `stale_revision`. For `merged`, `doc` is applied on\ntop of the held version.",
+          "properties": {
+            "choice": {
+              "$ref": "#/schemas/request/$defs/TaskConflictChoice"
+            },
+            "doc": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/TaskFields"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "expected_rev": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "key": {
+              "type": "string"
+            },
+            "write_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "write_id",
+            "choice",
+            "expected_rev"
+          ],
+          "type": "object"
+        },
+        "TaskTarget": {
+          "properties": {
+            "key": {
+              "description": "`task.<owner_host>.<id>`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "type": "object"
+        },
+        "TaskUpdateParams": {
+          "description": "Params for `task.update`. `expected_rev` is the revision the caller read: a\nstale edit comes back as a conflict, never applied over a newer version.",
+          "properties": {
+            "body": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_rev": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "horizon": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "key": {
+              "type": "string"
+            },
+            "owner": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "priority": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/TaskPriorityInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "review": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "waits_on": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "key",
+            "expected_rev"
+          ],
+          "type": "object"
+        },
+        "TaskWriteStatusParams": {
+          "description": "Params for `task.write_status`: how a write fared, for a caller (the CLI)\nthat waits for its outcome by asking again.",
+          "properties": {
+            "write_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "write_id"
+          ],
+          "type": "object"
+        },
         "ToastHerdrPosition": {
           "enum": [
             "top-left",
             "top-right",
             "bottom-left",
-            "bottom-right"
+            "bottom-right",
+            "center"
           ],
           "type": "string"
+        },
+        "TodoAddParams": {
+          "properties": {
+            "link_pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "priority": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/TodoPriority"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "text"
+          ],
+          "type": "object"
+        },
+        "TodoClearParams": {
+          "description": "Params for `todo.clear`: `done_only` keeps the outstanding todos.",
+          "properties": {
+            "done_only": {
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id"
+          ],
+          "type": "object"
+        },
+        "TodoListParams": {
+          "description": "Params for `todo.list`: a `pane_id` scopes the result to one pane, no\n`pane_id` returns every pane's todos.",
+          "properties": {
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "TodoPriority": {
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ],
+          "type": "string"
+        },
+        "TodoRemoveParams": {
+          "properties": {
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "id"
+          ],
+          "type": "object"
+        },
+        "TodoUpdateParams": {
+          "description": "Params for `todo.update`. Every optional field left out keeps its current\nvalue; `clear_link` removes the link and wins over `link_pane_id`.",
+          "properties": {
+            "clear_link": {
+              "type": "boolean"
+            },
+            "done": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "link_pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "priority": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/TodoPriority"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "pane_id",
+            "id"
+          ],
+          "type": "object"
         },
         "WorkspaceCloseParams": {
           "properties": {
             "close_group": {
+              "type": "boolean"
+            },
+            "force": {
+              "description": "Close even when panes have open todos; the result lists them.",
               "type": "boolean"
             },
             "workspace_id": {
@@ -4399,6 +6560,13 @@
               "type": "boolean"
             },
             "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "on": {
+              "description": "Runs the new workspace's pane on this core machine (`herdr machine add --core`)\ninstead of this Mac. Sent only to a server that advertises\n`spawn_on_machine`.",
               "type": [
                 "string",
                 "null"
@@ -4860,6 +7028,134 @@
         {
           "properties": {
             "method": {
+              "const": "notification.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "notification.mark_seen",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/NotificationMarkSeenParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "notification.clear",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "todo.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TodoListParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "todo.add",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TodoAddParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "todo.update",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TodoUpdateParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "todo.remove",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TodoRemoveParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "todo.clear",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TodoClearParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "client.window_title.set",
               "type": "string"
             },
@@ -4877,6 +7173,22 @@
           "properties": {
             "method": {
               "const": "client.window_title.clear",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "client.list",
               "type": "string"
             },
             "params": {
@@ -4973,6 +7285,38 @@
           "properties": {
             "method": {
               "const": "workspace.focus",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorkspaceTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.pin",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorkspaceTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.unpin",
               "type": "string"
             },
             "params": {
@@ -5212,6 +7556,22 @@
         {
           "properties": {
             "method": {
+              "const": "tab.sync",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TabSyncParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "tab.move",
               "type": "string"
             },
@@ -5232,7 +7592,7 @@
               "type": "string"
             },
             "params": {
-              "$ref": "#/schemas/request/$defs/TabTarget"
+              "$ref": "#/schemas/request/$defs/TabCloseParams"
             }
           },
           "required": [
@@ -5248,7 +7608,7 @@
               "type": "string"
             },
             "params": {
-              "$ref": "#/schemas/request/$defs/EmptyParams"
+              "$ref": "#/schemas/request/$defs/AgentListParams"
             }
           },
           "required": [
@@ -5388,6 +7748,38 @@
         {
           "properties": {
             "method": {
+              "const": "agent.pin",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.unpin",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "agent.start",
               "type": "string"
             },
@@ -5409,6 +7801,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/AgentPromptParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.message",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentMessageParams"
             }
           },
           "required": [
@@ -5500,6 +7908,38 @@
         {
           "properties": {
             "method": {
+              "const": "pane.sync",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneSyncParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.sync_pair",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneSyncPairParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "pane.layout",
               "type": "string"
             },
@@ -5580,6 +8020,54 @@
         {
           "properties": {
             "method": {
+              "const": "layout.balance",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/LayoutBalanceParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "layout.set_preset",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/LayoutSetPresetParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "layout.apply_preset",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/LayoutApplyPresetParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "pane.neighbor",
               "type": "string"
             },
@@ -5649,6 +8137,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PaneScrollParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.scroll_application",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneScrollApplicationParams"
             }
           },
           "required": [
@@ -5980,6 +8484,22 @@
         {
           "properties": {
             "method": {
+              "const": "pane.report_hint",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneReportHintParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "pane.clear_agent_authority",
               "type": "string"
             },
@@ -6012,11 +8532,59 @@
         {
           "properties": {
             "method": {
-              "const": "pane.close",
+              "const": "pane.clear_scrollback",
               "type": "string"
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PaneTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.mark_seen",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneMarkSeenParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.close",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneCloseParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.respawn",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneRespawnParams"
             }
           },
           "required": [
@@ -6312,6 +8880,438 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "plugin.popup.close",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PluginPopupCloseParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "server.stop_for_restart",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.respawn_agent",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneRespawnParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.respawn_if_idle",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneRespawnIfIdleParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.close_if_terminal",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneCloseIfTerminalParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.split_if_terminal",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneSplitIfTerminalParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.rename_if_terminal",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneRenameIfTerminalParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskListParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.show",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.add",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskAddParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.update",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskUpdateParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.done",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskMoveStatusParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.drop",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskMoveStatusParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.reopen",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskMoveStatusParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.bind",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskBindParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.conflicts",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.write_status",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskWriteStatusParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.migrate_todos",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskMigrateTodosParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "task.resolve_conflict",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TaskResolveConflictParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "issue.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/IssueListParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ask.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AskListParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ask.answer_task",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AskAnswerTaskParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.scroll_to_last_answer",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.orphan.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.orphan.adopt",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneOrphanParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.orphan.end",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneOrphanParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.redraw",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneRedrawParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -6460,7 +9460,12 @@
           "type": "object"
         },
         "PaneScrollInfo": {
+          "description": "Where a pane's terminal stands in its own scrollback.\n\nAn application on the alternate screen (a full-screen TUI, such as Claude\nCode with `\"tui\": \"fullscreen\"`) has no terminal scrollback and scrolls its\nown view, which herdr cannot see. Then both offsets are 0 and\n`alternate_screen` is true: `offset_from_bottom == 0` does not mean the\napplication shows its end (fork issue 251).",
           "properties": {
+            "alternate_screen": {
+              "description": "The terminal shows the alternate screen; absent means false.",
+              "type": "boolean"
+            },
             "max_offset_from_bottom": {
               "format": "uint64",
               "minimum": 0,
@@ -6561,6 +9566,25 @@
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus"
             },
+            "blocked_reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/BlockedReason"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Why the agent is blocked: `question`, `permission`, `form` or\n`other`. Present only while `agent_status` is `blocked`."
+            },
+            "blocked_since": {
+              "description": "When the pane entered its current blocked spell, in unix\nmilliseconds. Present only while `agent_status` is `blocked`; it does\nnot move while the pane stays blocked and restarts after a server\nrestore or live handoff.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "completion_seq": {
               "description": "The current idle transition completed work, independently of who has viewed it.",
               "format": "uint64",
@@ -6591,6 +9615,17 @@
                 "null"
               ]
             },
+            "input_box": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/AgentInputBox"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The input box's draft for a Claude Code agent whose screen shows one.\nAlways filled by `agent get`; `agent list` fills it only with\n`input_box: true`. Never worked out by detection or rendering; absent\nwhen no box is on screen."
+            },
             "interactive_ready": {
               "type": "boolean"
             },
@@ -6603,8 +9638,23 @@
                 "null"
               ]
             },
+            "name_source": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/AgentNameSource"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set when `name` is not an explicit herdr name but stands in for one:\n`title` when it comes from the agent's terminal title. Absent for an\nexplicit name (fork issue 130)."
+            },
             "pane_id": {
               "type": "string"
+            },
+            "pinned": {
+              "description": "Pinned agents sit at the top of the agent panel in pin order.",
+              "type": "boolean"
             },
             "revision": {
               "format": "uint64",
@@ -6675,6 +9725,19 @@
           ],
           "type": "object"
         },
+        "AgentInputBox": {
+          "description": "What is typed in an agent's input box (fork issue 146).",
+          "properties": {
+            "text": {
+              "description": "The draft, without the prompt marker. Faint text (a grey suggestion, a\ncommand's argument hint) is not part of it; a pasted-text placeholder\nis. Empty for an empty box.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
         "AgentManifestInfo": {
           "properties": {
             "active_version": {
@@ -6736,6 +9799,49 @@
           ],
           "type": "object"
         },
+        "AgentMessageMode": {
+          "description": "How `agent.message` delivers the text (fork issue 182).",
+          "oneOf": [
+            {
+              "const": "typed",
+              "description": "Herdr types the text into the agent's pane, as if the user were there.",
+              "type": "string"
+            },
+            {
+              "const": "note",
+              "description": "A peer message through the configured note command. It approves nothing.",
+              "type": "string"
+            }
+          ]
+        },
+        "AgentMessageNote": {
+          "description": "What the note command reported for a `note` send.",
+          "properties": {
+            "detail": {
+              "description": "The note command's own words, verbatim.",
+              "type": "string"
+            },
+            "state": {
+              "description": "`queued`, `held` or `injected`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "detail"
+          ],
+          "type": "object"
+        },
+        "AgentNameSource": {
+          "description": "Where an agent's reported `name` comes from when it is not an explicit\nherdr name (fork issue 130).",
+          "oneOf": [
+            {
+              "const": "title",
+              "description": "The agent's terminal title (its stripped form).",
+              "type": "string"
+            }
+          ]
+        },
         "AgentSessionInfo": {
           "properties": {
             "agent": {
@@ -6743,6 +9849,16 @@
             },
             "kind": {
               "$ref": "#/schemas/success_response/$defs/AgentSessionRefKind"
+            },
+            "restore_argv": {
+              "description": "The command a restore would run in this pane now (herdr adds\n`--remote` for panes on its Codex app server). Absent when the pane\nwould not restore an agent, for example because the session on record\nbelongs to an agent that no longer runs there.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             },
             "source": {
               "type": "string"
@@ -6776,6 +9892,191 @@
           ],
           "type": "string"
         },
+        "AskInfo": {
+          "description": "One row of the asks bucket (the fields this server shows).",
+          "properties": {
+            "answer": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "answered_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "created_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "filed_by": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fingerprint": {
+              "description": "What the question looked like when this row was read: the value\n`ask.answer_task` takes back, so an answer lands only on the row that\nwas shown. Absent when the server could not compute it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "horizon": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "how": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "key": {
+              "description": "The row's key: `<desk>.<id>`.",
+              "type": "string"
+            },
+            "kind": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rev": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "source": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "description": "`open`, `answered`, `closed` or `dropped`.",
+              "type": "string"
+            },
+            "superseded_by": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "updated_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "where": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "key",
+            "rev",
+            "status"
+          ],
+          "type": "object"
+        },
+        "BlockedReason": {
+          "description": "Why an agent is blocked, as far as herdr can tell (fork issue 137). A\nmanifest rule names it with `blocked_reason`; a blocked state from a rule\nthat names none, or from a hook report, is `Other`.",
+          "oneOf": [
+            {
+              "const": "question",
+              "description": "The agent asked the user a question and waits for the answer.",
+              "type": "string"
+            },
+            {
+              "const": "permission",
+              "description": "The agent waits for approval to run a tool or command.",
+              "type": "string"
+            },
+            {
+              "const": "form",
+              "description": "The agent shows a form or selection that needs input.",
+              "type": "string"
+            },
+            {
+              "const": "other",
+              "description": "Blocked for a reason herdr cannot name.",
+              "type": "string"
+            }
+          ]
+        },
+        "ClientInfo": {
+          "description": "One attached client shell as exposed by `client.list`.",
+          "properties": {
+            "client_id": {
+              "description": "Connection id; it is only valid while that client stays attached.",
+              "type": "string"
+            },
+            "foreground": {
+              "default": false,
+              "description": "Whether this is the client that API-opened popups target: the one with the latest input.",
+              "type": "boolean"
+            },
+            "last_input_age_ms": {
+              "default": null,
+              "description": "Milliseconds since this client last forwarded input; null when it never has.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tab_id": {
+              "default": null,
+              "description": "Tab this client is showing.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "views_popup": {
+              "default": false,
+              "description": "Whether this client shows the open popup.",
+              "type": "boolean"
+            },
+            "window_focused": {
+              "default": null,
+              "description": "Whether the client's terminal window has focus; null when it does not report focus.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "workspace_id": {
+              "default": null,
+              "description": "Workspace this client has focused.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "client_id"
+          ],
+          "type": "object"
+        },
         "ClientWindowTitleReason": {
           "enum": [
             "set",
@@ -6783,6 +10084,25 @@
             "no_foreground_client"
           ],
           "type": "string"
+        },
+        "ClosedPaneTodos": {
+          "description": "The open todos a forced close dropped with their pane.",
+          "properties": {
+            "pane_id": {
+              "type": "string"
+            },
+            "todos": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/TodoInfo"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "pane_id",
+            "todos"
+          ],
+          "type": "object"
         },
         "ConfigReloadStatus": {
           "enum": [
@@ -7436,6 +10756,98 @@
                 "layout"
               ],
               "type": "object"
+            },
+            {
+              "properties": {
+                "notification": {
+                  "$ref": "#/schemas/success_response/$defs/NotificationInfo"
+                },
+                "type": {
+                  "const": "notification_posted",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "notification"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Emitted once per mutating `todo.*` call, naming the affected pane. The\ntodos themselves are read back with `todo.list` so the event stays small\nand consumers see one shape.",
+              "properties": {
+                "pane_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "todo_changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "pane_id"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The task store changed. A change someone made names the task (`key`)\nand the store `revision` of the cache; a write that ended carries its\n`write_id` and `outcome`; a settled conflict carries its `ticket` and\n`resolution`. The tasks themselves are read back with `task.list`.",
+              "properties": {
+                "key": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "outcome": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/TaskOutcomeInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "resolution": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/TaskResolutionInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "revision": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "ticket": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "const": "task_changed",
+                  "type": "string"
+                },
+                "write_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "revision"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -7481,7 +10893,10 @@
             "pane_exited",
             "pane_agent_detected",
             "pane_agent_status_changed",
-            "layout_updated"
+            "layout_updated",
+            "notification_posted",
+            "todo_changed",
+            "task_changed"
           ],
           "type": "string"
         },
@@ -7669,6 +11084,231 @@
           ],
           "type": "object"
         },
+        "IssueInfo": {
+          "description": "One mirrored issue, as worklink wrote it. No body, no comments.",
+          "properties": {
+            "assignees": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "author": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "created_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "key": {
+              "description": "The row's key: `issue.<forge>.<forge_id>.<project_id>.<number>`.",
+              "type": "string"
+            },
+            "labels": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "last_sync": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mine": {
+              "description": "Present (true) when an assignee is ac's account on this forge\n(`[tasks.forge_accounts]`). The client never sees the mapping.",
+              "type": "boolean"
+            },
+            "mirror_rev": {
+              "description": "The revision of the row that the server's watch saw.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ref": {
+              "$ref": "#/schemas/success_response/$defs/IssueRefInfo"
+            },
+            "source_rev": {
+              "description": "The forge's own revision marker."
+            },
+            "state": {
+              "description": "`open`, `closed` or `unknown`.",
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "truncated": {
+              "description": "Present (true) when the title was cut.",
+              "type": "boolean"
+            },
+            "updated_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "web_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "key",
+            "ref",
+            "mirror_rev",
+            "title",
+            "state",
+            "labels",
+            "assignees"
+          ],
+          "type": "object"
+        },
+        "IssueProjectInfo": {
+          "description": "How the last sync of one project went. A project with no sync row is\n`synced: false`: the panel says \"not synced\".",
+          "properties": {
+            "error_class": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "forge": {
+              "type": "string"
+            },
+            "forge_id": {
+              "type": "string"
+            },
+            "issues_open": {
+              "default": 0,
+              "description": "How many of the project's issues are open, and how many there are.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "issues_total": {
+              "default": 0,
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "last_attempt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "last_ok": {
+              "description": "When the sync last succeeded: the panel's last-sync line.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "project_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project_path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "description": "`ok` or `failing`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "synced": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "forge",
+            "forge_id",
+            "project_id",
+            "synced"
+          ],
+          "type": "object"
+        },
+        "IssueRefInfo": {
+          "description": "An issue's place on its forge.",
+          "properties": {
+            "forge": {
+              "type": "string"
+            },
+            "forge_id": {
+              "type": "string"
+            },
+            "host": {
+              "type": "string"
+            },
+            "number": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project_path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "forge",
+            "forge_id",
+            "host",
+            "project_id",
+            "project_path",
+            "number"
+          ],
+          "type": "object"
+        },
+        "IssueRepoInfo": {
+          "description": "Which repo `issue.list {pane}` read for the pane, and how that went.",
+          "properties": {
+            "host": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mirrored": {
+              "description": "Whether a project of that path is mirrored at all.",
+              "type": "boolean"
+            },
+            "path": {
+              "description": "`owner/repo`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "description": "`found`, `resolving` (the remote is being read; ask again) or\n`no_remote` (the pane is not in a git repo, or no remote names a repo).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
         "LayoutDescription": {
           "properties": {
             "focused_pane_id": {
@@ -7773,6 +11413,98 @@
               "type": "object"
             }
           ]
+        },
+        "MacosServicesInfo": {
+          "description": "What the server reaches of macOS services through its Mach bootstrap.",
+          "properties": {
+            "context": {
+              "description": "`user` (the per-user bootstrap, which survives a logout), `session` (a\nlogin session's, which dies with it), or `unknown`.",
+              "type": "string"
+            },
+            "reachable": {
+              "description": "Whether macOS user, host and process lookups answer.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "context",
+            "reachable"
+          ],
+          "type": "object"
+        },
+        "MirrorInfo": {
+          "description": "Whether the server has read a bucket, and why not when it has not.",
+          "properties": {
+            "detail": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "loaded": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "loaded"
+          ],
+          "type": "object"
+        },
+        "NotificationInfo": {
+          "description": "One entry of the server-owned notification log as exposed over the API.",
+          "properties": {
+            "context": {
+              "type": "string"
+            },
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "$ref": "#/schemas/success_response/$defs/NotificationKind"
+            },
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "posted_at_unix": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "read": {
+              "default": false,
+              "type": "boolean"
+            },
+            "title": {
+              "type": "string"
+            },
+            "workspace_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "title",
+            "context",
+            "posted_at_unix"
+          ],
+          "type": "object"
+        },
+        "NotificationKind": {
+          "enum": [
+            "needs_attention",
+            "finished",
+            "update_installed"
+          ],
+          "type": "string"
         },
         "NotificationShowReason": {
           "enum": [
@@ -7886,6 +11618,59 @@
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus"
             },
+            "blocked_reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/BlockedReason"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Why the agent is blocked: `question`, `permission`, `form` or\n`other`. Present only while `agent_status` is `blocked`."
+            },
+            "blocked_since": {
+              "description": "When the pane entered its current blocked spell, in unix\nmilliseconds. Present only while `agent_status` is `blocked`; it does\nnot move while the pane stays blocked and restarts after a server\nrestore or live handoff.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "core_address": {
+              "description": "The pane's terminal address as the primary herdr-core names it (`t7`,\nor `host-b/t7` on a machine). Absent for a pane outside herdr-core.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "core_session": {
+              "description": "The herdr-core session `core_address` is in (`default`, `herdr-<name>`,\n...). For a pane on a core machine it is still the primary's session:\nthe address `vm/t3` is the primary core's name for the machine's\nterminal. Absent for a pane outside herdr-core, and on an older server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "core_unreachable_since": {
+              "description": "Since when (unix ms) herdr-core has not answered this core pane; its\nprogram keeps running and the pane keeps retrying. Absent while core\nanswers.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "core_waiting": {
+              "description": "The pane's program may still run in a herdr-core session that does\nnot answer, so nothing was started for it; it attaches when that core\nanswers. Absent means false.",
+              "type": "boolean"
+            },
+            "core_waiting_cause": {
+              "description": "Why the pane waits, while `core_waiting`: `unreachable`, `conflict`,\n`directory_unavailable`, `machine_dormant` (its core machine sleeps:\na key in the pane wakes it), `machine_unreachable`,\n`machine_terminal_missing` (the machine is connected but core does\nnot list the pane's program there yet; asked again every 5 s), or\n`machine_ended` (core reports its program on the machine finished;\nnothing starts it again, and a person closes the pane); a newer\nserver may add others.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "cwd": {
               "type": [
                 "string",
@@ -7913,8 +11698,56 @@
                 "null"
               ]
             },
+            "last_human_input_at_unix": {
+              "description": "When a person last typed or pasted into the pane from an attached\nclient (local, mobile or remote), in unix seconds. An API or agent\nwrite never moves it. Absent when none has been seen; treat that as\nunknown.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "last_input_at_unix": {
+              "description": "When input from a user or caller last reached the pane, in unix\nseconds. Absent when none has been recorded; treat that as unknown.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "machine": {
+              "description": "The core machine the pane's program runs on (`herdr machine add\n--core`, `pane.split {on}`). Absent for a pane on this Mac.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine_address": {
+              "description": "For a pane on a core machine: the terminal's address on that machine's\nown core (`t3` for `vm/t3`). Absent for a pane on this Mac, and on an\nolder server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine_core_session": {
+              "description": "For a pane on a core machine: the core session on that machine the\nterminal lives in, as `herdr machine add --remote-session` recorded\nit (`default` unless chosen). Absent for a pane on this Mac, when the\nmachine's record cannot be read, and on an older server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "pane_id": {
               "type": "string"
+            },
+            "pane_key": {
+              "description": "A stable id for the pane (a ULID). It stays the same across a restart,\na move to another space and a live handoff, while `pane_id` changes on\na move. Absent from servers that predate it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pinned": {
+              "description": "Pinned agents sit at the top of the agent panel in pin order.",
+              "type": "boolean"
             },
             "restore_error": {
               "type": [
@@ -7926,6 +11759,13 @@
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
+            },
+            "run_id": {
+              "description": "The run the pane was started for, from `HERDR_RUN_ID` in the `env` of\n`pane.split` or `tab.create`. Absent for a pane started without one.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "scroll": {
               "anyOf": [
@@ -7942,6 +11782,21 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "suspend_cause": {
+              "description": "Why the pane is suspended: `holder_lost`, `host_shutdown`,\n`core_stopped`, `stopped_by_restart`, `terminal_gone`,\n`terminal_replaced` (core runs another program at the pane's terminal)\nor `pane_job_ended`; a newer server may add others. Absent while the pane\nis not suspended and on an older server.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "suspended": {
+              "description": "The session ended the pane's program (a logout, or its macOS pane job\nwas stopped). The pane keeps its place and starts again, resuming its\nagent, once launchd accepts pane jobs. Absent means false.",
+              "type": "boolean"
+            },
+            "synced": {
+              "description": "The pane's tab syncs input and this pane is in the synced set.",
+              "type": "boolean"
             },
             "tab_id": {
               "type": "string"
@@ -8147,6 +12002,96 @@
           ],
           "type": "string"
         },
+        "PaneMoveRefusal": {
+          "description": "Why `pane.respawn_if_idle` did not move a pane (core-phase3 D9).",
+          "oneOf": [
+            {
+              "const": "already_on_primary",
+              "description": "The pane already runs on the primary herdr-core session.",
+              "type": "string"
+            },
+            {
+              "const": "core_off",
+              "description": "A replacement would not start on herdr-core: `runtime` is not\n`core`, or herdr gave up on core.",
+              "type": "string"
+            },
+            {
+              "const": "excluded",
+              "description": "The pane matches `[experimental] core_pty_panes`.",
+              "type": "string"
+            },
+            {
+              "const": "not_movable",
+              "description": "Suspended, waiting for herdr-core, an overlay, starting again, or\nbeing stopped by a worktree removal.",
+              "type": "string"
+            },
+            {
+              "const": "recent_input",
+              "description": "Input reached the pane in the last 60 s, or a Submit is still queued.",
+              "type": "string"
+            },
+            {
+              "const": "unsupported_agent",
+              "description": "The pane's agent has no manifest move facts.",
+              "type": "string"
+            },
+            {
+              "const": "agent_busy",
+              "description": "The agent has not been idle for 60 s.",
+              "type": "string"
+            },
+            {
+              "const": "background_work",
+              "description": "The agent shows background work.",
+              "type": "string"
+            },
+            {
+              "const": "draft_in_box",
+              "description": "The agent's input box is not empty, or not visible.",
+              "type": "string"
+            },
+            {
+              "const": "no_resume_plan",
+              "description": "herdr has no resume plan for the agent.",
+              "type": "string"
+            },
+            {
+              "const": "foreign_process",
+              "description": "The terminal's foreground process is not the agent, or a process in\nthe pane's session is outside the agent's process tree.",
+              "type": "string"
+            },
+            {
+              "const": "shell_busy",
+              "description": "The shell is not at its prompt, or runs more than itself.",
+              "type": "string"
+            },
+            {
+              "const": "shell_recent",
+              "description": "Input reached the shell pane in the last 10 minutes.",
+              "type": "string"
+            },
+            {
+              "const": "core_unreachable",
+              "description": "herdr-core did not confirm the old program ended; nothing changed.",
+              "type": "string"
+            },
+            {
+              "const": "cwd_missing",
+              "description": "The directory the replacement would start in no longer exists. The\ncheck runs before any signal, so the program keeps running.",
+              "type": "string"
+            },
+            {
+              "const": "on_machine",
+              "description": "The pane's program runs on a herdr-core machine: a move would end\nit there and start its replacement on this host (core-phase5 D5).",
+              "type": "string"
+            },
+            {
+              "const": "unknown",
+              "description": "A reason a newer server gives that this client does not know.",
+              "type": "string"
+            }
+          ]
+        },
         "PaneMoveResult": {
           "properties": {
             "changed": {
@@ -8259,6 +12204,33 @@
           ],
           "type": "object"
         },
+        "PaneOrphanInfo": {
+          "description": "A herdr-core terminal labelled for this herdr session that no pane\nshows (`pane.orphan.list`, fork issue 347).",
+          "properties": {
+            "core_session": {
+              "type": "string"
+            },
+            "on_machine": {
+              "description": "It runs on a core machine: listed, but only its machine's rules end it.",
+              "type": "boolean"
+            },
+            "pane_id": {
+              "description": "The pane it was started for (its `herdr.pane_id` label), when labelled.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "terminal": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "core_session",
+            "terminal"
+          ],
+          "type": "object"
+        },
         "PaneProcessInfo": {
           "properties": {
             "foreground_process_group_id": {
@@ -8275,8 +12247,35 @@
               },
               "type": "array"
             },
+            "line_empty": {
+              "description": "The shell's input line is empty, read from the terminal's OSC 133\nsemantic-prompt marks. `true`: at a prompt and no text after the last\ninput mark. `false`: text is typed, or a command is running. Absent\nwhen the terminal cannot tell (the shell emits no OSC 133 marks, or\nnone is visible), so a caller must treat absent as \"do not type\".",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "nested_foreground_process_group_id": {
+              "description": "The foreground job of the PTY a recognised wrapper (such as `atuin\npty-proxy`) runs the pane's shell in. Absent for an unwrapped pane.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "nested_foreground_processes": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PaneProcessInfoProcess"
+              },
+              "type": "array"
+            },
             "pane_id": {
               "type": "string"
+            },
+            "shell_at_prompt": {
+              "default": false,
+              "description": "The pane's shell, directly or behind a recognised wrapper, is alone at\nthe front of its terminal: nothing is running in the pane.",
+              "type": "boolean"
             },
             "shell_pid": {
               "format": "uint32",
@@ -8423,7 +12422,12 @@
           "type": "object"
         },
         "PaneScrollInfo": {
+          "description": "Where a pane's terminal stands in its own scrollback.\n\nAn application on the alternate screen (a full-screen TUI, such as Claude\nCode with `\"tui\": \"fullscreen\"`) has no terminal scrollback and scrolls its\nown view, which herdr cannot see. Then both offsets are 0 and\n`alternate_screen` is true: `offset_from_bottom == 0` does not mean the\napplication shows its end (fork issue 251).",
           "properties": {
+            "alternate_screen": {
+              "description": "The terminal shows the alternate screen; absent means false.",
+              "type": "boolean"
+            },
             "max_offset_from_bottom": {
               "format": "uint64",
               "minimum": 0,
@@ -9180,6 +13184,38 @@
                   ],
                   "default": null
                 },
+                "core": {
+                  "description": "`gave_up` once Herdr Core kept ending panes and the server stopped\nusing it until a config reload. Absent otherwise and on an older\nserver.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "exe": {
+                  "description": "Path of the binary the server runs, so an attached client left on\nan older build can re-exec onto it after a live update. Absent when\nthe OS lookup fails or on an older server.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "hostname": {
+                  "description": "Short host name of the machine running the server. Absent when the\nOS lookup fails.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "macos_services": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/MacosServicesInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "What the server reaches of macOS services. Absent off macOS and on\nan older server."
+                },
                 "protocol": {
                   "format": "uint32",
                   "minimum": 0,
@@ -9493,6 +13529,55 @@
               "type": "object"
             },
             {
+              "description": "Answer to `agent.message`: how the text went out.",
+              "properties": {
+                "agent": {
+                  "$ref": "#/schemas/success_response/$defs/AgentInfo"
+                },
+                "delivery": {
+                  "$ref": "#/schemas/success_response/$defs/AgentMessageMode"
+                },
+                "enter_sent": {
+                  "description": "Typed: whether Enter was pressed after the text.",
+                  "type": "boolean"
+                },
+                "interrupted": {
+                  "description": "Whether the agent was interrupted first.",
+                  "type": "boolean"
+                },
+                "note": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/AgentMessageNote"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "A note: what the note command reported."
+                },
+                "pieces": {
+                  "description": "Typed: the number of writes the text went out in.",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "agent_messaged",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "agent",
+                "delivery",
+                "pieces",
+                "enter_sent",
+                "interrupted"
+              ],
+              "type": "object"
+            },
+            {
               "properties": {
                 "agents": {
                   "items": {
@@ -9709,6 +13794,38 @@
                 },
                 "type": {
                   "const": "layout_split_ratio_set",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "layout"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "layout": {
+                  "$ref": "#/schemas/success_response/$defs/LayoutDescription"
+                },
+                "type": {
+                  "const": "layout_balanced",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "layout"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "layout": {
+                  "$ref": "#/schemas/success_response/$defs/LayoutDescription"
+                },
+                "type": {
+                  "const": "layout_preset_applied",
                   "type": "string"
                 }
               },
@@ -9991,6 +14108,507 @@
             },
             {
               "properties": {
+                "notifications": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/NotificationInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "notification_list",
+                  "type": "string"
+                },
+                "unread_count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "type",
+                "notifications",
+                "unread_count"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "changed": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "pane_mark_seen",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "changed"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "changed": {
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "notification_mark_seen",
+                  "type": "string"
+                },
+                "unread_count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "type",
+                "changed",
+                "unread_count"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cleared": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "notification_cleared",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "cleared"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "todos": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/TodoInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "todo_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "todos"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "todo": {
+                  "$ref": "#/schemas/success_response/$defs/TodoInfo"
+                },
+                "type": {
+                  "const": "todo",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "todo"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "removed": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "todo_cleared",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "removed"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "store": {
+                  "$ref": "#/schemas/success_response/$defs/TaskStoreInfo"
+                },
+                "tasks": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/TaskInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "task_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "tasks",
+                "store"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "One task. After a write, `write_id` names it and `pending` is true: the\noutcome arrives later as `task.changed`.",
+              "properties": {
+                "pending": {
+                  "type": "boolean"
+                },
+                "task": {
+                  "$ref": "#/schemas/success_response/$defs/TaskInfo"
+                },
+                "type": {
+                  "const": "task",
+                  "type": "string"
+                },
+                "write_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "task"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The report of `task.migrate_todos`.",
+              "properties": {
+                "report": {
+                  "$ref": "#/schemas/success_response/$defs/TodoMigrationReport"
+                },
+                "type": {
+                  "const": "todo_migration",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "report"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "How a write fared: waiting for the store (and whether it is saved on\ndisk yet), or ended with an outcome.",
+              "properties": {
+                "outcome": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/TaskOutcomeInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pending": {
+                  "type": "boolean"
+                },
+                "saved": {
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "task_write",
+                  "type": "string"
+                },
+                "write_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "write_id",
+                "pending",
+                "saved"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "conflicts": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/TaskConflictInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "task_conflicts",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "conflicts"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "issues": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/IssueInfo"
+                  },
+                  "type": "array"
+                },
+                "mirror": {
+                  "$ref": "#/schemas/success_response/$defs/MirrorInfo"
+                },
+                "projects": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/IssueProjectInfo"
+                  },
+                  "type": "array"
+                },
+                "repo": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/IssueRepoInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Present when the request named a `pane`."
+                },
+                "total": {
+                  "description": "How many issues match, before `limit` and `offset`.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "issue_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "issues",
+                "total",
+                "projects",
+                "mirror"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "asks": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/AskInfo"
+                  },
+                  "type": "array"
+                },
+                "mirror": {
+                  "$ref": "#/schemas/success_response/$defs/MirrorInfo"
+                },
+                "total": {
+                  "description": "How many rows match, before `limit` and `offset`.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "ask_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "asks",
+                "total",
+                "mirror"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "How an `ask.answer_task` ended. `state` is `saved`, `taken_back`,\n`conflict` (the row changed, or has another answer), `refused`,\n`bus_down`, `timeout` or `failed`; only the first two changed the row.",
+              "properties": {
+                "answer": {
+                  "description": "The row's answer after the call.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "description": "Why it did not work, in the words of the asks desk's tool.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "key": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "ask_task_answered",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "key",
+                "state"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A `task.resolve_conflict` that was taken: how it ended arrives later as\n`task.changed`, under this ticket.",
+              "properties": {
+                "ticket": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "task_resolving",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "ticket"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A forced close: the open todos of every pane it closed.",
+              "properties": {
+                "closed_todos": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/ClosedPaneTodos"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "closed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "closed_todos"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "`pane.orphan.list`: this session's herdr-core terminals no pane shows.",
+              "properties": {
+                "orphans": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PaneOrphanInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "pane_orphan_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "orphans"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "`pane.respawn_if_idle`: whether the pane moved, else every reason it\ndid not (core-phase3 D9).",
+              "properties": {
+                "moved": {
+                  "type": "boolean"
+                },
+                "refusals": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PaneMoveRefusal"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "pane_respawn_if_idle",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "moved",
+                "refusals"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "`pane.redraw`: how many panes were asked to repaint (fork issue 522).",
+              "properties": {
+                "panes": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "pane_redrawn",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "panes"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A forced respawn: the process it stopped, if one was running, and the\nopen todos the pane still carries.",
+              "properties": {
+                "open_todos": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/TodoInfo"
+                  },
+                  "type": "array"
+                },
+                "stopped_process": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/StoppedProcess"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "respawned",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "open_todos"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "changed": {
                   "type": "boolean"
                 },
@@ -10006,6 +14624,25 @@
                 "type",
                 "changed",
                 "reason"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "clients": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/ClientInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "client_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "clients"
               ],
               "type": "object"
             },
@@ -10405,6 +15042,23 @@
               "type": "object"
             },
             {
+              "description": "Answer to a `pane.report_agent_session` that was well formed but changed\nnothing, so a caller can tell it from the plain `ok` of an applied report.\n`reason` is `kept_existing_session` when the pane's current session\nstays (a `startup` report may not replace it) or `stale_report` when a\nnewer report from the same source already won.",
+              "properties": {
+                "reason": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "report_not_applied",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "reason"
+              ],
+              "type": "object"
+            },
+            {
               "properties": {
                 "type": {
                   "const": "ok",
@@ -10439,6 +15093,10 @@
               "type": "boolean"
             },
             "live_handoff": {
+              "type": "boolean"
+            },
+            "spawn_on_machine": {
+              "description": "Accepts `on` (a core machine) on `pane.split`, `tab.create` and\n`workspace.create`. A server without it ignores `on` and would start\nthe pane on its own host (core-phase5 D5), so clients send `on` only\nwhen this is true.",
               "type": "boolean"
             },
             "ssh_agent_registration": {
@@ -10534,10 +15192,31 @@
           ],
           "type": "string"
         },
+        "StoppedProcess": {
+          "description": "The program a forced respawn stopped: the pane's foreground program (looked\nfor behind a wrapper such as atuin's pty-proxy), or the pane shell's pid\nwith no name when the platform cannot tell.",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pid": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pid"
+          ],
+          "type": "object"
+        },
         "TabInfo": {
           "properties": {
             "agent_status": {
-              "$ref": "#/schemas/success_response/$defs/AgentStatus"
+              "$ref": "#/schemas/success_response/$defs/AgentStatus",
+              "description": "Aggregated over every pane in the tab by display ranking, so a tab\ncontaining a working agent reports `working` even when a sibling pane\nhas finished unseen. Blocked still outranks working. This is the state\nthe tab *is*, not the one that most wants attention."
             },
             "focused": {
               "type": "boolean"
@@ -10554,6 +15233,10 @@
               "format": "uint",
               "minimum": 0,
               "type": "integer"
+            },
+            "sync": {
+              "description": "Input typed into one pane goes to every synced pane of the tab.",
+              "type": "boolean"
             },
             "tab_id": {
               "type": "string"
@@ -10573,13 +15256,818 @@
           ],
           "type": "object"
         },
+        "TaskClosedInfo": {
+          "properties": {
+            "at": {
+              "type": "string"
+            },
+            "by": {
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "at",
+            "by"
+          ],
+          "type": "object"
+        },
+        "TaskConflictInfo": {
+          "description": "A write refused as a conflict, waiting for a decision.",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "mine": {
+              "$ref": "#/schemas/success_response/$defs/TaskInfo",
+              "description": "What the held write would store."
+            },
+            "theirs": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/TaskInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The store's version, when it can be read as a task."
+            },
+            "theirs_rev": {
+              "description": "The store's revision when it refused: the `expected_rev` to resolve with\n(`0` when the key was absent).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "write_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "write_id",
+            "key",
+            "mine",
+            "theirs_rev"
+          ],
+          "type": "object"
+        },
+        "TaskInfo": {
+          "description": "One task as the API shows it.",
+          "properties": {
+            "body": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "client": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "closed": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/TaskClosedInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "conflict": {
+              "description": "A write for this task is held for a decision.",
+              "type": "boolean"
+            },
+            "created_at": {
+              "type": "string"
+            },
+            "created_by": {
+              "description": "Who made it, and through what (`cli`, `tui`, `api`, ...).",
+              "type": "string"
+            },
+            "created_via": {
+              "type": "string"
+            },
+            "horizon": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "key": {
+              "description": "`task.<owner_host>.<id>`.",
+              "type": "string"
+            },
+            "legacy": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/TaskLegacyInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The todo this task was migrated from."
+            },
+            "moved_from": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "moved_to": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "owner": {
+              "description": "The agent session that owns the task; absent when nobody does.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "owner_host": {
+              "type": "string"
+            },
+            "pane": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/TaskPaneInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pending": {
+              "description": "A write for this task is waiting for the store.",
+              "type": "boolean"
+            },
+            "priority": {
+              "$ref": "#/schemas/success_response/$defs/TaskPriorityInfo"
+            },
+            "refs": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/TaskIssueRefInfo"
+              },
+              "type": "array"
+            },
+            "related_pane": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/TaskPaneInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rev": {
+              "description": "The store's revision of this version; the `expected_rev` of an edit.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "review": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "runs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "shown": {
+              "$ref": "#/schemas/success_response/$defs/TaskShownInfo"
+            },
+            "status": {
+              "$ref": "#/schemas/success_response/$defs/TaskStatusInfo"
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            },
+            "waits_on": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "waits_on_missing": {
+              "description": "`waits_on` names an asks row that no longer exists.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "key",
+            "id",
+            "owner_host",
+            "rev",
+            "title",
+            "status",
+            "shown",
+            "priority",
+            "created_by",
+            "created_via",
+            "created_at",
+            "updated_at"
+          ],
+          "type": "object"
+        },
+        "TaskIssueRefInfo": {
+          "description": "A forge issue a task refers to.",
+          "properties": {
+            "forge": {
+              "type": "string"
+            },
+            "forge_id": {
+              "type": "string"
+            },
+            "host": {
+              "type": "string"
+            },
+            "number": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project_path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "forge",
+            "forge_id",
+            "host",
+            "project_id",
+            "project_path",
+            "number"
+          ],
+          "type": "object"
+        },
+        "TaskLegacyInfo": {
+          "description": "The todo a task was migrated from, so an old todo number still names it.",
+          "properties": {
+            "created_at_unix": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "host": {
+              "type": "string"
+            },
+            "pane_key": {
+              "type": "string"
+            },
+            "todo_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "host",
+            "pane_key",
+            "todo_id",
+            "created_at_unix"
+          ],
+          "type": "object"
+        },
+        "TaskOutcomeInfo": {
+          "description": "How a write ended, in `task.changed`.",
+          "oneOf": [
+            {
+              "properties": {
+                "rev": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "status": {
+                  "const": "applied",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "rev"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The revision moved: what the store holds now.",
+              "properties": {
+                "current": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/TaskInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "const": "conflict",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A create found the key held.",
+              "properties": {
+                "current": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/TaskInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "const": "exists",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "status": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "message"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The write may or may not have been applied.",
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "status": {
+                  "const": "unknown",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "message"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A status a newer server added. Not `Unknown`: that one is a real\noutcome (the write may have landed), this one is a status this build\ncannot read, so a reader must not act on it.",
+              "properties": {
+                "status": {
+                  "const": "unrecognized",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "TaskPaneInfo": {
+          "description": "A pane a task sits on. `pane_id` is the public id while the pane still\nresolves on this server, and absent once it is gone or on another host.",
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "host",
+            "session",
+            "label"
+          ],
+          "type": "object"
+        },
+        "TaskPriorityInfo": {
+          "enum": [
+            "low",
+            "normal",
+            "high",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "TaskResolutionInfo": {
+          "description": "How a `task.resolve_conflict` ended, in `task.changed`.",
+          "oneOf": [
+            {
+              "description": "The held write was queued again; its own outcome follows.",
+              "properties": {
+                "status": {
+                  "const": "requeued",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The store's version stands; these queued writes came back as conflicts.",
+              "properties": {
+                "cancelled": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "status": {
+                  "const": "dropped",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "cancelled"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Someone settled it first, or the store moved again.",
+              "properties": {
+                "current": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/TaskInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "const": "stale",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "status": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "message"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A resolution a newer server added; this build cannot read it.",
+              "properties": {
+                "status": {
+                  "const": "unrecognized",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "TaskShownInfo": {
+          "description": "The status a reader shows: the stored one, as run records and the asks row\na task waits on change it. `run_unknown` is a run that is unknown or stuck\nin `starting`, never shown as running.",
+          "enum": [
+            "open",
+            "running",
+            "waiting",
+            "run_unknown",
+            "done",
+            "dropped",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "TaskStatusInfo": {
+          "description": "The status a task stores.",
+          "enum": [
+            "open",
+            "running",
+            "done",
+            "dropped",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "TaskStoreInfo": {
+          "description": "How the store is doing, so a client can say \"pending sync\" or \"not synced\".",
+          "properties": {
+            "conflicts": {
+              "description": "Writes held for a decision.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "detail": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pending": {
+              "description": "Writes waiting for the store.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "description": "`disabled`, `loading`, `ready` or `unavailable`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "pending",
+            "conflicts"
+          ],
+          "type": "object"
+        },
+        "TodoInfo": {
+          "description": "One pane todo as exposed over the API. `pane_id` is the owning pane, so a\nwhole-session `todo.list` stays unambiguous.",
+          "properties": {
+            "created_at_unix": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "done": {
+              "type": "boolean"
+            },
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "link_alive": {
+              "default": false,
+              "description": "Always serialized: a client rendering a dead link needs to tell \"no\nlink\" from \"link whose target is gone\", and both carry no `link_pane_id`.",
+              "type": "boolean"
+            },
+            "link_label": {
+              "description": "Label captured when the link was made, so a dead link can still say what\nit meant.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "link_pane_id": {
+              "description": "Public id of the linked pane while it still resolves. Absent once the\ntarget is gone, which is what makes the link dead.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "priority": {
+              "$ref": "#/schemas/success_response/$defs/TodoPriority"
+            },
+            "text": {
+              "type": "string"
+            },
+            "updated_at_unix": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane_id",
+            "id",
+            "text",
+            "done",
+            "priority",
+            "created_at_unix",
+            "updated_at_unix"
+          ],
+          "type": "object"
+        },
+        "TodoMigrationEntry": {
+          "description": "One todo in the migration report.",
+          "properties": {
+            "pane_id": {
+              "description": "The pane that holds the todo.",
+              "type": "string"
+            },
+            "problems": {
+              "description": "The fields that differ, or the reason a write failed.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "review": {
+              "description": "`your-call` when the todo starts `your call:`: for the desk to decide.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "description": "`ok` (the task is there and matches), `pending` (the store has not\ntaken it yet), `would_create` (a dry run, no task yet), `mismatch`\n(the task differs from the todo) or `failed` (the write was refused).",
+              "type": "string"
+            },
+            "task_key": {
+              "description": "`task.<host>.<id>` the todo becomes.",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text, cut for the report.",
+              "type": "string"
+            },
+            "todo_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane_id",
+            "todo_id",
+            "text",
+            "task_key",
+            "status"
+          ],
+          "type": "object"
+        },
+        "TodoMigrationReport": {
+          "description": "The per-Mac report of the todo migration.",
+          "properties": {
+            "barrier": {
+              "description": "The todo writes are refused with `todo_migrating`.",
+              "type": "boolean"
+            },
+            "clean": {
+              "description": "True when every todo is `ok`: the only report that may start the\nread-only week.",
+              "type": "boolean"
+            },
+            "dry_run": {
+              "type": "boolean"
+            },
+            "entries": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/TodoMigrationEntry"
+              },
+              "type": "array"
+            },
+            "failed": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "host": {
+              "type": "string"
+            },
+            "mismatch": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pending": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "session": {
+              "type": "string"
+            },
+            "stamped": {
+              "description": "Todos that were already stamped `migrated_to` before this call.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "description": "`settled` (nothing waits for the store) or `pending`.",
+              "type": "string"
+            },
+            "total": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "would_create": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "host",
+            "session",
+            "dry_run",
+            "barrier",
+            "state",
+            "clean",
+            "total",
+            "ok",
+            "pending",
+            "would_create",
+            "mismatch",
+            "failed",
+            "stamped",
+            "entries"
+          ],
+          "type": "object"
+        },
+        "TodoPriority": {
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ],
+          "type": "string"
+        },
         "WorkspaceInfo": {
           "properties": {
             "active_tab_id": {
               "type": "string"
             },
             "agent_status": {
-              "$ref": "#/schemas/success_response/$defs/AgentStatus"
+              "$ref": "#/schemas/success_response/$defs/AgentStatus",
+              "description": "Aggregated over every pane in the workspace by display ranking, so a\nworkspace containing a working agent reports `working` even when a\nsibling pane has finished unseen. Blocked still outranks working. This\nis the state the workspace *is*, not the one that most wants attention."
             },
             "focused": {
               "type": "boolean"
@@ -10596,6 +16084,10 @@
               "format": "uint",
               "minimum": 0,
               "type": "integer"
+            },
+            "pinned": {
+              "description": "Pinned workspaces sit at the top of the workspace list in pin order.",
+              "type": "boolean"
             },
             "tab_count": {
               "format": "uint",

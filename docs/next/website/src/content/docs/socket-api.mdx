@@ -42,6 +42,7 @@ The socket API can:
 - list, inspect, split, swap, focus, resize, rename, read, close, and send input to panes
 - list, inspect, read, prompt, wait on, rename, focus, start, and attach agents through CLI helpers
 - report custom agent state from hooks and plugins
+- add, list, edit, remove, and clear per-pane todos
 - subscribe to events and wait for output or state changes
 - install and uninstall built-in integrations
 - stop the server and reload config
@@ -97,19 +98,24 @@ Raw socket method names use dot notation:
 | Area | Methods |
 | --- | --- |
 | Server | `ping`, `server.stop`, `server.reload_config`, `server.agent_manifests`, `server.reload_agent_manifests` |
-| Notification | `notification.show` |
-| Client | `client.window_title.set`, `client.window_title.clear` |
+| Notification | `notification.show`, `notification.list`, `notification.mark_seen`, `notification.clear` |
+| Todo | `todo.list`, `todo.add`, `todo.update`, `todo.remove`, `todo.clear` |
+| Task | `task.list`, `task.show`, `task.add`, `task.update`, `task.done`, `task.drop`, `task.reopen`, `task.bind`, `task.conflicts`, `task.resolve_conflict`, `task.write_status`, `task.migrate_todos` |
+| Work | `issue.list`, `ask.list` |
+| Client | `client.list`, `client.window_title.set`, `client.window_title.clear` |
 | Session | `session.snapshot` |
-| Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
+| Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.pin`, `workspace.unpin`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
 | Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
-| Tab | `tab.create`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.move`, `tab.close` |
-| Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.close`, `pane.wait_for_output` |
-| Popup | `popup.close` |
-| Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio` |
-| Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear` |
+| Tab | `tab.create`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.sync`, `tab.move`, `tab.close` |
+| Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.sync`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_hint`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.clear`, `pane.clear_scrollback`, `pane.mark_seen`, `pane.close`, `pane.close_if_terminal`, `pane.split_if_terminal`, `pane.rename_if_terminal`, `pane.respawn`, `pane.respawn_agent`, `pane.respawn_if_idle`, `pane.wait_for_output`, `pane.orphan.list`, `pane.orphan.adopt`, `pane.orphan.end`, `pane.redraw` |
+| Popup | `popup.close`, `plugin.popup.close` |
+| Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio`, `layout.balance`, `layout.set_preset`, `layout.apply_preset` |
+| Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.message`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.pin`, `agent.unpin`, `agent.start`, `agent.view.set`, `agent.view.clear` |
 | Events | `events.subscribe`, `events.wait` |
 | Integrations | `integration.install`, `integration.uninstall` |
 | Plugins | `plugin.link`, `plugin.list`, `plugin.unlink`, `plugin.enable`, `plugin.disable`, `plugin.action.list`, `plugin.action.invoke`, `plugin.log.list`, `plugin.pane.open`, `plugin.pane.focus`, `plugin.pane.close` |
+
+`agent.message` sends one line of text (at most 4000 bytes, no line breaks or control characters) to an agent without switching to it: `{"target": "reviewer", "text": "take a look", "mode": "typed", "busy": "queue"}`. `mode` is `typed` (Herdr types the text into the agent's pane in pieces of at most 300 bytes with a short gap, then presses Enter as its own key, so a TUI that collapses a large paste still sees typing) or `note` (a peer message through the `palette.send.note_command` setting, addressed by the agent's name). `busy` is `queue` (the default: the agent takes it at its next pause) or `interrupt` (a typed send presses `esc` first when the agent is working; a note passes `--interrupt`). An agent that is `blocked` refuses free text with `agent_blocked`; send `answer` instead, the key of the option to press (for example `"1"`), which presses that key and nothing else. The answer is `agent_messaged` with `delivery`, `pieces`, `enter_sent`, `interrupted` and, for a note, `note.state` (`queued`, `held` or `injected`) and `note.detail`, the note command's words. It means the text arrived, not that it was read.
 
 `agent.wait` is server-owned and event-driven. It pins the resolved pane occupant so a replacement cannot satisfy the wait. `agent.prompt` accepts an optional `wait` object with `until` and `timeout_ms`; this submits the prompt and starts the wait in one request, avoiding a race between separate calls. If the resolved agent is already `blocked`, `agent.prompt` returns `agent_blocked` without sending input or starting the wait.
 
@@ -174,7 +180,11 @@ pane.
 }
 ```
 
-Clients can treat `offset_from_bottom == 0` as at-bottom state.
+`scroll` describes the terminal's own scrollback. Clients can treat
+`offset_from_bottom == 0` as at-bottom state, except when `"alternate_screen":
+true` is present: a full-screen application (for example Claude Code with
+`"tui": "fullscreen"`) then has no terminal scrollback and scrolls its own view,
+which Herdr cannot see, so both offsets are `0` whatever the application shows.
 
 ### Pane graphics
 
@@ -194,7 +204,11 @@ can make the next decision without private layout state.
 
 `pane.process_info` returns the pane's shell pid, foreground process group id
 when available, and foreground processes with pid, name, argv/cmdline, and cwd
-when the platform exposes them.
+when the platform exposes them. It also reports `shell_at_prompt` (the shell is
+the foreground process) and `line_empty`, which comes from the terminal's OSC 133
+semantic-prompt marks: `true` when the shell is at a prompt with nothing typed,
+`false` when text is typed or a command is running, and absent when the pane
+shows no OSC 133 marks so the state is unknown. Treat absent as "do not type".
 
 `layout.export` returns a portable tab layout tree. Omit `tab_id` and `pane_id`
 to export the active tab, pass `tab_id` to export that tab, or pass `pane_id` to
@@ -248,6 +262,35 @@ is `type: "layout_split_ratio_set"` with the updated portable `layout`.
 
 ```json
 {"id":"req_ratio","method":"layout.set_split_ratio","params":{"tab_id":"w1:t1","path":[],"ratio":0.6}}
+```
+
+`layout.balance` rebalances every split in a tab, preserving the tree shape and
+each split's orientation. Each split shares its own axis between its two sides
+in proportion to the slots they need: a lone pane beside a stacked pair splits
+50/50, and three side-by-side panes get equal thirds. Omit `tab_id` and `pane_id` to target the
+active tab. The response is `type: "layout_balanced"` with the updated portable
+`layout`.
+
+```json
+{"id":"req_balance","method":"layout.balance","params":{"tab_id":"w1:t1"}}
+```
+
+`layout.set_preset` rebuilds a tab into a tmux-style preset: `even_horizontal`
+(one equal-width row), `even_vertical` (one equal-height column), or `tiled` (a
+near-square grid). Unlike `layout.balance`, this restructures the tree. Omit
+`tab_id` and `pane_id` to target the active tab. The response is
+`type: "layout_preset_applied"` with the updated portable `layout`.
+
+```json
+{"id":"req_preset","method":"layout.set_preset","params":{"tab_id":"w1:t1","preset":"tiled"}}
+```
+
+`layout.apply_preset` is an additive method with its own `LayoutApplyPresetParams` and `AppliedLayoutPreset` enum. It accepts `even_horizontal`, `even_vertical`, `tiled`, and `main_vertical`. It uses the same mutually exclusive optional `tab_id` / `pane_id` targets (neither selects the active tab) and returns `LayoutPresetApplied` with the resulting layout. The original `layout.set_preset` contract still accepts only its three original values.
+
+`main_vertical` places the focused pane in the left half without changing focus. Other panes keep their current layout traversal order. One through four others form an equal-height right stack. Five or more form two equal-width right columns: the first takes `ceil(n/2)` panes, the second the remainder, each filled top-down. One pane is a no-op; two panes split equally left/right. Compatible clients must check the advertised `layout.apply_preset` method before offering the new preset.
+
+```json
+{"id":"req_main","method":"layout.apply_preset","params":{"tab_id":"w1:t1","preset":"main_vertical"}}
 ```
 
 Process-launching methods accept an `env` object. Herdr applies those key/value
@@ -308,6 +351,145 @@ Omitting `pane_id` targets the server's active focused pane. The response is
 true when either zoom state or focus changed. Reason values are `single_pane`,
 `already_zoomed`, and `already_unzoomed`.
 
+`tab.sync` turns input sync on or off for a tab, and `pane.sync` puts one pane
+in or out of the synced set. While a tab syncs, keys, text and pastes typed
+into one synced pane go to the others too:
+
+```json
+{"id":"req_sync_on","method":"tab.sync","params":{"tab_id":"w1:1","mode":"on"}}
+{"id":"req_sync_out","method":"pane.sync","params":{"pane_id":"w1:p2","mode":"off"}}
+```
+
+`mode` is `toggle` (the default), `on` or `off`. Omitting `tab_id` or `pane_id`
+targets the tab or focused pane on screen. Both return the updated record
+(`type: "tab_info"` with `sync`, or `type: "pane_info"` with `synced`).
+`tab.sync` `on` makes every pane of the tab a member (keeping an existing group
+as it is). `pane.sync` `on` adds the pane to the group and `off` removes it; it
+fails with `sync_not_active` when the pane's tab is not syncing. Removing the
+last member leaves the tab in sync mode (`sync` still true) for about three
+seconds, then it ends on its own; adding a member in that time cancels it. Sync is runtime
+state: it is not saved, and it is off after a restart or a live handoff.
+
+`pane.scroll_application` sends a scroll intent to an application that owns
+the alternate screen. It targets only the supplied pane, independent of a
+typed-input sync group:
+
+```json
+{"id":"req_scroll_app","method":"pane.scroll_application","params":{"pane_id":"w1:p1","intent":"wheel_up","count":1}}
+```
+
+The intents are `wheel_up`, `wheel_down`, `page_up`, `page_down`, `home`,
+`end`, `ctrl_home`, and `ctrl_end`. `count` defaults to 1 and accepts 1–64.
+Wheel intents use the pane application's current mouse or alternate-scroll
+mode. Unsupported wheel intents and intents arriving after the application
+leaves the alternate screen are dropped; they never scroll host history.
+Generated keys form complete taps when the application requests key-release
+events. Client-shell callers must advertise/check this method separately;
+unavailable, hidden, popup-blocked or stale targets cannot receive its input.
+
+`pane.scroll_to_last_answer` scrolls an agent's own alternate-screen view so
+the first line of its last answer is the top row, for agents whose detection
+manifest declares an `[answer_anchor]` (the bundled Claude Code manifest
+does). Herdr jumps the agent to its bottom, pages up until the last submitted
+prompt is on screen, then scrolls down until the answer's first line is at the
+top, reading the screen after each step. It responds `type: "ok"` once the
+view is there; when the whole last turn already fits on the screen it stops at
+the bottom:
+
+```json
+{"id":"req_last_answer","method":"pane.scroll_to_last_answer","params":{"pane_id":"w1:p1"}}
+```
+
+It fails at once with `answer_anchor_unavailable` (no anchor for the pane's
+agent, or not on the alternate screen), `agent_blocked` (a dialog would take
+the keys) or `answer_scroll_busy` (another scroll or history read is running
+on the pane), later with `answer_not_found` (no prompt up to the top; the view
+goes back to the bottom), `interrupted` (the pane left the alternate screen,
+resized, closed or turned blocked) or `timeout` (after 10 seconds).
+
+`pane.clear` clears the target pane's screen inside Herdr's terminal; the
+running process is untouched. `pane.clear_scrollback` (CLI `herdr pane clear`)
+purges the pane's saved scrollback with tmux `clear-history` semantics instead.
+The visible screen contents and the running process are untouched, and the call
+is a safe no-op when the scrollback is already empty:
+
+```json
+{"id":"req_clear","method":"pane.clear_scrollback","params":{"pane_id":"w1:p1"}}
+```
+
+Both respond `type: "ok"`. Unknown pane ids fail with `pane_not_found`.
+
+`pane.mark_seen` (CLI `herdr pane mark-seen`) marks every unread pane read, so
+agents that finished while their tab was hidden report `agent_status` `idle`
+instead of `done` to every client. `workspace_id` limits it to one space; without
+it the whole session is cleared. The response is `type: "pane_mark_seen"` with
+`changed`, the number of panes that were unread. A second call returns
+`changed: 0` and publishes nothing. An unknown `workspace_id` fails with
+`workspace_not_found` and changes nothing. The client shell offers it as
+"Mark space read" and "Mark all read" on its right-click menus, and hides those
+items when the server does not advertise `pane.mark_seen`:
+
+```json
+{"id":"req_seen","method":"pane.mark_seen","params":{"workspace_id":"w1"}}
+```
+
+`pane.redraw` (CLI `herdr pane redraw`) makes a pane's program repaint at
+herdr's size, or every pane's when `pane_id` is absent. A herdr-core pane that
+another viewer sized takes herdr's size back first. The terminal then shrinks by
+one row and returns, so the program redraws for the resize. Nothing is typed. The
+response is `type: "pane_redrawn"` with `panes`, the number of panes reached.
+An unknown `pane_id` fails with `pane_not_found`. From the client shell
+(`redraw_panes`, `prefix+ctrl+l`), the client also takes its tab's size:
+
+```json
+{"id":"req_redraw","method":"pane.redraw","params":{}}
+```
+
+A pane's `agent_session` carries `restore_argv` when a restore would start an agent there: the exact command, resume command plus the launch flags Herdr kept (Herdr adds `--remote` for Codex panes on its app server). It is absent when the pane would come back as a plain shell, for example when the session on record belongs to an agent that no longer runs there.
+
+`pane.respawn` replaces the target pane's process without removing the pane.
+The pane keeps its pane id, terminal id, position, size, label, and todos; a
+pane launched with a command re-runs that command, and a plain shell pane gets
+a fresh shell. The pane's agent runtime identity is cleared so detection
+re-identifies whatever comes back:
+
+```json
+{"id":"req_respawn","method":"pane.respawn","params":{"pane_id":"w1:p1"}}
+```
+
+The response is `type: "ok"`. A pane that still holds live work — a running
+child process or outstanding todos — or a suspended pane whose old program may
+still run fails with `confirmation_required`, the message naming the process,
+the todos and the old program, and is left untouched; no dialog opens
+on any client, and repeating the request gets the same answer. With
+`"force": true` the respawn goes ahead and the result is
+`{"type": "respawned", "stopped_process": {"pid": ..., "name": ...}, "open_todos": [...]}`:
+the process it stopped (`null` when none was running) and the open todos the
+pane keeps. Unknown pane ids fail with `pane_not_found`. A suspended pane
+whose program Herdr is starting again fails with `pane_resuming` and changes
+nothing; respawn it once it has started. A pane whose program runs on a core
+machine (live, waiting for the machine, or ended there) fails with
+`pane_on_machine` and changes nothing, because a respawn starts its program on
+this host.
+
+`pane.respawn_agent` takes the same parameters and answers the same way, but
+the pane comes back running its agent: a fresh shell in the pane's current
+directory types the command in the pane's `agent_session.restore_argv`, as a
+restore would. The pane keeps its agent session, name, label and todos. A pane
+with no agent session Herdr can resume fails with `no_agent_session` before
+anything is checked or changed. It is a separate method so that a server
+without it answers with an unknown-method error rather than a plain respawn:
+
+```json
+{"id":"req_resume","method":"pane.respawn_agent","params":{"pane_id":"w1:p1","force":true}}
+```
+
+`pane.respawn_if_idle` moves a pane's program onto the primary Herdr Core session, but only while the pane is idle. The server decides from what it sees in one request. `pane_id` names the pane. With `"check_only": true` nothing moves and the answer only says whether the pane would. The result is `{"type": "pane_respawn_if_idle", "moved": ..., "refusals": [...]}`. `moved` is `true` only when the pane moved. `refusals` lists every reason it did not move, and is empty when the pane moved or, with `check_only`, would move. The reasons are the codes in the table under [Moving idle panes onto Herdr Core](/docs/session-state/#moving-idle-panes-onto-herdr-core). An unknown pane id fails with `pane_not_found`. A server without the method answers with an unknown-method error and changes nothing:
+
+```json
+{"id":"req_idle","method":"pane.respawn_if_idle","params":{"pane_id":"w1:p1","check_only":true}}
+```
+
 The CLI wrapper for `notification.show` is:
 
 ```bash
@@ -329,6 +511,257 @@ The response reports whether anything was shown:
 ```
 
 Possible reasons are `shown`, `disabled`, `rate_limited`, `no_foreground_client`, and `busy`. `disabled` means `ui.toast.delivery = "off"`. `busy` means an existing in-app toast was not replaced. Terminal and system delivery are best-effort through the current foreground attached Herdr client.
+
+The server also keeps a bounded in-memory notification log (the newest 100
+entries) of every in-app toast it showed: agent needs-attention and finished
+notifications, update notifications, and `notification.show` injections. Each
+entry carries a `read` flag, false when posted; the unread count is the
+number of unread entries. The log is in-memory only and empties on a cold
+server restart.
+
+List the log newest-first:
+
+```json
+{"id":"req_nlist","method":"notification.list","params":{}}
+```
+
+```json
+{"id":"req_nlist","result":{"type":"notification_list","notifications":[{"id":3,"kind":"finished","title":"claude finished","context":"api · 2","workspace_id":"w1","pane_id":"w1:p2","posted_at_unix":1789000000,"read":false}],"unread_count":1}}
+```
+
+`kind` is `needs_attention`, `finished`, or `update_installed`. `workspace_id`
+and `pane_id` are present when the notification targets a pane; `pane_id` is
+omitted when the pane no longer resolves.
+
+Mark one entry read by `id`, or every entry read with no `id` (idempotent
+either way):
+
+```json
+{"id":"req_nseen","method":"notification.mark_seen","params":{"id":3}}
+```
+
+```json
+{"id":"req_nseen","result":{"type":"notification_mark_seen","changed":true,"unread_count":0}}
+```
+
+Empty the log entirely (the notification center's "Clear all" action):
+
+```json
+{"id":"req_nclear","method":"notification.clear","params":{}}
+```
+
+```json
+{"id":"req_nclear","result":{"type":"notification_cleared","cleared":3}}
+```
+
+`cleared` is how many entries were removed. Ids stay monotonic across a clear,
+so a later entry never reuses an id.
+
+Activating a notification in the Herdr TUI's notification center marks that
+same entry read, so external consumers and the built-in unread indicator
+always agree. Subscribe to `notification.posted` for a push feed of new
+entries.
+
+Todos are the durable counterpart: each pane owns a list of next steps that
+survives a server restart and a live handoff, exposed as `todo.list`,
+`todo.add`, `todo.update`, `todo.remove`, and `todo.clear`. `herdr todo` is the
+CLI wrapper for the same methods.
+
+List one pane's todos, or every pane's when `pane_id` is omitted:
+
+```json
+{"id":"req_tlist","method":"todo.list","params":{"pane_id":"w1:p2"}}
+```
+
+```json
+{"id":"req_tlist","result":{"type":"todo_list","todos":[{"pane_id":"w1:p2","id":3,"text":"rerun the deploy","done":false,"priority":"high","link_pane_id":"w1:p1","link_label":"infra","link_alive":true,"created_at_unix":1789000000,"updated_at_unix":1789000100}]}}
+```
+
+Todos come back in display order: outstanding before done, then highest
+priority first (`high`, `normal`, `low`), then creation order. Every entry names
+its own `pane_id`, so a whole-session listing stays unambiguous. `link_pane_id`
+and `link_label` appear only on linked todos. `link_alive` is `false` once the
+linked pane is gone; the label is kept so a dead link can still say what it
+meant, and it never resolves to some other pane.
+
+Add a todo to a pane:
+
+```json
+{"id":"req_tadd","method":"todo.add","params":{"pane_id":"w1:p2","text":"rerun the deploy","priority":"high","link_pane_id":"w1:p1"}}
+```
+
+```json
+{"id":"req_tadd","result":{"type":"todo","todo":{"pane_id":"w1:p2","id":3,"text":"rerun the deploy","done":false,"priority":"high","link_pane_id":"w1:p1","link_label":"infra","link_alive":true,"created_at_unix":1789000000,"updated_at_unix":1789000000}}}
+```
+
+`priority` is optional and defaults to `normal`. `link_pane_id` is optional and
+must resolve to a live pane; the link label is captured from that pane's label,
+its agent name, or the id you passed, in that order.
+Text is trimmed and must not be empty, a todo is capped at 500 characters, and
+a pane is capped at 50 todos. Nothing is silently truncated: over-limit or
+malformed writes fail with `todo_text_empty`, `todo_text_too_long`,
+`todo_limit_reached`, `todo_link_unresolved`, or `pane_not_found`.
+
+Update one todo. Omitted fields keep their current value, and `clear_link`
+removes the link and wins over `link_pane_id`:
+
+```json
+{"id":"req_tupd","method":"todo.update","params":{"pane_id":"w1:p2","id":3,"done":true}}
+{"id":"req_tunlink","method":"todo.update","params":{"pane_id":"w1:p2","id":3,"text":"rerun the deploy after review","priority":"normal","clear_link":true}}
+```
+
+The response is `type: "todo"` with the stored record. An id that is not on
+that pane fails with `todo_not_found`, and a rejected update leaves the todo
+untouched.
+
+Remove one todo, or clear a pane's list; `done_only` keeps the outstanding ones:
+
+```json
+{"id":"req_trm","method":"todo.remove","params":{"pane_id":"w1:p2","id":3}}
+{"id":"req_tclear","method":"todo.clear","params":{"pane_id":"w1:p2","done_only":true}}
+```
+
+```json
+{"id":"req_trm","result":{"type":"ok"}}
+{"id":"req_tclear","result":{"type":"todo_cleared","removed":2}}
+```
+
+Every call that changes a pane's list emits `todo.changed` for that pane; a
+clear that removed nothing changes nothing and emits nothing.
+
+### Tasks
+
+Tasks are the shared counterpart of todos: a task belongs to a host (`owner_host`), is
+kept in the task store (a directory under the session's data dir by default), and
+can name an agent session as its owner and a pane it sits on. The server answers
+every `task.*` call from memory and never waits on the store. A write
+(`task.add`, `task.update`, `task.done`, `task.drop`, `task.reopen`, `task.bind`)
+answers at once with the task as sent, its `write_id` and `"pending": true`;
+how it ended arrives later as `task.changed` with that `write_id` and an
+`outcome` of `applied`, `conflict`, `exists`, `failed` or `unknown`.
+
+```json
+{"id":"req_t1","method":"task.add","params":{"title":"write the store","by":"herdr-wrk","via":"cli","pane_id":"w1:p2"}}
+{"id":"req_t1","result":{"type":"task","task":{"key":"task.studio.tk-01j...","status":"open","shown":"open","rev":0,"pending":true},"write_id":"01j...","pending":true}}
+{"id":"req_t2","method":"task.update","params":{"key":"task.studio.tk-01j...","expected_rev":1,"title":"write the store and its tests"}}
+```
+
+An edit carries the `expected_rev` it read. If the revision has moved, the
+outcome is `conflict` with the store's version, and the write is held until
+someone settles it: `task.conflicts` lists the held writes, and
+`task.resolve_conflict {key, write_id, choice, doc?, expected_rev}` settles one
+with `mine` (written again on top of the store's version), `theirs` (dropped,
+and every write queued on it comes back as a conflict) or `merged` (`doc`
+applied on top of the held version). A resolver who looked at an older conflict
+gets `stale_revision`. `task.done`, `task.drop` and `task.reopen` take an
+optional `expected_rev`; without one they are checked against the version the
+server holds.
+
+`task.write_status {write_id}` answers whether a write is still waiting for the store (and whether it is saved on disk) or how it ended, for a caller that prefers asking to subscribing; the server remembers the last thousand outcomes.
+
+`task.migrate_todos {dry_run?, restart?}` moves the server's pane todos into the task store and answers a `todo_migration` report: per todo the pane, the todo's number, the task key (`task.<host>.tk-m-<h>`, fixed by the todo), and `ok`, `pending`, `would_create`, `mismatch` or `failed`, with the fields that differ. A real run first freezes the todo writes (`todo.add`, `todo.update`, `todo.remove` and `todo.clear` answer `todo_migrating`; `todo.list` and `todo.changed` keep working), then captures the todos once. A call is idempotent: send it again until `state` is `settled`; `restart` begins a new capture and tries the failed writes again. A task records the todo it came from in `legacy`.
+
+`shown` is the status a reader should display: the stored `status`, changed by
+the task's run records and by the asks row it waits on (`waiting`,
+`run_unknown`). A server answers `task_owned_elsewhere` for a task whose
+`owner_host` is another host, and `task_not_bus_session` when its session may not
+write tasks; neither write is queued. `task.list` leaves closed tasks out unless
+`include_closed` is set, and carries a `store` object with the store's state and
+how many writes are waiting or held.
+
+### Work views
+
+`issue.list` and `ask.list` are read-only views of two buckets other tools fill:
+the forge issues worklink mirrors (`ISSUES`) and ac's rows from the asks desk
+(`ASKS`). The server reads both over the same bus connection as the tasks and
+answers from memory. They need the `kv` backend; on the file backend `mirror`
+says `"not available with this backend"` and the lists are empty.
+
+`issue.list {project?, state?, limit?, offset?, pane?, closed_since?}` leaves out closed issues unless `state` is
+`closed` or `all`; `project` is a numeric project id or a path (`ac/worklink`).
+Each issue carries its whole `ref` (`forge`, `forge_id`, `host`, `project_id`,
+`project_path`, `number`), `mirror_rev` (the bucket revision the server's watch
+saw for that row), and the forge's fields: `title`, `state`, `labels`,
+`assignees`, `author`, `created_at`, `updated_at`, `web_url`, `source_rev`,
+`last_sync`. `truncated` appears (as `true`) only when the title was cut. There
+is no body and no comment. `projects` lists each project with how its last sync
+went (`status`, `last_ok`, `last_attempt`, `error_class`); a project with issues
+and no sync row is `"synced": false`, which a panel shows as "not synced".
+
+`pane` narrows the list to the repo that pane works in. The server reads the git
+remote of the pane's folder (`internal` first, then `origin`; a linked worktree
+reads its main repo's config), on a thread of its own and never in the app loop,
+and remembers the answer for a minute. The answer carries `repo`:
+`status` is `found` (with `host`, `path` as `owner/repo`, and `mirrored` when a
+project of that path is mirrored), `resolving` (the remote is being read; the
+list is empty, ask again) or `no_remote` (the pane is not in a git repo, or no
+remote names a forge repo; the list is empty). An unknown pane is a
+`pane_not_found` error. `closed_since` (RFC 3339) keeps a closed issue only when
+it was touched at or after that time and leaves open issues alone, so
+`{"pane": ..., "state": "all", "closed_since": ...}` lists a repo's open issues
+and the ones closed in the last days. An issue carries `"mine": true` when one of
+its assignees is ac's account on its forge, set by `[tasks.forge_accounts]`
+(`forge_id = "account"`, for example `gitea-lab = "ac"`); the mapping itself is
+never sent.
+
+`ask.list {kind?, include_closed?, limit?, offset?}` returns rows whose `kind` is `task` unless
+`kind` names another (`any` for every kind), without closed or dropped rows
+unless `include_closed` is set. A task that names an ask row in `waits_on` is
+`waiting` while that row is open or answered; a row that is not there flags the
+task with `waits_on_missing`, and until the asks have been read no row is called
+missing. A task row carries `fingerprint`, the asks desk's fingerprint of what ac was
+shown (title, how, where); other rows have none.
+
+`ask.answer_task {key, answer, take_back?, fingerprint}` is ac's done or not-doing on
+one of their own task rows: `answer` is `done` or `not-doing`, `take_back` takes that
+answer back, and `fingerprint` is the row's fingerprint as it was shown, so a row that
+changed since is refused. The server runs the asks desk's `asks.py task-answer ... --via
+herdr --client <id>` on its own machine (`[tasks] asks_py` names the script) and
+answers `{type: "ask_task_answered", key, state, error?, answer?}` when it ends, up to
+20 seconds later. `state` is `saved` or `taken_back` when the row changed, and
+`conflict`, `refused`, `bus_down`, `timeout` or `failed` when it did not. The child
+gets a fixed environment (`PATH`, `HOME`, `LANG`, `PYTHONIOENCODING`) and nothing of
+the server's own: it holds no bus credential of herdr's, and asks.py reads the relay
+file itself. The method is advertised to client shells only where the server has it;
+a request for a key that is not a task row, or not a row the server has read, is an
+error (`not_a_task_row`, `ask_not_found`), and so is a second answer while two are
+still being saved (`ask_answer_busy`).
+
+Both lists are paged: `limit` (500 when absent, 2000 at most) and `offset`, in key
+order, and the answer's `total` counts every match before the page is cut. Each
+project in `projects` carries `issues_open` and `issues_total`. The server reads
+a bucket with one ordered watch that starts at the last value of every key, so a
+bucket of thousands of rows loads without a request per row, and a watch that is
+lost is attached again from the start. Text from a forge is stripped of control
+characters and cut to a bound (a cut title sets `truncated`); a record the
+server cannot use is skipped with a warning and its older row is dropped.
+
+Both answers carry `mirror`: `loaded` says the bucket has been read, and
+`detail` says why not (the bus is away, or the backend has no such bucket).
+
+```json
+{"id":"req_i1","method":"issue.list","params":{"project":"ac/worklink","state":"all"}}
+{"id":"req_i1","result":{"type":"issue_list","issues":[{"key":"issue.gitea.gitea-lab.84.7","ref":{"forge":"gitea","forge_id":"gitea-lab","host":"gitea.example","project_id":84,"project_path":"ac/worklink","number":7},"mirror_rev":11,"title":"sync fails on rename","state":"open","labels":["bug"],"assignees":[]}],"projects":[{"forge":"gitea","forge_id":"gitea-lab","project_id":84,"project_path":"ac/worklink","synced":true,"status":"ok","last_ok":"2026-10-21T12:00:00Z"}],"mirror":{"loaded":true}}}
+```
+
+### Clients
+
+`client.list` returns the client shells attached to the server, oldest connection
+first. A client attached over `--remote` appears the same as a local one; the
+server cannot tell them apart and does not need to.
+
+```json
+{"id":"req_clients","method":"client.list","params":{}}
+{"id":"req_clients","result":{"type":"client_list","clients":[{"client_id":"3","foreground":true,"workspace_id":"w1","tab_id":"w1:t1","last_input_age_ms":1840,"window_focused":true,"views_popup":false},{"client_id":"5","foreground":false,"workspace_id":"w1","tab_id":"w1:t2","last_input_age_ms":null,"window_focused":null,"views_popup":false}]}}
+```
+
+- `client_id` identifies the connection while it stays attached; it is not stable across reconnects.
+- `foreground` marks the client whose latest input is most recent, the one popups opened through the API land on.
+- `last_input_age_ms` counts from the last key, paste, mouse button, scroll or motion event the client forwarded, or the last command it issued. Focus changes, resizes and the server's own tick do not reset it. It is `null` for a client that has not sent any. Keys a client handles locally (an overlay it opens itself) are not forwarded, so they do not count.
+- `window_focused` is the terminal's own focus report, `null` when the terminal does not send one.
+- `views_popup` is true when the open popup is on this client's tab.
+
+The method reads the server's client table, so it also works for a client that is remote from the server's machine, where the operating system's idle time says nothing about the person.
 
 Set or clear the foreground client's outer terminal window title:
 
@@ -366,6 +799,26 @@ Use at most one of `workspace_id` or `cwd` for `worktree.list`, `worktree.create
 Worktree commands also emit lifecycle events. `worktree.create` emits `workspace.created`, `tab.created`, `pane.created`, and `worktree.created`. `worktree.open` emits `worktree.opened`, and it also emits workspace/tab/pane creation events when it opens a new Herdr workspace. `worktree.remove` emits `worktree.removed`; if the linked workspace is still open, it also emits `workspace.closed`.
 
 `workspace.close` rejects closing a primary workspace while linked-worktree workspaces are open unless its params include `"close_group": true`, returning `workspace_group_close_required` when explicit group intent is missing. An explicit group close emits one `workspace.closed` event for each workspace it closes.
+
+`pane.close`, `tab.close` and `workspace.close` never open a confirmation dialog on a client. A close that would drop open todos returns `confirmation_required`, names the todos in its message, and changes nothing. With `"force": true` the close goes ahead and the result is `{"type": "closed", "closed_todos": [{"pane_id": ..., "todos": [...]}]}`, listing the open todos of every pane it closed (an empty list when there were none). For `pane.close` and `tab.close`, `force` also answers the worktree group confirmation; `workspace.close` still needs `close_group` for a group.
+
+### Pane actions bound to a program
+
+`pane.close_if_terminal`, `pane.split_if_terminal` and `pane.rename_if_terminal` do what `pane.close`, `pane.split` and `pane.rename` do, only while the pane still runs the program the caller names. A view of this Herdr on another Mac sends them (see [Connecting machines](/docs/connecting-machines/)). `expect` names the program: `terminal` is the pane's terminal in this server's primary Herdr Core session, as the `herdr-app` document names it (`t7`), `pid` is the pid Herdr Core reports for its program, and `launch` is the terminal's `herdr.launch` label, and `tab` is the id of the tab the caller saw the pane in (`w3:t2`). Herdr compares them with the pane that `pane_id` names, and reads the terminal's program from Herdr Core again, in the same step as the action. When any of them differs, the pane is in another tab now, `pane_id` is an id the pane had before it moved, or the pane does not run in Herdr Core, the request fails with `terminal_mismatch` and changes nothing.
+
+```json
+{"id":"req_1","method":"pane.close_if_terminal","params":{"pane_id":"w3:p4","expect":{"terminal":"t7","pid":4242,"launch":"f3a9...","tab":"w3:t2"}}}
+{"id":"req_2","method":"pane.split_if_terminal","params":{"pane_id":"w3:p4","direction":"right","ratio":0.5,"expect":{"terminal":"t7","pid":4242,"launch":"f3a9...","tab":"w3:t2"}}}
+{"id":"req_3","method":"pane.rename_if_terminal","params":{"pane_id":"w3:p4","label":"server","expect":{"terminal":"t7","pid":4242,"launch":"f3a9...","tab":"w3:t2"}}}
+```
+
+`pane.close_if_terminal` closes that one pane only. When the pane is the last one of its workspace, the close would also close the workspace (and, for a worktree group's parent, the whole group), so it fails with `would_close_workspace` and closes nothing. Open todos are handled as for `pane.close`: `confirmation_required`, then `"force": true`. Herdr ends the pane's program before it closes the pane, through the same Herdr Core connection it read the program on. When Herdr Core does not confirm that the program ended (the kill was refused, did not take or got no answer), the request fails with `program_not_ended` and the pane stays open, so a success always means the program ended. Reading and ending the program take at most 5 seconds together: when Herdr Core has not answered the check by then, the request fails with `terminal_mismatch` and nothing is killed. Herdr takes an answer to these calls only when it is at most 64 KiB; a longer one counts as no answer. The connection still reads such an answer whole first, up to Herdr Core's 16 MiB message limit, since which call an answer belongs to is written inside it. `pane.split_if_terminal` starts the new pane in the target pane's folder, with no caller environment, and does not focus it. These are separate methods so that an older server, which does not know them, rejects the request instead of acting on whatever pane has the id at that moment. `force` is taken from any caller of the socket, as it is for `pane.close`.
+
+### Herdr Core programs without a pane
+
+`pane.orphan.list` (no params) lists the live Herdr Core terminals labelled for this Herdr session that no pane shows: `{"type": "pane_orphan_list", "orphans": [{"core_session": "default", "terminal": "t7", "pane_id": "w1:p2"}]}`. `pane_id` is the `herdr.pane_id` label the terminal was started with, absent when it has none, and `on_machine: true` marks one on a Herdr Core machine. The list asks each known core session that answers, also when this server no longer prefers Herdr Core (after a switch to `runtime = "pty"`). These requests run off the server loop, so a slow Herdr Core delays only their own answer.
+
+`pane.orphan.adopt` and `pane.orphan.end` take `{"terminal": "t7"}`, with `core_session` when two core sessions list that address (otherwise `orphan_ambiguous`). Both act only on a terminal that is such an orphan at that moment, on this Mac's Herdr Core: any other fails with `orphan_not_found`, and one on a machine with `orphan_on_machine`. `pane.orphan.adopt` attaches a new pane to the terminal, in a new workspace or, with `workspace_id`, in a new tab of that workspace, and answers `pane_info` for it. It starts nothing: when the attach fails (`orphan_not_attached`), the new pane is removed and the program runs on. The terminal is labelled for the new pane's id, and the pane keeps the terminal's old `pane_id` as a former id, as a moved pane does: when that relabel does not land, the next restore still attaches the pane to the program. `pane.orphan.end` ends the program as a close of its pane would, with Herdr Core's kill and then the end of the program's session, so its detached jobs (`nohup sleep 300 &`) end too, and answers `ok`; when Herdr Core does not confirm it ended, it fails with `program_not_ended`.
 
 ## Agent view queries
 
@@ -598,9 +1051,17 @@ percentages such as `"80%"`. Omitted dimensions default to half the terminal
 size, with too-small values clamped to the popup minimum. A popup has no pane
 ID, remains outside all `pane.*` and agent APIs, emits no pane lifecycle events,
 leaves plugin focus context on the underlying tiled pane, and does not export
-`HERDR_PANE_ID` to its process. Popup launch returns `ok`; `popup.close` closes
-the active popup and returns
-`popup_not_open` when none exists. Split and zoomed panes target an existing
+`HERDR_PANE_ID` to its process. Popup launch returns `ok`. A popup opened
+through this method belongs to the tab of the foreground client (the one with
+the latest input), or to the focused tab when no client is attached; only
+clients viewing that tab see it. There is one popup slot, so a second popup
+open returns `ui_busy` with a message naming the open popup's tab. `popup.close`
+closes the active popup and returns `popup_not_open` when none exists.
+`plugin.popup.close` takes `{"plugin_id": "example.board"}` and closes the
+active popup only when that plugin opened it; it returns `popup_not_open` when
+none exists and `popup_not_owned`, leaving the popup open, when another plugin
+or a keybinding opened it. It is a separate method because a server that does
+not know a new `popup.close` field would ignore it and close any popup. Split and zoomed panes target an existing
 pane; tab panes can target a workspace. Split, tab, zoomed, and overlay panes
 behave like normal Herdr panes, and `plugin.pane.focus` and `plugin.pane.close`
 continue to operate on those panes.
@@ -705,6 +1166,24 @@ Both methods accept an optional `resume_argv` array with the command that resume
 }
 ```
 
+Both methods accept an optional `resume_argv` array with the command that resumes the reporter's current session after a Herdr server restart. Its first element must be a plain command name, not a path, and no element may contain an apostrophe; invalid values fail with `invalid_resume_argv` and the report is not applied. A custom agent must hold the pane through `pane.report_agent` before it can attach a command; otherwise the request fails with `resume_not_accepted`. Herdr keeps the command only while the same `source` and `agent` hold the pane, and it takes precedence over Herdr's built-in resume command for that agent. Older Herdr versions ignore the field.
+
+```json
+{
+  "id": "req_3",
+  "method": "pane.report_agent_session",
+  "params": {
+    "pane_id": "w1:p1",
+    "source": "custom:my-agent",
+    "agent": "my-agent",
+    "agent_session_id": "...",
+    "resume_argv": ["my-agent", "--resume", "..."]
+  }
+}
+```
+
+An applied report answers `{"type": "ok"}`. A well-formed report that changes nothing answers `{"type": "report_not_applied", "reason": "kept_existing_session"}` when the pane's current session stays (for example a `startup` report that would replace it) or `"reason": "stale_report"` when a newer report from the same source already won, so a tool can tell it from an applied one.
+
 `pane.get`, `pane.list`, `agent.get`, and `agent.list` expose a read-only `agent_session` object when Herdr has a stored native session reference:
 
 ```json
@@ -722,7 +1201,33 @@ If no native session reference is stored, the field is omitted.
 
 `pane.get`, `pane.list`, `agent.get`, and `agent.list` also expose `foreground_cwd` when Herdr can resolve the cwd of the process currently controlling the pane PTY. The existing `cwd` field remains the pane/workspace cwd used for labels, follow-cwd behavior, and restored session state.
 
+`AgentInfo.name` is the agent's explicit name, or, when it has none, its `terminal_title_stripped` when that title is name-like and unique; then `name_source` is `"title"` (it is absent for an explicit name). Agent targets resolve these title names after explicit names. See [Custom agent labels](/docs/agents/#custom-agent-labels) for the rule.
+
+While `agent_status` is `blocked`, `PaneInfo` and `AgentInfo` also expose why and since when:
+
+- `blocked_reason`: `question` (the agent asked a question and waits for the answer), `permission` (it waits for approval to run a tool or command), `form` (a form or selection needs input), or `other`. The reason comes from the detection rule that matched the screen; a blocked state reported by a hook, or matched by a rule that names no reason, is `other`.
+- `blocked_since`: when the pane entered the current blocked spell, in unix milliseconds. It does not move while the pane stays blocked, even if the reason changes.
+
+Both fields are omitted whenever the pane is not blocked. They are runtime facts: after a cold restart or a live handoff, `blocked_since` restarts from the moment the new server sees the pane blocked.
+
+```json
+{
+  "agent_status": "blocked",
+  "blocked_reason": "question",
+  "blocked_since": 1790000000000
+}
+```
+
 `PaneInfo` and `AgentInfo` expose optional `terminal_title` and `terminal_title_stripped` fields. `terminal_title` is the latest OSC 0/2 title after safety normalization. `terminal_title_stripped` removes one recognized leading activity or spinner glyph and following whitespace. These server-owned values are ephemeral across a cold restart and are independent of the metadata `title` and semantic agent state.
+
+Use `pane.report_hint` when a source knows an agent is waiting on the user, to say so exactly where the screen cannot (an Esc'd or half-drawn dialog):
+
+```json
+{"id":"req_hint","method":"pane.report_hint","params":{"pane_id":"w1:p1","source":"herdr:claude-mod","agent":"claude","kind":"question","id":"toolu_01","seq":1790000000000001}}
+{"id":"req_hint_end","method":"pane.report_hint","params":{"pane_id":"w1:p1","source":"herdr:claude-mod","agent":"claude","clear":true,"seq":1790000004000002}}
+```
+
+`kind` is `question` or `permission`, and is required unless `clear` is set. A hint is evidence, not a state: while it is live and the pane's agent is `agent`, the pane reads `blocked` with that reason (`blocked_reason`). A `question` hint is held until it is cleared or ages out, whatever the screen shows. A `permission` hint is raised the same way, but the screen may clear it once it has stopped showing a blocked prompt (about 0.5 s, or 4 s if the screen never showed one), because the end of a permission prompt is not something a source can see. A hint ages out `ttl_ms` after its last report (default 15000, at most 60000), so a source repeats it while the dialog is open (the Claude Code mod every 5 s). `seq` orders a source's reports: one not above the last accepted is ignored, so derive it from the wall clock (microseconds) rather than a counter that restarts. One source owns a terminal's hint at a time. Hints are runtime state: not saved, not carried through a live handoff. The method returns `type: "ok"`; a stale or ignored report is still `ok`.
 
 Use `pane.report_metadata` when a user hook wants to customize presentation without taking over lifecycle state from a Herdr integration.
 
@@ -835,6 +1340,16 @@ Layout event subscriptions include `layout.updated`. The event carries the
 updated `PaneLayoutSnapshot` for one tab. Clients maintaining a cache with
 `session.snapshot` should use this event to refresh the affected layout through
 an authoritative read; a delayed payload may predate their latest snapshot.
+
+Notification subscriptions include `notification.posted`, emitted whenever an
+entry is appended to the server's notification log. The event carries the same
+`notification` record as `notification.list`.
+
+Todo subscriptions include `todo.changed`, emitted once per `todo.*` call that
+changed a pane's list. The event carries only the affected `pane_id`; read the
+list back with `todo.list` so consumers always see one shape.
+
+Task subscriptions include `task.changed`, emitted when the task cache changes, when a write ends (with its `write_id` and `outcome`), and when a conflict is settled (with its `ticket` and `resolution`). Read the tasks back with `task.list`.
 
 Worktree event subscriptions include `worktree.created`, `worktree.opened`, and `worktree.removed`. Worktree events describe Git checkout lifecycle. `worktree.created` includes the opened `workspace` and created `worktree`. `worktree.opened` includes the target `workspace`, opened `worktree`, and `already_open`. `worktree.removed` includes the `workspace_id`, removed `worktree`, and `forced`.
 
@@ -956,3 +1471,13 @@ The numbered binary protocol remains for same-install and internal operations,
 including direct terminal attach and live handoff. Check `ping` or `herdr status`
 before using those operations across different builds. JSON API clients should
 ignore unknown fields and handle unsupported methods as normal errors.
+
+### Identity across restarts and live handoff
+
+`terminal_id`, `state_change_seq` and `completion_seq` are valid for one server
+instance. A server restart or a live handoff (`herdr update`, `server
+live-handoff`) gives every pane a new `terminal_id` and starts the sequences
+again from zero, while pane ids, agent names and agent sessions are kept. Clients
+that need a key across a restart or handoff should use the pane id, the agent
+name or the agent session, and should not compare sequence numbers from before
+the handoff with numbers from after it.

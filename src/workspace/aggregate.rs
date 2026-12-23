@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::agent_priority::display_priority;
 use crate::detect::AgentState;
 use crate::layout::PaneId;
 use crate::terminal::{TerminalId, TerminalState};
@@ -14,10 +15,31 @@ pub struct PaneDetail {
     pub state: AgentState,
     pub seen: bool,
     pub last_agent_state_change_seq: Option<u64>,
+    /// See `TerminalState::pin_order`.
+    pub pin_order: Option<u64>,
     pub tokens: HashMap<String, String>,
 }
 
 impl Tab {
+    /// The state this tab *is*, for anything that renders or reports it.
+    /// There is deliberately no attention-ranked counterpart: nothing sorts
+    /// tabs by attention today, and adding one blind would re-create the
+    /// ambiguity this pair of rankings exists to remove.
+    pub fn display_state(
+        &self,
+        terminals: &HashMap<TerminalId, TerminalState>,
+    ) -> (AgentState, bool) {
+        self.panes
+            .values()
+            .filter_map(|pane| {
+                terminals
+                    .get(&pane.attached_terminal_id)
+                    .map(|terminal| (terminal.state, pane.seen))
+            })
+            .max_by_key(|(state, seen)| display_priority(*state, *seen))
+            .unwrap_or((AgentState::Unknown, true))
+    }
+
     fn pane_details(
         &self,
         terminals: &HashMap<TerminalId, TerminalState>,
@@ -40,6 +62,7 @@ impl Tab {
                     state: terminal.state,
                     seen: pane.seen,
                     last_agent_state_change_seq: terminal.last_agent_state_change_seq,
+                    pin_order: terminal.pin_order,
                     tokens: terminal.metadata_tokens.values(),
                 })
             })
@@ -47,21 +70,11 @@ impl Tab {
     }
 }
 
-fn pane_attention_priority(state: AgentState, seen: bool) -> u8 {
-    match (state, seen) {
-        (AgentState::Blocked, _) => 4,
-        (AgentState::Idle, false) => 3,
-        (AgentState::Working, _) => 2,
-        (AgentState::Idle, true) => 1,
-        (AgentState::Unknown, _) => 0,
-    }
-}
-
 impl Workspace {
-    pub fn aggregate_state(
-        &self,
-        terminals: &HashMap<TerminalId, TerminalState>,
-    ) -> (AgentState, bool) {
+    fn pane_states<'a>(
+        &'a self,
+        terminals: &'a HashMap<TerminalId, TerminalState>,
+    ) -> impl Iterator<Item = (AgentState, bool)> + 'a {
         self.tabs
             .iter()
             .flat_map(|tab| tab.panes.values())
@@ -70,7 +83,15 @@ impl Workspace {
                     .get(&pane.attached_terminal_id)
                     .map(|terminal| (terminal.state, pane.seen))
             })
-            .max_by_key(|(state, seen)| pane_attention_priority(*state, *seen))
+    }
+
+    /// The state this workspace *is*, for anything that renders or reports it.
+    pub fn display_state(
+        &self,
+        terminals: &HashMap<TerminalId, TerminalState>,
+    ) -> (AgentState, bool) {
+        self.pane_states(terminals)
+            .max_by_key(|(state, seen)| display_priority(*state, *seen))
             .unwrap_or((AgentState::Unknown, true))
     }
 
@@ -94,20 +115,42 @@ mod tests {
         TerminalState::new(ws.terminal_id(pane_id).unwrap().clone(), "/tmp".into())
     }
 
+    /// A single-tab workspace whose panes carry the given `(state, seen)` pairs,
+    /// one pane per pair, plus the terminal map backing them.
+    fn workspace_with_pane_states(
+        states: &[(AgentState, bool)],
+    ) -> (Workspace, HashMap<TerminalId, TerminalState>) {
+        let mut ws = Workspace::test_new("test");
+        for _ in 1..states.len() {
+            ws.test_split(Direction::Horizontal);
+        }
+        let pane_ids = ws.tabs[0].layout.pane_ids();
+        assert_eq!(pane_ids.len(), states.len());
+
+        let mut terminals = HashMap::new();
+        for (pane_id, (state, seen)) in pane_ids.iter().zip(states) {
+            let mut terminal = terminal_for_pane(&ws, *pane_id);
+            terminal.state = *state;
+            terminals.insert(terminal.id.clone(), terminal);
+            ws.tabs[0].panes.get_mut(pane_id).unwrap().seen = *seen;
+        }
+        (ws, terminals)
+    }
+
     #[test]
-    fn aggregate_state_all_unknown() {
+    fn display_state_all_unknown() {
         let ws = Workspace::test_new("test");
         let mut terminals = HashMap::new();
         let root = ws.tabs[0].root_pane;
         let terminal = terminal_for_pane(&ws, root);
         terminals.insert(terminal.id.clone(), terminal);
-        let (state, seen) = ws.aggregate_state(&terminals);
+        let (state, seen) = ws.display_state(&terminals);
         assert_eq!(state, AgentState::Unknown);
         assert!(seen);
     }
 
     #[test]
-    fn aggregate_state_priority() {
+    fn display_state_prefers_working_over_seen_idle() {
         let mut ws = Workspace::test_new("test");
         let id2 = ws.test_split(Direction::Horizontal);
         let root_id = ws.tabs[0]
@@ -124,36 +167,88 @@ mod tests {
         second_terminal.state = AgentState::Working;
         terminals.insert(second_terminal.id.clone(), second_terminal);
 
-        let (state, seen) = ws.aggregate_state(&terminals);
+        let (state, seen) = ws.display_state(&terminals);
 
         assert_eq!(state, AgentState::Working);
         assert!(seen);
     }
 
+    /// The issue-39 fix: a pane that finished while unseen ("done") must not
+    /// mask an actively working sibling.
+    ///
+    /// fork issue 39
     #[test]
-    fn aggregate_state_done_unseen_beats_working() {
-        let mut ws = Workspace::test_new("test");
-        let id2 = ws.test_split(Direction::Horizontal);
-        let root_id = ws.tabs[0]
-            .panes
-            .keys()
-            .find(|id| **id != id2)
-            .copied()
-            .unwrap();
-        let mut terminals = HashMap::new();
-        let mut root_terminal = terminal_for_pane(&ws, root_id);
-        root_terminal.state = AgentState::Idle;
-        terminals.insert(root_terminal.id.clone(), root_terminal);
-        let mut second_terminal = terminal_for_pane(&ws, id2);
-        second_terminal.state = AgentState::Working;
-        terminals.insert(second_terminal.id.clone(), second_terminal);
-        let root = ws.tabs[0].panes.get_mut(&root_id).unwrap();
-        root.seen = false;
+    fn display_state_working_beats_done_unseen() {
+        let (ws, terminals) =
+            workspace_with_pane_states(&[(AgentState::Idle, false), (AgentState::Working, true)]);
 
-        let (state, seen) = ws.aggregate_state(&terminals);
+        assert_eq!(ws.display_state(&terminals), (AgentState::Working, true));
+    }
 
-        assert_eq!(state, AgentState::Idle);
-        assert!(!seen);
+    /// The displayed state is a function of the panes a row covers and nothing
+    /// else. Marking a finished sibling seen — which is what focusing a pane
+    /// does to every pane in its tab — must not change what the row shows.
+    ///
+    /// Before the fix this was the entire bug: the row read `done` until a
+    /// focus switch dropped the finished pane's rank, and only then revealed
+    /// the working agent that had been there the whole time.
+    #[test]
+    fn display_state_is_unchanged_by_focusing_a_done_sibling() {
+        let (mut ws, terminals) =
+            workspace_with_pane_states(&[(AgentState::Idle, false), (AgentState::Working, true)]);
+
+        let before = ws.display_state(&terminals);
+
+        // The tab-wide `seen` sweep that focusing any pane in the tab performs.
+        for pane in ws.tabs[0].panes.values_mut() {
+            pane.seen = true;
+        }
+
+        assert_eq!(ws.display_state(&terminals), before);
+        assert_eq!(before, (AgentState::Working, true));
+    }
+
+    /// Must survive the display/attention split: blocked outranks working in
+    /// both rankings, because a blocked agent cannot proceed at all.
+    #[test]
+    fn display_state_blocked_beats_working() {
+        let (ws, terminals) =
+            workspace_with_pane_states(&[(AgentState::Working, true), (AgentState::Blocked, true)]);
+
+        assert_eq!(ws.display_state(&terminals), (AgentState::Blocked, true));
+    }
+
+    /// Must survive the display/attention split: a finished-and-unseen pane
+    /// still outranks one that is idle and already seen.
+    #[test]
+    fn display_state_done_beats_seen_idle() {
+        let (ws, terminals) =
+            workspace_with_pane_states(&[(AgentState::Idle, true), (AgentState::Idle, false)]);
+
+        assert_eq!(ws.display_state(&terminals), (AgentState::Idle, false));
+    }
+
+    /// Tab-level aggregation is a display path too — the navigator's tab rows
+    /// and the API's `TabInfo.agent_status` both read it.
+    #[test]
+    fn tab_display_state_working_beats_done_unseen() {
+        let (ws, terminals) =
+            workspace_with_pane_states(&[(AgentState::Idle, false), (AgentState::Working, true)]);
+
+        assert_eq!(
+            ws.tabs[0].display_state(&terminals),
+            (AgentState::Working, true)
+        );
+    }
+
+    #[test]
+    fn tab_display_state_is_unknown_without_terminals() {
+        let ws = Workspace::test_new("test");
+
+        assert_eq!(
+            ws.tabs[0].display_state(&HashMap::new()),
+            (AgentState::Unknown, true)
+        );
     }
 
     #[test]

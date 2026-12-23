@@ -1,5 +1,141 @@
 use super::*;
 
+fn viewport_copy_state(offset: u64) -> ClientShellState {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let mut pane_surface = surface();
+    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        offset_from_bottom: offset,
+        max_offset_from_bottom: 20,
+        viewport_rows: 2,
+    });
+    state.set_pane_surface(pane_surface);
+    state.compose(106, 20).unwrap();
+    assert!(state.enter_copy_mode(&mut ClientShellInput::default()));
+    state
+}
+
+fn copy_ctrl(state: &mut ClientShellState, ch: char) -> ClientShellInput {
+    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Char(ch),
+        KeyModifiers::CONTROL,
+    ))])
+}
+
+#[test]
+fn copy_mode_ctrl_n_jumps_to_the_bottom_like_capital_g() {
+    let mut state = viewport_copy_state(10);
+    let outcome = copy_ctrl(&mut state, 'n');
+    let copy = state.copy_mode.as_ref().unwrap();
+    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(copy.offset_from_bottom, 0);
+    assert_eq!(copy.cursor.row, 21);
+    assert_eq!(copy.entry_offset_from_bottom, 10);
+    assert!(outcome.requests.is_empty());
+    assert!(matches!(&outcome.actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, crate::api::schema::Method::PaneScroll(params)
+            if params.offset_from_bottom == 0)));
+}
+
+#[test]
+fn copy_mode_second_ctrl_n_at_the_bottom_leaves_at_the_bottom() {
+    // Entered 10 lines up: the second ctrl+n leaves at the live bottom, not
+    // back where copy mode began, as q would.
+    let mut state = viewport_copy_state(10);
+    copy_ctrl(&mut state, 'n');
+    assert_eq!(state.mode, ClientShellMode::Copy);
+    let outcome = copy_ctrl(&mut state, 'n');
+    assert!(state.copy_mode.is_none());
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert!(outcome.requests.is_empty());
+    assert_eq!(state.pane_scroll_targets.get("pane_1"), Some(&0));
+}
+
+#[test]
+fn copy_mode_ctrl_n_above_the_last_line_only_moves_the_cursor() {
+    let mut state = viewport_copy_state(0);
+    state.copy_mode.as_mut().unwrap().cursor.row = 20;
+    copy_ctrl(&mut state, 'n');
+    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.copy_mode.as_ref().unwrap().cursor.row, 21);
+    copy_ctrl(&mut state, 'n');
+    assert!(state.copy_mode.is_none());
+}
+
+#[test]
+fn copy_mode_ctrl_g_no_longer_jumps_to_the_bottom() {
+    let mut state = viewport_copy_state(10);
+    let outcome = copy_ctrl(&mut state, 'g');
+    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.copy_mode.as_ref().unwrap().offset_from_bottom, 10);
+    assert!(outcome.requests.is_empty());
+    assert!(outcome.actions.is_empty());
+}
+
+#[test]
+fn copy_mode_ctrl_k_scrolls_viewport_and_anchors_cursor() {
+    let mut state = viewport_copy_state(0);
+    state.copy_mode.as_mut().unwrap().cursor.row = 20;
+    let outcome = copy_ctrl(&mut state, 'k');
+    let copy = state.copy_mode.as_ref().unwrap();
+    assert_eq!(copy.offset_from_bottom, 1);
+    assert_eq!(copy.cursor.row, 20, "absolute buffer row stays anchored");
+    assert!(outcome.requests.is_empty());
+    assert!(matches!(&outcome.actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, crate::api::schema::Method::PaneScroll(params)
+            if params.offset_from_bottom == 1)));
+    let queued = copy_ctrl(&mut state, 'k');
+    assert!(
+        queued.actions.is_empty(),
+        "scroll requests coalesce while pending"
+    );
+    let copy = state.copy_mode.as_ref().unwrap();
+    assert_eq!(copy.offset_from_bottom, 2);
+    assert_eq!(copy.cursor.row, 19, "cursor clamps to the new bottom edge");
+    assert_eq!(state.pane_scroll_queued.get("pane_1"), Some(&2));
+}
+
+#[test]
+fn copy_mode_ctrl_j_scrolls_back_toward_bottom_and_clamps_cursor() {
+    let mut state = viewport_copy_state(2);
+    state.copy_mode.as_mut().unwrap().cursor.row = 18;
+    copy_ctrl(&mut state, 'j');
+    let copy = state.copy_mode.as_ref().unwrap();
+    assert_eq!(copy.offset_from_bottom, 1);
+    assert_eq!(copy.cursor.row, 19, "cursor clamps to the new top edge");
+    copy_ctrl(&mut state, 'j');
+    assert_eq!(state.copy_mode.as_ref().unwrap().offset_from_bottom, 0);
+}
+
+#[test]
+fn copy_mode_ctrl_j_at_bottom_and_ctrl_k_at_history_top_are_noops() {
+    for (offset, key) in [(0, 'j'), (20, 'k')] {
+        let mut state = viewport_copy_state(offset);
+        let before = state.copy_mode.clone();
+        let outcome = copy_ctrl(&mut state, key);
+        assert_eq!(state.copy_mode, before);
+        assert!(outcome.actions.is_empty());
+        assert!(outcome.requests.is_empty());
+    }
+}
+
+#[test]
+fn copy_viewport_chords_edit_search_instead_of_scrolling_it() {
+    let mut state = viewport_copy_state(2);
+    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Char('/'),
+        KeyModifiers::empty(),
+    ))]);
+    state.insert_copy_search_text("query");
+    let outcome = copy_ctrl(&mut state, 'k');
+    let copy = state.copy_mode.as_ref().unwrap();
+    assert_eq!(copy.offset_from_bottom, 2);
+    assert!(outcome.actions.is_empty());
+    assert!(outcome.requests.is_empty());
+}
+
 #[test]
 fn pasted_help_and_copy_queries_normalize_single_line_text() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
@@ -214,6 +350,28 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
     assert!(
         state.copy_feedback.is_none(),
         "feedback must wait for clipboard dispatch"
+    );
+    assert!(state.finish_clipboard_write(true, std::time::Instant::now()));
+    let feedback = state.copy_feedback.as_ref().expect("toast after the write");
+    assert_eq!(feedback.source_pane.as_deref(), Some("pane_1"));
+    assert!(feedback.endpoint_id.is_some());
+}
+
+#[test]
+fn a_failed_clipboard_write_shows_no_toast_and_drops_its_source_pane() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let now = std::time::Instant::now();
+    state.pending_copy_source = Some(("pane_1".into(), state.active_endpoint_id.clone()));
+    assert!(!state.finish_clipboard_write(false, now));
+    assert!(state.copy_feedback.is_none());
+    assert!(state.pending_copy_source.is_none());
+    assert!(state.finish_clipboard_write(true, now));
+    assert_eq!(
+        state
+            .copy_feedback
+            .as_ref()
+            .and_then(|feedback| feedback.source_pane.as_deref()),
+        None
     );
 }
 
@@ -1114,6 +1272,57 @@ fn navigator_search_matches_non_adjacent_words_without_losing_the_pane_target() 
 }
 
 #[test]
+fn navigator_search_lists_a_space_matched_by_name_before_one_matched_by_folder() {
+    // ac, 2026-12-20: "dire" listed clipper (folder direction-clipper) above
+    // direction, because results kept the sidebar order.
+    let mut projected = snapshot();
+    projected.workspaces[0].label = "clipper".into();
+    projected.panes[0].cwd = Some("/dev/direction-clipper".into());
+    projected.panes[0].foreground_cwd = Some("/dev/direction-clipper".into());
+    let mut workspace = projected.workspaces[0].clone();
+    workspace.workspace_id = "ws_2".into();
+    workspace.active_tab_id = "tab_2".into();
+    workspace.label = "direction".into();
+    workspace.number = 2;
+    workspace.focused = false;
+    let mut tab = projected.tabs[0].clone();
+    tab.workspace_id = "ws_2".into();
+    tab.tab_id = "tab_2".into();
+    tab.focused = false;
+    let mut pane = projected.panes[0].clone();
+    pane.workspace_id = "ws_2".into();
+    pane.tab_id = "tab_2".into();
+    pane.pane_id = "pane_2".into();
+    pane.cwd = Some("/dev/direction".into());
+    pane.foreground_cwd = Some("/dev/direction".into());
+    pane.focused = false;
+    projected.workspaces.push(workspace);
+    projected.tabs.push(tab);
+    projected.panes.push(pane);
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.open_navigator_overlay();
+    let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_mut() else {
+        panic!("navigator");
+    };
+    let spaces = |navigator: &ClientNavigatorOverlay| {
+        render::client_navigator_rows(&state.endpoints, &state.active_endpoint_id, navigator)
+            .into_iter()
+            .filter_map(|row| match row.target {
+                ClientNavigatorTarget::Workspace { workspace_id, .. } => Some(workspace_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    navigator.query = "dire".into();
+    assert_eq!(spaces(navigator), ["ws_2", "ws_1"]);
+    // With no search, the sidebar order stays.
+    navigator.query = "".into();
+    assert_eq!(spaces(navigator), ["ws_1", "ws_2"]);
+}
+
+#[test]
 fn navigator_searches_ancestor_context_and_keeps_split_agents_individually_actionable() {
     let mut projected = snapshot();
     projected.tabs[0].label = "review".into();
@@ -1206,7 +1415,9 @@ fn navigator_searches_ancestor_context_and_keeps_split_agents_individually_actio
     };
     navigator.query.clear();
     let frame = state.compose(160, 48).expect("navigator");
-    assert_eq!(state.hits.navigator_popup.width, 116);
+    // Fork (herdr-max): the navigator is as wide as its rows, from 73 to 120
+    // columns, instead of filling the window.
+    assert_eq!(state.hits.navigator_popup.width, 73);
     let pane_rows = state
         .hits
         .navigator_rows
@@ -1727,7 +1938,8 @@ fn navigator_owns_search_mouse_selection_and_stable_target_focus() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(navigator_text.contains("client-shell"));
-    assert!(navigator_text.contains("terminal"));
+    // Fork (herdr-max): a pane with no agent says "shell" in the status column.
+    assert!(navigator_text.contains("shell"));
     assert!(!navigator_text.contains("pane 1"));
 
     let search = state.hits.navigator_search;
@@ -2304,4 +2516,40 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
             Some(19)
         );
     }
+}
+
+#[test]
+fn copied_feedback_centers_in_its_source_pane_with_public_identity() {
+    let mut config = Config::default();
+    config.ui.toast.clipboard.position = crate::config::ToastClipboardPosition::Pane;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(snapshot()));
+    let mut source = surface();
+    let layout = state.layout(110, 40);
+    let area = Rect::new(0, 0, layout.pane_surface.width, layout.pane_surface.height);
+    source.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&Buffer::empty(area), None, &[]);
+    source.panes[0].rect.width = area.width;
+    source.panes[0].rect.height = area.height;
+    source.panes[0].inner_rect = source.panes[0].rect;
+    state.set_pane_surface(source);
+    state.compose(110, 40).unwrap();
+    let pane = state.hits.panes[0].inner_rect;
+    state.show_copy_feedback_for(
+        Some("pane_1".into()),
+        Some(ClientEndpointId::Local),
+        std::time::Instant::now(),
+    );
+    let frame = state.compose(110, 40).unwrap();
+    let x = pane.x + (pane.width - 23) / 2;
+    let y = pane.y + (pane.height - 3) / 2;
+    let cell = &frame.cells[usize::from(y) * usize::from(frame.width) + usize::from(x)];
+    assert_eq!(cell.symbol, "┌");
+    assert_eq!(
+        cell.fg,
+        crate::protocol::color_to_u32(state.config.palette.green)
+    );
+    state.copy_feedback.as_mut().unwrap().endpoint_id = None;
+    let frame = state.compose(110, 40).unwrap();
+    let cell = &frame.cells[usize::from(y) * usize::from(frame.width) + usize::from(x)];
+    assert_ne!(cell.symbol, "┌", "unknown origin uses corner fallback");
 }

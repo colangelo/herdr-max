@@ -6,14 +6,17 @@ pub(crate) mod mouse;
 mod parse;
 
 pub(crate) use keybind_help::{
-    filter_keybind_help_groups, keybind_help_groups, keybind_help_text_char,
+    command_table, filter_keybind_help_groups, keybind_help_groups, keybind_help_text_char,
+    CommandAction,
 };
 pub(crate) use keybindings::{
     resolve_custom_command, resolve_direct_binding, resolve_indexed_action,
     resolve_non_indexed_action, resolve_prefix_binding, KeybindAction, KeybindDispatch,
     KeybindMatch,
 };
-pub(crate) use lease::{InputLease, InputLeaseKey, InputLeaseTable, RepeatPlan};
+pub(crate) use lease::{
+    ConsumedInputLease, InputLease, InputLeaseKey, InputLeaseTable, RepeatPlan,
+};
 #[cfg(not(windows))]
 pub use model::ime_compatible_keyboard_enhancement_flags;
 pub use model::WindowsKeyRecord;

@@ -55,13 +55,23 @@ impl App {
                 None => self.workspace_creation_source(),
             }
         };
-        let cwd = params.cwd.map(PathBuf::from).unwrap_or_else(|| {
-            source_workspace_index.map_or_else(
-                || self.resolve_new_terminal_cwd(None),
-                |index| self.resolved_new_workspace_cwd_from(index),
-            )
-        });
-        let extra_env = match super::env::normalize_launch_env(params.env) {
+        let machine_cwd = params.cwd.clone();
+        // With `on`, `cwd` names a folder on the machine: it goes there only,
+        // and the workspace's folder here is a new one's (security review M1).
+        let on_machine = params.on.is_some();
+        let cwd = params
+            .cwd
+            .filter(|_| !on_machine)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                source_workspace_index.map_or_else(
+                    || self.resolve_new_terminal_cwd(None),
+                    |index| self.resolved_new_workspace_cwd_from(index),
+                )
+            });
+        let extra_env = match super::env::normalize_launch_env(params.env)
+            .and_then(|env| super::env::launch_extra(env, params.on, machine_cwd.as_deref()))
+        {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
@@ -92,6 +102,32 @@ impl App {
             return workspace_not_found(id, &target.workspace_id);
         }
         self.state.switch_workspace(index);
+
+        encode_success(
+            id,
+            ResponseResult::WorkspaceInfo {
+                workspace: self.workspace_info(index),
+            },
+        )
+    }
+
+    pub(super) fn handle_workspace_pin(
+        &mut self,
+        id: String,
+        target: WorkspaceTarget,
+        pin: bool,
+    ) -> String {
+        let Some(index) = self.parse_workspace_id(&target.workspace_id) else {
+            return workspace_not_found(id, &target.workspace_id);
+        };
+        if self.state.workspaces.get(index).is_none() {
+            return workspace_not_found(id, &target.workspace_id);
+        }
+        if pin {
+            self.state.pin_workspace(index);
+        } else {
+            self.state.unpin_workspace(index);
+        }
 
         encode_success(
             id,
@@ -304,6 +340,9 @@ impl App {
         if changed {
             self.sync_agent_metadata_deadline();
             self.emit_workspace_token_updated(index);
+            // Tokens are not saved, but the herdr-max document carries them
+            // (core-phase4 D4).
+            self.state.core_spaces_dirty = true;
         }
         encode_success(id, ResponseResult::Ok {})
     }
@@ -334,6 +373,12 @@ impl App {
                 "workspace has linked worktree workspaces; use --group (close_group=true in the API) to close the group",
             );
         }
+        let panes = self.panes_in_workspaces(&close_indices);
+        let dropped = self.open_todos_in(panes);
+        // Only the TUI's own close skips this; it never asked about todos.
+        if !params.force && !dropped.is_empty() {
+            return super::panes::open_todos_refusal(id, "this workspace", &dropped);
+        }
         let closed_workspaces = close_indices
             .iter()
             .map(|index| {
@@ -356,7 +401,7 @@ impl App {
             });
         }
 
-        encode_success(id, ResponseResult::Ok {})
+        super::panes::closed_response(id, params.force, dropped)
     }
 
     fn workspace_list_info(&self) -> Vec<crate::api::schema::WorkspaceInfo> {
@@ -385,6 +430,95 @@ mod tests {
         config::Config,
         workspace::Workspace,
     };
+
+    fn app_with_workspaces(labels: &[&str]) -> App {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = labels
+            .iter()
+            .map(|label| Workspace::test_new(label))
+            .collect();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app
+    }
+
+    fn pin_call(app: &mut App, index: usize, pin: bool) -> SuccessResponse {
+        let target = WorkspaceTarget {
+            workspace_id: app.public_workspace_id(index),
+        };
+        let response = app.handle_workspace_pin("req".into(), target, pin);
+        serde_json::from_str(&response).expect("pin and unpin answer with a success response")
+    }
+
+    fn pinned_in(response: SuccessResponse) -> bool {
+        match response.result {
+            ResponseResult::WorkspaceInfo { workspace } => workspace.pinned,
+            other => panic!("expected workspace info, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn workspace_pin_and_unpin_report_and_change_the_pinned_flag() {
+        let mut app = app_with_workspaces(&["first", "second"]);
+
+        assert!(pinned_in(pin_call(&mut app, 1, true)));
+        assert!(app.state.workspaces[1].pin_order.is_some());
+        assert!(app.state.workspaces[0].pin_order.is_none());
+
+        assert!(!pinned_in(pin_call(&mut app, 1, false)));
+        assert!(app.state.workspaces[1].pin_order.is_none());
+    }
+
+    #[test]
+    fn workspace_pin_keeps_pin_order_and_is_idempotent() {
+        let mut app = app_with_workspaces(&["first", "second"]);
+
+        pin_call(&mut app, 1, true);
+        pin_call(&mut app, 0, true);
+        let second_order = app.state.workspaces[1].pin_order.unwrap();
+        let first_order = app.state.workspaces[0].pin_order.unwrap();
+        assert!(second_order < first_order, "later pins sort after earlier");
+
+        assert!(pinned_in(pin_call(&mut app, 1, true)));
+        assert_eq!(app.state.workspaces[1].pin_order, Some(second_order));
+
+        pin_call(&mut app, 1, false);
+        assert!(!pinned_in(pin_call(&mut app, 1, false)));
+        assert_eq!(
+            app.state.workspaces[0].pin_order,
+            Some(first_order),
+            "unpinning one workspace leaves the other pinned"
+        );
+    }
+
+    #[test]
+    fn workspace_pin_on_an_unknown_id_is_refused_and_changes_nothing() {
+        let mut app = app_with_workspaces(&["first", "second"]);
+        pin_call(&mut app, 0, true);
+        let before: Vec<_> = app.state.workspaces.iter().map(|ws| ws.pin_order).collect();
+
+        for pin in [true, false] {
+            let response = app.handle_workspace_pin(
+                "req".into(),
+                WorkspaceTarget {
+                    workspace_id: "w_999".into(),
+                },
+                pin,
+            );
+            let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+            assert_eq!(error.error.code, "workspace_not_found");
+        }
+
+        let after: Vec<_> = app.state.workspaces.iter().map(|ws| ws.pin_order).collect();
+        assert_eq!(before, after);
+    }
 
     // `new_cwd = follow` must anchor on the focused pane for every creation
     // surface. Splits and tabs already do; a new workspace must follow the
@@ -418,6 +552,7 @@ mod tests {
                 focus: true,
                 label: None,
                 env: Default::default(),
+                on: None,
             },
         );
         let _: SuccessResponse = serde_json::from_str(&response).unwrap();
@@ -448,6 +583,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                on: None,
             },
         );
 
@@ -509,6 +645,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                on: None,
             },
         );
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
@@ -529,6 +666,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                on: None,
             },
         );
         let error: ErrorResponse = serde_json::from_str(&invalid).unwrap();
@@ -542,6 +680,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                on: None,
             },
         );
         let success: SuccessResponse = serde_json::from_str(&captured).unwrap();
@@ -667,6 +806,7 @@ mod tests {
             WorkspaceCloseParams {
                 workspace_id: app.public_workspace_id(1),
                 close_group: true,
+                force: false,
             },
         );
         let _: SuccessResponse = serde_json::from_str(&response).unwrap();
@@ -831,6 +971,7 @@ mod tests {
             WorkspaceCloseParams {
                 workspace_id: parent_id,
                 close_group: true,
+                force: false,
             },
         );
 
@@ -870,6 +1011,7 @@ mod tests {
             WorkspaceCloseParams {
                 workspace_id: linked_id,
                 close_group: true,
+                force: false,
             },
         );
 
@@ -898,6 +1040,7 @@ mod tests {
             WorkspaceCloseParams {
                 workspace_id: workspace_id.clone(),
                 close_group: false,
+                force: false,
             },
         );
 

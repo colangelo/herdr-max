@@ -111,10 +111,17 @@ impl ApiClient {
                 version,
                 protocol,
                 capabilities,
+                exe,
+                macos_services,
+                core,
+                ..
             } => Ok(crate::api::RuntimeStatus {
                 version: Some(version),
                 protocol: Some(protocol),
                 capabilities,
+                exe,
+                macos_services,
+                core,
             }),
             result => Err(ApiClientError::UnexpectedResult(format!("{result:?}"))),
         }

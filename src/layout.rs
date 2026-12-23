@@ -69,6 +69,31 @@ pub enum NavDirection {
     Down,
 }
 
+/// A tmux-style layout preset that rebuilds the pane tree (see
+/// [`TileLayout::apply_preset`]). `NEXT_CYCLE` is the order a "next layout"
+/// action steps through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutPreset {
+    /// One equal-width row of panes.
+    EvenHorizontal,
+    /// One equal-height column of panes.
+    EvenVertical,
+    /// A near-square grid.
+    Tiled,
+    /// Focused pane on the left; other panes stacked in one or two right columns.
+    MainVertical,
+}
+
+impl LayoutPreset {
+    /// The cycle order used by a "next layout" action.
+    pub const NEXT_CYCLE: [LayoutPreset; 4] = [
+        LayoutPreset::EvenHorizontal,
+        LayoutPreset::EvenVertical,
+        LayoutPreset::Tiled,
+        LayoutPreset::MainVertical,
+    ];
+}
+
 /// A node in the BSP tree. Public for serialization.
 pub enum Node {
     Pane(PaneId),
@@ -293,6 +318,98 @@ impl TileLayout {
     /// Set the ratio of a split node at the given path.
     pub fn set_ratio_at(&mut self, path: &[bool], ratio: f32) -> bool {
         set_ratio_at(&mut self.root, path, ratio.clamp(0.1, 0.9))
+    }
+
+    /// Move the border of the split at `path` to `ratio` of that split's own
+    /// extent, the way a mouse drag does. Panes on each side of the border
+    /// along the split's axis resize proportionally: a run of same-direction
+    /// splits is one row, so panes outside the dragged split but in the same
+    /// row share the change instead of keeping their size. Splits across the
+    /// axis are untouched and count as one slot. Pane ids, focus and tree shape
+    /// are preserved; every ratio stays within `[0.1, 0.9]`. Returns whether
+    /// `path` names a split.
+    pub fn drag_border_at(&mut self, path: &[bool], ratio: f32) -> bool {
+        let ratio = ratio.clamp(0.1, 0.9);
+        let Some(Node::Split { direction, .. }) = node_at(&self.root, path) else {
+            return false;
+        };
+        let direction = *direction;
+        // The row's top: climb while the parent splits along the same axis.
+        let mut top = path.len();
+        while top > 0
+            && matches!(node_at(&self.root, &path[..top - 1]), Some(Node::Split { direction: d, .. }) if *d == direction)
+        {
+            top -= 1;
+        }
+        let relative = &path[top..];
+        let Some(row) = node_at(&self.root, &path[..top]) else {
+            return false;
+        };
+        let mut widths = Vec::new();
+        let mut dragged = DraggedSplit::default();
+        collect_row_slots(
+            row,
+            direction,
+            Some(relative),
+            1.0,
+            &mut widths,
+            &mut dragged,
+        );
+        let (start, count, first_count) = (dragged.start, dragged.count, dragged.first_count);
+        let split_at = start + first_count;
+        let left: f32 = widths[..split_at].iter().sum();
+        let right: f32 = widths[split_at..].iter().sum();
+        let span: f32 = widths[start..start + count].iter().sum();
+        let before: f32 = widths[..start].iter().sum();
+        let new_left = before + ratio * span;
+        if left <= f32::EPSILON || right <= f32::EPSILON {
+            return set_ratio_at(&mut self.root, path, ratio);
+        }
+        let (left_scale, right_scale) = (new_left / left, (1.0 - new_left) / right);
+        for (index, width) in widths.iter_mut().enumerate() {
+            *width *= if index < split_at {
+                left_scale
+            } else {
+                right_scale
+            };
+        }
+        let Some(row) = node_at_mut(&mut self.root, &path[..top]) else {
+            return false;
+        };
+        assign_row_ratios(row, direction, &widths);
+        true
+    }
+
+    /// Rebalance every split so all panes end up equally sized, preserving the
+    /// tree shape and each split's orientation (tmux `even-*` semantics for a
+    /// BSP tree). Each split's first-child ratio becomes the share of its own axis
+    /// that the first child needs: a pane counts one, a same-direction split the
+    /// sum of its children, a perpendicular split the larger of its children. So
+    /// `[a | (b / c)]` is 1:1 and `[a | (b | c)]` is 1:2. Ratios are clamped
+    /// to `[0.1, 0.9]`, so a same-direction chain of more than ten panes cannot
+    /// reach a perfect `1/N` on its innermost splits. Returns whether any ratio
+    /// changed.
+    pub fn balance(&mut self) -> bool {
+        let before = split_ratios(&self.root);
+        balance_node(&mut self.root);
+        split_ratios(&self.root) != before
+    }
+
+    /// Rebuild the tree into a tmux-style layout preset, preserving pane ids
+    /// and the focused pane. The original presets retain traversal order. Unlike
+    /// [`balance`](Self::balance), this restructures the tree: `EvenHorizontal`
+    /// becomes one equal-width row, `EvenVertical` one equal-height column, and
+    /// `Tiled` a near-square grid. `MainVertical` puts the focused pane in the
+    /// left half and the others, in current order, in one or two right columns.
+    /// No-op for a single pane. Returns whether a preset was applied.
+    pub fn apply_preset(&mut self, preset: LayoutPreset) -> bool {
+        let ids = self.pane_ids();
+        if ids.len() < 2 {
+            return false;
+        }
+        self.root = build_preset(&ids, preset, self.focus);
+        // Focus is unchanged: the same pane ids are present, just re-arranged.
+        true
     }
 
     /// Adjust the nearest split in the given direction for the focused pane.
@@ -677,6 +794,230 @@ fn set_ratio_at(node: &mut Node, path: &[bool], new_ratio: f32) -> bool {
     }
 }
 
+fn node_at<'a>(node: &'a Node, path: &[bool]) -> Option<&'a Node> {
+    match (node, path.split_first()) {
+        (_, None) => Some(node),
+        (Node::Split { first, second, .. }, Some((&to_second, rest))) => {
+            node_at(if to_second { second } else { first }, rest)
+        }
+        _ => None,
+    }
+}
+
+fn node_at_mut<'a>(node: &'a mut Node, path: &[bool]) -> Option<&'a mut Node> {
+    match (node, path.split_first()) {
+        (node, None) => Some(node),
+        (Node::Split { first, second, .. }, Some((&to_second, rest))) => {
+            node_at_mut(if to_second { second } else { first }, rest)
+        }
+        _ => None,
+    }
+}
+
+/// Where the dragged split sits among a row's slots.
+#[derive(Default)]
+struct DraggedSplit {
+    /// Index of the dragged split's first slot.
+    start: usize,
+    /// How many slots the dragged split covers.
+    count: usize,
+    /// How many of those belong to its first child.
+    first_count: usize,
+}
+
+/// Flatten a row of same-`axis` splits into the share of the row each slot
+/// takes. A slot is a pane or a split across `axis`. `along` is the path from
+/// `node` to the dragged split while the walk is still on it.
+fn collect_row_slots(
+    node: &Node,
+    axis: Direction,
+    along: Option<&[bool]>,
+    share: f32,
+    widths: &mut Vec<f32>,
+    dragged: &mut DraggedSplit,
+) {
+    match node {
+        Node::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } if *direction == axis => {
+            let first_start = widths.len();
+            let (first_along, second_along) = match along {
+                Some([false, rest @ ..]) => (Some(rest), None),
+                Some([true, rest @ ..]) => (None, Some(rest)),
+                _ => (None, None),
+            };
+            collect_row_slots(first, axis, first_along, share * ratio, widths, dragged);
+            let second_start = widths.len();
+            collect_row_slots(
+                second,
+                axis,
+                second_along,
+                share * (1.0 - ratio),
+                widths,
+                dragged,
+            );
+            if along.is_some_and(<[bool]>::is_empty) {
+                *dragged = DraggedSplit {
+                    start: first_start,
+                    count: widths.len() - first_start,
+                    first_count: second_start - first_start,
+                };
+            }
+        }
+        _ => widths.push(share),
+    }
+}
+
+/// Write a row's new slot shares back as split ratios, keeping its shape.
+/// Returns how many slots `node` covers.
+fn assign_row_ratios(node: &mut Node, axis: Direction, widths: &[f32]) -> usize {
+    match node {
+        Node::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } if *direction == axis => {
+            let first_count = assign_row_ratios(first, axis, widths);
+            let second_count = assign_row_ratios(second, axis, &widths[first_count..]);
+            let first_share: f32 = widths[..first_count].iter().sum();
+            let second_share: f32 = widths[first_count..first_count + second_count].iter().sum();
+            *ratio = (first_share / (first_share + second_share)).clamp(0.1, 0.9);
+            first_count + second_count
+        }
+        _ => 1,
+    }
+}
+
+/// How many equal slots a subtree needs along `axis`: a pane is one, a split
+/// on `axis` is the sum of its children, a split across `axis` is the larger
+/// of its children (they share the same extent along `axis`).
+fn axis_weight(node: &Node, axis: Direction) -> usize {
+    match node {
+        Node::Pane(_) => 1,
+        Node::Split {
+            direction,
+            first,
+            second,
+            ..
+        } => {
+            let (a, b) = (axis_weight(first, axis), axis_weight(second, axis));
+            if *direction == axis {
+                a + b
+            } else {
+                a.max(b)
+            }
+        }
+    }
+}
+
+fn balance_node(node: &mut Node) {
+    if let Node::Split {
+        direction,
+        ratio,
+        first,
+        second,
+    } = node
+    {
+        let first_weight = axis_weight(first, *direction) as f32;
+        let total = first_weight + axis_weight(second, *direction) as f32;
+        *ratio = (first_weight / total).clamp(0.1, 0.9);
+        balance_node(first);
+        balance_node(second);
+    }
+}
+
+fn build_preset(ids: &[PaneId], preset: LayoutPreset, focus: PaneId) -> Node {
+    match preset {
+        LayoutPreset::EvenHorizontal => build_even_chain(ids, Direction::Horizontal),
+        LayoutPreset::EvenVertical => build_even_chain(ids, Direction::Vertical),
+        LayoutPreset::Tiled => build_tiled(ids),
+        LayoutPreset::MainVertical => build_main_vertical(ids, focus),
+    }
+}
+
+/// The main pane takes half the width. The remaining panes keep traversal
+/// order, stacked top-down in one column or, from five others, two columns.
+fn build_main_vertical(ids: &[PaneId], focus: PaneId) -> Node {
+    let others: Vec<_> = ids.iter().copied().filter(|id| *id != focus).collect();
+    let right = if others.len() <= 4 {
+        build_main_stack(&others)
+    } else {
+        let middle = others.len().div_ceil(2);
+        Node::Split {
+            direction: Direction::Horizontal,
+            ratio: 0.5,
+            first: Box::new(build_main_stack(&others[..middle])),
+            second: Box::new(build_main_stack(&others[middle..])),
+        }
+    };
+    Node::Split {
+        direction: Direction::Horizontal,
+        ratio: 0.5,
+        first: Box::new(Node::Pane(focus)),
+        second: Box::new(right),
+    }
+}
+
+/// Equal-height stack without the legacy presets' 10% ratio floor, which
+/// would make columns of more than ten panes uneven.
+fn build_main_stack(ids: &[PaneId]) -> Node {
+    let (&last, remaining) = ids.split_last().expect("main stack has at least one pane");
+    let mut stack = Node::Pane(last);
+    for (index, &id) in remaining.iter().rev().enumerate() {
+        stack = Node::Split {
+            direction: Direction::Vertical,
+            ratio: 1.0 / (index + 2) as f32,
+            first: Box::new(Node::Pane(id)),
+            second: Box::new(stack),
+        };
+    }
+    stack
+}
+
+/// One equal-sized row/column: a right-leaning chain of `dir` splits whose
+/// ratios give every pane the same fraction.
+fn build_even_chain(ids: &[PaneId], dir: Direction) -> Node {
+    chain_nodes(ids.iter().map(|id| Node::Pane(*id)).collect(), dir)
+}
+
+/// A near-square grid: chunk panes into rows of `ceil(sqrt(n))` columns, make
+/// each row an equal-width horizontal chain, then stack the rows in an
+/// equal-height vertical chain.
+fn build_tiled(ids: &[PaneId]) -> Node {
+    if ids.len() <= 1 {
+        return Node::Pane(ids[0]);
+    }
+    let cols = (ids.len() as f64).sqrt().ceil() as usize;
+    let rows: Vec<Node> = ids
+        .chunks(cols.max(1))
+        .map(|row| build_even_chain(row, Direction::Horizontal))
+        .collect();
+    chain_nodes(rows, Direction::Vertical)
+}
+
+/// Fold pre-built nodes into a right-leaning `dir` chain whose split ratios
+/// give each node an equal share of the axis. Panics only on an empty input,
+/// which callers never pass.
+fn chain_nodes(mut nodes: Vec<Node>, dir: Direction) -> Node {
+    let mut acc = nodes.pop().expect("chain_nodes requires at least one node");
+    let mut count = 1usize;
+    while let Some(node) = nodes.pop() {
+        count += 1;
+        let ratio = (1.0 / count as f32).clamp(0.1, 0.9);
+        acc = Node::Split {
+            direction: dir,
+            ratio,
+            first: Box::new(node),
+            second: Box::new(acc),
+        };
+    }
+    acc
+}
+
 fn get_ratio_at(node: &Node, path: &[bool]) -> Option<f32> {
     if let Node::Split {
         ratio,
@@ -990,6 +1331,359 @@ mod tests {
         assert_eq!(pane_rects(&layout), before_rects);
         assert_eq!(split_snapshot(&layout), before_splits);
         assert_eq!(layout.focused(), before_focus);
+    }
+
+    fn split(direction: Direction, first: Node, second: Node) -> Node {
+        Node::Split {
+            direction,
+            ratio: 0.3,
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
+
+    fn balanced(root: Node) -> TileLayout {
+        let mut layout = TileLayout::from_saved(root, pane(1));
+        layout.balance();
+        layout
+    }
+
+    #[test]
+    fn balance_weights_each_split_along_its_own_axis() {
+        let mut layout = sample_layout();
+        let before_focus = layout.focused();
+
+        assert!(layout.balance());
+
+        // Shape and orientations are preserved; only ratios change.
+        let splits = split_snapshot(&layout);
+        assert_eq!(splits.len(), 3);
+        assert_eq!(splits[0].0, Direction::Horizontal);
+        assert_eq!(splits[1].0, Direction::Vertical);
+        assert_eq!(splits[2].0, Direction::Horizontal);
+        // root H: pane(1) needs 1 column, the right side needs 2 (3 | 4) -> 1/3;
+        // nested V: pane(2) is 1 row, the (3 | 4) row is 1 row -> 1/2; inner H -> 1/2.
+        assert!((splits[0].1 - 1.0 / 3.0).abs() < f32::EPSILON);
+        assert!((splits[1].1 - 0.5).abs() < f32::EPSILON);
+        assert!((splits[2].1 - 0.5).abs() < f32::EPSILON);
+
+        assert_eq!(layout.focused(), before_focus);
+        // Balancing an already-balanced layout reports no change.
+        assert!(!layout.balance());
+    }
+
+    #[test]
+    fn balance_one_pane_beside_a_stacked_pair_splits_in_half() {
+        // [a | (b / c)]: the case from #170, 50/50 width and 50/50 height.
+        let layout = balanced(split(
+            Direction::Horizontal,
+            Node::Pane(pane(1)),
+            split(
+                Direction::Vertical,
+                Node::Pane(pane(2)),
+                Node::Pane(pane(3)),
+            ),
+        ));
+        let splits = split_snapshot(&layout);
+        assert!((splits[0].1 - 0.5).abs() < f32::EPSILON);
+        assert!((splits[1].1 - 0.5).abs() < f32::EPSILON);
+        let rects = pane_rects(&layout);
+        assert_eq!(rects[0].1.width, 50);
+        assert_eq!(rects[0].1.height, 40);
+        assert_eq!(rects[1].1.height, 20);
+        assert_eq!(rects[2].1.height, 20);
+    }
+
+    #[test]
+    fn balance_same_direction_chain_still_gives_equal_columns() {
+        // [a | (b | c)]: three equal columns, as with leaf counts.
+        let layout = balanced(split(
+            Direction::Horizontal,
+            Node::Pane(pane(1)),
+            split(
+                Direction::Horizontal,
+                Node::Pane(pane(2)),
+                Node::Pane(pane(3)),
+            ),
+        ));
+        let splits = split_snapshot(&layout);
+        assert!((splits[0].1 - 1.0 / 3.0).abs() < f32::EPSILON);
+        assert!((splits[1].1 - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn balance_pane_beside_a_row_over_a_pane_gives_a_third() {
+        // [a | ((b | c) / d)]: the right side is two columns wide.
+        let layout = balanced(split(
+            Direction::Horizontal,
+            Node::Pane(pane(1)),
+            split(
+                Direction::Vertical,
+                split(
+                    Direction::Horizontal,
+                    Node::Pane(pane(2)),
+                    Node::Pane(pane(3)),
+                ),
+                Node::Pane(pane(4)),
+            ),
+        ));
+        let splits = split_snapshot(&layout);
+        assert!((splits[0].1 - 1.0 / 3.0).abs() < f32::EPSILON);
+        assert!((splits[1].1 - 0.5).abs() < f32::EPSILON);
+        assert!((splits[2].1 - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn balance_is_idempotent_for_each_shape() {
+        let shapes = [
+            split(
+                Direction::Horizontal,
+                Node::Pane(pane(1)),
+                split(
+                    Direction::Vertical,
+                    Node::Pane(pane(2)),
+                    Node::Pane(pane(3)),
+                ),
+            ),
+            split(
+                Direction::Vertical,
+                split(
+                    Direction::Horizontal,
+                    Node::Pane(pane(1)),
+                    Node::Pane(pane(2)),
+                ),
+                split(
+                    Direction::Horizontal,
+                    Node::Pane(pane(3)),
+                    Node::Pane(pane(4)),
+                ),
+            ),
+        ];
+        for shape in shapes {
+            let mut layout = balanced(shape);
+            let once = split_snapshot(&layout);
+            assert!(!layout.balance());
+            assert_eq!(split_snapshot(&layout), once);
+        }
+    }
+
+    #[test]
+    fn balance_single_pane_is_noop() {
+        let (mut layout, _root) = TileLayout::new();
+        assert!(!layout.balance());
+    }
+
+    #[test]
+    fn preset_even_horizontal_makes_one_equal_width_row() {
+        let mut layout = sample_layout();
+        let before_focus = layout.focused();
+        assert!(layout.apply_preset(LayoutPreset::EvenHorizontal));
+
+        let area = Rect::new(0, 0, 100, 40);
+        let rects = pane_rects(&layout);
+        assert_eq!(rects.len(), 4);
+        for (_, r) in &rects {
+            assert_eq!(r.height, area.height); // full height => single row
+            assert!((r.width as i32 - 25).abs() <= 1, "width {} != ~25", r.width);
+        }
+        // Same pane set, order, and focus preserved.
+        assert_eq!(
+            rects.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![pane(1), pane(2), pane(3), pane(4)]
+        );
+        assert_eq!(layout.focused(), before_focus);
+    }
+
+    #[test]
+    fn preset_even_vertical_makes_one_equal_height_column() {
+        let mut layout = sample_layout();
+        assert!(layout.apply_preset(LayoutPreset::EvenVertical));
+        let area = Rect::new(0, 0, 100, 40);
+        for (_, r) in pane_rects(&layout) {
+            assert_eq!(r.width, area.width); // full width => single column
+            assert!(
+                (r.height as i32 - 10).abs() <= 1,
+                "height {} != ~10",
+                r.height
+            );
+        }
+    }
+
+    #[test]
+    fn preset_tiled_makes_a_grid() {
+        let mut layout = sample_layout(); // 4 panes -> 2x2
+        assert!(layout.apply_preset(LayoutPreset::Tiled));
+        let rects = pane_rects(&layout);
+        assert_eq!(rects.len(), 4);
+        // Every cell is ~half width and ~half height of the 100x40 area.
+        for (_, r) in &rects {
+            assert!((r.width as i32 - 50).abs() <= 1, "width {}", r.width);
+            assert!((r.height as i32 - 20).abs() <= 1, "height {}", r.height);
+        }
+    }
+
+    fn assert_main_vertical(count: u32, expected: &[Rect]) {
+        let ids: Vec<_> = (1..=count).map(pane).collect();
+        let focus = pane(2);
+        let mut layout =
+            TileLayout::from_saved(build_even_chain(&ids, Direction::Horizontal), pane(1));
+        layout.set_focus(focus);
+        let history = layout.prev_focus;
+        assert!(layout.apply_preset(LayoutPreset::MainVertical));
+        assert_eq!(layout.focused(), focus);
+        assert_eq!(layout.prev_focus, history);
+        let mut order = vec![focus];
+        order.extend(ids.into_iter().filter(|id| *id != focus));
+        assert_eq!(layout.pane_ids(), order);
+        let Node::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } = layout.root()
+        else {
+            panic!("main pane needs a root split");
+        };
+        assert_eq!(*direction, Direction::Horizontal);
+        assert_eq!(*ratio, 0.5);
+        assert!(matches!(first.as_ref(), Node::Pane(id) if *id == focus));
+        fn assert_stack(node: &Node, ids: &[PaneId]) {
+            if ids.len() == 1 {
+                assert!(matches!(node, Node::Pane(id) if *id == ids[0]));
+            } else {
+                let Node::Split {
+                    direction,
+                    ratio,
+                    first,
+                    second,
+                } = node
+                else {
+                    panic!("stack needs a vertical chain");
+                };
+                assert_eq!(*direction, Direction::Vertical);
+                assert!((*ratio - 1.0 / ids.len() as f32).abs() < f32::EPSILON);
+                assert_stack(first, &ids[..1]);
+                assert_stack(second, &ids[1..]);
+            }
+        }
+        let others = &order[1..];
+        if count <= 5 {
+            assert_stack(second, others);
+        } else {
+            let Node::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } = second.as_ref()
+            else {
+                panic!("five or more others need two columns");
+            };
+            assert_eq!(*direction, Direction::Horizontal);
+            assert_eq!(*ratio, 0.5);
+            let middle = others.len().div_ceil(2);
+            assert_stack(first, &others[..middle]);
+            assert_stack(second, &others[middle..]);
+        }
+        let panes = layout.panes(Rect::new(0, 0, 290, 54));
+        assert_eq!(
+            panes.iter().map(|info| info.rect).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(panes.iter().filter(|info| info.is_focused).count(), 1);
+        assert!(panes[0].is_focused);
+    }
+
+    #[test]
+    fn preset_main_vertical_two_panes() {
+        assert_main_vertical(2, &[Rect::new(0, 0, 145, 54), Rect::new(145, 0, 145, 54)]);
+    }
+    #[test]
+    fn preset_main_vertical_three_panes() {
+        assert_main_vertical(
+            3,
+            &[
+                Rect::new(0, 0, 145, 54),
+                Rect::new(145, 0, 145, 27),
+                Rect::new(145, 27, 145, 27),
+            ],
+        );
+    }
+    #[test]
+    fn preset_main_vertical_four_panes() {
+        assert_main_vertical(
+            4,
+            &[
+                Rect::new(0, 0, 145, 54),
+                Rect::new(145, 0, 145, 18),
+                Rect::new(145, 18, 145, 18),
+                Rect::new(145, 36, 145, 18),
+            ],
+        );
+    }
+    #[test]
+    fn preset_main_vertical_five_panes() {
+        assert_main_vertical(
+            5,
+            &[
+                Rect::new(0, 0, 145, 54),
+                Rect::new(145, 0, 145, 14),
+                Rect::new(145, 14, 145, 13),
+                Rect::new(145, 27, 145, 14),
+                Rect::new(145, 41, 145, 13),
+            ],
+        );
+    }
+    #[test]
+    fn preset_main_vertical_six_panes() {
+        assert_main_vertical(
+            6,
+            &[
+                Rect::new(0, 0, 145, 54),
+                Rect::new(145, 0, 73, 18),
+                Rect::new(145, 18, 73, 18),
+                Rect::new(145, 36, 73, 18),
+                Rect::new(218, 0, 72, 27),
+                Rect::new(218, 27, 72, 27),
+            ],
+        );
+    }
+    #[test]
+    fn preset_main_vertical_nine_panes() {
+        assert_main_vertical(
+            9,
+            &[
+                Rect::new(0, 0, 145, 54),
+                Rect::new(145, 0, 73, 14),
+                Rect::new(145, 14, 73, 13),
+                Rect::new(145, 27, 73, 14),
+                Rect::new(145, 41, 73, 13),
+                Rect::new(218, 0, 72, 14),
+                Rect::new(218, 14, 72, 13),
+                Rect::new(218, 27, 72, 14),
+                Rect::new(218, 41, 72, 13),
+            ],
+        );
+    }
+
+    #[test]
+    fn preset_main_vertical_large_columns_keep_equal_heights() {
+        let ids: Vec<_> = (1..=25).map(pane).collect();
+        let mut layout =
+            TileLayout::from_saved(build_even_chain(&ids, Direction::Horizontal), pane(2));
+        assert!(layout.apply_preset(LayoutPreset::MainVertical));
+        let panes = layout.panes(Rect::new(0, 0, 290, 120));
+        assert_eq!(panes[0].rect, Rect::new(0, 0, 145, 120));
+        for info in &panes[1..] {
+            assert_eq!(info.rect.height, 10);
+        }
+    }
+
+    #[test]
+    fn preset_single_pane_is_noop() {
+        let (mut layout, _root) = TileLayout::new();
+        assert!(!layout.apply_preset(LayoutPreset::Tiled));
+        assert!(!layout.apply_preset(LayoutPreset::MainVertical));
     }
 
     #[test]
@@ -1344,5 +2038,144 @@ mod tests {
         assert_eq!(layout.focused(), pane(4));
         assert!(layout.close_focused());
         assert_eq!(layout.focused(), pane(2));
+    }
+
+    fn ratioed(ratio: f32, first: Node, second: Node) -> Node {
+        Node::Split {
+            direction: Direction::Horizontal,
+            ratio,
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
+
+    /// ac's shape (#175), `Split(Split(left, Split(c1, c2)), c3)`, 100 columns
+    /// wide: left 20, c1 30, c2 30, c3 20.
+    fn left_then_two_then_one() -> TileLayout {
+        let inner = ratioed(0.5, Node::Pane(pane(2)), Node::Pane(pane(3)));
+        let outer = ratioed(0.25, Node::Pane(pane(1)), inner);
+        TileLayout::from_saved(ratioed(0.8, outer, Node::Pane(pane(4))), pane(1))
+    }
+
+    fn widths(layout: &TileLayout) -> Vec<u16> {
+        pane_rects(layout)
+            .iter()
+            .map(|(_, rect)| rect.width)
+            .collect()
+    }
+
+    #[test]
+    fn set_ratio_at_moves_one_border_and_leaves_panes_outside_its_split_alone() {
+        // Characterization of today's behaviour (#175): the left|c1 border is
+        // the first split of the left subtree, so only left, c1 and c2 change;
+        // c3 keeps its 20 columns.
+        let mut layout = left_then_two_then_one();
+        assert_eq!(widths(&layout), vec![20, 30, 30, 20]);
+
+        assert!(layout.set_ratio_at(&[false], 0.5));
+
+        assert_eq!(widths(&layout), vec![40, 20, 20, 20]);
+    }
+
+    #[test]
+    fn dragging_a_border_resizes_every_pane_on_each_side_proportionally() {
+        // #175: left|c1 moves from 20 to 40; c1, c2 and c3 share the 60 left in
+        // the ratio they had (30:30:20 -> 22.5:22.5:15), so c3 shrinks too.
+        let mut layout = left_then_two_then_one();
+
+        assert!(layout.drag_border_at(&[false], 0.5));
+
+        let widths = widths(&layout);
+        assert_eq!(widths[0], 40);
+        assert_eq!(widths[3], 15);
+        assert_eq!(widths[1] + widths[2], 45);
+        assert!(widths[1].abs_diff(widths[2]) <= 1, "{widths:?}");
+    }
+
+    #[test]
+    fn dragging_the_outer_border_scales_the_whole_far_side() {
+        // The same row dragged at its root: c3 | everything-else, c3 grows from
+        // 20 to 40 and left, c1, c2 shrink together (20:30:30 -> 15:22.5:22.5).
+        let mut layout = left_then_two_then_one();
+
+        assert!(layout.drag_border_at(&[], 0.6));
+
+        let widths = widths(&layout);
+        assert_eq!(widths[3], 40);
+        assert_eq!(widths[0] + widths[1] + widths[2], 60);
+        assert_eq!(widths[0], 15);
+    }
+
+    #[test]
+    fn dragging_in_a_four_column_row_scales_the_other_three() {
+        let ids = [pane(1), pane(2), pane(3), pane(4)];
+        let mut layout =
+            TileLayout::from_saved(build_even_chain(&ids, Direction::Horizontal), pane(1));
+        assert_eq!(widths(&layout), vec![25, 25, 25, 25]);
+
+        assert!(layout.drag_border_at(&[], 0.4));
+
+        assert_eq!(widths(&layout), vec![40, 20, 20, 20]);
+    }
+
+    #[test]
+    fn dragging_the_second_border_of_three_columns_scales_both_sides() {
+        let ids = [pane(1), pane(2), pane(3)];
+        let mut layout =
+            TileLayout::from_saved(build_even_chain(&ids, Direction::Horizontal), pane(2));
+        let before = widths(&layout);
+        assert_eq!(before.iter().sum::<u16>(), 100);
+
+        // Path [true] is the (2 | 3) split; its border moves right. Everything
+        // left of the border (1 and 2) grows together, 3 shrinks.
+        assert!(layout.drag_border_at(&[true], 0.75));
+
+        let after = widths(&layout);
+        assert_eq!(after.iter().sum::<u16>(), 100);
+        assert!(after[0] > before[0], "{after:?}");
+        assert!(after[1] > before[1], "{after:?}");
+        assert!(after[2] < before[2], "{after:?}");
+    }
+
+    #[test]
+    fn dragging_leaves_perpendicular_splits_and_focus_untouched() {
+        let mut layout = sample_layout();
+        let focus = layout.focused();
+        let ids_before = layout.pane_ids();
+        let before = split_snapshot(&layout);
+
+        assert!(layout.drag_border_at(&[], 0.5));
+
+        let after = split_snapshot(&layout);
+        assert!((after[0].1 - 0.5).abs() < 0.01, "{after:?}");
+        assert_eq!(after[1], before[1]);
+        assert_eq!(after[2], before[2]);
+        assert_eq!(layout.focused(), focus);
+        assert_eq!(layout.pane_ids(), ids_before);
+    }
+
+    #[test]
+    fn dragging_a_two_pane_row_matches_setting_the_ratio() {
+        let ids = [pane(1), pane(2)];
+        let mut dragged =
+            TileLayout::from_saved(build_even_chain(&ids, Direction::Horizontal), pane(1));
+        let mut set =
+            TileLayout::from_saved(build_even_chain(&ids, Direction::Horizontal), pane(1));
+
+        assert!(dragged.drag_border_at(&[], 0.7));
+        assert!(set.set_ratio_at(&[], 0.7));
+
+        assert_eq!(widths(&dragged), widths(&set));
+    }
+
+    #[test]
+    fn dragging_clamps_the_ratio_and_rejects_a_missing_split() {
+        let mut layout = left_then_two_then_one();
+
+        assert!(!layout.drag_border_at(&[true, true], 0.5));
+        assert!(layout.drag_border_at(&[false], 5.0));
+        for (_, ratio) in split_snapshot(&layout) {
+            assert!((0.1..=0.9).contains(&ratio), "{ratio}");
+        }
     }
 }

@@ -91,6 +91,14 @@ impl ClientShellState {
             });
         }
 
+        // Core views are not saved profiles: they stay as they are.
+        #[cfg(unix)]
+        next.extend(
+            self.endpoints
+                .iter()
+                .filter(|endpoint| matches!(endpoint.endpoint_id, ClientEndpointId::Core(_)))
+                .cloned(),
+        );
         if !next
             .iter()
             .any(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
@@ -102,6 +110,41 @@ impl ClientShellState {
                 .any(|endpoint| &endpoint.endpoint_id == endpoint_id)
         });
         self.endpoints = next;
+    }
+
+    /// The core machines herdr links, as view endpoints after the saved
+    /// machines (core-phase5 D6), labelled with the machine's name. One that
+    /// is no longer linked goes; the rest keep their state.
+    #[cfg(unix)]
+    pub(crate) fn set_core_endpoints(&mut self, machines: &[crate::core_machine::MachineName]) {
+        self.endpoints
+            .retain(|endpoint| match &endpoint.endpoint_id {
+                ClientEndpointId::Core(machine) => machines.contains(machine),
+                _ => true,
+            });
+        for machine in machines {
+            let endpoint_id = ClientEndpointId::Core(machine.clone());
+            if self
+                .endpoints
+                .iter()
+                .any(|endpoint| endpoint.endpoint_id == endpoint_id)
+            {
+                continue;
+            }
+            self.endpoints.push(ClientShellEndpoint {
+                endpoint_id,
+                label: machine.to_string(),
+                status: ClientEndpointStatus::Connecting,
+                ..local_endpoint()
+            });
+        }
+        if !self
+            .endpoints
+            .iter()
+            .any(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+        {
+            self.select_unavailable_local();
+        }
     }
 
     pub(crate) fn select_unavailable_local(&mut self) {
@@ -157,10 +200,17 @@ impl ClientShellState {
         {
             endpoint.status = status;
         }
+        self.reconcile_application_scroll_projection();
     }
 
     pub(crate) fn mark_endpoint_disconnected(&mut self, endpoint_id: &ClientEndpointId) {
         self.set_endpoint_status(endpoint_id, ClientEndpointStatus::Reconnecting);
+        self.forget_endpoint_requests(endpoint_id);
+    }
+
+    /// Drops what was in flight on a closed link, and only that: a link that
+    /// closed while dormant keeps its status and picture (fork issue 337).
+    pub(crate) fn forget_endpoint_requests(&mut self, endpoint_id: &ClientEndpointId) {
         if endpoint_id == &self.active_endpoint_id {
             let pending = self.pending_requests.keys().cloned().collect::<Vec<_>>();
             for request_id in pending {
@@ -170,6 +220,25 @@ impl ClientShellState {
             self.pane_scroll_in_flight.clear();
             self.pane_scroll_queued.clear();
         }
+    }
+
+    /// Whether `endpoint_id` advertised `spawn_on_machine` (core-phase5 C.5).
+    pub(crate) fn set_endpoint_spawn_on_machine(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        supported: bool,
+    ) {
+        if supported {
+            self.spawn_on_machine_endpoints.insert(endpoint_id.clone());
+        } else {
+            self.spawn_on_machine_endpoints.remove(endpoint_id);
+        }
+    }
+
+    /// This Mac's linked core machines and their gates (core-phase5 C.5).
+    #[cfg(unix)]
+    pub(crate) fn set_local_core_machines(&mut self, machines: Vec<(String, String)>) {
+        self.local_core_machines = machines;
     }
 
     pub(crate) fn set_endpoint_agent_view_projection_supported(
@@ -187,6 +256,18 @@ impl ClientShellState {
                 endpoint.agent_view_projection = None;
                 endpoint.pending_agent_view_projection = None;
             }
+        }
+    }
+
+    pub(crate) fn set_endpoint_server_version(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        version: Option<String>,
+    ) {
+        if let Some(version) = version {
+            self.endpoint_versions.insert(endpoint_id.clone(), version);
+        } else {
+            self.endpoint_versions.remove(endpoint_id);
         }
     }
 
@@ -234,6 +315,7 @@ impl ClientShellState {
         let generation = endpoint.snapshot_generation;
         let switching_endpoint = endpoint_id != &self.active_endpoint_id;
         let agent_scroll = self.agent_scroll;
+        let follow_agent = self.config.follow_agent;
         if switching_endpoint {
             self.active_endpoint_id = endpoint_id.clone();
             self.pane_surface = None;
@@ -243,6 +325,7 @@ impl ClientShellState {
         if switching_endpoint {
             // The aggregate agent list belongs to the client, not one endpoint.
             self.agent_scroll = agent_scroll;
+            self.config.follow_agent = follow_agent;
         }
         if let Some((_, pane_id)) = pending_agent_reveal {
             self.reveal_endpoint_agent(endpoint_id, &pane_id, agent_body_height);
@@ -279,6 +362,27 @@ impl ClientShellState {
             .snapshot
             .as_deref()
             .map(|snapshot| snapshot.boot_id.as_str())
+    }
+
+    /// What input for `endpoint_id` reaches, as its last snapshot reports: the server's boot
+    /// and the terminal behind each pane (fork issue 337).
+    pub(crate) fn endpoint_input_target(
+        &self,
+        endpoint_id: &ClientEndpointId,
+    ) -> Option<crate::client::endpoint::InputTarget> {
+        let snapshot = self
+            .endpoints
+            .iter()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)?
+            .snapshot
+            .as_deref()?;
+        Some(crate::client::endpoint::InputTarget {
+            boot_id: snapshot.boot_id.clone(),
+            pane_terminals: snapshot
+                .resource_facts
+                .as_ref()
+                .and_then(|facts| facts.pane_terminals.clone()),
+        })
     }
 
     pub(crate) fn endpoint_snapshot_matches(
@@ -491,11 +595,17 @@ impl ClientShellState {
     }
 
     pub(super) fn supports_endpoint_method(&self, method: &crate::api::schema::Method) -> bool {
+        self.supports_endpoint_method_name(crate::api::api_method_name(method))
+    }
+
+    /// Whether the active endpoint takes the method `name`: one that
+    /// advertised no list takes every baseline method.
+    pub(super) fn supports_endpoint_method_name(&self, name: &str) -> bool {
         self.endpoints
             .iter()
             .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
             .and_then(|endpoint| endpoint.methods.as_ref())
-            .is_none_or(|methods| methods.contains(crate::api::api_method_name(method)))
+            .is_none_or(|methods| methods.iter().any(|method| method == name))
     }
 
     pub(super) fn focused_tab_count(&self) -> usize {

@@ -3,6 +3,18 @@ use ratatui::layout::Rect;
 use crate::app;
 use crate::protocol::{self, FrameData};
 
+/// A view's binding revision for the snapshot (fork issue 317 M2), `None`
+/// in a primary server.
+#[cfg(unix)]
+fn view_binding(app: &app::App) -> Option<u64> {
+    app.view_binding_revision()
+}
+
+#[cfg(not(unix))]
+fn view_binding(_app: &app::App) -> Option<u64> {
+    None
+}
+
 #[cfg(test)]
 pub(super) fn snapshot(
     app: &app::App,
@@ -84,7 +96,7 @@ pub(super) fn snapshot_with_completions(
                 number: workspace.number,
                 label: workspace.label,
                 custom_label: state.custom_name.is_some(),
-                branch: state.branch(),
+                branch: state.cached_git_branch.clone(),
                 git_ahead_behind: state.git_ahead_behind(),
                 tokens,
                 worktree: workspace
@@ -198,27 +210,76 @@ pub(super) fn snapshot_with_completions(
                 .get(tab_index)
         })
         .is_some_and(|tab| tab.zoomed);
-    let tab_bar_right = app
-        .state
-        .tab_bar_right
-        .iter()
-        .filter_map(|segment| match segment {
-            crate::app::state::TabBarStatusSegment::Zoom if zoomed => {
-                Some(protocol::ClientShellTabStatusSegment {
-                    text: "ZOOM".to_owned(),
-                    accent: true,
-                })
+    let mut tab_bar_right = Vec::new();
+    let mut tab_bar_styles = Vec::new();
+    let chip = app.state.tab_bar_chip.as_ref();
+    let mut tab_bar_notification = None;
+    for (index, segment) in app.state.tab_bar_right.iter().enumerate() {
+        let (value, accent) = match segment {
+            // No segment: old clients see nothing. A client that knows the fact draws
+            // its visible notification at this position (fork issue 509).
+            crate::app::state::TabBarStatusSegment::Notification => {
+                if tab_bar_notification.is_none() {
+                    let style = app.state.tab_bar_right_styles.get(index);
+                    tab_bar_notification = Some(protocol::ClientTabBarNotification {
+                        position: tab_bar_right.len(),
+                        style: protocol::ClientTabBarStyle {
+                            fg: style.and_then(|style| style.fg.clone()),
+                            bg: style.and_then(|style| style.bg.clone()),
+                            italic: style.is_some_and(|style| style.italic),
+                            icon: style.and_then(|style| style.icon.clone()),
+                            value_fg: style.and_then(|style| style.value_fg.clone()),
+                        },
+                    });
+                }
+                continue;
             }
+            crate::app::state::TabBarStatusSegment::Zoom if zoomed => ("ZOOM", true),
             crate::app::state::TabBarStatusSegment::Text(Some(text)) if !text.is_empty() => {
-                Some(protocol::ClientShellTabStatusSegment {
-                    text: text.clone(),
-                    accent: false,
-                })
+                (text.as_str(), false)
             }
             crate::app::state::TabBarStatusSegment::Zoom
-            | crate::app::state::TabBarStatusSegment::Text(_) => None,
+            | crate::app::state::TabBarStatusSegment::Text(_) => continue,
+        };
+        let style = app.state.tab_bar_right_styles.get(index);
+        // The icon is part of the text, so a client that knows nothing of
+        // styles still shows it.
+        let text = match style.and_then(|style| style.icon.as_deref()) {
+            // Two spaces: Nerd Font icons draw wider than the one cell they count as and
+            // swallow a single space (ac, fork issue 504).
+            Some(icon) => format!("{icon}  {value}"),
+            None => value.to_owned(),
+        };
+        tab_bar_right.push(protocol::ClientShellTabStatusSegment { text, accent });
+        tab_bar_styles.push(protocol::ClientTabBarStyle {
+            fg: style.and_then(|style| style.fg.clone()),
+            bg: style.and_then(|style| style.bg.clone()),
+            italic: style.is_some_and(|style| style.italic),
+            // Only the chip look draws the icon apart; old clients and the
+            // pill look keep the folded text.
+            icon: style
+                .filter(|_| chip.is_some())
+                .and_then(|style| style.icon.clone()),
+            value_fg: style
+                .filter(|_| chip.is_some())
+                .and_then(|style| style.value_fg.clone()),
+        });
+    }
+    let tab_bar_styles = tab_bar_styles
+        .iter()
+        .any(|style| {
+            style.fg.is_some()
+                || style.bg.is_some()
+                || style.italic
+                || style.icon.is_some()
+                || style.value_fg.is_some()
         })
-        .collect();
+        .then_some(tab_bar_styles);
+    let tab_bar_look = chip.map(|chip| protocol::ClientTabBarLook {
+        look: "chip".to_owned(),
+        value_bg: Some(chip.value_bg.clone()),
+        value_fg: Some(chip.value_fg.clone()),
+    });
 
     let product_announcement = app.state.product_announcement.as_ref().map(|announcement| {
         protocol::ClientShellProductAnnouncement {
@@ -239,7 +300,9 @@ pub(super) fn snapshot_with_completions(
                 preview: notes.preview,
             });
 
-    let shell = protocol::ClientShellSnapshot {
+    let mut shell = protocol::ClientShellSnapshot {
+        resource_facts: None,
+        view_binding: view_binding(app),
         boot_id: boot_id.to_owned(),
         revision,
         config_diagnostic: config_diagnostic.map(str::to_owned),
@@ -264,6 +327,11 @@ pub(super) fn snapshot_with_completions(
         agents,
         commands: app.client_shell_command_manifest(),
     };
+    let mut facts = resource_facts(app, &shell);
+    facts.tab_bar_styles = tab_bar_styles;
+    facts.tab_bar_look = tab_bar_look;
+    facts.tab_bar_notification = tab_bar_notification;
+    shell.resource_facts = Some(facts);
     (shell, completions)
 }
 
@@ -275,6 +343,155 @@ pub(super) struct RenderedPaneSurface {
     pub(super) graphics: protocol::SurfaceGraphicsScene,
     pub(super) graphics_delivery: crate::kitty_graphics::surface::DeliveryCache,
     pub(super) graphics_sources: crate::kitty_graphics::surface::SourceFiles,
+}
+
+fn resource_facts(
+    app: &app::App,
+    snapshot: &protocol::ClientShellSnapshot,
+) -> protocol::ClientShellResourceFacts {
+    use std::collections::BTreeMap;
+    let mut workspace_pins = BTreeMap::new();
+    let mut workspace_heads = BTreeMap::new();
+    for (public, state) in snapshot.workspaces.iter().zip(&app.state.workspaces) {
+        if let Some(order) = state.pin_order {
+            workspace_pins.insert(public.workspace_id.clone(), order);
+        }
+        if let Some(head) = state.cached_git_detached_head.as_ref() {
+            workspace_heads.insert(
+                public.workspace_id.clone(),
+                protocol::ClientWorkspaceHead {
+                    label: head.label(),
+                    short_oid: head.short_oid.clone(),
+                    operation: head.operation_name().map(str::to_owned),
+                },
+            );
+        }
+    }
+    let mut pane_names = BTreeMap::new();
+    let mut pane_pins = BTreeMap::new();
+    let mut pane_todos = BTreeMap::new();
+    let mut pane_tasks = BTreeMap::new();
+    let mut background_activity = BTreeMap::new();
+    let mut background_count = BTreeMap::new();
+    let mut pane_process = BTreeMap::new();
+    let mut pane_terminals = BTreeMap::new();
+    for public in &snapshot.panes {
+        let Some((ws_idx, pane_id)) = app.parse_pane_id(&public.pane_id) else {
+            continue;
+        };
+        pane_names.insert(
+            public.pane_id.clone(),
+            app.state.pane_display_label(ws_idx, pane_id),
+        );
+        let Some(terminal) = app.state.pane_terminal(pane_id) else {
+            continue;
+        };
+        pane_terminals.insert(public.pane_id.clone(), terminal.id.as_str().to_owned());
+        if let Some(order) = terminal.pin_order {
+            pane_pins.insert(public.pane_id.clone(), order);
+        }
+        pane_todos.insert(
+            public.pane_id.clone(),
+            protocol::ClientPaneTodoSummary {
+                total: terminal.todos().len(),
+                open: terminal.outstanding_todo_count(),
+                highest_priority: terminal
+                    .highest_outstanding_todo_priority()
+                    .map(|priority| match priority {
+                        crate::terminal::todo::TodoPriority::High => "high".to_owned(),
+                        crate::terminal::todo::TodoPriority::Normal => "normal".to_owned(),
+                        crate::terminal::todo::TodoPriority::Low => "low".to_owned(),
+                    }),
+                revision: terminal.todo_revision(),
+            },
+        );
+        // Only panes that have tasks, and only what was counted when the cache
+        // last changed: nothing here scans the tasks.
+        if let Some(counts) = app.tasks.pane_counts(&terminal.pane_key) {
+            pane_tasks.insert(
+                public.pane_id.clone(),
+                protocol::ClientPaneTaskSummary {
+                    open: counts.open as usize,
+                    pending: counts.pending as usize,
+                    conflicts: counts.conflicts as usize,
+                    revision: counts.revision,
+                },
+            );
+        }
+        background_activity.insert(public.pane_id.clone(), terminal.background_work());
+        if terminal.background_count() > 0 {
+            background_count.insert(public.pane_id.clone(), terminal.background_count());
+        }
+        if terminal.is_suspended() {
+            pane_process.insert(
+                public.pane_id.clone(),
+                protocol::ClientPaneProcessState::Suspended,
+            );
+        }
+    }
+    let mut tab_sync = BTreeMap::new();
+    for public in &snapshot.tabs {
+        let Some((ws_idx, tab_idx)) = app.parse_tab_id(&public.tab_id) else {
+            continue;
+        };
+        let Some(tab) = app
+            .state
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.tabs.get(tab_idx))
+        else {
+            continue;
+        };
+        if tab.sync.is_some() {
+            tab_sync.insert(
+                public.tab_id.clone(),
+                protocol::ClientTabSync {
+                    members: tab
+                        .synced_panes()
+                        .into_iter()
+                        .filter_map(|pane| app.public_pane_id(ws_idx, pane))
+                        .collect(),
+                    ending: tab.sync_ending(),
+                },
+            );
+        }
+    }
+    protocol::ClientShellResourceFacts {
+        server_version: Some(crate::build_info::version()),
+        workspace_pins: Some(workspace_pins),
+        pane_pins: Some(pane_pins),
+        pane_names: Some(pane_names),
+        workspace_heads: Some(workspace_heads),
+        pane_todos: Some(pane_todos),
+        pane_tasks: (!pane_tasks.is_empty()).then_some(pane_tasks),
+        background_activity: Some(background_activity),
+        background_count: Some(background_count),
+        tab_sync: Some(tab_sync),
+        notifications: Some(protocol::ClientNotificationSummary {
+            total: app.state.notification_log.len(),
+            unread: app.state.notification_log.unread_count(),
+            latest_id: app.state.notification_log.latest_id(),
+        }),
+        workspace_sort: Some(
+            match app.state.workspace_sort {
+                crate::app::state::WorkspaceSort::Manual => "manual",
+                crate::app::state::WorkspaceSort::Priority => "priority",
+            }
+            .to_owned(),
+        ),
+        host_label: {
+            static HOST_LABEL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+            HOST_LABEL
+                .get_or_init(crate::platform::short_hostname)
+                .clone()
+        },
+        macos_services_lost: app.macos_services_lost().then_some(true),
+        pane_process: (!pane_process.is_empty()).then_some(pane_process),
+        pane_terminals: Some(pane_terminals),
+        tab_bar_styles: None,
+        tab_bar_look: None,
+        tab_bar_notification: None,
+    }
 }
 
 #[derive(Debug)]
@@ -630,6 +847,187 @@ mod tests {
     use super::*;
 
     #[tokio::test(flavor = "current_thread")]
+    async fn a_server_that_lost_macos_services_tells_its_clients() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("one")];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+        app.macos_services = Some(crate::platform::MacosServices {
+            context: crate::platform::MacosServiceContext::Unknown,
+            reachable: false,
+        });
+
+        let (shell, _) = snapshot_with_completions(&app, "boot", 1, None, None);
+        let facts = shell.resource_facts.expect("optional facts");
+        assert_eq!(facts.macos_services_lost, Some(true));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_suspended_pane_is_named_to_clients_and_a_running_one_is_not() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("one")];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+
+        let (shell, _) = snapshot_with_completions(&app, "boot", 1, None, None);
+        assert_eq!(shell.resource_facts.unwrap().pane_process, None);
+
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        assert!(app.state.suspend_pane(
+            pane_id,
+            std::time::Instant::now(),
+            crate::terminal::state::Suspension::new(crate::platform::SuspendCause::PaneJobEnded)
+        ));
+        let (shell, _) = snapshot_with_completions(&app, "boot", 2, None, None);
+        let public = app.public_pane_id(0, pane_id).unwrap();
+        assert_eq!(
+            shell.resource_facts.unwrap().pane_process,
+            Some(std::collections::BTreeMap::from([(
+                public,
+                protocol::ClientPaneProcessState::Suspended
+            )]))
+        );
+    }
+
+    // Fork issue 337: a client delivers input it held for a pane only to the same terminal.
+    #[tokio::test(flavor = "current_thread")]
+    async fn each_pane_names_its_terminal_to_clients() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("one")];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+
+        let (shell, _) = snapshot_with_completions(&app, "boot", 1, None, None);
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let public = app.public_pane_id(0, pane_id).unwrap();
+        let terminal = app
+            .state
+            .pane_terminal(pane_id)
+            .unwrap()
+            .id
+            .as_str()
+            .to_owned();
+        assert_eq!(
+            shell.resource_facts.unwrap().pane_terminals,
+            Some(std::collections::BTreeMap::from([(public, terminal)]))
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn pane_tasks_fact_counts_the_tasks_bound_to_each_pane_and_leaves_the_rest_out() {
+        use crate::tasks::{
+            HostId, Origin, PaneBinding, Rev, StoreEvent, StoreKey, Task, TaskId, Timestamp, Via,
+            WatchEvent,
+        };
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let mut workspace = crate::workspace::Workspace::test_new("one");
+        workspace.test_add_tab(None);
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+        let mut keys: Vec<String> = app
+            .state
+            .terminals
+            .values()
+            .map(|terminal| terminal.pane_key.clone())
+            .collect();
+        keys.sort();
+        let bound_key = keys[0].clone();
+
+        let mut put = |id: &str, closed: bool| {
+            let mut task = Task::new(
+                HostId::local(),
+                TaskId::new(id).unwrap(),
+                "a task",
+                Origin {
+                    host: "local".into(),
+                    by: "x".into(),
+                    via: Via::Cli,
+                },
+                Timestamp("2026-10-21T20:00:00Z".into()),
+            )
+            .unwrap();
+            task.pane = Some(PaneBinding {
+                host: "local".into(),
+                session: "default".into(),
+                pane_key: Some(bound_key.clone()),
+                label: "p".into(),
+            });
+            if closed {
+                task.status = crate::tasks::TaskStatus::Done;
+            }
+            app.tasks.apply(StoreEvent::Changed(WatchEvent {
+                key: StoreKey::from(&task.key()),
+                rev: Rev(1),
+                value: Some(serde_json::to_vec(&task).unwrap()),
+                at: None,
+            }));
+        };
+        put("tk-open-1", false);
+        put("tk-open-2", false);
+        put("tk-done", true);
+
+        let (shell, _) = snapshot_with_completions(&app, "boot", 1, None, None);
+        let facts = shell.resource_facts.expect("optional facts");
+        let tasks = facts.pane_tasks.expect("one pane has tasks");
+        assert_eq!(tasks.len(), 1, "only the pane that has tasks is listed");
+        let pane = shell
+            .panes
+            .iter()
+            .find(|pane| {
+                let (_, id) = app.parse_pane_id(&pane.pane_id).unwrap();
+                app.state.pane_terminal(id).unwrap().pane_key == bound_key
+            })
+            .unwrap();
+        let counts = &tasks[&pane.pane_id];
+        assert_eq!((counts.open, counts.pending, counts.conflicts), (2, 0, 0));
+        assert!(counts.revision > 0);
+
+        // A server with no tasks sends no such fact at all.
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut quiet = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        quiet.state.workspaces = vec![crate::workspace::Workspace::test_new("one")];
+        quiet.state.active = Some(0);
+        quiet.state.ensure_test_terminals();
+        let (shell, _) = snapshot_with_completions(&quiet, "boot", 1, None, None);
+        assert!(shell.resource_facts.unwrap().pane_tasks.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn snapshot_metadata_skips_scroll_reads_and_preserves_public_session_data() {
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = crate::app::App::new(
@@ -695,6 +1093,22 @@ mod tests {
         let (shell, completions) = snapshot_with_completions(&app, "boot", 9, None, None);
         assert_eq!(shell.panes.len(), 3);
         assert_eq!(shell.agents.len(), 2);
+        let facts = shell
+            .resource_facts
+            .as_ref()
+            .expect("supported optional facts");
+        assert_eq!(
+            facts.macos_services_lost, None,
+            "a healthy server says nothing"
+        );
+        assert!(facts.workspace_pins.as_ref().unwrap().is_empty());
+        assert!(facts.pane_pins.as_ref().unwrap().is_empty());
+        for pane in &shell.panes {
+            let todos = &facts.pane_todos.as_ref().unwrap()[&pane.pane_id];
+            assert_eq!((todos.total, todos.open), (0, 0));
+            assert!(!facts.background_activity.as_ref().unwrap()[&pane.pane_id]);
+        }
+        assert!(facts.tab_sync.as_ref().unwrap().is_empty());
         assert_eq!(shell.focused_pane_id, metadata.focused_pane_id);
         for (pane, public_pane) in shell.panes.iter().zip(&metadata.panes) {
             assert_eq!(pane.pane_id, public_pane.pane_id);
@@ -750,6 +1164,168 @@ mod tests {
                 notes.preview
             )),
             Some(("0.8.3", "### Changed\n- Client shell", true))
+        );
+    }
+
+    #[test]
+    fn styled_status_entries_reach_the_snapshot_with_icon_in_text_and_colours_as_a_fact() {
+        use crate::app::state::{TabBarSegmentStyle, TabBarStatusSegment};
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.tab_bar_right = vec![
+            TabBarStatusSegment::Text(Some("prod".into())),
+            TabBarStatusSegment::Text(Some("plain".into())),
+            TabBarStatusSegment::Text(None),
+        ];
+        app.state.tab_bar_right_styles = vec![
+            TabBarSegmentStyle {
+                icon: Some("*".into()),
+                fg: None,
+                bg: Some("#336699".into()),
+                italic: true,
+                value_fg: Some("#abcdef".into()),
+            },
+            TabBarSegmentStyle::default(),
+            TabBarSegmentStyle {
+                icon: None,
+                fg: None,
+                bg: Some("#ff0000".into()),
+                italic: false,
+                value_fg: None,
+            },
+        ];
+
+        let snapshot = snapshot(&app, "boot", 1, None, None);
+        let texts: Vec<_> = snapshot
+            .tab_bar_right
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            ["*  prod", "plain"],
+            "icon is part of the text, two spaces after it"
+        );
+        let styles = snapshot
+            .resource_facts
+            .as_ref()
+            .and_then(|facts| facts.tab_bar_styles.clone())
+            .expect("styles fact");
+        assert_eq!(
+            styles.len(),
+            2,
+            "one per shown segment, hidden ones skipped"
+        );
+        assert_eq!(styles[0].bg.as_deref(), Some("#336699"));
+        assert!(styles[0].italic, "italic travels with the style");
+        assert_eq!(styles[1], protocol::ClientTabBarStyle::default());
+
+        // No colour anywhere: no fact.
+        app.state.tab_bar_right_styles = vec![TabBarSegmentStyle::default(); 3];
+        let plain = super::snapshot(&app, "boot", 2, None, None);
+        assert!(plain
+            .resource_facts
+            .as_ref()
+            .is_some_and(|facts| facts.tab_bar_styles.is_none()));
+    }
+
+    #[test]
+    fn notification_entry_sends_its_slot_as_a_fact_and_no_segment() {
+        use crate::app::state::{TabBarSegmentStyle, TabBarStatusSegment};
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.tab_bar_right = vec![
+            TabBarStatusSegment::Text(Some("a".into())),
+            TabBarStatusSegment::Notification,
+            TabBarStatusSegment::Text(None),
+            TabBarStatusSegment::Text(Some("b".into())),
+        ];
+        app.state.tab_bar_right_styles = vec![
+            TabBarSegmentStyle::default(),
+            TabBarSegmentStyle {
+                bg: Some("#336699".into()),
+                ..Default::default()
+            },
+            TabBarSegmentStyle::default(),
+            TabBarSegmentStyle::default(),
+        ];
+        let snapshot = snapshot(&app, "boot", 1, None, None);
+        let texts: Vec<_> = snapshot
+            .tab_bar_right
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(texts, ["a", "b"], "the entry is not a segment");
+        let slot = snapshot
+            .resource_facts
+            .as_ref()
+            .and_then(|facts| facts.tab_bar_notification.clone())
+            .expect("slot fact");
+        assert_eq!(slot.position, 1, "after the one segment shown before it");
+        assert_eq!(slot.style.bg.as_deref(), Some("#336699"));
+
+        app.state.tab_bar_right = vec![TabBarStatusSegment::Text(Some("a".into()))];
+        app.state.tab_bar_right_styles = vec![TabBarSegmentStyle::default()];
+        let none = super::snapshot(&app, "boot", 2, None, None);
+        assert!(none
+            .resource_facts
+            .as_ref()
+            .is_some_and(|facts| facts.tab_bar_notification.is_none()));
+    }
+
+    #[test]
+    fn chip_look_sends_the_icon_and_value_colour_apart_and_the_look_alone() {
+        use crate::app::state::{TabBarSegmentStyle, TabBarStatusSegment};
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.tab_bar_right = vec![TabBarStatusSegment::Text(Some("host-a".into()))];
+        app.state.tab_bar_right_styles = vec![TabBarSegmentStyle {
+            icon: Some("H".into()),
+            bg: Some("#d78700".into()),
+            value_fg: Some("#abcdef".into()),
+            ..Default::default()
+        }];
+        // The pill look sends neither the icon nor the look.
+        let pill = snapshot(&app, "boot", 1, None, None);
+        let facts = pill.resource_facts.as_ref().expect("facts");
+        assert!(facts.tab_bar_look.is_none());
+        let styles = facts.tab_bar_styles.as_ref().expect("styles");
+        assert!(styles[0].icon.is_none() && styles[0].value_fg.is_none());
+        assert_eq!(pill.tab_bar_right[0].text, "H  host-a");
+
+        app.state.tab_bar_chip = Some(crate::app::state::TabBarChipLook {
+            value_bg: "#31353f".into(),
+            value_fg: "#abb2bf".into(),
+        });
+        let chip = snapshot(&app, "boot", 2, None, None);
+        let facts = chip.resource_facts.as_ref().expect("facts");
+        let look = facts.tab_bar_look.as_ref().expect("look");
+        assert_eq!(look.look, "chip");
+        assert_eq!(look.value_bg.as_deref(), Some("#31353f"));
+        let styles = facts.tab_bar_styles.as_ref().expect("styles");
+        assert_eq!(styles[0].icon.as_deref(), Some("H"));
+        assert_eq!(styles[0].value_fg.as_deref(), Some("#abcdef"));
+        assert_eq!(
+            chip.tab_bar_right[0].text, "H  host-a",
+            "the folded text stays for old clients"
         );
     }
 

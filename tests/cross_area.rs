@@ -26,14 +26,17 @@ fn unique_test_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    PathBuf::from(format!(
-        "/tmp/herdr-cross-area-test-{}-{nanos}",
+    support::test_tmp_dir(&format!(
+        "herdr-cross-area-test-{}-{nanos}",
         std::process::id()
     ))
 }
 
 struct SpawnedHerdr {
     _master: Option<Box<dyn MasterPty + Send>>,
+    /// Reads a server's terminal so its output never fills the pty buffer and
+    /// blocks it. A client is read by the test that attached it instead.
+    tail: Option<support::PtyTail>,
     child: Box<dyn Child + Send + Sync>,
 }
 
@@ -45,6 +48,9 @@ impl SpawnedHerdr {
 
 impl Drop for SpawnedHerdr {
     fn drop(&mut self) {
+        if let (true, Some(tail)) = (thread::panicking(), &self.tail) {
+            tail.report("the spawned herdr server");
+        }
         let pid = self.child.process_id();
         support::stop_spawned_herdr(&mut *self.child);
         self.close_master();
@@ -78,15 +84,8 @@ fn test_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn wait_for_socket(path: &Path, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if path.exists() && UnixStream::connect(path).is_ok() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    panic!("socket did not appear at {}", path.display());
+fn wait_for_socket(path: &Path) {
+    support::wait_for_socket(path);
 }
 
 fn spawn_server(config_home: &Path, runtime_dir: &Path, api_socket_path: &Path) -> SpawnedHerdr {
@@ -119,6 +118,7 @@ fn spawn_server_with_path(
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.arg("server");
     cmd.env("XDG_STATE_HOME", runtime_dir.join("state"));
     cmd.env("XDG_CONFIG_HOME", config_home);
@@ -131,12 +131,14 @@ fn spawn_server_with_path(
         cmd.env("PATH", path);
     }
 
+    let tail = support::PtyTail::drain(pair.master.try_clone_reader().unwrap());
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
     drop(pair.slave);
 
     SpawnedHerdr {
         _master: Some(pair.master),
+        tail: Some(tail),
         child,
     }
 }
@@ -158,6 +160,7 @@ fn spawn_client_process(
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.arg("client");
     cmd.env("HERDR_DISABLE_SOUND", "1");
     cmd.env("XDG_STATE_HOME", runtime_dir.join("state"));
@@ -174,6 +177,7 @@ fn spawn_client_process(
 
     SpawnedHerdr {
         _master: Some(pair.master),
+        tail: None,
         child,
     }
 }
@@ -485,8 +489,8 @@ fn cross_area_detach_and_reattach_preserves_state() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let server = spawn_server(&config_home, &runtime_dir, &api_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     // Local attach (client A).
     let mut client_a = UnixStream::connect(&client_socket).expect("client A should connect");
@@ -579,8 +583,8 @@ fn cross_area_agent_process_survives_detach_and_reattach() {
         &api_socket,
         Some(Path::new(&path_override)),
     );
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut client_a = UnixStream::connect(&client_socket).expect("client A should connect");
     client_shell_handshake(&mut client_a, CURRENT_PROTOCOL, 100, 30).expect("shell handshake");
@@ -663,8 +667,8 @@ fn cross_area_client_and_api_workspace_views_are_consistent() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let server = spawn_server(&config_home, &runtime_dir, &api_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut client = UnixStream::connect(&client_socket).expect("client should connect");
     client_shell_handshake(&mut client, CURRENT_PROTOCOL, 100, 30).expect("shell handshake");
@@ -717,8 +721,8 @@ fn cross_area_two_clients_shared_view_and_single_detach_stability() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let server = spawn_server(&config_home, &runtime_dir, &api_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut client_a = UnixStream::connect(&client_socket).expect("client A should connect");
     client_shell_handshake(&mut client_a, CURRENT_PROTOCOL, 110, 30).expect("shell handshake");
@@ -789,8 +793,8 @@ fn cross_area_server_kill_then_restart_and_reconnect() {
     let client_socket = runtime_dir.join("herdr-client.sock");
 
     let mut server = spawn_server(&config_home, &runtime_dir, &api_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     // Attach a real thin client process and prove it reached attached state
     // by observing an incoming frame on its PTY stream.
@@ -892,8 +896,8 @@ fn cross_area_server_kill_then_restart_and_reconnect() {
 
     // Restart server and verify new client can connect (stale socket cleaned).
     let server2 = spawn_server(&config_home, &runtime_dir, &api_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
 
     let mut reconnect_client =
         UnixStream::connect(&client_socket).expect("new client should connect after restart");

@@ -8,6 +8,7 @@ use super::{
     restart_policy::*,
     shell_quote,
 };
+use crate::build_info::named_eprintln;
 use base64::Engine as _;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -43,8 +44,12 @@ const NONINTERACTIVE_SSH_STDERR_LIMIT: usize = 16 * 1024;
 const BRIDGE_FAILURE_REPORT_TIMEOUT: Duration = Duration::from_secs(1);
 const REMOTE_SERVER_SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const CURRENT_PROTOCOL: u32 = crate::protocol::PROTOCOL_VERSION;
-const STABLE_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/latest.json";
-const PREVIEW_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/preview.json";
+// Fork-aware update check: point at this fork's own manifests via raw GitHub,
+// not upstream herdr.dev. Keep in sync with `src/update.rs`.
+const STABLE_UPDATE_MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/colangelo/herdr-max/master/distribution/latest.json";
+const PREVIEW_UPDATE_MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/colangelo/herdr-max/master/distribution/preview.json";
 const REMOTE_BINARY_ENV_VAR: &str = "HERDR_REMOTE_BINARY";
 const REMOTE_OUTPUT_READY_MARKER: &str = "herdr-remote-output-ready:1";
 const WINDOWS_REMOTE_PATH_MARKER: &str = "herdr-remote-path:1:";
@@ -96,6 +101,11 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         false,
         Arc::new(AtomicBool::new(false)),
     )?;
+
+    // Any install or restart question is behind us. A stopped far server
+    // starts when the bridge connects, after this report.
+    // The client below owns the terminal from here on.
+    crate::client::report_remote_resume(&mut io::stdout());
 
     run_client_process(
         &local_socket,
@@ -294,7 +304,7 @@ struct DetectedRemotePlatform {
 impl DetectedRemotePlatform {
     fn into_setup_platform(self) -> RemotePlatform {
         if let Some(note) = self.setup_note {
-            eprintln!("note: {note}");
+            named_eprintln!("note: {note}");
         }
         self.platform
     }
@@ -471,6 +481,41 @@ impl RemoteExecutable {
     }
 }
 
+/// Canonical remote binary name, and the fallback probed for every client so
+/// an existing managed `herdr` install is still reused by other channels.
+const DEFAULT_REMOTE_BINARY_NAME: &str = "herdr";
+
+/// Binary names to look for on the remote, most specific first: the name this
+/// client was invoked as (so `herdr-beta` finds a remote `herdr-beta` rather
+/// than a same-machine stable `herdr` of a different version), then `herdr`.
+fn remote_binary_names() -> Vec<String> {
+    let mut names = Vec::new();
+    if let Some(name) = invoked_binary_name() {
+        names.push(name);
+    }
+    if !names.iter().any(|name| name == DEFAULT_REMOTE_BINARY_NAME) {
+        names.push(DEFAULT_REMOTE_BINARY_NAME.to_string());
+    }
+    names
+}
+
+fn invoked_binary_name() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    sanitized_binary_name(exe.file_name()?.to_str()?)
+}
+
+/// Names are interpolated into remote shell commands, so only plain names are
+/// accepted; anything else falls back to the canonical `herdr`.
+fn sanitized_binary_name(name: &str) -> Option<String> {
+    let plain = !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    plain.then(|| name.to_string())
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct RemoteHerdr {
     install_suffix: String,
@@ -490,14 +535,24 @@ impl RemoteHerdr {
         metadata.is_valid().then_some(metadata)
     }
 
+    /// Managed install under the canonical name. `prepare_remote_herdr`
+    /// resolves the name from the invoked binary instead; lookups of an
+    /// already-installed binary use this and probe every name separately.
     fn for_platform(platform: RemotePlatform) -> Self {
+        Self::for_platform_named(platform, DEFAULT_REMOTE_BINARY_NAME)
+    }
+
+    /// Managed install for a specific binary name, so a client invoked as
+    /// `herdr-beta` installs and probes `~/.local/bin/herdr-beta` instead of
+    /// colliding with a stable `herdr` on the same machine.
+    fn for_platform_named(platform: RemotePlatform, binary_name: &str) -> Self {
         let (install_suffix, executable) = if platform.is_windows() {
             (
                 String::new(),
-                RemoteExecutable::WindowsPath("herdr.exe".to_string()),
+                RemoteExecutable::WindowsPath(format!("{binary_name}.exe")),
             )
         } else {
-            let install_suffix = ".local/bin/herdr".to_string();
+            let install_suffix = format!(".local/bin/{binary_name}");
             let shell_path = format!("\"$HOME/{install_suffix}\"");
             (install_suffix, RemoteExecutable::PosixShellPath(shell_path))
         };
@@ -1400,22 +1455,20 @@ fn decode_windows_remote_path(encoded: &str) -> io::Result<String> {
     Ok(path)
 }
 
+/// The `-o` options of every background ssh: no prompt, no unknown host,
+/// a bounded connect. Shared with `herdr core-link` (core-phase5 D10).
+pub(crate) const NONINTERACTIVE_SSH_OPTIONS: [&str; 5] = [
+    "BatchMode=yes",
+    "NumberOfPasswordPrompts=0",
+    "StrictHostKeyChecking=yes",
+    "ConnectTimeout=10",
+    "ConnectionAttempts=1",
+];
+
 fn apply_noninteractive_ssh_options(command: &mut Command) {
-    command
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg("-o")
-        .arg("NumberOfPasswordPrompts=0")
-        .arg("-o")
-        .arg("StrictHostKeyChecking=yes")
-        .arg("-o")
-        .arg("ConnectTimeout=10")
-        .arg("-o")
-        .arg("ConnectionAttempts=1")
-        .arg("-o")
-        .arg("ServerAliveInterval=15")
-        .arg("-o")
-        .arg("ServerAliveCountMax=4");
+    for option in NONINTERACTIVE_SSH_OPTIONS {
+        command.arg("-o").arg(option);
+    }
 }
 
 fn apply_managed_ssh_options(command: &mut Command, options: Option<&ManagedSshOptions>) {
@@ -1489,7 +1542,13 @@ pub(super) fn prepare_remote_herdr(
     require_surface_interest: bool,
 ) -> io::Result<PreparedRemoteHerdr> {
     let platform = detect_remote_platform(ssh)?.into_setup_platform();
-    let remote_herdr = RemoteHerdr::for_platform(platform);
+    // Install under the name this client was invoked as, so a `herdr-beta`
+    // client never overwrites (or gets confused by) a stable `herdr`.
+    let install_name = remote_binary_names()
+        .first()
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_REMOTE_BINARY_NAME.to_string());
+    let remote_herdr = RemoteHerdr::for_platform_named(platform, &install_name);
     let candidates = remote_binary_candidates(ssh, &remote_herdr)?;
     prepare_discovered_remote_herdr(
         ssh,
@@ -1863,13 +1922,17 @@ fn remote_binary_candidates(
     }
 
     let mut candidates = Vec::new();
+    let names = remote_binary_names();
 
-    if let Some(path_candidate) = remote_binary_on_path_any(ssh, remote_herdr)? {
-        push_if_new_remote_binary_candidate(&mut candidates, path_candidate);
+    for name in &names {
+        if let Some(path_candidate) = remote_binary_on_path_any(ssh, remote_herdr, name)? {
+            push_if_new_remote_binary_candidate(&mut candidates, path_candidate);
+        }
     }
 
     let output = ssh.sh_output(&known_remote_binary_candidate_script(
         &remote_herdr.platform,
+        &names,
     ))?;
     if !output.status.success() {
         return Err(command_failed("remote binary discovery failed", &output));
@@ -1912,7 +1975,7 @@ fn push_if_new_remote_binary_candidate(candidates: &mut Vec<RemoteHerdr>, candid
     }
 }
 
-fn known_remote_binary_candidate_script(platform: &RemotePlatform) -> String {
+fn known_remote_binary_candidate_script(platform: &RemotePlatform, names: &[String]) -> String {
     let mut script = String::from(
         r#"home=${HOME:-}
 user=${USER:-}
@@ -1927,37 +1990,44 @@ emit() {
         printf '%s\n' "$path"
     fi
 }
-if [ -n "$home" ]; then
-    emit "$home/.local/bin/herdr"
-fi
 "#,
     );
-    if platform.os == "macos" {
-        script.push_str(
-            r#"    emit "/opt/homebrew/bin/herdr"
-    emit "/usr/local/bin/herdr"
-"#,
-        );
-    } else if platform.os == "linux" {
-        script.push_str(
-            r#"    emit "/home/linuxbrew/.linuxbrew/bin/herdr"
-"#,
-        );
-    }
-    script.push_str(
-        r#"if [ -n "$home" ]; then
-    emit "$home/.local/share/mise/installs/herdr/$version/bin/herdr"
-    emit "$home/.local/share/mise/installs/herdr/$version/herdr"
-    emit "$home/.local/share/mise/installs/github-ogulcancelik-herdr/$version/herdr"
-    emit "$home/.nix-profile/bin/herdr"
+    // Names are sanitized to plain [A-Za-z0-9._-], so interpolating them into
+    // the double-quoted paths below cannot inject shell syntax.
+    for name in names {
+        script.push_str(&format!(
+            r#"if [ -n "$home" ]; then
+    emit "$home/.local/bin/{name}"
+fi
+"#
+        ));
+        if platform.os == "macos" {
+            script.push_str(&format!(
+                r#"    emit "/opt/homebrew/bin/{name}"
+    emit "/usr/local/bin/{name}"
+"#
+            ));
+        } else if platform.os == "linux" {
+            script.push_str(&format!(
+                r#"    emit "/home/linuxbrew/.linuxbrew/bin/{name}"
+"#
+            ));
+        }
+        script.push_str(&format!(
+            r#"if [ -n "$home" ]; then
+    emit "$home/.local/share/mise/installs/{name}/$version/bin/{name}"
+    emit "$home/.local/share/mise/installs/{name}/$version/{name}"
+    emit "$home/.local/share/mise/installs/github-ogulcancelik-{name}/$version/{name}"
+    emit "$home/.nix-profile/bin/{name}"
 fi
 if [ -n "$user" ]; then
-    emit "/etc/profiles/per-user/$user/bin/herdr"
+    emit "/etc/profiles/per-user/$user/bin/{name}"
 fi
-emit "/nix/var/nix/profiles/default/bin/herdr"
-emit "/run/current-system/sw/bin/herdr"
-"#,
-    );
+emit "/nix/var/nix/profiles/default/bin/{name}"
+emit "/run/current-system/sw/bin/{name}"
+"#
+        ));
+    }
 
     script
 }
@@ -1965,8 +2035,9 @@ emit "/run/current-system/sw/bin/herdr"
 fn remote_binary_on_path_any(
     ssh: &RemoteSsh,
     remote_herdr: &RemoteHerdr,
+    binary_name: &str,
 ) -> io::Result<Option<RemoteHerdr>> {
-    let output = ssh.posix_user_shell_output("command -v herdr")?;
+    let output = ssh.posix_user_shell_output(&format!("command -v {binary_name}"))?;
     if output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         if let Some(candidate) = remote_herdr_from_path_discovery(remote_herdr, &stdout) {
@@ -1976,7 +2047,7 @@ fn remote_binary_on_path_any(
 
     // Non-POSIX login shells such as xonsh reject `command -v`; retry through
     // /bin/sh while retaining the login-shell probe for shell-initialized PATHs.
-    let output = ssh.sh_output("command -v herdr\n")?;
+    let output = ssh.sh_output(&format!("command -v {binary_name}\n"))?;
     if !output.status.success() {
         return Ok(None);
     }
@@ -2217,8 +2288,8 @@ fn ensure_remote_server_ready(
         match live_handoff_remote_server(ssh, remote_herdr) {
             Ok(()) => return Ok(()),
             Err(err) => {
-                eprintln!("remote live handoff failed: {err}");
-                eprintln!("falling back to remote server restart.");
+                named_eprintln!("remote live handoff failed: {err}");
+                named_eprintln!("falling back to remote server restart.");
             }
         }
     }
@@ -2249,7 +2320,7 @@ fn confirm_remote_install_with_running_server(
                     "could not inspect the running remote herdr server on {target} before installing: {err}; run from an interactive terminal to approve updating the remote binary"
                 )));
             }
-            eprintln!(
+            named_eprintln!(
                 "could not inspect the running remote herdr server on {target} before installing: {err}"
             );
             eprint!("continue installing the remote herdr binary? [y/N] ");
@@ -2290,9 +2361,9 @@ fn confirm_remote_install_with_running_server(
 
     if plan == RemoteInstallRunningServerPlan::KeepRunning {
         if io::stdin().is_terminal() {
-            eprintln!("remote herdr server on {target} is already compatible:");
-            eprintln!("  server: v{}", version_label(version.as_deref()));
-            eprintln!(
+            named_eprintln!("remote herdr server on {target} is already compatible:");
+            named_eprintln!("  server: v{}", version_label(version.as_deref()));
+            named_eprintln!(
                 "Herdr will install {} without stopping the running remote server.",
                 current_version()
             );
@@ -2314,22 +2385,22 @@ fn confirm_remote_install_with_running_server(
     }
 
     if plan == RemoteInstallRunningServerPlan::LiveHandoff {
-        eprintln!("remote herdr server on {target} is currently running:");
-        eprintln!("  server: v{}", version_label(version.as_deref()));
-        eprintln!(
+        named_eprintln!("remote herdr server on {target} is currently running:");
+        named_eprintln!("  server: v{}", version_label(version.as_deref()));
+        named_eprintln!(
             "Herdr will install {} and hand off live pane processes to the prepared server.",
             current_version()
         );
         return Ok(false);
     }
 
-    eprintln!("remote herdr server on {target} is currently running:");
-    eprintln!("  server: v{}", version_label(version.as_deref()));
-    eprintln!(
+    named_eprintln!("remote herdr server on {target} is currently running:");
+    named_eprintln!("  server: v{}", version_label(version.as_deref()));
+    named_eprintln!(
         "To complete the remote update, Herdr must stop the running remote server after installing."
     );
-    eprintln!("This stops active remote pane processes, including shells, agents, dev servers, and tests.");
-    eprintln!();
+    named_eprintln!("This stops active remote pane processes, including shells, agents, dev servers, and tests.");
+    named_eprintln!();
     eprint!(
         "Install {} and stop the remote server now? [y/N] ",
         current_version()
@@ -2532,7 +2603,7 @@ fn confirm_remote_server_stop(
             )));
         }
 
-        eprintln!(
+        named_eprintln!(
             "remote herdr server on {target} is still running v{}; it will use {} after it restarts.",
             version_label(version),
             current_version()
@@ -2540,33 +2611,35 @@ fn confirm_remote_server_stop(
         return Ok(false);
     }
 
-    eprintln!("remote herdr server on {target} is currently running:");
-    eprintln!("  server: v{}", version_label(version));
-    eprintln!("  prepared binary: {}", current_version());
-    eprintln!();
+    named_eprintln!("remote herdr server on {target} is currently running:");
+    named_eprintln!("  server: v{}", version_label(version));
+    named_eprintln!("  prepared binary: {}", current_version());
+    named_eprintln!();
 
     match reason {
         RemoteServerRestartReason::EndpointProtocol => {
-            eprintln!(
+            named_eprintln!(
                 "the remote server predates Herdr's stable endpoint protocol and must update before this client can attach."
             );
         }
         RemoteServerRestartReason::SurfaceInterest => {
-            eprintln!(
+            named_eprintln!(
                 "the remote server must restart before it can join saved SSH endpoint federation."
             );
         }
         RemoteServerRestartReason::HealthCheck => {
-            eprintln!("the remote server must restart to enable saved SSH endpoint health checks.");
+            named_eprintln!(
+                "the remote server must restart to enable saved SSH endpoint health checks."
+            );
         }
         RemoteServerRestartReason::DaemonDetach => {
-            eprintln!(
+            named_eprintln!(
                 "the remote server was started by a herdr build that may not survive SSH connection loss. restart it so network drops disconnect only this client."
             );
         }
     }
 
-    eprintln!("This stops active remote pane processes, including shells, agents, dev servers, and tests.");
+    named_eprintln!("This stops active remote pane processes, including shells, agents, dev servers, and tests.");
     let prompt = if required_upgrade {
         "stop and update the remote server, then continue attaching? [y/N] "
     } else {
@@ -2608,7 +2681,7 @@ fn live_handoff_remote_server(ssh: &RemoteSsh, remote_herdr: &RemoteHerdr) -> io
         return Err(command_failed("remote server live handoff failed", &output));
     }
 
-    eprintln!(
+    named_eprintln!(
         "handed off the remote herdr server on {}; reconnecting to the prepared server.",
         ssh.target()
     );
@@ -2625,7 +2698,7 @@ fn stop_remote_server(ssh: &RemoteSsh, remote_herdr: &RemoteHerdr) -> io::Result
     }
 
     wait_for_remote_server_shutdown(ssh, remote_herdr)?;
-    eprintln!(
+    named_eprintln!(
         "stopped the remote herdr server on {}; it will restart when the remote client bridge attaches.",
         ssh.target()
     );
@@ -2664,7 +2737,7 @@ fn warn_if_remote_bin_not_on_path(ssh: &RemoteSsh) -> io::Result<()> {
         return Ok(());
     }
 
-    eprintln!(
+    named_eprintln!(
         "herdr: installed remote binary to ~/.local/bin/herdr, but the remote shell does not resolve `herdr` to that path"
     );
     Ok(())
@@ -2685,7 +2758,16 @@ fn download_release_asset(platform: &RemotePlatform) -> io::Result<InstallSource
     let dir = private_download_dir(&asset_key)?;
     let path = dir.join("herdr.tmp");
     let status = crate::noninteractive_process::curl_command()
-        .args(["-sfL", "--max-time", "120", "-o"])
+        .args([
+            "-sfL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "120",
+            "-o",
+        ])
         .arg(&path)
         .arg(&asset.url)
         .status()
@@ -2759,17 +2841,7 @@ fn remote_release_asset(asset_key: &str) -> io::Result<RemoteReleaseAsset> {
             serde_json::from_slice(&manifest_bytes).map_err(|err| {
                 io::Error::other(format!("failed to parse preview manifest JSON: {err}"))
             })?;
-        let (protocol, assets) = preview_assets_for_build(&manifest, build_id)?;
-        if protocol != CURRENT_PROTOCOL {
-            return Err(io::Error::other(format!(
-                "preview manifest has build {build_id} protocol {protocol}, but this client needs protocol {CURRENT_PROTOCOL}; set {REMOTE_BINARY_ENV_VAR}=target/release/herdr or install a matching Herdr on the remote host manually"
-            )));
-        }
-        return assets.get(asset_key).map(remote_asset_info).ok_or_else(|| {
-            io::Error::other(format!(
-                "no {asset_key} binary in the preview manifest for build {build_id}"
-            ))
-        });
+        return preview_release_asset(&manifest, build_id, asset_key);
     }
 
     let current_version = current_version();
@@ -2798,9 +2870,38 @@ fn remote_release_asset(asset_key: &str) -> io::Result<RemoteReleaseAsset> {
     asset.sha256 = asset
         .sha256
         .or_else(|| release.sha256.get(asset_key).cloned());
+    require_asset_checksum(asset, asset_key, "release")
+}
+
+/// Resolves the preview-channel asset for `build_id`. Like the stable channel, it refuses an
+/// asset without a SHA-256 checksum so no remote binary is ever installed unverified.
+fn preview_release_asset(
+    manifest: &RemotePreviewManifest,
+    build_id: &str,
+    asset_key: &str,
+) -> io::Result<RemoteReleaseAsset> {
+    let (protocol, assets) = preview_assets_for_build(manifest, build_id)?;
+    if protocol != CURRENT_PROTOCOL {
+        return Err(io::Error::other(format!(
+            "preview manifest has build {build_id} protocol {protocol}, but this client needs protocol {CURRENT_PROTOCOL}; set {REMOTE_BINARY_ENV_VAR}=target/release/herdr or install a matching Herdr on the remote host manually"
+        )));
+    }
+    let asset = assets.get(asset_key).ok_or_else(|| {
+        io::Error::other(format!(
+            "no {asset_key} binary in the preview manifest for build {build_id}"
+        ))
+    })?;
+    require_asset_checksum(remote_asset_info(asset), asset_key, "preview")
+}
+
+fn require_asset_checksum(
+    asset: RemoteReleaseAsset,
+    asset_key: &str,
+    manifest_kind: &str,
+) -> io::Result<RemoteReleaseAsset> {
     if asset.sha256.is_none() {
         return Err(io::Error::other(format!(
-            "release manifest asset {asset_key} is missing a SHA-256 checksum"
+            "{manifest_kind} manifest asset {asset_key} is missing a SHA-256 checksum"
         )));
     }
     Ok(asset)
@@ -2860,7 +2961,7 @@ fn confirm_remote_install(
         )));
     }
 
-    eprintln!(
+    named_eprintln!(
         "matching herdr {} is not installed on {target} for {}.",
         current_version(),
         remote_herdr.platform.asset_key()
@@ -2905,7 +3006,7 @@ for candidate in $candidates; do
 done
 printf '%s\n' 'remote Herdr does not support machine API forwarding; update Herdr on this machine' >&2
 exit 2"#,
-        discovery = known_remote_binary_candidate_script(platform),
+        discovery = known_remote_binary_candidate_script(platform, &remote_binary_names()),
         session = shell_quote(session),
     )
 }
@@ -3071,7 +3172,7 @@ impl SshStdioBridge {
                             if noninteractive {
                                 tracing::warn!(error = %err, "saved SSH endpoint bridge failed");
                             } else {
-                                eprintln!("herdr: remote bridge failed: {err}");
+                                named_eprintln!("herdr: remote bridge failed: {err}");
                             }
                         }
                     }
@@ -3082,7 +3183,7 @@ impl SshStdioBridge {
                         if noninteractive {
                             tracing::warn!(error = %err, "saved SSH endpoint listener failed");
                         } else {
-                            eprintln!("herdr: remote bridge listener failed: {err}");
+                            named_eprintln!("herdr: remote bridge listener failed: {err}");
                         }
                         break;
                     }
@@ -3153,8 +3254,31 @@ fn ssh_user_config_include(path: Option<&Path>) -> Option<String> {
         .map(ssh_config_include_path)
 }
 
-/// Builds a temporary ssh config that includes the user's settings first, so
-/// OpenSSH's first-value-wins behavior preserves explicit user keepalives.
+/// The managed ssh config: an `Include` of the user's config and of the
+/// system one, each when it exists, and nothing else. Shared with `herdr
+/// core-link` (core-phase5 D10), which writes it into the machine's state.
+pub(crate) fn managed_ssh_config_contents(
+    user_config: Option<&Path>,
+    system_config: Option<&Path>,
+) -> String {
+    let mut contents = String::new();
+    if let Some(include) = ssh_user_config_include(user_config) {
+        contents.push_str(&format!("Include {include}\n"));
+    }
+    if let Some(system_config) = system_config.filter(|path| path.is_file()) {
+        contents.push_str(&format!(
+            "Include {}\n",
+            ssh_config_include_path(system_config)
+        ));
+    }
+    contents
+}
+
+/// Builds a temporary ssh config that includes the user's and system settings.
+/// Herdr adds no `ServerAlive*` keepalive of its own: a keepalive every few
+/// seconds wakes a sleeping remote Mac all night (fork issue 260), and the
+/// client's own health check finds a dead link while someone uses it. A
+/// keepalive in the user's ssh config still applies.
 fn write_managed_ssh_config(target: &str) -> io::Result<ManagedSshConfig> {
     let paths = crate::platform::remote_ssh_config_paths();
     let control_path = if paths.multiplexing {
@@ -3168,19 +3292,8 @@ fn write_managed_ssh_config(target: &str) -> io::Result<ManagedSshConfig> {
 
     let dir = crate::platform::create_remote_ssh_config_dir(SSH_CONTROL_SOCKET_NAME)?;
     let path = dir.join("config");
-    let mut contents = String::new();
-    if let Some(include) = ssh_user_config_include(paths.user_config.as_deref()) {
-        contents.push_str(&format!("Include {include}\n"));
-    }
-    if let Some(system_config) = paths.system_config.filter(|path| path.is_file()) {
-        contents.push_str(&format!(
-            "Include {}\n",
-            ssh_config_include_path(&system_config)
-        ));
-    }
-    contents.push_str("Host *\n");
-    contents.push_str("  ServerAliveInterval 15\n");
-    contents.push_str("  ServerAliveCountMax 4\n");
+    let contents =
+        managed_ssh_config_contents(paths.user_config.as_deref(), paths.system_config.as_deref());
 
     let write_result = (|| {
         let mut file = crate::platform::create_remote_ssh_config_file(&path)?;
@@ -3264,6 +3377,16 @@ fn bridge_connection(
     noninteractive: bool,
     bridge_stop: &Arc<AtomicBool>,
 ) -> io::Result<()> {
+    let command = bridge_ssh_command(target, remote_command, ssh_options, noninteractive);
+    bridge_child(stream, command, bridge_stop)
+}
+
+fn bridge_ssh_command(
+    target: &str,
+    remote_command: &str,
+    ssh_options: Option<&ManagedSshOptions>,
+    noninteractive: bool,
+) -> Command {
     let mut command = Command::new("ssh");
     apply_managed_ssh_options(&mut command, ssh_options);
     if noninteractive {
@@ -3280,8 +3403,7 @@ fn bridge_connection(
         } else {
             Stdio::inherit()
         });
-
-    bridge_child(stream, command, bridge_stop)
+    command
 }
 
 fn bridge_child(
@@ -4132,7 +4254,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn managed_ssh_config_includes_user_config_then_fallback() {
+    fn managed_ssh_config_includes_user_config_and_adds_no_keepalive() {
         use std::os::unix::fs::PermissionsExt;
 
         let managed_config = write_managed_ssh_config("example").expect("write managed config");
@@ -4144,36 +4266,25 @@ mod tests {
             .expect("Unix managed config has a control path");
         let contents = std::fs::read_to_string(&path).expect("read keepalive config");
 
-        // herdr's fallback transport settings are present...
+        // No keepalive of herdr's own: it would wake a sleeping remote Mac (fork issue 260).
         assert!(
-            contents.contains("Host *"),
-            "config should add a Host * fallback block: {contents}"
-        );
-        assert!(
-            contents.contains("ServerAliveInterval 15"),
-            "config should set the keepalive interval: {contents}"
-        );
-        assert!(
-            contents.contains("ServerAliveCountMax 4"),
-            "config should set the keepalive count: {contents}"
+            !contents.contains("ServerAlive"),
+            "config must not add a keepalive: {contents}"
         );
         assert!(!contents.contains("ControlMaster"));
         assert!(!contents.contains("ControlPersist"));
         assert!(!contents.contains("ControlPath"));
-        // ...and any user config is Included (quoted) BEFORE it so
-        // first-value-wins keeps the user's own settings.
-        if let Some(home) = std::env::var_os("HOME") {
+        // Any user config is Included (quoted), so its own keepalive still applies.
+        if let Some(home) = crate::config::home_env() {
             let user_config = PathBuf::from(home).join(".ssh").join("config");
             if user_config.is_file() {
                 let include = format!(
                     "Include {}",
                     ssh_config_quote(&user_config.to_string_lossy())
                 );
-                let include_at = contents.find(&include).expect("user config Included");
-                let fallback_at = contents.find("Host *").expect("fallback present");
                 assert!(
-                    include_at < fallback_at,
-                    "user config must be Included before herdr's fallback: {contents}"
+                    contents.contains(&include),
+                    "user config Included: {contents}"
                 );
             }
         }
@@ -4181,7 +4292,7 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(
             mode, BRIDGE_SOCKET_PERMISSION_MODE,
-            "keepalive config must be user-only"
+            "managed config must be user-only"
         );
         // The config lives in a private 0700 dir, not a predictable temp path.
         let dir = path.parent().expect("config has a parent dir");
@@ -4363,22 +4474,17 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_managed_ssh_config_uses_keepalives_without_control_socket() {
+    fn windows_managed_ssh_config_adds_no_keepalive_or_control_socket() {
         let managed_config = write_managed_ssh_config("example").expect("write managed config");
         let config_path = managed_config.options.config_path.clone();
         assert!(managed_config.options.control_path.is_none());
         let contents = std::fs::read_to_string(&config_path).expect("read managed config");
-        assert!(contents.contains("ServerAliveInterval 15"));
-        assert!(contents.contains("ServerAliveCountMax 4"));
+        assert!(!contents.contains("ServerAlive"));
         // Git Bash's MSYS OpenSSH ignores drive-letter `Include` paths, so the
         // user config must be referenced through `~` for aliases to resolve.
-        let include_at = contents
-            .find("Include \"~/.ssh/config\"")
-            .expect("user config Included through home");
-        let fallback_at = contents.find("Host *").expect("fallback present");
         assert!(
-            include_at < fallback_at,
-            "user config must be Included before herdr's fallback: {contents}"
+            contents.contains("Include \"~/.ssh/config\""),
+            "user config Included through home: {contents}"
         );
 
         let ssh = RemoteSsh {
@@ -4512,11 +4618,12 @@ mod tests {
             "StrictHostKeyChecking=yes",
             "ConnectTimeout=10",
             "ConnectionAttempts=1",
-            "ServerAliveInterval=15",
-            "ServerAliveCountMax=4",
         ] {
             assert!(args.iter().any(|arg| arg == required), "missing {required}");
         }
+        // Any of these commands can become the shared control master and carry
+        // the long-lived bridge, so none adds a keepalive (fork issue 260).
+        assert!(!args.iter().any(|arg| arg.starts_with("ServerAlive")));
         assert_eq!(args.iter().any(|arg| arg == "-F"), ssh.options().is_some());
     }
 
@@ -5653,10 +5760,13 @@ function Get-Process {
 
     #[test]
     fn known_remote_binary_candidate_script_includes_mise_and_nix_paths() {
-        let script = known_remote_binary_candidate_script(&RemotePlatform {
-            os: "linux",
-            arch: "x86_64",
-        });
+        let script = known_remote_binary_candidate_script(
+            &RemotePlatform {
+                os: "linux",
+                arch: "x86_64",
+            },
+            &["herdr".to_string()],
+        );
 
         assert!(script.contains("emit \"$home/.local/bin/herdr\""));
         assert!(!script.contains("mise/shims/herdr"));
@@ -5677,14 +5787,104 @@ function Get-Process {
 
     #[test]
     fn known_remote_binary_candidate_script_includes_macos_homebrew_paths() {
-        let script = known_remote_binary_candidate_script(&RemotePlatform {
-            os: "macos",
-            arch: "aarch64",
-        });
+        let script = known_remote_binary_candidate_script(
+            &RemotePlatform {
+                os: "macos",
+                arch: "aarch64",
+            },
+            &["herdr".to_string()],
+        );
 
         assert!(script.contains("emit \"/opt/homebrew/bin/herdr\""));
         assert!(script.contains("emit \"/usr/local/bin/herdr\""));
         assert!(!script.contains("emit \"/home/linuxbrew/.linuxbrew/bin/herdr\""));
+    }
+
+    #[test]
+    fn known_remote_binary_candidate_script_probes_every_requested_name() {
+        // A `herdr-beta` client must find a remote `herdr-beta` (the beta
+        // install) as well as a managed `herdr`, or it reinstalls over a
+        // perfectly current remote — see AC-forks/herdr#22.
+        let script = known_remote_binary_candidate_script(
+            &RemotePlatform {
+                os: "macos",
+                arch: "aarch64",
+            },
+            &["herdr-beta".to_string(), "herdr".to_string()],
+        );
+
+        assert!(script.contains("emit \"/opt/homebrew/bin/herdr-beta\""));
+        assert!(script.contains("emit \"$home/.local/bin/herdr-beta\""));
+        assert!(script.contains("emit \"/opt/homebrew/bin/herdr\""));
+        assert!(script.contains("emit \"$home/.local/bin/herdr\""));
+    }
+
+    #[test]
+    fn a_herdr_max_client_probes_and_installs_under_its_own_name() {
+        // Fork issue 330: the command is `herdr-max`; the remote path follows
+        // the invoked name like it did for `herdr-beta`.
+        let platform = || RemotePlatform {
+            os: "macos",
+            arch: "aarch64",
+        };
+        let script = known_remote_binary_candidate_script(
+            &platform(),
+            &["herdr-max".to_string(), "herdr".to_string()],
+        );
+        assert!(script.contains("emit \"/opt/homebrew/bin/herdr-max\""));
+        assert!(script.contains("emit \"$home/.local/bin/herdr-max\""));
+        assert_eq!(
+            sanitized_binary_name("herdr-max"),
+            Some("herdr-max".to_string())
+        );
+        assert_eq!(
+            RemoteHerdr::for_platform_named(platform(), "herdr-max").install_suffix,
+            ".local/bin/herdr-max"
+        );
+    }
+
+    #[test]
+    fn remote_binary_names_always_include_canonical_herdr() {
+        let names = remote_binary_names();
+        assert!(
+            names.iter().any(|name| name == "herdr"),
+            "canonical name must stay probed: {names:?}"
+        );
+        assert_eq!(
+            names.len(),
+            names.iter().collect::<std::collections::HashSet<_>>().len(),
+            "names must be deduped: {names:?}"
+        );
+    }
+
+    #[test]
+    fn sanitized_binary_name_rejects_shell_metacharacters() {
+        assert_eq!(sanitized_binary_name("herdr"), Some("herdr".to_string()));
+        assert_eq!(
+            sanitized_binary_name("herdr-beta"),
+            Some("herdr-beta".to_string())
+        );
+        assert_eq!(sanitized_binary_name("herdr; rm -rf /"), None);
+        assert_eq!(sanitized_binary_name("herdr$(id)"), None);
+        assert_eq!(sanitized_binary_name("herdr\"x"), None);
+        assert_eq!(sanitized_binary_name(""), None);
+        assert_eq!(sanitized_binary_name("-herdr"), None);
+    }
+
+    #[test]
+    fn managed_install_path_follows_the_binary_name() {
+        let platform = || RemotePlatform {
+            os: "macos",
+            arch: "aarch64",
+        };
+        assert_eq!(
+            RemoteHerdr::for_platform_named(platform(), "herdr-beta").install_suffix,
+            ".local/bin/herdr-beta"
+        );
+        assert_eq!(
+            RemoteHerdr::for_platform(platform()).install_suffix,
+            ".local/bin/herdr"
+        );
     }
 
     #[test]
@@ -6022,6 +6222,34 @@ function Get-Process {
     }
 
     #[test]
+    fn preview_release_asset_refuses_assets_without_a_checksum() {
+        let manifest: RemotePreviewManifest = serde_json::from_str(&format!(
+            r#"{{
+                "build_id": "2026-06-06-new",
+                "protocol": {CURRENT_PROTOCOL},
+                "assets": {{
+                    "linux-x86_64": "https://example.com/bare-url",
+                    "linux-aarch64": {{ "url": "https://example.com/blank", "sha256": " " }},
+                    "macos-aarch64": {{ "url": "https://example.com/ok", "sha256": "abc" }}
+                }}
+            }}"#
+        ))
+        .unwrap();
+
+        for key in ["linux-x86_64", "linux-aarch64"] {
+            let err = preview_release_asset(&manifest, "2026-06-06-new", key)
+                .err()
+                .expect("an unverifiable preview asset must be refused");
+            assert_eq!(
+                err.to_string(),
+                format!("preview manifest asset {key} is missing a SHA-256 checksum")
+            );
+        }
+        let asset = preview_release_asset(&manifest, "2026-06-06-new", "macos-aarch64").unwrap();
+        assert_eq!(asset.sha256.as_deref(), Some("abc"));
+    }
+
+    #[test]
     fn remote_preview_manifest_falls_back_to_archived_exact_build_assets() {
         let manifest: RemotePreviewManifest = serde_json::from_str(
             r#"{
@@ -6237,5 +6465,82 @@ function Get-Process {
         InstallSource::temporary(path, dir.clone()).cleanup();
 
         assert!(!dir.exists());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod rex_resume_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const TOKEN: &str = "test-token-0123456789abcd";
+
+    /// A stand-in `ssh` that prints its arguments, then `token-set` when it
+    /// inherited `OSC7577_TOKEN`.
+    fn fake_ssh_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("herdr-rex-ssh-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("ssh");
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\"\nif [ -n \"${OSC7577_TOKEN+set}\" ]; then echo token-set; fi\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    fn run_with_fake_ssh(mut command: Command, dir: &Path) -> String {
+        command
+            .env("PATH", dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    fn the_token_never_reaches_the_ssh_command_or_the_far_env() {
+        std::env::set_var("OSC7577_TOKEN", TOKEN);
+        crate::client::capture_rex_resume_token();
+        assert!(std::env::var_os("OSC7577_TOKEN").is_none());
+
+        let dir = fake_ssh_dir();
+        let ssh = RemoteSsh::new("host-b.local".into(), false, "default".into());
+        let far = RemoteHerdr::for_platform(RemotePlatform::local());
+        let commands = [
+            ssh.command(),
+            bridge_ssh_command(
+                "host-b.local",
+                &far.executable.bridge_command("default"),
+                None,
+                false,
+            ),
+        ];
+        for command in commands {
+            let seen = run_with_fake_ssh(command, &dir);
+            assert!(!seen.contains("token-set"), "ssh inherited the token");
+            assert!(!seen.contains(TOKEN), "the token is in the ssh command");
+            assert!(!seen.contains("OSC7577"), "the far command names the token");
+        }
+
+        let mut client = Command::new("sh");
+        configure_remote_client_environment(
+            &mut client,
+            &dir.join("bridge.sock"),
+            "herdr --remote host-b.local",
+            RemoteKeybindings::Server,
+            "host-b.local",
+            "default",
+        )
+        .unwrap();
+        client.args(["-c", "test -z \"${OSC7577_TOKEN+set}\""]);
+        assert!(
+            client.status().unwrap().success(),
+            "the client saw the token"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }

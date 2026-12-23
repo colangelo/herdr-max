@@ -174,10 +174,8 @@ impl ClientShellState {
         }
     }
 
-    pub(super) fn complete_onboarding(&mut self, outcome: &mut ClientShellInput) {
-        if self.snapshot.is_none() {
-            return;
-        }
+    /// Persist `onboarding = false`; a write failure becomes a config diagnostic.
+    fn persist_onboarding_done(&mut self) {
         if let Err(error) = crate::config::update_file_at(
             &self.config.local_config_path,
             "onboarding setting",
@@ -192,25 +190,93 @@ impl ClientShellState {
             self.set_local_config_diagnostic(Some(error));
         }
         self.config.startup_onboarding = false;
+    }
+
+    /// Without a snapshot the overlay is not drawn, so say why nothing happened.
+    pub(super) fn notice_onboarding_waiting(&mut self, outcome: &mut ClientShellInput) {
+        if self.push_endpoint_notice(
+            ClientEndpointNoticeKind::Rejected,
+            "onboarding.waiting",
+            "waiting for the server",
+            "onboarding opens once the server connects; esc hides it for now",
+        ) {
+            outcome.repaint = true;
+        }
+    }
+
+    /// Esc or a click on `esc skip`: close onboarding without opening settings.
+    /// Connected, the person saw it, so skipping is saved. Without a snapshot
+    /// it was never drawn: nothing is saved, so the next start shows it again.
+    pub(super) fn skip_onboarding(&mut self, outcome: &mut ClientShellInput) {
+        if !matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
+            return;
+        }
+        if self.snapshot.is_some() {
+            self.persist_onboarding_done();
+        }
+        self.overlay = None;
+        outcome.repaint = true;
+    }
+
+    pub(super) fn complete_onboarding(&mut self, outcome: &mut ClientShellInput) {
+        if self.snapshot.is_none() {
+            self.notice_onboarding_waiting(outcome);
+            return;
+        }
+        self.persist_onboarding_done();
         self.open_settings_overlay();
         self.select_settings_section(ClientSettingsSection::Integrations, outcome);
     }
 
     pub(super) fn open_navigator_overlay(&mut self) {
+        self.open_navigator_for(ClientNavigatorPurpose::Goto, None);
+    }
+
+    /// Open the navigator to go somewhere, or as the todo link picker with
+    /// the editor it was opened from parked inside it.
+    pub(super) fn open_navigator_for(
+        &mut self,
+        purpose: ClientNavigatorPurpose,
+        suspended_todo_edit: Option<Box<super::todo_edit::ClientTodoEditOverlay>>,
+    ) {
         let mut navigator = ClientNavigatorOverlay {
             query: TextEditor::default(),
             search_focused: false,
             selected: None,
             scroll: 0,
             filter: None,
+            purpose,
+            suspended_todo_edit,
+            content_width: 0,
+            status_width: 0,
         };
         let rows =
             render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, &navigator);
-        navigator.selected = rows
-            .iter()
-            .find(|row| row.current)
-            .map(|row| row.target.clone());
+        (navigator.content_width, navigator.status_width) =
+            render::navigator_columns(&rows, purpose, &self.config.state_presentation);
+        navigator.selected = match purpose {
+            ClientNavigatorPurpose::Goto => rows
+                .iter()
+                .find(|row| row.current)
+                .map(|row| row.target.clone()),
+            // Never open on the "no link" row, so a stray Enter cannot clear.
+            ClientNavigatorPurpose::TodoLink => rows
+                .iter()
+                .find(|row| matches!(row.target, ClientNavigatorTarget::Pane { .. }))
+                .or_else(|| rows.get(1))
+                .or_else(|| rows.first())
+                .map(|row| row.target.clone()),
+        };
         self.overlay = Some(ClientShellOverlay::Navigator(navigator));
+    }
+
+    /// Close the navigator; the link picker returns to its editor instead.
+    pub(super) fn dismiss_navigator(&mut self) {
+        let parked = match self.overlay.as_mut() {
+            Some(ClientShellOverlay::Navigator(navigator)) => navigator.suspended_todo_edit.take(),
+            _ => return,
+        };
+        self.overlay = parked.map(|edit| ClientShellOverlay::TodoEdit(*edit));
     }
 
     pub(super) fn move_navigator_selection(&mut self, delta: isize) {
@@ -294,7 +360,19 @@ impl ClientShellState {
         let Some(target) = target else {
             return;
         };
+        if matches!(
+            self.overlay,
+            Some(ClientShellOverlay::Navigator(ClientNavigatorOverlay {
+                purpose: ClientNavigatorPurpose::TodoLink,
+                ..
+            }))
+        ) {
+            self.accept_todo_link(target);
+            outcome.repaint = true;
+            return;
+        }
         let activated = match target {
+            ClientNavigatorTarget::ClearLink => false,
             ClientNavigatorTarget::Machine { endpoint_id } => {
                 self.activate_endpoint(endpoint_id, outcome)
             }
@@ -454,6 +532,18 @@ impl ClientShellState {
         if self.insert_worktree_overlay_text(text) {
             return true;
         }
+        if self.insert_todo_edit_text(text) {
+            return true;
+        }
+        if self.insert_move_picker_text(text) {
+            return true;
+        }
+        if self.insert_palette_text(text) {
+            return true;
+        }
+        if self.insert_todo_board_text(text) {
+            return true;
+        }
         match self.overlay.as_mut() {
             Some(ClientShellOverlay::Rename(rename)) => {
                 rename.input.insert(text);
@@ -483,12 +573,37 @@ impl ClientShellState {
     ) {
         use crossterm::event::KeyModifiers;
 
+        match self.overlay {
+            Some(ClientShellOverlay::NotificationCenter(_)) => {
+                return self.route_notification_center_key(key, outcome);
+            }
+            Some(ClientShellOverlay::TodoPanel(_)) => {
+                return self.route_todo_panel_key(key, outcome)
+            }
+            Some(ClientShellOverlay::TodoEdit(_)) => return self.route_todo_edit_key(key, outcome),
+            Some(ClientShellOverlay::TodoBoard(_)) => {
+                return self.route_todo_board_key(key, outcome)
+            }
+            Some(ClientShellOverlay::MovePicker(_)) => {
+                return self.route_move_picker_key(key, outcome)
+            }
+            Some(ClientShellOverlay::Palette(_)) => return self.route_palette_key(key, outcome),
+            Some(ClientShellOverlay::WorkPanel(_)) => {
+                return self.route_work_panel_key(key, outcome)
+            }
+            _ => {}
+        }
+
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
-            if matches!(
-                key.code,
-                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')
-            ) {
-                self.complete_onboarding(outcome);
+            match key.code {
+                KeyCode::Esc => self.skip_onboarding(outcome),
+                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
+                    self.complete_onboarding(outcome);
+                }
+                // The overlay is not drawn until a snapshot exists: tell the
+                // person why their key does nothing instead of eating it.
+                _ if self.snapshot.is_none() => self.notice_onboarding_waiting(outcome),
+                _ => {}
             }
             return;
         }
@@ -576,27 +691,19 @@ impl ClientShellState {
         }
 
         if matches!(self.overlay, Some(ClientShellOverlay::GlobalMenu(_))) {
-            match key.code {
-                KeyCode::Esc => {
-                    self.overlay = None;
-                    outcome.repaint = true;
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    self.move_global_menu_selection(-1);
-                    outcome.repaint = true;
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    self.move_global_menu_selection(1);
-                    outcome.repaint = true;
-                }
-                KeyCode::Enter => {
-                    let highlighted = match self.overlay.as_ref() {
-                        Some(ClientShellOverlay::GlobalMenu(menu)) => menu.highlighted,
-                        _ => return,
-                    };
-                    self.activate_global_menu_item(highlighted, outcome);
-                }
-                _ => {}
+            let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
+            if code == KeyCode::Esc {
+                self.overlay = None;
+                outcome.repaint = true;
+            } else if code == KeyCode::Enter {
+                let highlighted = match self.overlay.as_ref() {
+                    Some(ClientShellOverlay::GlobalMenu(menu)) => menu.highlighted,
+                    _ => return,
+                };
+                self.activate_global_menu_item(highlighted, outcome);
+            } else if let Some(chord) = move_picker::list_chord(code, modifiers, false) {
+                self.chord_global_menu_selection(chord);
+                outcome.repaint = true;
             }
             return;
         }
@@ -606,27 +713,19 @@ impl ClientShellState {
         }
 
         if matches!(self.overlay, Some(ClientShellOverlay::ContextMenu(_))) {
-            match key.code {
-                KeyCode::Esc => {
-                    self.overlay = None;
-                    outcome.repaint = true;
-                }
-                KeyCode::Up => {
-                    self.move_context_menu_selection(-1);
-                    outcome.repaint = true;
-                }
-                KeyCode::Down => {
-                    self.move_context_menu_selection(1);
-                    outcome.repaint = true;
-                }
-                KeyCode::Enter => {
-                    let highlighted = match self.overlay.as_ref() {
-                        Some(ClientShellOverlay::ContextMenu(menu)) => menu.highlighted,
-                        _ => return,
-                    };
-                    self.activate_context_menu_item(highlighted, outcome);
-                }
-                _ => {}
+            let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
+            if code == KeyCode::Esc {
+                self.overlay = None;
+                outcome.repaint = true;
+            } else if code == KeyCode::Enter {
+                let highlighted = match self.overlay.as_ref() {
+                    Some(ClientShellOverlay::ContextMenu(menu)) => menu.highlighted,
+                    _ => return,
+                };
+                self.activate_context_menu_item(highlighted, outcome);
+            } else if let Some(chord) = move_picker::list_chord(code, modifiers, false) {
+                self.chord_context_menu_selection(chord);
+                outcome.repaint = true;
             }
             return;
         }
@@ -643,13 +742,25 @@ impl ClientShellState {
                     ..
                 }))
             );
+            // Esc steps back one stage at a time: leave the search, clear
+            // the query, drop the state chip, close.
             if code == KeyCode::Esc {
-                if search_focused {
-                    if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                let mut close = false;
+                if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    if search_focused {
                         navigator.search_focused = false;
+                    } else if !navigator.query.is_empty() {
+                        navigator.query.clear();
+                        navigator.selected = None;
+                    } else if navigator.filter.is_some() {
+                        navigator.filter = None;
+                        navigator.selected = None;
+                    } else {
+                        close = true;
                     }
-                } else {
-                    self.overlay = None;
+                }
+                if close {
+                    self.dismiss_navigator();
                 }
                 outcome.repaint = true;
                 return;
@@ -657,6 +768,20 @@ impl ClientShellState {
             if code == KeyCode::Enter {
                 self.accept_navigator_selection(outcome);
                 return;
+            }
+            // Searchable fork lists reserve these chords before text editing:
+            // Ctrl-K moves the list here, while ordinary fields keep its kill.
+            if modifiers == KeyModifiers::CONTROL {
+                let delta = match code {
+                    KeyCode::Char('k' | 'p') => Some(-1),
+                    KeyCode::Char('j' | 'n') => Some(1),
+                    _ => None,
+                };
+                if let Some(delta) = delta {
+                    self.move_navigator_selection(delta);
+                    outcome.repaint = true;
+                    return;
+                }
             }
             if search_focused {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
@@ -669,14 +794,14 @@ impl ClientShellState {
                         return;
                     }
                 }
-                if code == KeyCode::Up
+                if code == KeyCode::Up && modifiers.is_empty()
                     || code == KeyCode::Char('p') && modifiers == KeyModifiers::CONTROL
                 {
                     self.move_navigator_selection(-1);
                     outcome.repaint = true;
                     return;
                 }
-                if code == KeyCode::Down
+                if code == KeyCode::Down && modifiers.is_empty()
                     || code == KeyCode::Char('n') && modifiers == KeyModifiers::CONTROL
                 {
                     self.move_navigator_selection(1);
@@ -819,13 +944,13 @@ impl ClientShellState {
                     | KeyCode::Down
                     | KeyCode::PageUp
                     | KeyCode::PageDown
-                    | KeyCode::Char('n' | 'p')
+                    | KeyCode::Char('n' | 'p' | 'j')
                         if !matches!(code, KeyCode::Char(_))
                             || modifiers == KeyModifiers::CONTROL =>
                     {
                         let delta = match code {
                             KeyCode::Up | KeyCode::Char('p') => -1,
-                            KeyCode::Down | KeyCode::Char('n') => 1,
+                            KeyCode::Down | KeyCode::Char('n' | 'j') => 1,
                             KeyCode::PageUp => -8,
                             KeyCode::PageDown => 8,
                             _ => unreachable!(),
@@ -843,36 +968,27 @@ impl ClientShellState {
                 return;
             }
 
+            // Unfocused, the shared list chords scroll the page: arrows, j/k,
+            // ctrl+n/p/j/k, ctrl+u/d for 8 rows, Home and End.
+            let chord = move_picker::list_chord(code, modifiers, false);
             match code {
                 KeyCode::Esc | KeyCode::Enter => self.overlay = None,
-                KeyCode::Home => {
+                _ if chord.is_some() || matches!(code, KeyCode::PageUp | KeyCode::PageDown) => {
+                    let max = self.hits.help_max_scroll;
                     if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                        help.scroll = 0;
-                    }
-                }
-                KeyCode::End => {
-                    if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                        help.scroll = self.hits.help_max_scroll;
-                    }
-                }
-                KeyCode::Up
-                | KeyCode::Char('k')
-                | KeyCode::Down
-                | KeyCode::Char('j')
-                | KeyCode::PageUp
-                | KeyCode::PageDown => {
-                    let delta = match code {
-                        KeyCode::Up | KeyCode::Char('k') => -1,
-                        KeyCode::Down | KeyCode::Char('j') => 1,
-                        KeyCode::PageUp => -8,
-                        KeyCode::PageDown => 8,
-                        _ => unreachable!(),
-                    };
-                    if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                        help.scroll = help
-                            .scroll
-                            .saturating_add_signed(delta)
-                            .min(self.hits.help_max_scroll);
+                        help.scroll = match (chord, code) {
+                            (Some(move_picker::Chord::Prev), _) => help.scroll.saturating_sub(1),
+                            (Some(move_picker::Chord::Next), _) => help.scroll.saturating_add(1),
+                            (Some(move_picker::Chord::HalfPageUp), _) | (None, KeyCode::PageUp) => {
+                                help.scroll.saturating_sub(8)
+                            }
+                            (Some(move_picker::Chord::HalfPageDown), _)
+                            | (None, KeyCode::PageDown) => help.scroll.saturating_add(8),
+                            (Some(move_picker::Chord::First), _) => 0,
+                            (Some(move_picker::Chord::Last), _) => max,
+                            (None, _) => help.scroll,
+                        }
+                        .min(max);
                     }
                 }
                 _ if text_character == Some('/') => {
@@ -892,11 +1008,7 @@ impl ClientShellState {
             if key.code == KeyCode::Enter {
                 self.accept_close_confirmation(outcome);
             } else if key.code == KeyCode::Esc {
-                self.overlay = None;
-                self.mode = ClientShellMode::Navigate;
-                self.navigate_workspace_id = self.focused_navigation_target();
-                self.reveal_navigation_workspace = true;
-                outcome.repaint = true;
+                self.cancel_confirm_close(outcome);
             }
             return;
         }
@@ -936,6 +1048,24 @@ impl ClientShellState {
         }
     }
 
+    /// Esc, or any click that is not the confirm button. A refused close or
+    /// respawn (a forced confirmation) leaves the pane alone and returns to
+    /// where the user was; a plain confirmation also returns to navigating,
+    /// as the fork does.
+    pub(super) fn cancel_confirm_close(&mut self, outcome: &mut ClientShellInput) {
+        let forced = matches!(
+            &self.overlay,
+            Some(ClientShellOverlay::ConfirmClose(confirm)) if confirm.force.is_some()
+        );
+        self.overlay = None;
+        if !forced {
+            self.mode = ClientShellMode::Navigate;
+            self.navigate_workspace_id = self.focused_navigation_target();
+            self.reveal_navigation_workspace = true;
+        }
+        outcome.repaint = true;
+    }
+
     pub(super) fn save_rename_overlay(&mut self, outcome: &mut ClientShellInput) {
         let Some(ClientShellOverlay::Rename(rename)) = self.overlay.take() else {
             return;
@@ -954,6 +1084,7 @@ impl ClientShellState {
                     label: (!trimmed.is_empty() && trimmed != suggested_name)
                         .then(|| trimmed.to_owned()),
                     env: Default::default(),
+                    on: None,
                 },
             )),
             ClientRenameTarget::Workspace { workspace_id } => (!trimmed.is_empty()).then(|| {
@@ -975,6 +1106,7 @@ impl ClientShellState {
                     label: (!trimmed.is_empty() && trimmed != default_name)
                         .then(|| trimmed.to_owned()),
                     env: Default::default(),
+                    on: None,
                 },
             )),
             ClientRenameTarget::Tab {
@@ -1022,6 +1154,7 @@ impl ClientShellState {
             crate::api::schema::Method::WorkspaceClose(crate::api::schema::WorkspaceCloseParams {
                 workspace_id,
                 close_group,
+                force: false,
             }),
             outcome,
         );
@@ -1056,7 +1189,10 @@ impl ClientShellState {
             }
         }
         self.push_endpoint_method(
-            crate::api::schema::Method::PaneClose(crate::api::schema::PaneTarget { pane_id }),
+            crate::api::schema::Method::PaneClose(crate::api::schema::PaneCloseParams {
+                pane_id,
+                force: false,
+            }),
             outcome,
         );
     }
@@ -1078,7 +1214,10 @@ impl ClientShellState {
             }
         }
         self.push_endpoint_method(
-            crate::api::schema::Method::TabClose(crate::api::schema::TabTarget { tab_id }),
+            crate::api::schema::Method::TabClose(crate::api::schema::TabCloseParams {
+                tab_id,
+                force: false,
+            }),
             outcome,
         );
     }
@@ -1087,6 +1226,10 @@ impl ClientShellState {
         let Some(ClientShellOverlay::ConfirmClose(confirm)) = self.overlay.take() else {
             return;
         };
+        if let Some(force) = confirm.force {
+            self.accept_force_confirmation(force, outcome);
+            return;
+        }
         outcome.repaint = true;
         let method = if let Some(target) = confirm.tab_target {
             if target.workspace.endpoint_id != self.active_endpoint_id
@@ -1113,16 +1256,21 @@ impl ClientShellState {
                 return;
             }
             if let Some(pane_id) = target.pane_id {
-                crate::api::schema::Method::PaneClose(crate::api::schema::PaneTarget { pane_id })
+                crate::api::schema::Method::PaneClose(crate::api::schema::PaneCloseParams {
+                    pane_id,
+                    force: false,
+                })
             } else {
-                crate::api::schema::Method::TabClose(crate::api::schema::TabTarget {
+                crate::api::schema::Method::TabClose(crate::api::schema::TabCloseParams {
                     tab_id: target.tab_id,
+                    force: false,
                 })
             }
         } else {
             crate::api::schema::Method::WorkspaceClose(crate::api::schema::WorkspaceCloseParams {
                 workspace_id: confirm.workspace_id,
                 close_group: confirm.close_group,
+                force: false,
             })
         };
         self.push_endpoint_method(method, outcome);
@@ -1214,6 +1362,7 @@ impl ClientShellState {
                 workspace_id,
                 close_group: closes_group,
                 tab_target,
+                force: None,
                 title: if closes_group {
                     "Close worktree group?".to_owned()
                 } else {

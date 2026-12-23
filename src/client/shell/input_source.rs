@@ -11,6 +11,12 @@ impl ClientShellState {
                     | ClientShellOverlay::WorktreeRemove(_)
                     | ClientShellOverlay::ContextMenu(_)
                     | ClientShellOverlay::GlobalMenu(_)
+                    | ClientShellOverlay::NotificationCenter(_)
+                    | ClientShellOverlay::TodoPanel(_)
+                    | ClientShellOverlay::TodoBoard(_)
+                    | ClientShellOverlay::MovePicker(_)
+                    | ClientShellOverlay::WorkPanel(_)
+                    | ClientShellOverlay::Palette(_)
             );
         }
         matches!(
@@ -19,6 +25,7 @@ impl ClientShellState {
                 | ClientShellMode::Navigate
                 | ClientShellMode::Resize
                 | ClientShellMode::Copy
+                | ClientShellMode::Scroll
         )
     }
 

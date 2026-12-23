@@ -146,9 +146,13 @@ impl ClientShellState {
             _ => return key,
         };
         let bytes = key.vt_bytes().map(<[u8]>::to_vec).unwrap_or_default();
-        crate::input::TerminalKey::new(KeyCode::Backspace, alt)
+        let mut erase = crate::input::TerminalKey::new(KeyCode::Backspace, alt)
             .with_kind(key.kind)
-            .with_vt_bytes(bytes)
+            .with_vt_bytes(bytes);
+        if key.alt_from_held_escape() {
+            erase.mark_alt_from_held_escape();
+        }
+        erase
     }
 
     #[cfg(test)]
@@ -329,6 +333,7 @@ impl ClientShellState {
                     outcome.repaint |= self.clear_link_hover();
                     self.outer_focused = Some(false);
                     self.release_input_leases(&mut outcome);
+                    self.leave_application_scroll(&mut outcome);
                     outcome
                         .requests
                         .push(ClientMessage::ClientShellFocus { focused: false });
@@ -343,6 +348,8 @@ impl ClientShellState {
                     if kind == crate::terminal_theme::DefaultColorKind::Background
                         && self.host_theme.background != Some(color)
                     {
+                        // The sidebar fog and fade blend toward it (fork).
+                        self.config.host_background = Some(color);
                         outcome.repaint = true;
                     }
                     self.host_theme = self.host_theme.with_color(kind, color);
@@ -361,6 +368,8 @@ impl ClientShellState {
                 }
                 RawInputEvent::HostCellSizeReport { .. } | RawInputEvent::Unsupported => {}
             }
+            self.reconcile_application_scroll_focus(&mut outcome);
+            self.reconcile_application_scroll(&mut outcome);
             self.reconcile_input_source();
         }
         if host_palette_changed {
@@ -387,18 +396,83 @@ impl ClientShellState {
         };
         let lease_key = crate::input::InputLeaseKey::new(LOCAL_INPUT_SOURCE, &key);
         let key = self.input_leases.normalize_press(&lease_key, key);
+        if self.reconcile_application_scroll(outcome) && key.kind != KeyEventKind::Release {
+            // The key that discovers a moved/lost target ends the reading
+            // workflow; it must not become text (or a held repeat) in a new pane.
+            self.scroll_entry_repeats.remove(&lease_key);
+            self.suppress_application_scroll_key(lease_key);
+            return;
+        }
         match key.kind {
             KeyEventKind::Press => {
+                if self.retired_scroll_keys.contains(&lease_key) {
+                    self.input_leases.remove(&lease_key);
+                }
+                self.forget_application_scroll_key(&lease_key);
+                if key.generated_text.is_none() || key.has_physical_identity() {
+                    self.remember_application_scroll_key(lease_key);
+                }
+                self.scroll_entry_repeats.remove(&lease_key);
                 let initial_context = self.input_context();
-                let target = self.route_key_press(&key, outcome);
+                let target = if self.label_key(&key, outcome) {
+                    None
+                } else {
+                    if self.mode != ClientShellMode::Resize {
+                        let visible = self.pane_labels_until.is_some();
+                        self.close_pane_labels();
+                        outcome.repaint |= visible;
+                    }
+                    self.route_key_press(&key, outcome)
+                };
                 if let Some(target) = target.as_ref() {
                     self.push_pane_key(target.clone(), key.clone(), outcome);
                 }
                 let resulting_context = self.input_context();
+                if resulting_context.mode == ClientShellMode::Scroll
+                    && (key.generated_text.is_none() || key.has_physical_identity())
+                {
+                    self.remember_application_scroll_key(lease_key);
+                }
+                // A held scroll-entry chord continues in its destination
+                // mode. Other Prefix -> mode transitions stay suppressed.
+                let entry_action = if matches!(
+                    resulting_context.mode,
+                    ClientShellMode::Copy | ClientShellMode::Scroll
+                ) && matches!(
+                    initial_context.mode,
+                    ClientShellMode::Terminal | ClientShellMode::Prefix
+                ) && initial_context.overlay.is_none()
+                {
+                    let binding = if initial_context.mode == ClientShellMode::Prefix {
+                        crate::input::resolve_prefix_binding(&self.config.keybinds.keybinds, &key)
+                    } else {
+                        crate::input::resolve_direct_binding(&self.config.keybinds.keybinds, &key)
+                    };
+                    match binding {
+                        Some(crate::input::KeybindMatch::Action(action))
+                            if super::copy_mode::copy_scroll_action(action).is_some() =>
+                        {
+                            Some(action)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if key.generated_text.is_none() || key.has_physical_identity() {
+                    if let Some(action) = entry_action {
+                        self.scroll_entry_repeats.insert(lease_key, action);
+                    }
+                }
+                let repeat_context = if entry_action.is_some() {
+                    &resulting_context
+                } else {
+                    &initial_context
+                };
                 let plan = self.input_leases.complete_press(
                     lease_key,
                     &key,
-                    Some(&initial_context),
+                    Some(repeat_context),
                     Some(&resulting_context),
                     target,
                 );
@@ -412,6 +486,8 @@ impl ClientShellState {
                 self.execute_repeat_plan(lease_key, key, plan, outcome);
             }
             KeyEventKind::Release => {
+                self.forget_application_scroll_key(&lease_key);
+                self.scroll_entry_repeats.remove(&lease_key);
                 let Some(lease) = self.take_release_lease(&lease_key, &key) else {
                     return;
                 };
@@ -496,6 +572,8 @@ impl ClientShellState {
             );
         }
         self.copy_input_queue.clear();
+        self.scroll_entry_repeats.clear();
+        self.restore_retired_scroll_leases();
     }
 
     fn execute_repeat_plan(
@@ -527,6 +605,10 @@ impl ClientShellState {
                         tracked,
                     ) {
                         break;
+                    }
+                    if let Some(action) = self.scroll_entry_repeats.get(&lease_key).copied() {
+                        self.record_binding(crate::input::KeybindMatch::Action(action), outcome);
+                        continue;
                     }
                     let repeated = key
                         .clone()
@@ -562,6 +644,8 @@ impl ClientShellState {
         matches!(
             self.overlay.as_ref(),
             Some(ClientShellOverlay::Rename(_))
+                | Some(ClientShellOverlay::Palette(_))
+                | Some(ClientShellOverlay::TodoEdit(_))
                 | Some(ClientShellOverlay::WorktreeCreate(
                     ClientWorktreeCreateOverlay {
                         creating: false,
@@ -583,6 +667,12 @@ impl ClientShellState {
                     search_focused: true,
                     ..
                 }))
+                | Some(ClientShellOverlay::TodoBoard(
+                    super::todo_board::ClientTodoBoardOverlay {
+                        search_focused: true,
+                        ..
+                    }
+                ))
         )
     }
 
@@ -665,9 +755,33 @@ impl ClientShellState {
 
         match self.mode {
             ClientShellMode::Terminal => {
+                if self.take_repeat_move(key, outcome) {
+                    return None;
+                }
                 if let Some(binding) =
                     crate::input::resolve_direct_binding(&self.config.keybinds.keybinds, key)
+                        // The pane-sync key is the pane's own key outside sync mode.
+                        .filter(|binding| {
+                            !matches!(
+                                binding,
+                                crate::input::KeybindMatch::Action(
+                                    crate::input::KeybindAction::TogglePaneSync
+                                )
+                            ) || self.focused_tab_syncs()
+                        })
                 {
+                    // A held sync switch must not toggle the group or the pane back.
+                    if key.kind == KeyEventKind::Repeat
+                        && matches!(
+                            binding,
+                            crate::input::KeybindMatch::Action(
+                                crate::input::KeybindAction::ToggleSyncPanes
+                                    | crate::input::KeybindAction::TogglePaneSync
+                            )
+                        )
+                    {
+                        return None;
+                    }
                     self.record_binding(binding, outcome);
                     return None;
                 }
@@ -701,6 +815,7 @@ impl ClientShellState {
                 {
                     self.mode = return_mode;
                     outcome.repaint = true;
+                    self.open_repeat_window(&binding, return_mode);
                     self.record_binding(binding, outcome);
                     return None;
                 }
@@ -728,6 +843,10 @@ impl ClientShellState {
                 } else {
                     self.route_copy_mode_key(key, outcome);
                 }
+                None
+            }
+            ClientShellMode::Scroll => {
+                self.route_application_scroll_key(key, outcome);
                 None
             }
         }
@@ -809,11 +928,17 @@ impl ClientShellState {
                 (KeyCode::Char(digit), KeyModifiers::empty()),
             )
         }) {
-            let valid = self.snapshot.as_deref().is_some_and(|snapshot| {
-                self.navigation_workspace_entries(snapshot)
+            let valid = if self.merged_spaces_active() {
+                self.merged_space_targets(self.mobile_layout_active())
                     .get(index)
                     .is_some()
-            });
+            } else {
+                self.snapshot.as_deref().is_some_and(|snapshot| {
+                    self.navigation_workspace_entries(snapshot)
+                        .get(index)
+                        .is_some()
+                })
+            };
             if valid {
                 self.mode = ClientShellMode::Terminal;
                 self.navigate_workspace_id = None;
@@ -970,6 +1095,13 @@ impl ClientShellState {
         use crate::input::{KeybindAction, KeybindMatch};
 
         match binding {
+            KeybindMatch::Action(KeybindAction::SwitchWorkspace(index))
+                if self.merged_spaces_active() =>
+            {
+                self.merged_space_targets(self.mobile_layout_active())
+                    .get(*index)
+                    .is_some()
+            }
             KeybindMatch::Action(KeybindAction::SwitchWorkspace(index)) => {
                 self.snapshot.as_deref().is_some_and(|snapshot| {
                     self.navigation_workspace_entries(snapshot)
@@ -990,13 +1122,22 @@ impl ClientShellState {
                 })
                 .is_some(),
             KeybindMatch::Action(KeybindAction::FocusAgent(index)) => {
-                super::aggregate_navigation::online_agent_targets(
+                let entries = super::aggregate_navigation::online_agent_targets(
                     &self.endpoints,
                     &self.active_endpoint_id,
-                    self.config.agent_panel_sort,
-                )
-                .get(*index)
-                .is_some()
+                    self.config.agent_sort(),
+                    Some(&self.config.sort_motion),
+                );
+                let exists = entries.get(*index).is_some();
+                if !exists {
+                    tracing::debug!(
+                        idx = *index,
+                        jump_symbol = ?crate::config::jump_symbol(*index),
+                        entries = entries.len(),
+                        "focus_agent: no agent panel entry at index"
+                    );
+                }
+                exists
             }
             _ => true,
         }
@@ -1045,8 +1186,13 @@ impl ClientShellState {
             || resize_bindings.matches_prefix_key(key)
             || resize_bindings.matches_direct_key(key)
         {
+            self.close_pane_labels();
+            self.resize_focus = None;
             self.mode = self.copy_or_terminal_mode();
             outcome.repaint = true;
+            return;
+        }
+        if self.resize_label_key(key, outcome) {
             return;
         }
 
@@ -1067,6 +1213,11 @@ impl ClientShellState {
     fn input_context(&self) -> ClientInputContext {
         ClientInputContext {
             mode: self.mode,
+            copy_pane_id: self.copy_mode.as_ref().map(|copy| copy.pane_id.clone()),
+            application_scroll_generation: self
+                .application_scroll
+                .as_ref()
+                .map(|scroll| scroll.generation),
             overlay: self.overlay.as_ref().map(ClientShellOverlay::kind),
             popup_terminal_id: self.popup_input_target().and_then(|target| match target {
                 ClientInputTarget::Popup(terminal_id) => Some(terminal_id),
@@ -1084,6 +1235,19 @@ impl ClientShellState {
         self.snapshot
             .as_deref()
             .and_then(|snapshot| snapshot.focused_pane_id.clone())
+    }
+
+    /// The focused tab is in sync mode, its grace included.
+    pub(super) fn focused_tab_syncs(&self) -> bool {
+        self.snapshot.as_deref().is_some_and(|snapshot| {
+            snapshot.focused_tab_id.as_ref().is_some_and(|tab_id| {
+                snapshot
+                    .resource_facts
+                    .as_ref()
+                    .and_then(|facts| facts.tab_sync.as_ref())
+                    .is_some_and(|tabs| tabs.contains_key(tab_id))
+            })
+        })
     }
 
     pub(crate) fn clipboard_image_target(
@@ -1128,6 +1292,7 @@ impl ClientShellState {
         key: &crate::input::TerminalKey,
     ) -> Option<crate::input::InputLease<ClientInputContext, ClientInputTarget>> {
         if let Some(lease) = self.input_leases.remove(lease_key) {
+            self.forget_application_scroll_key(lease_key);
             return Some(lease);
         }
         let KeyCode::Char(c) = key.layout_key().map_or(key.code, KeyCode::Char) else {
@@ -1150,10 +1315,13 @@ impl ClientShellState {
             .into_iter()
             .chain(other_case)
             .find_map(|candidate| {
-                self.input_leases.remove(&crate::input::InputLeaseKey::new(
+                let candidate_key = crate::input::InputLeaseKey::new(
                     LOCAL_INPUT_SOURCE,
                     &crate::input::TerminalKey::new(KeyCode::Char(candidate), key.modifiers),
-                ))
+                );
+                let lease = self.input_leases.remove(&candidate_key)?;
+                self.forget_application_scroll_key(&candidate_key);
+                Some(lease)
             })
             // Shifted punctuation ("?") released after Shift: the report names
             // only the unshifted key ("/"), which depends on the layout.

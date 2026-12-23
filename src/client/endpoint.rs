@@ -6,8 +6,11 @@ use sha2::{Digest as _, Sha256};
 mod activation;
 mod catalog;
 mod control;
+#[cfg(unix)]
+mod dormancy;
 mod health;
 mod message_policy;
+mod quiet_links;
 mod registry;
 mod ssh_metadata;
 mod supervisor;
@@ -16,7 +19,10 @@ mod writer;
 pub(crate) use activation::*;
 pub(crate) use catalog::*;
 pub(crate) use control::*;
+#[cfg(unix)]
+pub(crate) use dormancy::{Dormancy, InputClock, REMOTE_DORMANT_AFTER};
 pub(crate) use message_policy::*;
+pub(crate) use quiet_links::{InputTarget, QuietLinks, Rejoin};
 pub(crate) use registry::*;
 pub(crate) use ssh_metadata::{SshMachineMetadata, SshMetadataCache};
 pub(crate) use supervisor::*;
@@ -74,6 +80,10 @@ impl fmt::Display for ProfileId {
 pub(crate) enum ClientEndpointId {
     Local,
     Ssh(ProfileId),
+    /// A view of a Herdr Core machine (core-phase5 D6): a view server on
+    /// this Mac, reached at its own socket and started on demand.
+    #[cfg(unix)]
+    Core(crate::core_machine::MachineName),
 }
 
 impl ClientEndpointId {
@@ -85,6 +95,8 @@ impl ClientEndpointId {
         match self {
             Self::Local => "local".into(),
             Self::Ssh(profile_id) => format!("ssh:{profile_id}"),
+            #[cfg(unix)]
+            Self::Core(machine) => format!("core:{machine}"),
         }
     }
 }

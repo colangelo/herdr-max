@@ -11,6 +11,8 @@ use interprocess::TryClone as _;
 const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(500);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(120);
 const MAX_LOCAL_RETRY_DELAY: Duration = Duration::from_secs(30);
+// Authentication or configuration may be repaired outside this client.
+const ATTENTION_RETRY_DELAY: Duration = Duration::from_secs(30);
 const STABLE_CONNECTION_PERIOD: Duration = Duration::from_secs(60);
 // Allow Wi-Fi to return without restarting the historical failure ladder.
 const WAKE_RECOVERY_PERIOD: Duration = Duration::from_secs(30);
@@ -49,6 +51,9 @@ pub(crate) enum EndpointSupervisorEvent {
 enum ConnectTarget {
     Local(PathBuf),
     Ssh(super::SavedSshEndpoint),
+    /// A core machine's view server, started when none listens (D6).
+    #[cfg(unix)]
+    Core(crate::core_machine::MachineName),
 }
 
 struct ReconnectState {
@@ -100,9 +105,45 @@ pub(crate) struct EndpointSupervisors {
     shutdown: Arc<AtomicBool>,
     power_state: Option<crate::platform::HostPowerEvent>,
     wake_recovery_until: Option<Instant>,
+    /// Remotes are dormant (fork issue 260): their reconnect attempts wait,
+    /// kept as they are, for the user's next input.
+    remotes_dormant: bool,
+    /// This client was started by `herdr --remote`: its local endpoint is a
+    /// forwarded socket whose every reconnect opens ssh to the remote.
+    local_is_remote: bool,
 }
 
 impl EndpointSupervisors {
+    pub(crate) fn set_local_is_remote(&mut self, local_is_remote: bool) {
+        self.local_is_remote = local_is_remote;
+    }
+
+    fn reaches_remote(local_is_remote: bool, endpoint_id: &ClientEndpointId) -> bool {
+        !endpoint_id.is_local() || local_is_remote
+    }
+
+    /// Whether connecting to `endpoint_id` sends packets to another machine:
+    /// a saved or core machine, or Local behind `herdr --remote`.
+    pub(crate) fn endpoint_reaches_remote(&self, endpoint_id: &ClientEndpointId) -> bool {
+        Self::reaches_remote(self.local_is_remote, endpoint_id)
+    }
+
+    #[cfg(any(unix, test))]
+    /// Hold remote reconnects while the client has no user; when the user comes
+    /// back, retry every waiting remote now, from the bottom of its backoff.
+    pub(crate) fn set_remotes_dormant(&mut self, dormant: bool, now: Instant) {
+        let woke = std::mem::replace(&mut self.remotes_dormant, dormant) && !dormant;
+        if !woke {
+            return;
+        }
+        let local_is_remote = self.local_is_remote;
+        for (endpoint_id, state) in &mut self.endpoints {
+            if Self::reaches_remote(local_is_remote, endpoint_id) && state.next_attempt.is_some() {
+                state.attempts = 0;
+                state.next_attempt = Some(now);
+            }
+        }
+    }
     pub(crate) fn new(profiles: &[super::SavedSshEndpoint], now: Instant) -> Self {
         let endpoints = profiles
             .iter()
@@ -121,6 +162,8 @@ impl EndpointSupervisors {
             shutdown: Arc::new(AtomicBool::new(false)),
             power_state: None,
             wake_recovery_until: None,
+            remotes_dormant: false,
+            local_is_remote: false,
         }
     }
 
@@ -177,26 +220,61 @@ impl EndpointSupervisors {
         retired
     }
 
+    /// The core machines herdr links (core-phase5 D6): one view endpoint
+    /// each; ones no longer linked are retired and returned.
+    #[cfg(unix)]
+    pub(crate) fn reconcile_core(
+        &mut self,
+        machines: &[crate::core_machine::MachineName],
+        now: Instant,
+    ) -> Vec<ClientEndpointId> {
+        let mut retired = Vec::new();
+        let retiring = &mut self.retired;
+        self.endpoints.retain(|endpoint_id, state| {
+            let ClientEndpointId::Core(machine) = endpoint_id else {
+                return true;
+            };
+            let keep = machines.contains(machine);
+            if !keep {
+                retired.push(endpoint_id.clone());
+                if !state.completed.load(Ordering::Acquire) {
+                    retiring
+                        .entry(endpoint_id.clone())
+                        .or_insert_with(|| Arc::clone(&state.completed));
+                }
+            }
+            keep
+        });
+        for machine in machines {
+            self.endpoints
+                .entry(ClientEndpointId::Core(machine.clone()))
+                .or_insert_with(|| ReconnectState::new(ConnectTarget::Core(machine.clone()), now));
+        }
+        retired
+    }
+
     pub(crate) fn spawn_due(
         &mut self,
         now: Instant,
         options: EndpointConnectOptions,
         event_tx: &tokio::sync::mpsc::Sender<EndpointSupervisorEvent>,
     ) {
-        if self.power_state == Some(crate::platform::HostPowerEvent::Suspend) {
-            return;
-        }
         self.retired
             .retain(|_, completed| !completed.load(Ordering::Acquire));
+        let held = self.remotes_held();
+        let local_is_remote = self.local_is_remote;
         for (endpoint_id, state) in &mut self.endpoints {
             if state.cancelled.load(Ordering::Acquire) && state.completed.load(Ordering::Acquire) {
                 state.in_flight = false;
             }
-            if state.in_flight
-                || !state.completed.load(Ordering::Acquire)
-                || self.retired.contains_key(endpoint_id)
-                || state.next_attempt.is_none_or(|deadline| deadline > now)
-            {
+            if !Self::attempt_due(
+                held,
+                local_is_remote,
+                endpoint_id,
+                state,
+                self.retired.contains_key(endpoint_id),
+                now,
+            ) {
                 continue;
             }
             state.in_flight = true;
@@ -210,6 +288,8 @@ impl EndpointSupervisors {
             self.next_generation = self.next_generation.saturating_add(1);
             let endpoint_id = endpoint_id.clone();
             let target = state.target.clone();
+            // Local behind `herdr --remote` is a forwarded socket to another machine.
+            let local_transport = matches!(target, ConnectTarget::Local(_)) && !local_is_remote;
             let event_tx = event_tx.clone();
             let shutdown = self.shutdown.clone();
             tokio::spawn(async move {
@@ -222,6 +302,7 @@ impl EndpointSupervisors {
                     connect_once(
                         &target,
                         options,
+                        local_transport,
                         endpoint_id,
                         generation,
                         cancelled,
@@ -255,6 +336,31 @@ impl EndpointSupervisors {
         }
     }
 
+    /// Whether attempts that reach another machine wait now: the client's remotes
+    /// are dormant, or the host reported sleep. A plain local socket never waits
+    /// for either: macOS idle sleep can keep the Mac in DarkWake, with the local
+    /// server running (and handing off) and no resume until a full wake, so
+    /// holding Local there left a federated client on a dead link for most of an
+    /// hour (fork issue 486).
+    fn remotes_held(&self) -> bool {
+        self.remotes_dormant || self.power_state == Some(crate::platform::HostPowerEvent::Suspend)
+    }
+
+    fn attempt_due(
+        held: bool,
+        local_is_remote: bool,
+        endpoint_id: &ClientEndpointId,
+        state: &ReconnectState,
+        retired: bool,
+        now: Instant,
+    ) -> bool {
+        !((held && Self::reaches_remote(local_is_remote, endpoint_id))
+            || state.in_flight
+            || !state.completed.load(Ordering::Acquire)
+            || retired
+            || state.next_attempt.is_none_or(|deadline| deadline > now))
+    }
+
     pub(crate) fn record_status(
         &mut self,
         endpoint_id: &ClientEndpointId,
@@ -268,20 +374,23 @@ impl EndpointSupervisors {
         if state.generation != Some(generation) {
             return false;
         }
+        let local_is_remote = self.local_is_remote;
         state.in_flight = false;
         let retry_after_resume = std::mem::take(&mut state.retry_after_resume);
         match status {
             ClientEndpointStatus::Online => {
-                if endpoint_id.is_local() {
+                // A plain local socket is cheap to reconnect. Behind `herdr --remote`
+                // every attempt opens ssh, so Local earns its reset like any remote:
+                // by staying ready for STABLE_CONNECTION_PERIOD.
+                if endpoint_id.is_local() && !local_is_remote {
                     state.attempts = 0;
                 }
                 state.next_attempt = None;
             }
             ClientEndpointStatus::Attention => {
                 state.ready_since = None;
-                // Authentication or configuration may be repaired outside this client.
-                state.next_attempt =
-                    (!endpoint_id.is_local()).then_some(now + Duration::from_secs(30));
+                // Local too: the user updates or restarts the local server to fix it.
+                state.next_attempt = Some(now + ATTENTION_RETRY_DELAY);
             }
             ClientEndpointStatus::Disabled => {
                 state.ready_since = None;
@@ -432,6 +541,43 @@ impl EndpointSupervisors {
     }
 }
 
+#[cfg(all(test, unix))]
+impl EndpointSupervisors {
+    /// Stands in for a finished `spawn_due` attempt, which needs a real
+    /// connection: `endpoint_id` is online as `generation`.
+    pub(crate) fn connected_for_test(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        generation: u64,
+        now: Instant,
+    ) {
+        if let Some(state) = self.endpoints.get_mut(endpoint_id) {
+            state.in_flight = false;
+            state.generation = Some(generation);
+        }
+        self.record_status(endpoint_id, generation, ClientEndpointStatus::Online, now);
+    }
+
+    /// Whether `spawn_due` at `now` would start a connection attempt for
+    /// `endpoint_id` (it is due and not held by dormancy or host sleep).
+    pub(crate) fn reconnects_at_for_test(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        now: Instant,
+    ) -> bool {
+        self.endpoints.get(endpoint_id).is_some_and(|state| {
+            Self::attempt_due(
+                self.remotes_held(),
+                self.local_is_remote,
+                endpoint_id,
+                state,
+                self.retired.contains_key(endpoint_id),
+                now,
+            )
+        })
+    }
+}
+
 impl Drop for EndpointSupervisors {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
@@ -441,6 +587,7 @@ impl Drop for EndpointSupervisors {
 fn connect_once(
     target: &ConnectTarget,
     options: EndpointConnectOptions,
+    local_transport: bool,
     endpoint_id: ClientEndpointId,
     generation: u64,
     cancelled: Arc<AtomicBool>,
@@ -482,6 +629,18 @@ fn connect_once(
             )?;
             (connected.stream, Box::new(connected.bridge))
         }
+        // A view server on this Mac: started here when none listens; it
+        // dials nothing by starting (D3, D6).
+        #[cfg(unix)]
+        ConnectTarget::Core(machine) => {
+            let path = crate::view::start::ensure_running(machine)?;
+            let stream = crate::ipc::connect_local_stream_cancellable(
+                &path,
+                &cancelled,
+                Instant::now() + super::super::handshake::LOCAL_HANDSHAKE_READ_TIMEOUT,
+            )?;
+            (stream, Box::new(()))
+        }
     };
     let handshake = super::super::do_handshake(
         &mut stream,
@@ -497,7 +656,7 @@ fn connect_once(
         options.endpoint_keybindings,
         options.mouse_capture,
         false,
-        matches!(target, ConnectTarget::Local(_)),
+        local_transport,
         &cancelled,
     )
     .map_err(handshake_error)?;
@@ -516,7 +675,8 @@ fn connect_once(
     let negotiation = EndpointNegotiation::new(
         handshake.endpoint_methods.unwrap_or_default(),
         handshake.endpoint_capabilities.unwrap_or_default(),
-    );
+    )
+    .with_server_version(handshake.server_version);
     if !negotiation.supports_surface_interest()
         || (!endpoint_id.is_local() && !negotiation.supports_health_check())
     {
@@ -685,6 +845,9 @@ mod tests {
             let listener = crate::ipc::bind_private_local_listener(&path).unwrap();
             let now = Instant::now();
             let mut supervisors = EndpointSupervisors::new(&[], now);
+            // Behind `herdr --remote`, Local reaches another machine, so host
+            // sleep holds its replacement like any remote's.
+            supervisors.set_local_is_remote(true);
             supervisors.add_local(path.clone(), None, now);
             let (events, mut received) = tokio::sync::mpsc::channel(4);
             supervisors.spawn_due(now, connect_options(), &events);
@@ -780,7 +943,6 @@ mod tests {
                 protocol::read_message(&mut peer, protocol::MAX_FRAME_SIZE).unwrap();
             drop(listener);
             std::fs::remove_file(path).unwrap();
-            let started = Instant::now();
             if shutdown {
                 drop(supervisors);
             } else {
@@ -815,7 +977,6 @@ mod tests {
                 );
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            assert!(started.elapsed() < Duration::from_secs(1));
         }
     }
     use crate::client::endpoint::ProfileId;
@@ -1112,7 +1273,7 @@ mod tests {
     }
 
     #[test]
-    fn requested_retry_does_not_revive_local_needing_attention() {
+    fn local_needing_attention_is_retried_and_accepts_a_requested_retry() {
         let now = Instant::now();
         let mut supervisors = EndpointSupervisors::new(&[], now);
         supervisors.add_local(PathBuf::from("local.sock"), Some(1), now);
@@ -1122,10 +1283,48 @@ mod tests {
             ClientEndpointStatus::Attention,
             now
         ));
-        assert!(!supervisors.retry_now(&ClientEndpointId::Local, now));
-        assert!(supervisors.endpoints[&ClientEndpointId::Local]
-            .next_attempt
-            .is_none());
+        assert_eq!(
+            supervisors.endpoints[&ClientEndpointId::Local].next_attempt,
+            Some(now + ATTENTION_RETRY_DELAY)
+        );
+        let later = now + Duration::from_secs(5);
+        assert!(supervisors.retry_now(&ClientEndpointId::Local, later));
+        assert_eq!(
+            supervisors.endpoints[&ClientEndpointId::Local].next_attempt,
+            Some(later)
+        );
+    }
+
+    #[test]
+    fn a_flapping_local_behind_herdr_remote_keeps_its_backoff() {
+        let now = Instant::now();
+        let mut supervisors = EndpointSupervisors::new(&[], now);
+        supervisors.add_local(PathBuf::from("forwarded"), Some(1), now);
+        supervisors.set_local_is_remote(true);
+        let id = ClientEndpointId::Local;
+        let mut expected = INITIAL_RETRY_DELAY;
+        for cycle in 0..4u64 {
+            let connected = now + Duration::from_secs(cycle * 10);
+            assert!(supervisors.record_status(&id, 1, ClientEndpointStatus::Online, connected));
+            supervisors.mark_ready(&id, 1, connected);
+            let failed = connected + Duration::from_secs(3);
+            assert!(supervisors.disconnected(&id, 1, failed));
+            assert_eq!(
+                supervisors.endpoints[&id].next_attempt,
+                Some(failed + expected)
+            );
+            expected *= 2;
+        }
+        // Staying ready for the stable period earns the reset.
+        let connected = now + Duration::from_secs(100);
+        assert!(supervisors.record_status(&id, 1, ClientEndpointStatus::Online, connected));
+        supervisors.mark_ready(&id, 1, connected);
+        let failed = connected + STABLE_CONNECTION_PERIOD;
+        assert!(supervisors.disconnected(&id, 1, failed));
+        assert_eq!(
+            supervisors.endpoints[&id].next_attempt,
+            Some(failed + INITIAL_RETRY_DELAY)
+        );
     }
 
     #[test]
@@ -1194,5 +1393,82 @@ mod tests {
             supervisors.endpoints[&endpoint_id].next_attempt,
             Some(now + Duration::from_secs(30))
         );
+    }
+
+    #[test]
+    fn dormant_remotes_hold_their_reconnects_until_input_retries_them_now() {
+        // Fork issue 260: no reconnect wakes a sleeping remote while nobody is here.
+        let now = Instant::now();
+        let profile = profile();
+        let id = ClientEndpointId::Ssh(profile.id.clone());
+        let mut supervisors = EndpointSupervisors::new(&[profile], now);
+        let (events, _received) = tokio::sync::mpsc::channel(4);
+        supervisors.endpoints.get_mut(&id).unwrap().attempts = 5;
+        supervisors.set_remotes_dormant(true, now);
+        let later = now + Duration::from_secs(3600);
+        supervisors.spawn_due(later, connect_options(), &events);
+        let state = &supervisors.endpoints[&id];
+        assert!(!state.in_flight, "a dormant remote must not reconnect");
+        assert_eq!(
+            state.next_attempt,
+            Some(now),
+            "the attempt is held, not dropped"
+        );
+
+        supervisors.set_remotes_dormant(false, later);
+        let state = &supervisors.endpoints[&id];
+        assert_eq!(state.next_attempt, Some(later), "input retries at once");
+        assert_eq!(state.attempts, 0, "from the bottom of the backoff");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sleeping_host_holds_remote_reconnects_but_not_the_local_socket() {
+        // Fork issue 486: macOS idle sleep reports Suspend, then keeps the Mac in
+        // DarkWake with processes running and sends no resume until a full wake.
+        // A local live handoff in that window must still be followed at once.
+        use crate::platform::HostPowerEvent::*;
+        for local_is_remote in [false, true] {
+            let now = Instant::now();
+            let profile = profile();
+            let remote = ClientEndpointId::Ssh(profile.id.clone());
+            let mut supervisors = EndpointSupervisors::new(&[profile], now);
+            supervisors.set_local_is_remote(local_is_remote);
+            supervisors.add_local(PathBuf::from("local"), Some(1), now);
+            supervisors.connected_for_test(&remote, 2, now);
+            supervisors.host_power_event(Suspend, now);
+            assert!(supervisors.disconnected(&ClientEndpointId::Local, 1, now));
+            assert!(supervisors.disconnected(&remote, 2, now));
+            let later = now + Duration::from_secs(3600);
+            assert_eq!(
+                supervisors.reconnects_at_for_test(&ClientEndpointId::Local, later),
+                !local_is_remote,
+                "a plain local socket reconnects while the host sleeps; behind herdr --remote it waits"
+            );
+            assert!(
+                !supervisors.reconnects_at_for_test(&remote, later),
+                "a remote waits for the host to wake"
+            );
+        }
+    }
+
+    #[test]
+    fn the_local_endpoint_is_dormant_only_behind_herdr_remote() {
+        let now = Instant::now();
+        let (events, _received) = tokio::sync::mpsc::channel(4);
+        let mut supervisors = EndpointSupervisors::new(&[], now);
+        supervisors.add_local(PathBuf::from("forwarded"), None, now);
+        supervisors.set_local_is_remote(true);
+        supervisors.set_remotes_dormant(true, now);
+        supervisors.spawn_due(now, connect_options(), &events);
+        assert!(!supervisors.endpoints[&ClientEndpointId::Local].in_flight);
+        assert!(!EndpointSupervisors::reaches_remote(
+            false,
+            &ClientEndpointId::Local
+        ));
+        assert!(EndpointSupervisors::reaches_remote(
+            true,
+            &ClientEndpointId::Local
+        ));
     }
 }

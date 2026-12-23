@@ -11,6 +11,27 @@ use crate::{
     config::ToastClipboardPosition,
 };
 
+/// `rect` grown by one row above and below and two columns left and right, clipped to `within`:
+/// an empty ring a bordered box keeps between itself and the text under it, so it stands out
+/// (fork issue 263: display-panes boxes and the clipboard toast). The sides are two columns
+/// because a terminal cell is about half as wide as it is tall (fork issue 264).
+pub(crate) fn outer_ring(rect: Rect, within: Rect) -> Rect {
+    Rect::new(
+        rect.x.saturating_sub(2),
+        rect.y.saturating_sub(1),
+        rect.width.saturating_add(4),
+        rect.height.saturating_add(2),
+    )
+    .intersection(within)
+}
+
+/// Blanks `ring` in the panel background before a box is drawn inside it.
+pub(crate) fn clear_ring(buffer: &mut Buffer, ring: Rect, palette: &Palette) {
+    let ring = ring.intersection(buffer.area);
+    Clear.render(ring, buffer);
+    buffer.set_style(ring, Style::default().bg(palette.panel_bg));
+}
+
 pub(crate) fn copy_feedback_rect(
     area: Rect,
     feedback: &CopyFeedback,
@@ -26,9 +47,9 @@ pub(crate) fn copy_feedback_rect(
     let height = 3u16.min(area.height);
     let x = match position {
         ToastClipboardPosition::TopLeft | ToastClipboardPosition::BottomLeft => area.x,
-        ToastClipboardPosition::TopCenter | ToastClipboardPosition::BottomCenter => {
-            area.x + area.width.saturating_sub(width) / 2
-        }
+        ToastClipboardPosition::TopCenter
+        | ToastClipboardPosition::BottomCenter
+        | ToastClipboardPosition::Pane => area.x + area.width.saturating_sub(width) / 2,
         ToastClipboardPosition::TopRight | ToastClipboardPosition::BottomRight => {
             area.x + area.width.saturating_sub(width)
         }
@@ -39,11 +60,25 @@ pub(crate) fn copy_feedback_rect(
         | ToastClipboardPosition::TopRight => area.y + offset_rows.min(area.height),
         ToastClipboardPosition::BottomLeft
         | ToastClipboardPosition::BottomCenter
-        | ToastClipboardPosition::BottomRight => {
-            area.y + area.height.saturating_sub(height + offset_rows)
-        }
+        | ToastClipboardPosition::BottomRight
+        | ToastClipboardPosition::Pane => area.y + area.height.saturating_sub(height + offset_rows),
     };
     Rect::new(x, y, width, height)
+}
+
+pub(crate) fn copy_feedback_rect_in_pane(pane: Rect, feedback: &CopyFeedback) -> Option<Rect> {
+    let width = u16::try_from(super::text::display_width(&feedback.message))
+        .ok()?
+        .checked_add(4)?;
+    let height = 3;
+    (width > 0 && width <= pane.width && height <= pane.height).then(|| {
+        Rect::new(
+            pane.x + (pane.width - width) / 2,
+            pane.y + (pane.height - height) / 2,
+            width,
+            height,
+        )
+    })
 }
 
 pub(crate) fn render_copy_feedback_buffer(
@@ -54,12 +89,38 @@ pub(crate) fn render_copy_feedback_buffer(
     position: ToastClipboardPosition,
     palette: &Palette,
 ) -> Rect {
-    let feedback_area = copy_feedback_rect(area, feedback, offset_rows, position);
+    render_copy_feedback_buffer_for_source(
+        buffer,
+        area,
+        None,
+        feedback,
+        offset_rows,
+        position,
+        palette,
+    )
+}
+
+pub(crate) fn render_copy_feedback_buffer_for_source(
+    buffer: &mut Buffer,
+    area: Rect,
+    source: Option<Rect>,
+    feedback: &CopyFeedback,
+    offset_rows: u16,
+    position: ToastClipboardPosition,
+    palette: &Palette,
+) -> Rect {
+    let feedback_area = if position == ToastClipboardPosition::Pane {
+        source.and_then(|pane| copy_feedback_rect_in_pane(pane, feedback))
+    } else {
+        None
+    }
+    .unwrap_or_else(|| copy_feedback_rect(area, feedback, offset_rows, position));
     if feedback_area.is_empty() {
         return feedback_area;
     }
 
-    Clear.render(feedback_area, buffer);
+    let ring = outer_ring(feedback_area, area.union(source.unwrap_or(area)));
+    clear_ring(buffer, ring, palette);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(palette.green))
@@ -68,7 +129,7 @@ pub(crate) fn render_copy_feedback_buffer(
     block.render(feedback_area, buffer);
 
     if inner.height == 0 {
-        return feedback_area;
+        return ring;
     }
 
     let text = Line::from(vec![
@@ -83,7 +144,7 @@ pub(crate) fn render_copy_feedback_buffer(
         ),
     ]);
     Paragraph::new(text).render(inner, buffer);
-    feedback_area
+    ring
 }
 
 pub(crate) fn render_config_diagnostic_buffer(
@@ -126,6 +187,38 @@ pub(crate) fn render_config_diagnostic_buffer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clipboard_toast_keeps_an_empty_ring_outside_its_border() {
+        // Fork issue 263: one blank cell around the box, clipped to the area.
+        let area = Rect::new(0, 0, 60, 20);
+        let mut buffer = Buffer::empty(area);
+        for cell in buffer.content.iter_mut() {
+            cell.set_symbol("x");
+        }
+        let feedback = CopyFeedback {
+            message: "copied to clipboard".to_owned(),
+            source_pane: None,
+        };
+        let palette = Palette::catppuccin();
+        let toast = copy_feedback_rect(area, &feedback, 0, ToastClipboardPosition::BottomCenter);
+        let drawn = render_copy_feedback_buffer(
+            &mut buffer,
+            area,
+            &feedback,
+            0,
+            ToastClipboardPosition::BottomCenter,
+            &palette,
+        );
+        assert_eq!(drawn, outer_ring(toast, area));
+        assert_eq!(drawn.height, toast.height + 1, "clipped at the bottom edge");
+        assert_eq!(buffer[(toast.x - 1, toast.y)].symbol(), " ");
+        assert_eq!(buffer[(toast.x - 2, toast.y)].symbol(), " ");
+        assert_eq!(buffer[(toast.right() + 1, toast.y)].symbol(), " ");
+        assert_eq!(buffer[(toast.x, toast.y - 1)].symbol(), " ");
+        assert_eq!(buffer[(toast.x - 3, toast.y)].symbol(), "x");
+        assert_eq!(buffer[(toast.x, toast.y - 2)].symbol(), "x");
+    }
 
     #[test]
     fn config_diagnostic_uses_non_accent_fill_foreground() {
@@ -171,6 +264,7 @@ mod tests {
         let area = Rect::new(10, 20, 100, 40);
         let feedback = CopyFeedback {
             message: "copied to clipboard".to_owned(),
+            source_pane: None,
         };
 
         let top = copy_feedback_rect(area, &feedback, 0, ToastClipboardPosition::TopCenter);
@@ -182,6 +276,44 @@ mod tests {
         assert_eq!(
             bottom.x,
             area.x + area.width.saturating_sub(bottom.width) / 2
+        );
+    }
+    #[test]
+    fn feedback_centers_in_a_pane_that_holds_it() {
+        let pane = Rect::new(40, 5, 60, 20);
+        let feedback = CopyFeedback {
+            message: "copied to clipboard".into(),
+            source_pane: None,
+        };
+        let copy = copy_feedback_rect_in_pane(pane, &feedback).expect("fits");
+        assert_eq!((copy.width, copy.height), (23, 3));
+        assert_eq!((copy.x, copy.y), (40 + (60 - 23) / 2, 5 + (20 - 3) / 2));
+    }
+    #[test]
+    fn feedback_does_not_center_in_a_pane_too_small_for_it() {
+        let feedback = CopyFeedback {
+            message: "copied to clipboard".into(),
+            source_pane: None,
+        };
+        assert_eq!(
+            copy_feedback_rect_in_pane(Rect::new(0, 0, 22, 10), &feedback),
+            None
+        );
+        assert_eq!(
+            copy_feedback_rect_in_pane(Rect::new(0, 0, 40, 2), &feedback),
+            None
+        );
+    }
+    #[test]
+    fn pane_position_falls_back_to_bottom_center() {
+        let area = Rect::new(0, 0, 80, 24);
+        let feedback = CopyFeedback {
+            message: "copied to clipboard".into(),
+            source_pane: None,
+        };
+        assert_eq!(
+            copy_feedback_rect(area, &feedback, 0, ToastClipboardPosition::Pane),
+            copy_feedback_rect(area, &feedback, 0, ToastClipboardPosition::BottomCenter)
         );
     }
 }

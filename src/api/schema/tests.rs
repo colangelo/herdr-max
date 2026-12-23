@@ -2,6 +2,40 @@ use std::collections::HashMap;
 
 use super::*;
 
+#[test]
+fn application_scroll_is_a_separate_bounded_intent_method() {
+    let request: Request = serde_json::from_value(serde_json::json!({
+        "id": "scroll", "method": "pane.scroll_application",
+        "params": {"pane_id": "pane_1", "intent": "wheel_up"},
+    }))
+    .unwrap();
+    let Method::PaneScrollApplication(params) = request.method else {
+        panic!("scroll intent");
+    };
+    assert_eq!(params.count, 1);
+    assert_eq!(params.intent, PaneApplicationScrollIntent::WheelUp);
+    for intent in [
+        "page_up",
+        "page_down",
+        "home",
+        "end",
+        "ctrl_home",
+        "ctrl_end",
+        "wheel_down",
+    ] {
+        assert!(serde_json::from_value::<Request>(serde_json::json!({
+            "id": "scroll", "method": "pane.scroll_application",
+            "params": {"pane_id": "pane_1", "intent": intent, "count": 64},
+        }))
+        .is_ok());
+    }
+    assert!(serde_json::from_value::<Request>(serde_json::json!({
+        "id": "scroll", "method": "pane.scroll_application",
+        "params": {"pane_id": "pane_1", "intent": "type_text"},
+    }))
+    .is_err());
+}
+
 fn protocol_schema_entry<T: schemars::JsonSchema>(name: &str) -> serde_json::Value {
     let mut schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
     rewrite_schema_refs(&mut schema, name);
@@ -55,6 +89,7 @@ fn request_uses_dot_method_names() {
             focus: true,
             label: Some("api".into()),
             env: Default::default(),
+            on: None,
         }),
     };
 
@@ -83,6 +118,7 @@ fn workspace_close_group_intent_defaults_false_and_round_trips() {
         method: Method::WorkspaceClose(WorkspaceCloseParams {
             workspace_id: "w1".into(),
             close_group: true,
+            force: false,
         }),
     };
     let json = serde_json::to_value(&explicit).unwrap();
@@ -179,6 +215,97 @@ fn bundled_protocol_schema_refs_resolve_inside_bundle() {
     assert_no_standalone_refs(&protocol_schema_document());
 }
 
+// Third read, finding 4 (AGENTS.md § Stable client endpoint contract): a
+// move refusal a newer server adds reads as `unknown`, not as an error.
+#[test]
+fn an_unknown_move_refusal_reads_as_unknown() {
+    let refusals: Vec<PaneMoveRefusal> =
+        serde_json::from_str(r#"["on_machine", "a_reason_from_a_newer_server"]"#).unwrap();
+    assert_eq!(
+        refusals,
+        [PaneMoveRefusal::OnMachine, PaneMoveRefusal::Unknown]
+    );
+}
+
+#[test]
+fn human_input_stamp_is_an_optional_pane_info_field() {
+    let document = protocol_schema_document();
+    let info = &document["schemas"]["success_response"]["$defs"]["PaneInfo"];
+    assert!(info["properties"]["last_human_input_at_unix"].is_object());
+    for field in ["last_human_input_at_unix", "last_input_at_unix"] {
+        let required = info["required"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !required.iter().any(|name| name == field),
+            "{field} must stay optional so an older client ignores it"
+        );
+    }
+}
+
+// Rex viewer D7 (V12): the core session and the machine facts of a pane are
+// optional fields, so an older client ignores them and a record without them
+// still parses.
+#[test]
+fn core_session_and_machine_facts_are_optional_pane_info_fields() {
+    let document = protocol_schema_document();
+    let info = &document["schemas"]["success_response"]["$defs"]["PaneInfo"];
+    let required = info["required"].as_array().cloned().unwrap_or_default();
+    for field in ["core_session", "machine_address", "machine_core_session"] {
+        assert!(
+            info["properties"][field].is_object(),
+            "{field} is in the schema"
+        );
+        assert!(
+            !required.iter().any(|name| name == field),
+            "{field} must stay optional so an older client ignores it"
+        );
+    }
+}
+
+#[test]
+fn a_pane_record_with_core_facts_parses_for_an_older_client_and_back() {
+    let record = serde_json::json!({
+        "pane_id": "w_1-1", "terminal_id": "term_1", "workspace_id": "w_1", "tab_id": "w_1:1",
+        "focused": true, "agent_status": "unknown", "revision": 0,
+        "core_address": "vm/t3", "machine": "vm",
+        "core_session": "default", "machine_address": "t3", "machine_core_session": "herdr-lab",
+    });
+    // The shape an older client reads: it names the fields it knew, and a
+    // field it does not know is ignored (no `deny_unknown_fields`).
+    #[derive(serde::Deserialize)]
+    struct OlderPaneInfo {
+        pane_id: String,
+        core_address: Option<String>,
+        machine: Option<String>,
+    }
+    let older: OlderPaneInfo = serde_json::from_value(record.clone()).expect("an older client");
+    assert_eq!(older.pane_id, "w_1-1");
+    assert_eq!(older.core_address.as_deref(), Some("vm/t3"));
+    assert_eq!(older.machine.as_deref(), Some("vm"));
+
+    let current: PaneInfo = serde_json::from_value(record.clone()).expect("the current record");
+    assert_eq!(current.core_session.as_deref(), Some("default"));
+    assert_eq!(current.machine_address.as_deref(), Some("t3"));
+    assert_eq!(current.machine_core_session.as_deref(), Some("herdr-lab"));
+
+    // An older server's record has none of them.
+    let mut without = record;
+    for field in ["core_session", "machine_address", "machine_core_session"] {
+        without.as_object_mut().expect("object").remove(field);
+    }
+    let old_record: PaneInfo = serde_json::from_value(without).expect("an older server's record");
+    assert_eq!(old_record.core_session, None);
+    assert_eq!(old_record.machine_address, None);
+    assert_eq!(old_record.machine_core_session, None);
+    // And a pane outside core serializes none of them.
+    let serialized = serde_json::to_value(&old_record).expect("serialize");
+    for field in ["core_session", "machine_address", "machine_core_session"] {
+        assert!(
+            serialized.get(field).is_none(),
+            "{field} is skipped when absent"
+        );
+    }
+}
+
 #[test]
 fn generated_protocol_schema_artifact_is_current() {
     let actual = format!(
@@ -207,70 +334,38 @@ fn generated_protocol_schema_artifact_is_current() {
 }
 
 #[test]
-fn request_round_trips_for_server_stop() {
-    let request = Request {
-        id: "req_stop".into(),
-        method: Method::ServerStop(EmptyParams::default()),
-    };
-
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["method"], "server.stop");
-    let restored: Request = serde_json::from_value(json).unwrap();
-    assert_eq!(restored, request);
-}
-
-#[test]
-fn request_round_trips_for_server_reload_config() {
-    let request = Request {
-        id: "req_reload".into(),
-        method: Method::ServerReloadConfig(EmptyParams::default()),
-    };
-
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["method"], "server.reload_config");
-    let restored: Request = serde_json::from_value(json).unwrap();
-    assert_eq!(restored, request);
-}
-
-#[test]
-fn request_round_trips_for_server_reload_agent_manifests() {
-    let request = Request {
-        id: "req_reload_agent_manifests".into(),
-        method: Method::ServerReloadAgentManifests(EmptyParams::default()),
-    };
-
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["method"], "server.reload_agent_manifests");
-    let restored: Request = serde_json::from_value(json).unwrap();
-    assert_eq!(restored, request);
-}
-
-#[test]
-fn request_round_trips_for_server_agent_manifests() {
-    let request = Request {
-        id: "req_agent_manifests".into(),
-        method: Method::ServerAgentManifests(EmptyParams::default()),
-    };
-
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["method"], "server.agent_manifests");
-    let restored: Request = serde_json::from_value(json).unwrap();
-    assert_eq!(restored, request);
-}
-
-#[test]
-fn request_round_trips_for_agent_explain() {
-    let request = Request {
-        id: "req_agent_explain".into(),
-        method: Method::AgentExplain(AgentTarget {
-            target: "agent-1".into(),
-        }),
-    };
-
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["method"], "agent.explain");
-    let restored: Request = serde_json::from_value(json).unwrap();
-    assert_eq!(restored, request);
+fn server_and_agent_requests_round_trip_under_their_method_names() {
+    let cases = [
+        (Method::ServerStop(EmptyParams::default()), "server.stop"),
+        (
+            Method::ServerReloadConfig(EmptyParams::default()),
+            "server.reload_config",
+        ),
+        (
+            Method::ServerReloadAgentManifests(EmptyParams::default()),
+            "server.reload_agent_manifests",
+        ),
+        (
+            Method::ServerAgentManifests(EmptyParams::default()),
+            "server.agent_manifests",
+        ),
+        (
+            Method::AgentExplain(AgentTarget {
+                target: "agent-1".into(),
+            }),
+            "agent.explain",
+        ),
+    ];
+    for (method, name) in cases {
+        let request = Request {
+            id: "req_round_trip".into(),
+            method,
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["method"], name);
+        let restored: Request = serde_json::from_value(json).unwrap();
+        assert_eq!(restored, request, "{name}");
+    }
 }
 
 #[test]
@@ -346,6 +441,173 @@ fn notification_show_sound_defaults_to_none() {
     };
 
     assert_eq!(params.sound, NotificationShowSound::None);
+}
+
+#[test]
+fn todo_requests_use_dot_method_names_and_round_trip() {
+    let requests = vec![
+        (
+            "todo.list",
+            Request {
+                id: "req_todo_list".into(),
+                method: Method::TodoList(TodoListParams {
+                    pane_id: Some("w1:p2".into()),
+                }),
+            },
+        ),
+        (
+            "todo.add",
+            Request {
+                id: "req_todo_add".into(),
+                method: Method::TodoAdd(TodoAddParams {
+                    pane_id: "w1:p2".into(),
+                    text: "rerun deploy".into(),
+                    priority: Some(crate::terminal::todo::TodoPriority::High),
+                    link_pane_id: Some("w1:p3".into()),
+                }),
+            },
+        ),
+        (
+            "todo.update",
+            Request {
+                id: "req_todo_update".into(),
+                method: Method::TodoUpdate(TodoUpdateParams {
+                    pane_id: "w1:p2".into(),
+                    id: 7,
+                    text: Some("rerun deploy twice".into()),
+                    done: Some(true),
+                    priority: Some(crate::terminal::todo::TodoPriority::Low),
+                    link_pane_id: None,
+                    clear_link: true,
+                }),
+            },
+        ),
+        (
+            "todo.remove",
+            Request {
+                id: "req_todo_remove".into(),
+                method: Method::TodoRemove(TodoRemoveParams {
+                    pane_id: "w1:p2".into(),
+                    id: 7,
+                }),
+            },
+        ),
+        (
+            "todo.clear",
+            Request {
+                id: "req_todo_clear".into(),
+                method: Method::TodoClear(TodoClearParams {
+                    pane_id: "w1:p2".into(),
+                    done_only: true,
+                }),
+            },
+        ),
+    ];
+
+    for (wire_name, request) in requests {
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["method"], wire_name);
+        assert_eq!(serde_json::from_value::<Request>(json).unwrap(), request);
+    }
+}
+
+#[test]
+fn todo_optional_params_default_when_omitted() {
+    let json = r#"{"id":"req_1","method":"todo.add","params":{"pane_id":"w1:p2","text":"note"}}"#;
+    let request: Request = serde_json::from_str(json).unwrap();
+    let Method::TodoAdd(params) = request.method else {
+        panic!("wrong method parsed");
+    };
+    assert_eq!(params.priority, None);
+    assert_eq!(params.link_pane_id, None);
+
+    let json = r#"{"id":"req_2","method":"todo.clear","params":{"pane_id":"w1:p2"}}"#;
+    let request: Request = serde_json::from_str(json).unwrap();
+    let Method::TodoClear(params) = request.method else {
+        panic!("wrong method parsed");
+    };
+    assert!(!params.done_only);
+
+    let json = r#"{"id":"req_3","method":"todo.list","params":{}}"#;
+    let request: Request = serde_json::from_str(json).unwrap();
+    let Method::TodoList(params) = request.method else {
+        panic!("wrong method parsed");
+    };
+    assert_eq!(params.pane_id, None);
+}
+
+#[test]
+fn todo_changed_event_and_subscription_use_the_dot_name() {
+    assert_eq!(EventKind::TodoChanged.dot_name(), "todo.changed");
+
+    let subscription: Subscription = serde_json::from_str(r#"{"type":"todo.changed"}"#).unwrap();
+    assert_eq!(subscription, Subscription::TodoChanged {});
+
+    let event = EventEnvelope {
+        event: EventKind::TodoChanged,
+        data: EventData::TodoChanged {
+            pane_id: "w1:p2".into(),
+        },
+    };
+    let json = serde_json::to_value(&event).unwrap();
+    assert_eq!(json["event"], "todo_changed");
+    assert_eq!(json["data"]["type"], "todo_changed");
+    assert_eq!(json["data"]["pane_id"], "w1:p2");
+    assert_eq!(
+        serde_json::from_value::<EventEnvelope>(json).unwrap(),
+        event
+    );
+}
+
+#[test]
+fn todo_responses_round_trip() {
+    let todo = TodoInfo {
+        pane_id: "w1:p2".into(),
+        id: 3,
+        text: "rerun deploy".into(),
+        done: false,
+        priority: crate::terminal::todo::TodoPriority::High,
+        link_pane_id: Some("w1:p3".into()),
+        link_label: Some("infra".into()),
+        link_alive: true,
+        created_at_unix: 100,
+        updated_at_unix: 200,
+    };
+
+    let single = SuccessResponse {
+        id: "req_todo".into(),
+        result: ResponseResult::Todo { todo: todo.clone() },
+    };
+    let json = serde_json::to_value(&single).unwrap();
+    assert_eq!(json["result"]["type"], "todo");
+    assert_eq!(json["result"]["todo"]["priority"], "high");
+    assert_eq!(
+        serde_json::from_value::<SuccessResponse>(json).unwrap(),
+        single
+    );
+
+    let listed = SuccessResponse {
+        id: "req_todo_list".into(),
+        result: ResponseResult::TodoList { todos: vec![todo] },
+    };
+    let json = serde_json::to_value(&listed).unwrap();
+    assert_eq!(json["result"]["type"], "todo_list");
+    assert_eq!(
+        serde_json::from_value::<SuccessResponse>(json).unwrap(),
+        listed
+    );
+
+    let cleared = SuccessResponse {
+        id: "req_todo_clear".into(),
+        result: ResponseResult::TodoCleared { removed: 2 },
+    };
+    let json = serde_json::to_value(&cleared).unwrap();
+    assert_eq!(json["result"]["type"], "todo_cleared");
+    assert_eq!(json["result"]["removed"], 2);
+    assert_eq!(
+        serde_json::from_value::<SuccessResponse>(json).unwrap(),
+        cleared
+    );
 }
 
 #[test]
@@ -452,6 +714,17 @@ fn pane_send_input_defaults_to_empty_text_and_keys() {
     assert_eq!(params.pane_id, "p_1");
     assert!(params.text.is_empty());
     assert!(params.keys.is_empty());
+}
+
+#[test]
+fn agent_list_leaves_the_input_box_out_unless_asked() {
+    let params: AgentListParams = serde_json::from_str("{}").unwrap();
+    assert!(
+        !params.input_box,
+        "off by default: an old client sends {{}}"
+    );
+    let params: AgentListParams = serde_json::from_str(r#"{"input_box":true}"#).unwrap();
+    assert!(params.input_box);
 }
 
 #[test]
@@ -697,6 +970,7 @@ fn scroll_changed_subscription_event_round_trips() {
                 offset_from_bottom: 12,
                 max_offset_from_bottom: 240,
                 viewport_rows: 30,
+                alternate_screen: false,
             },
         }),
     };
@@ -727,7 +1001,15 @@ fn success_response_round_trips() {
                 surface_interest: true,
                 health_check: true,
                 ssh_agent_registration: false,
+                spawn_on_machine: false,
             }),
+            hostname: Some("host-b".into()),
+            exe: Some("/opt/homebrew/Cellar/herdr-beta/0.1.2/bin/herdr-beta".into()),
+            macos_services: Some(MacosServicesInfo {
+                context: "user".into(),
+                reachable: true,
+            }),
+            core: Some("gave_up".into()),
         },
     };
 
@@ -752,7 +1034,7 @@ fn session_snapshot_request_and_response_round_trip() {
         result: ResponseResult::SessionSnapshot {
             snapshot: Box::new(SessionSnapshot {
                 version: "0.1.2".into(),
-                protocol: 16,
+                protocol: 19,
                 focused_workspace_id: None,
                 focused_tab_id: None,
                 focused_pane_id: None,
@@ -808,6 +1090,7 @@ fn worktree_request_and_response_round_trip() {
                     checkout_path: "/worktrees/herdr/worktree-api".into(),
                     is_linked_worktree: true,
                 }),
+                pinned: false,
             },
             tab: TabInfo {
                 tab_id: "w_1:1".into(),
@@ -817,6 +1100,7 @@ fn worktree_request_and_response_round_trip() {
                 focused: true,
                 pane_count: 1,
                 agent_status: AgentStatus::Unknown,
+                sync: false,
             },
             root_pane: PaneInfo {
                 pane_id: "w_1-1".into(),
@@ -827,6 +1111,16 @@ fn worktree_request_and_response_round_trip() {
                 cwd: Some("/worktrees/herdr/worktree-api".into()),
                 foreground_cwd: None,
                 restore_error: None,
+                suspended: false,
+                core_waiting: false,
+                core_unreachable_since: None,
+                core_waiting_cause: None,
+                machine: None,
+                core_address: None,
+                core_session: None,
+                machine_address: None,
+                machine_core_session: None,
+                suspend_cause: None,
                 label: None,
                 agent: None,
                 title: None,
@@ -834,9 +1128,17 @@ fn worktree_request_and_response_round_trip() {
                 terminal_title_stripped: None,
                 display_agent: None,
                 agent_status: AgentStatus::Unknown,
+                pinned: false,
+                synced: false,
+                blocked_reason: None,
+                blocked_since: None,
                 state_labels: HashMap::new(),
                 tokens: HashMap::new(),
                 agent_session: None,
+                last_input_at_unix: None,
+                last_human_input_at_unix: None,
+                pane_key: None,
+                run_id: None,
                 scroll: None,
                 revision: 0,
             },
@@ -895,6 +1197,7 @@ fn worktree_lifecycle_events_round_trip() {
             checkout_path: "/worktrees/herdr/worktree-api".into(),
             is_linked_worktree: true,
         }),
+        pinned: false,
     };
     let worktree = WorktreeInfo {
         path: "/worktrees/herdr/worktree-api".into(),
@@ -1206,6 +1509,7 @@ fn authority_mutation_requests_round_trip() {
             pane_id: None,
             path: vec![false, true],
             ratio: 0.6,
+            proportional: false,
         }),
     };
     let json = serde_json::to_value(&split_ratio).unwrap();
@@ -1246,6 +1550,7 @@ fn create_response_round_trips_with_root_pane() {
                 focused: false,
                 pane_count: 1,
                 agent_status: AgentStatus::Unknown,
+                sync: false,
             },
             root_pane: PaneInfo {
                 pane_id: "w_1-3".into(),
@@ -1256,6 +1561,16 @@ fn create_response_round_trips_with_root_pane() {
                 cwd: Some("/tmp/review".into()),
                 foreground_cwd: None,
                 restore_error: None,
+                suspended: false,
+                core_waiting: false,
+                core_unreachable_since: None,
+                core_waiting_cause: None,
+                machine: None,
+                core_address: None,
+                core_session: None,
+                machine_address: None,
+                machine_core_session: None,
+                suspend_cause: None,
                 label: None,
                 agent: None,
                 title: None,
@@ -1263,9 +1578,17 @@ fn create_response_round_trips_with_root_pane() {
                 terminal_title_stripped: None,
                 display_agent: None,
                 agent_status: AgentStatus::Unknown,
+                pinned: false,
+                synced: false,
+                blocked_reason: None,
+                blocked_since: None,
                 state_labels: HashMap::new(),
                 tokens: HashMap::new(),
                 agent_session: None,
+                last_input_at_unix: None,
+                last_human_input_at_unix: None,
+                pane_key: None,
+                run_id: None,
                 scroll: None,
                 revision: 0,
             },
@@ -1437,6 +1760,26 @@ fn popup_close_request_round_trips() {
 }
 
 #[test]
+fn plugin_popup_close_request_round_trips() {
+    let request = Request {
+        id: "plugin-popup-close".into(),
+        method: Method::PluginPopupClose(PluginPopupCloseParams {
+            plugin_id: "desk.asks".into(),
+        }),
+    };
+
+    let json = serde_json::to_value(&request).unwrap();
+
+    assert_eq!(json["method"], "plugin.popup.close");
+    assert_eq!(
+        json["params"],
+        serde_json::json!({ "plugin_id": "desk.asks" })
+    );
+    let restored: Request = serde_json::from_value(json).unwrap();
+    assert_eq!(restored, request);
+}
+
+#[test]
 fn pane_link_resolve_round_trips() {
     let request: Request = serde_json::from_value(serde_json::json!({
         "id": "hover", "method": "pane.link.resolve",
@@ -1464,4 +1807,198 @@ fn pane_link_resolve_round_trips() {
 fn read_choices_cover_every_api_value() {
     crate::cli::projection::assert_choices_cover_api_enum(READ_SOURCES);
     crate::cli::projection::assert_choices_cover_api_enum(READ_FORMATS);
+}
+
+#[test]
+fn pane_zoom_params_round_trip_through_the_request_envelope() {
+    let request = Request {
+        id: "req".into(),
+        method: Method::PaneZoom(PaneZoomParams {
+            pane_id: Some("issue-1".into()),
+            mode: PaneZoomMode::On,
+        }),
+    };
+
+    let encoded = serde_json::to_string(&request).unwrap();
+    assert!(encoded.contains("\"method\":\"pane.zoom\""));
+    assert!(encoded.contains("\"mode\":\"on\""));
+
+    let decoded: Request = serde_json::from_str(&encoded).unwrap();
+    let Method::PaneZoom(params) = decoded.method else {
+        panic!("expected pane zoom request");
+    };
+    assert_eq!(params.pane_id, Some("issue-1".into()));
+    assert_eq!(params.mode, PaneZoomMode::On);
+}
+
+// The task event shapes are part of the wire contract.
+#[test]
+fn task_changed_event_serializes_its_outcome() {
+    let data = EventData::TaskChanged {
+        key: None,
+        revision: 1,
+        write_id: Some("w".into()),
+        outcome: Some(TaskOutcomeInfo::Applied { rev: 1 }),
+        ticket: None,
+        resolution: None,
+    };
+    let json = serde_json::to_value(data).unwrap();
+    assert_eq!(json["type"], "task_changed");
+    assert_eq!(json["outcome"]["status"], "applied");
+}
+
+#[test]
+fn process_info_line_empty_is_optional_and_absent_when_unknown() {
+    let info: PaneProcessInfo =
+        serde_json::from_value(serde_json::json!({ "pane_id": "w1:p1" })).unwrap();
+    assert_eq!(info.line_empty, None);
+    let json = serde_json::to_value(&info).unwrap();
+    assert!(json.get("line_empty").is_none(), "unknown must be absent");
+
+    for known in [true, false] {
+        let info = PaneProcessInfo {
+            line_empty: Some(known),
+            ..info.clone()
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["line_empty"], known);
+        assert_eq!(
+            serde_json::from_value::<PaneProcessInfo>(json).unwrap(),
+            info
+        );
+    }
+
+    let schema = protocol_schema_document();
+    let property = &schema["schemas"]["success_response"]["$defs"]["PaneProcessInfo"];
+    assert!(property["properties"]["line_empty"].is_object());
+    let required = property["required"].as_array().cloned().unwrap_or_default();
+    assert!(!required.iter().any(|name| name == "line_empty"));
+}
+
+// Fork issue 394: the task module promises an `Unknown` fallback on every plain
+// enum, so an older client reads a newer server's status, priority or choice.
+#[test]
+fn an_unknown_task_enum_string_reads_as_unknown() {
+    fn read<T: serde::de::DeserializeOwned>(value: &str) -> T {
+        serde_json::from_value(serde_json::json!(value)).unwrap()
+    }
+    const NEWER: &str = "a_value_from_a_newer_server";
+
+    assert_eq!(read::<TaskStatusInfo>(NEWER), TaskStatusInfo::Unknown);
+    assert_eq!(read::<TaskShownInfo>(NEWER), TaskShownInfo::Unknown);
+    assert_eq!(read::<TaskPriorityInfo>(NEWER), TaskPriorityInfo::Unknown);
+    assert_eq!(
+        read::<TaskConflictChoice>(NEWER),
+        TaskConflictChoice::Unknown
+    );
+
+    // The fallback never swallows a value the type knows.
+    assert_eq!(read::<TaskStatusInfo>("dropped"), TaskStatusInfo::Dropped);
+    assert_eq!(
+        read::<TaskShownInfo>("run_unknown"),
+        TaskShownInfo::RunUnknown
+    );
+    assert_eq!(read::<TaskPriorityInfo>("high"), TaskPriorityInfo::High);
+    assert_eq!(
+        read::<TaskConflictChoice>("merged"),
+        TaskConflictChoice::Merged
+    );
+
+    // What an old client writes back for a value it did not understand.
+    assert_eq!(
+        serde_json::to_value(TaskStatusInfo::Unknown).unwrap(),
+        serde_json::json!("unknown")
+    );
+    assert_eq!(
+        serde_json::to_value(TaskShownInfo::Unknown).unwrap(),
+        serde_json::json!("unknown")
+    );
+    assert_eq!(
+        serde_json::to_value(TaskPriorityInfo::Unknown).unwrap(),
+        serde_json::json!("unknown")
+    );
+    assert_eq!(
+        serde_json::to_value(TaskConflictChoice::Unknown).unwrap(),
+        serde_json::json!("unknown")
+    );
+}
+
+// The fallback holds inside the structs that carry the enums, not only bare.
+#[test]
+fn a_task_conflict_request_with_a_newer_choice_still_parses() {
+    let params: TaskResolveConflictParams = serde_json::from_value(serde_json::json!({
+        "key": "task.host-a.1",
+        "write_id": "w1",
+        "choice": "a_value_from_a_newer_server",
+        "expected_rev": 3,
+    }))
+    .unwrap();
+    assert_eq!(params.choice, TaskConflictChoice::Unknown);
+    assert_eq!(params.expected_rev, 3);
+}
+
+// Fork issue 394: `task.changed` carries internally tagged enums. A status a
+// newer server adds must not fail the whole event for an older client.
+#[test]
+fn a_task_changed_event_with_a_newer_outcome_status_still_parses() {
+    let event: EventData = serde_json::from_value(serde_json::json!({
+        "type": "task_changed",
+        "revision": 7,
+        "write_id": "w1",
+        "outcome": {"status": "a_status_from_a_newer_server", "detail": {"x": 1}},
+        "ticket": 2,
+        "resolution": {"status": "a_status_from_a_newer_server"},
+    }))
+    .unwrap();
+    let EventData::TaskChanged {
+        outcome,
+        resolution,
+        revision,
+        ..
+    } = event
+    else {
+        panic!("expected a task_changed event");
+    };
+    assert_eq!(revision, 7);
+    assert_eq!(outcome, Some(TaskOutcomeInfo::Unrecognized));
+    assert_eq!(resolution, Some(TaskResolutionInfo::Unrecognized));
+}
+
+// The catch-all must not shadow the statuses the types know, including the
+// outcome that is literally named `unknown`.
+#[test]
+fn known_task_outcome_and_resolution_statuses_still_decode() {
+    let unknown: TaskOutcomeInfo = serde_json::from_value(serde_json::json!({
+        "status": "unknown",
+        "message": "timed out",
+    }))
+    .unwrap();
+    assert_eq!(
+        unknown,
+        TaskOutcomeInfo::Unknown {
+            message: "timed out".into()
+        }
+    );
+    let applied: TaskOutcomeInfo =
+        serde_json::from_value(serde_json::json!({"status": "applied", "rev": 4})).unwrap();
+    assert_eq!(applied, TaskOutcomeInfo::Applied { rev: 4 });
+    let dropped: TaskResolutionInfo = serde_json::from_value(serde_json::json!({
+        "status": "dropped",
+        "cancelled": ["w2"],
+    }))
+    .unwrap();
+    assert_eq!(
+        dropped,
+        TaskResolutionInfo::Dropped {
+            cancelled: vec!["w2".into()]
+        }
+    );
+    let requeued: TaskResolutionInfo =
+        serde_json::from_value(serde_json::json!({"status": "requeued"})).unwrap();
+    assert_eq!(requeued, TaskResolutionInfo::Requeued);
+
+    assert_eq!(
+        serde_json::to_value(TaskOutcomeInfo::Unrecognized).unwrap(),
+        serde_json::json!({"status": "unrecognized"})
+    );
 }

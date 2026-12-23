@@ -206,6 +206,19 @@ const KITTY_IMAGE_STORAGE_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 const APC_MAX_BYTES: usize = 16 * 1024 * 1024;
 const APC_MAX_BYTES_KITTY: usize = 16 * 1024 * 1024;
 pub const KITTY_UNICODE_PLACEHOLDER: u32 = 0x10EEEE;
+
+/// The Kitty graphics transports a terminal accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KittyMedia {
+    /// Inline data, and the file, temporary-file and shared-memory
+    /// transports, which name a path or an object on this host: for a
+    /// program running on this host.
+    All,
+    /// Inline data only (`t=d`): for output from another host, whose paths
+    /// and shared-memory names mean nothing here and must not open, or
+    /// remove, anything of this host's.
+    InlineOnly,
+}
 // The vendored C headers expose these placement fields, but the checked-in
 // generated bindings predate the names. Keep the explicit values aligned with
 // vendor/libghostty-vt/include/ghostty/vt/kitty_graphics.h.
@@ -1072,15 +1085,23 @@ impl Terminal {
     }
 
     pub fn enable_kitty_graphics(&mut self) -> Result<(), Error> {
+        self.enable_kitty_graphics_with(KittyMedia::All)
+    }
+
+    /// Enables Kitty graphics with the transports `media` allows. Every
+    /// screen, the alternate one included, takes the same transports.
+    pub fn enable_kitty_graphics_with(&mut self, media: KittyMedia) -> Result<(), Error> {
         install_png_decoder_once();
         let storage_limit = KITTY_IMAGE_STORAGE_LIMIT_BYTES;
-        let enable_medium = true;
+        let local_media = media == KittyMedia::All;
         let temp_dir = std::env::temp_dir();
         let temp_dir = temp_dir.to_string_lossy();
         let temp_dir = ffi::GhosttyString {
             ptr: temp_dir.as_ptr().cast(),
             len: temp_dir.len(),
         };
+        // A null directory turns the temporary-file transport off.
+        let temp_dir: *const ffi::GhosttyString = if local_media { &temp_dir } else { ptr::null() };
         unsafe {
             ffi::ghostty_terminal_set(
                 self.raw,
@@ -1091,19 +1112,19 @@ impl Terminal {
             ffi::ghostty_terminal_set(
                 self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE,
-                (&enable_medium as *const bool).cast(),
+                (&local_media as *const bool).cast(),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
                 self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE,
-                (&temp_dir as *const ffi::GhosttyString).cast(),
+                temp_dir.cast(),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
                 self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM,
-                (&enable_medium as *const bool).cast(),
+                (&local_media as *const bool).cast(),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
@@ -1119,7 +1140,7 @@ impl Terminal {
             )
             .into_result()?;
         }
-        self.set_kitty_source_forwarding(true)?;
+        self.set_kitty_source_forwarding(local_media)?;
         Ok(())
     }
 
@@ -1279,6 +1300,87 @@ impl Terminal {
             let _ = ffi::ghostty_terminal_grid_ref_track(terminal, target, &mut self.tracked_row);
         }
         (result == ffi::GhosttyResult_GHOSTTY_SUCCESS).then_some(point.y as usize)
+    }
+
+    /// Whether the shell's input line is empty, from OSC 133 semantic marks.
+    ///
+    /// `Some(true)`: the cursor is in a prompt/input area and no cell the shell
+    /// marked as input (after the last 133;B) holds text. `Some(false)`: input
+    /// text is present, or a command is running (the cursor is in output after
+    /// 133;C or on the alternate screen). `None`: no semantic mark is visible
+    /// in the active area, so the terminal cannot tell.
+    ///
+    /// Reads only the active area (`active` points are cheap); no scrollback.
+    pub fn input_line_empty(&self) -> Result<Option<bool>, Error> {
+        let rows = u32::from(self.rows()?);
+        let cols = self.cols()?;
+        let row_prompt = |y: u32| -> Result<i32, Error> {
+            let grid_ref = self.grid_ref(ghostty_active_point(0, y))?;
+            let mut row = 0;
+            let mut kind: ffi::GhosttyRowSemanticPrompt = 0;
+            unsafe {
+                ffi::ghostty_grid_ref_row(&grid_ref, &mut row).into_result()?;
+                ffi::ghostty_row_get(
+                    row,
+                    ffi::GhosttyRowData_GHOSTTY_ROW_DATA_SEMANTIC_PROMPT,
+                    (&mut kind as *mut ffi::GhosttyRowSemanticPrompt).cast(),
+                )
+                .into_result()?;
+            }
+            Ok(kind)
+        };
+        let marked = |y: u32| -> Result<bool, Error> {
+            Ok(row_prompt(y)? != ffi::GhosttyRowSemanticPrompt_GHOSTTY_ROW_SEMANTIC_NONE)
+        };
+        if !self.get_bool(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT)? {
+            // A full-screen app owns the terminal: never an empty shell line.
+            if self.active_screen()? == ActiveScreen::Alternate {
+                return Ok(Some(false));
+            }
+            // Not at a prompt: a running command if marks exist, else unknown.
+            for y in 0..rows {
+                if marked(y)? {
+                    return Ok(Some(false));
+                }
+            }
+            return Ok(None);
+        }
+        // The input area starts at the last primary prompt row at or above the
+        // cursor; its continuation rows belong to the same prompt.
+        let cursor_y = u32::from(self.cursor_y()?);
+        let mut start = None;
+        for y in (0..=cursor_y.min(rows.saturating_sub(1))).rev() {
+            if row_prompt(y)? == ffi::GhosttyRowSemanticPrompt_GHOSTTY_ROW_SEMANTIC_PROMPT {
+                start = Some(y);
+                break;
+            }
+        }
+        let Some(start) = start else {
+            return Ok(None);
+        };
+        for y in start..rows {
+            let mut grid_ref = self.grid_ref(ghostty_active_point(0, y))?;
+            for x in 0..cols {
+                grid_ref.x = x;
+                let mut raw = ffi::GhosttyCell::default();
+                let mut content = ffi::GhosttyCellSemanticContent_GHOSTTY_CELL_SEMANTIC_OUTPUT;
+                unsafe {
+                    ffi::ghostty_grid_ref_cell(&grid_ref, &mut raw).into_result()?;
+                    ffi::ghostty_cell_get(
+                        raw,
+                        ffi::GhosttyCellData_GHOSTTY_CELL_DATA_SEMANTIC_CONTENT,
+                        (&mut content as *mut ffi::GhosttyCellSemanticContent).cast(),
+                    )
+                    .into_result()?;
+                }
+                if content == ffi::GhosttyCellSemanticContent_GHOSTTY_CELL_SEMANTIC_INPUT
+                    && !grid_ref_graphemes(&grid_ref)?.is_empty()
+                {
+                    return Ok(Some(false));
+                }
+            }
+        }
+        Ok(Some(true))
     }
 
     pub fn screen_cell(&self, x: u16, y: u32) -> Result<(CellWide, Vec<u32>), Error> {
@@ -1751,6 +1853,10 @@ impl Terminal {
 
     pub fn rows(&self) -> Result<u16, Error> {
         self.get_u16(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_ROWS)
+    }
+
+    pub fn cursor_x(&self) -> Result<u16, Error> {
+        self.get_u16(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_X)
     }
 
     pub fn cursor_y(&self) -> Result<u16, Error> {
@@ -2317,6 +2423,15 @@ impl Drop for Terminal {
 fn ghostty_viewport_point(x: u16, y: u32) -> ffi::GhosttyPoint {
     ffi::GhosttyPoint {
         tag: ffi::GhosttyPointTag_GHOSTTY_POINT_TAG_VIEWPORT,
+        value: ffi::GhosttyPointValue {
+            coordinate: ffi::GhosttyPointCoordinate { x, y },
+        },
+    }
+}
+
+fn ghostty_active_point(x: u16, y: u32) -> ffi::GhosttyPoint {
+    ffi::GhosttyPoint {
+        tag: ffi::GhosttyPointTag_GHOSTTY_POINT_TAG_ACTIVE,
         value: ffi::GhosttyPointValue {
             coordinate: ffi::GhosttyPointCoordinate { x, y },
         },
@@ -3810,6 +3925,72 @@ mod tests {
         row_text.trim_end().to_owned()
     }
 
+    const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
+
+    fn line_empty_after(output: &str) -> Option<bool> {
+        let mut terminal = Terminal::new(40, 6, 100).unwrap();
+        terminal.write(output.as_bytes());
+        terminal.input_line_empty().unwrap()
+    }
+
+    #[test]
+    fn input_line_empty_true_for_fresh_prompt() {
+        assert_eq!(line_empty_after(PROMPT), Some(true));
+        assert_eq!(line_empty_after(&format!("old\r\n{PROMPT}")), Some(true));
+    }
+
+    #[test]
+    fn input_line_empty_false_with_typed_text() {
+        assert_eq!(line_empty_after(&format!("{PROMPT}ls -l")), Some(false));
+        assert_eq!(line_empty_after(&format!("{PROMPT} ")), Some(false));
+    }
+
+    #[test]
+    fn input_line_empty_true_after_text_deleted() {
+        // Erasing by overprinting spaces leaves space cells: indistinguishable
+        // from typed spaces, so it stays "not empty" (the safe answer).
+        assert_eq!(
+            line_empty_after(&format!("{PROMPT}ls\x08 \x08\x08 \x08")),
+            Some(false)
+        );
+        assert_eq!(
+            line_empty_after(&format!("{PROMPT}ls\x08\x08\x1b[K")),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn input_line_empty_ignores_earlier_prompts_and_wrapped_input() {
+        let first = format!("{PROMPT}ls\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07");
+        assert_eq!(line_empty_after(&format!("{first}{PROMPT}")), Some(true));
+        let long = "x".repeat(70);
+        assert_eq!(line_empty_after(&format!("{PROMPT}{long}")), Some(false));
+    }
+
+    #[test]
+    fn input_line_empty_false_while_a_command_runs() {
+        let running = format!("{PROMPT}sleep 9\r\n\x1b]133;C\x07");
+        assert_eq!(line_empty_after(&running), Some(false));
+        assert_eq!(
+            line_empty_after(&format!("{running}some output")),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn input_line_empty_false_on_the_alternate_screen() {
+        assert_eq!(
+            line_empty_after(&format!("{PROMPT}\x1b[?1049h")),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn input_line_empty_absent_without_marks() {
+        assert_eq!(line_empty_after(""), None);
+        assert_eq!(line_empty_after("$ ls\r\nfile\r\n$ "), None);
+    }
+
     fn build_info_bool(data: ffi::GhosttyBuildInfo) -> bool {
         let mut out = false;
         unsafe {
@@ -3863,6 +4044,163 @@ mod tests {
             .read_text_screen((0, last_row - 1), (79, last_row), false)
             .unwrap();
         assert!(newest.contains("10000"));
+    }
+
+    /// This process's physical memory footprint in bytes, for tests that must
+    /// see memory actually given back to the OS. On macOS that is
+    /// `phys_footprint` (what Activity Monitor shows), not RSS: pages released
+    /// with `MADV_FREE_REUSABLE` leave the footprint at once but stay in RSS
+    /// until the kernel needs them.
+    #[cfg(target_os = "macos")]
+    fn process_memory_footprint_bytes() -> Option<u64> {
+        let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+        // SAFETY: proc_pid_rusage writes a rusage_info_v2 into the buffer for
+        // RUSAGE_INFO_V2, and the buffer is exactly that type.
+        let rc = unsafe {
+            libc::proc_pid_rusage(
+                std::process::id() as libc::c_int,
+                libc::RUSAGE_INFO_V2,
+                info.as_mut_ptr().cast(),
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        // SAFETY: the call succeeded, so the struct is initialised.
+        Some(unsafe { info.assume_init() }.ri_phys_footprint)
+    }
+
+    /// This process's private resident memory in bytes: `Private_Clean +
+    /// Private_Dirty` from `/proc/self/smaps_rollup`, which leaves out the
+    /// shared library pages that never change. `MADV_DONTNEED` drops released
+    /// pages from it at once. Falls back to RSS from `/proc/self/statm` on
+    /// kernels without `smaps_rollup`.
+    #[cfg(target_os = "linux")]
+    fn process_memory_footprint_bytes() -> Option<u64> {
+        if let Ok(rollup) = std::fs::read_to_string("/proc/self/smaps_rollup") {
+            let mut total = 0u64;
+            let mut found = false;
+            for line in rollup.lines() {
+                let Some((key, rest)) = line.split_once(':') else {
+                    continue;
+                };
+                if key == "Private_Clean" || key == "Private_Dirty" {
+                    let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
+                    total += kib * 1024;
+                    found = true;
+                }
+            }
+            if found {
+                return Some(total);
+            }
+        }
+        let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+        let resident_pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+        // SAFETY: sysconf has no preconditions.
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        u64::try_from(page_size)
+            .ok()
+            .map(|page_size| resident_pages * page_size)
+    }
+
+    /// Not measured on this platform: the test skips its footprint check.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    fn process_memory_footprint_bytes() -> Option<u64> {
+        None
+    }
+
+    /// Fails unless scrollback compression really runs: libghostty must not
+    /// report it unsupported, it must converge, and the process footprint must
+    /// give back a clear share of what the scrollback added. The upstream test
+    /// above returns early on `Unsupported` and never looks at memory, so a
+    /// libghostty update that silently turns compression off would pass it.
+    ///
+    /// The footprint is process-wide, so this needs a process to itself:
+    /// nextest runs each test in its own process, and under `cargo test`
+    /// another test's allocations would blur the numbers.
+    #[test]
+    fn compression_reduces_process_footprint() {
+        const LINES: usize = 50_000;
+        // At least half of what the scrollback added must come back. Measured
+        // on macOS (the always-on Mac), 50,000 lines added 33.6 MB of footprint and
+        // compression gave back 29.9 MB (89%). Half leaves wide headroom for
+        // allocator and OS variation, and the numbers are per-process, so
+        // other load on the machine does not move them; a run that frees
+        // nothing (compression off or doing nothing) gives back 0 and fails.
+        const MIN_FREED_FRACTION: u64 = 2;
+        // The scrollback must visibly grow the footprint, or the drop proves
+        // nothing (for example if the allocator committed memory lazily).
+        const MIN_ADDED_BYTES: u64 = 8 * 1024 * 1024;
+
+        let baseline = process_memory_footprint_bytes();
+        let mut terminal = Terminal::new(80, 24, 200_000_000).unwrap();
+        let initial_activity = terminal.compression_activity().unwrap();
+        // Varied text, as a real log looks, so the pages hold more than one
+        // repeated byte.
+        let words = [
+            "build",
+            "error",
+            "warning",
+            "compiling",
+            "finished",
+            "test",
+            "ok",
+        ];
+        for line in 1..=LINES {
+            let word = words[line % words.len()];
+            let pad = "=".repeat(line % 37);
+            terminal.write(format!("{line:06} {word} {pad} {}\r\n", line * 7919).as_bytes());
+        }
+        assert_ne!(terminal.compression_activity().unwrap(), initial_activity);
+        let filled = process_memory_footprint_bytes();
+
+        let mut complete = false;
+        for _ in 0..1_000_000 {
+            match terminal.compress_incremental().unwrap() {
+                TerminalCompressionResult::Unsupported => {
+                    panic!("libghostty reports scrollback compression unsupported on this target")
+                }
+                TerminalCompressionResult::Pending => {}
+                TerminalCompressionResult::Complete => {
+                    complete = true;
+                    break;
+                }
+            }
+        }
+        assert!(complete, "incremental compression did not converge");
+        let compressed = process_memory_footprint_bytes();
+
+        match (baseline, filled, compressed) {
+            (Some(baseline), Some(filled), Some(compressed)) => {
+                let added = filled.saturating_sub(baseline);
+                let freed = filled.saturating_sub(compressed);
+                eprintln!(
+                    "footprint: baseline {baseline} filled {filled} compressed {compressed} \
+                     added {added} freed {freed} bytes"
+                );
+                assert!(
+                    added >= MIN_ADDED_BYTES,
+                    "scrollback added only {added} bytes of footprint; the measurement is not \
+                     seeing it"
+                );
+                assert!(
+                    freed >= added / MIN_FREED_FRACTION,
+                    "compression freed {freed} bytes of the {added} the scrollback added"
+                );
+            }
+            _ => eprintln!(
+                "skipping the footprint check: process memory footprint is not measured on this \
+                 target; compression running and converging was still checked"
+            ),
+        }
+
+        let oldest = terminal.read_text_screen((0, 0), (79, 0), false).unwrap();
+        assert!(oldest.starts_with("000001 "));
+        let last_row = terminal.total_rows().unwrap() as u32 - 1;
+        let newest = terminal
+            .read_text_screen((0, last_row - 1), (79, last_row), false)
+            .unwrap();
+        assert!(newest.contains(&format!("{LINES:06}")));
     }
 
     #[test]
@@ -4178,6 +4516,78 @@ mod tests {
         assert!(terminal
             .get_bool(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_SHARED_MEM)
             .unwrap());
+    }
+
+    // core-phase5 security review M1: output from another host gets inline
+    // graphics only. A file, a temporary file or a shared-memory name in it
+    // opens nothing of this host's and removes nothing, and inline data
+    // still draws, on both screens.
+    #[cfg(unix)]
+    #[test]
+    fn inline_only_kitty_graphics_refuse_local_media_and_still_draw_inline() {
+        use base64::Engine as _;
+
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-kitty-inline-only-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pixel.rgba");
+        std::fs::write(&file, [255, 0, 0, 255]).unwrap();
+        // The name a temporary-file upload must carry for kitty to remove it.
+        let temp = std::env::temp_dir().join(format!(
+            "tty-graphics-protocol-herdr-inline-only-{}.rgba",
+            std::process::id()
+        ));
+        std::fs::write(&temp, [255, 0, 0, 255]).unwrap();
+
+        let mut terminal = Terminal::new(10, 5, 0).unwrap();
+        terminal
+            .enable_kitty_graphics_with(KittyMedia::InlineOnly)
+            .unwrap();
+        terminal.resize(10, 5, 8, 16).unwrap();
+        for (flag, name) in [
+            (
+                ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_FILE,
+                "file",
+            ),
+            (
+                ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_SHARED_MEM,
+                "shared memory",
+            ),
+        ] {
+            assert!(!terminal.get_bool(flag).unwrap(), "{name} is off");
+        }
+        for screen in [b"".as_slice(), b"\x1b[?1049h"] {
+            terminal.write(screen);
+            let file_path = encode(file.as_os_str().as_encoded_bytes());
+            terminal.write(
+                format!("\x1b_Ga=T,f=32,t=f,i=9,s=1,v=1,c=1,r=1,q=2;{file_path}\x1b\\").as_bytes(),
+            );
+            let temp_path = encode(temp.as_os_str().as_encoded_bytes());
+            terminal.write(
+                format!("\x1b_Ga=T,f=32,t=t,i=10,s=1,v=1,c=1,r=1,q=2;{temp_path}\x1b\\").as_bytes(),
+            );
+            let shm = encode(b"/herdr-inline-only-shm");
+            terminal.write(
+                format!("\x1b_Ga=T,f=32,t=s,i=11,s=1,v=1,c=1,r=1,q=2;{shm}\x1b\\").as_bytes(),
+            );
+            assert!(
+                terminal.kitty_image_placements().unwrap().is_empty(),
+                "no local medium loads"
+            );
+            assert!(temp.exists(), "the temporary file is not removed");
+
+            terminal.write(b"\x1b_Ga=T,f=32,t=d,i=12,s=1,v=1,c=1,r=1,q=2;/wAA/w==\x1b\\");
+            let placements = terminal.kitty_image_placements().unwrap();
+            assert_eq!(placements.len(), 1, "inline data draws");
+            assert_eq!(placements[0].image_id, 12);
+            terminal.write(b"\x1b_Ga=d,d=A,q=2;\x1b\\");
+        }
+
+        let _ = std::fs::remove_file(&temp);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

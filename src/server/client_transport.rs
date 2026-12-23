@@ -40,6 +40,10 @@ const MIN_CLIENT_ROWS: u16 = 1;
 /// within the 5-second deadline, even with OS timer slack, thread scheduling,
 /// and cleanup overhead.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
+const _: () = assert!(
+    HANDSHAKE_TIMEOUT.as_secs() < 5,
+    "a silent client must be closed within the 5-second deadline"
+);
 
 #[cfg(unix)]
 const OBSERVER_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -75,10 +79,17 @@ fn client_shell_geometry_error(
 struct EndpointRequestHead {
     id: String,
     method: String,
+    /// A structural action's window facts for a view (fork issue 317 M2,
+    /// M3); one that does not read is taken as absent.
+    #[serde(default)]
+    view: Option<serde_json::Value>,
 }
 
 enum DecodedEndpointRequest {
-    Dispatch(Box<crate::api::schema::Request>),
+    Dispatch(
+        Box<crate::api::schema::Request>,
+        Option<crate::protocol::endpoint::EndpointViewAction>,
+    ),
     Error {
         request_id: String,
         code: &'static str,
@@ -104,9 +115,10 @@ fn decode_endpoint_request(request: &str) -> serde_json::Result<DecodedEndpointR
             message: format!("method {:?} is not available on this machine", head.method),
         });
     }
+    let view = head.view.and_then(|view| serde_json::from_value(view).ok());
     Ok(
         match serde_json::from_str::<crate::api::schema::Request>(request) {
-            Ok(request) => DecodedEndpointRequest::Dispatch(Box::new(request)),
+            Ok(request) => DecodedEndpointRequest::Dispatch(Box::new(request), view),
             Err(error) => DecodedEndpointRequest::Error {
                 request_id: head.id,
                 code: "invalid_request",
@@ -664,6 +676,9 @@ pub(crate) enum ServerEvent {
         client_id: u64,
         boot_id: String,
         request: Box<crate::api::schema::Request>,
+        /// What a view's structural action says of its window (fork issue
+        /// 317 M2, M3).
+        view: Option<crate::protocol::endpoint::EndpointViewAction>,
     },
     /// A well-framed endpoint request could not be dispatched by this server.
     ClientShellEndpointRequestError {
@@ -805,10 +820,28 @@ fn set_client_recv_timeout(
 /// Reads the `TerminalHello` or `ClientShellHello` message, validates the version,
 /// sends `Welcome`, and then enters a read loop forwarding messages to the server event channel.
 pub(crate) fn handle_client_handshake(
+    stream: LocalStream,
+    client_id: u64,
+    server_event_tx: &mpsc::Sender<ServerEvent>,
+    should_quit: &Arc<AtomicBool>,
+) -> io::Result<()> {
+    handle_client_handshake_within(
+        stream,
+        client_id,
+        server_event_tx,
+        should_quit,
+        HANDSHAKE_TIMEOUT,
+    )
+}
+
+/// [`handle_client_handshake`] with the time a silent client is given named by
+/// the caller, so a test need not wait out the real one.
+fn handle_client_handshake_within(
     mut stream: LocalStream,
     client_id: u64,
     server_event_tx: &mpsc::Sender<ServerEvent>,
     should_quit: &Arc<AtomicBool>,
+    handshake_timeout: Duration,
 ) -> io::Result<()> {
     if should_quit.load(Ordering::Acquire) {
         return Ok(());
@@ -820,7 +853,7 @@ pub(crate) fn handle_client_handshake(
 
     set_client_recv_timeout(
         &stream,
-        Some(HANDSHAKE_TIMEOUT),
+        Some(handshake_timeout),
         "client handshake read timeout unavailable",
         client_id,
     )?;
@@ -965,12 +998,18 @@ pub(crate) fn handle_client_handshake(
         RenderEncoding::TerminalAnsi
     };
     let welcome = if shell_options.is_some() {
-        let welcome = EndpointServerWelcome::compatible(
-            crate::server::client_commands::supported_client_shell_method_names()
-                .iter()
-                .map(|method| (*method).to_owned())
-                .collect(),
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut welcome = EndpointServerWelcome::compatible(
+            crate::server::client_commands::advertised_client_shell_method_names(),
         );
+        // A primary on Unix starts panes on core machines; a view starts no
+        // program at all (core-phase5 D5, D6).
+        #[cfg(unix)]
+        if crate::view::viewed_machine().is_none() {
+            welcome
+                .capabilities
+                .push(crate::protocol::endpoint::SPAWN_ON_MACHINE_CAPABILITY.into());
+        }
         ServerMessage::EndpointControl {
             kind: ENDPOINT_WELCOME_KIND.into(),
             data: serde_json::to_string(&welcome).map_err(io::Error::other)?,
@@ -1449,7 +1488,7 @@ fn client_read_loop_with_endpoint_controls(
                     }
                 };
                 let request_id = match &decoded {
-                    DecodedEndpointRequest::Dispatch(request) => request.id.as_str(),
+                    DecodedEndpointRequest::Dispatch(request, _) => request.id.as_str(),
                     DecodedEndpointRequest::Error { request_id, .. } => request_id,
                 };
                 if request_id.len() > crate::server::client_commands::MAX_ENDPOINT_REQUEST_ID_BYTES
@@ -1463,11 +1502,12 @@ fn client_read_loop_with_endpoint_controls(
                     break;
                 }
                 match decoded {
-                    DecodedEndpointRequest::Dispatch(request) => {
+                    DecodedEndpointRequest::Dispatch(request, view) => {
                         ServerEvent::ClientShellEndpointRequest {
                             client_id,
                             boot_id,
                             request,
+                            view,
                         }
                     }
                     DecodedEndpointRequest::Error {
@@ -2239,6 +2279,38 @@ mod tests {
         ));
     }
 
+    // Fork issue 317 M2: a structural action's `view` member reaches the
+    // server beside the request, which reads as it would without it; one
+    // that does not read is taken as absent.
+    #[test]
+    fn an_endpoint_request_carries_its_view_member_beside_the_request() {
+        let request = crate::api::schema::Request {
+            id: "client-shell:7".into(),
+            method: crate::api::schema::Method::PaneClose(crate::api::schema::PaneCloseParams {
+                pane_id: "w3:p2".into(),
+                force: true,
+            }),
+        };
+        let view = crate::protocol::endpoint::EndpointViewAction {
+            binding: 9,
+            confirms: Some("client-shell:6".into()),
+        };
+        let line = crate::protocol::endpoint::endpoint_request_with_view(&request, &view).unwrap();
+        let DecodedEndpointRequest::Dispatch(decoded, decoded_view) =
+            decode_endpoint_request(&line).unwrap()
+        else {
+            panic!("dispatched: {line}");
+        };
+        assert_eq!(*decoded, request);
+        assert_eq!(decoded_view, Some(view));
+        let odd = r#"{"id":"c:1","method":"pane.close","params":{"pane_id":"w3:p2"},"view":{"binding":"x"}}"#;
+        let DecodedEndpointRequest::Dispatch(_, odd_view) = decode_endpoint_request(odd).unwrap()
+        else {
+            panic!("dispatched: {odd}");
+        };
+        assert_eq!(odd_view, None);
+    }
+
     #[test]
     fn malformed_known_endpoint_method_returns_correlated_error() {
         let decoded =
@@ -2857,16 +2929,44 @@ mod tests {
         );
     }
 
+    // Unix only: Windows named pipes have no receive timeout, so the
+    // handshake time cannot end a silent client there.
+    #[cfg(unix)]
     #[test]
-    fn handshake_timeout_is_within_five_second_deadline() {
-        // The handshake timeout must be short enough that
-        // the connection is guaranteed to close within 5 seconds even with
-        // OS overhead (thread scheduling, timer slack, cleanup).
+    fn a_client_that_sends_no_hello_is_closed_when_the_handshake_time_is_up() {
+        let (mut client_stream, server_stream, _path) =
+            local_stream_pair("client-handshake-silent");
+        let (server_event_tx, _server_event_rx) = mpsc::channel(4);
+        let should_quit = Arc::new(AtomicBool::new(false));
+        let handle = std::thread::spawn(move || {
+            handle_client_handshake_within(
+                server_stream,
+                44,
+                &server_event_tx,
+                &should_quit,
+                Duration::from_millis(150),
+            )
+        });
+        client_stream
+            .set_recv_timeout(Some(Duration::from_secs(10)))
+            .expect("recv timeout");
+
+        let started = std::time::Instant::now();
+        let read: Result<ServerMessage, _> =
+            protocol::read_message(&mut client_stream, MAX_FRAME_SIZE);
+
         assert!(
-            HANDSHAKE_TIMEOUT < Duration::from_secs(5),
-            "HANDSHAKE_TIMEOUT ({:?}) must be less than 5 seconds to guarantee \
-             connection close within the 5-second deadline",
-            HANDSHAKE_TIMEOUT
+            matches!(read, Err(protocol::FramingError::UnexpectedEof)),
+            "the server closes the connection of a client that never said hello: {read:?}"
         );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the server closed the connection, not our read timeout: {:?}",
+            started.elapsed()
+        );
+        handle
+            .join()
+            .unwrap()
+            .expect("a silent client is not a server error");
     }
 }

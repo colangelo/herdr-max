@@ -107,6 +107,11 @@ impl App {
     }
 
     pub(crate) fn start_git_status_refresh_if_due(&mut self, now: Instant) {
+        // A view's folders are the far Mac's: no git read here (D6).
+        #[cfg(unix)]
+        if self.view.is_some() {
+            return;
+        }
         let Some(deadline) = self.git_refresh_deadline() else {
             return;
         };
@@ -343,6 +348,7 @@ mod tests {
             snapshot: crate::workspace::WorkspaceGitStatusSnapshot {
                 auto_label: "/".into(),
                 branch: Some("main".into()),
+                detached_head: None,
                 ahead_behind: None,
                 space: Some(crate::workspace::GitSpaceMetadata {
                     key: "/.git".into(),
@@ -432,6 +438,7 @@ mod tests {
             snapshot: crate::workspace::WorkspaceGitStatusSnapshot {
                 auto_label: "stale".into(),
                 branch: None,
+                detached_head: None,
                 ahead_behind: None,
                 space: None,
             },

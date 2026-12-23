@@ -1,5 +1,9 @@
 use std::io;
 
+/// The longest an agent's version probe may run before it is stopped; a hang
+/// reads as an unverifiable version, which installs with a warning.
+const AGENT_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 pub(crate) struct AgentVersionRequirement {
     pub label: &'static str,
     pub binary: &'static str,
@@ -47,10 +51,12 @@ pub(crate) fn enforce_agent_version(
     requirement: &AgentVersionRequirement,
 ) -> io::Result<Option<String>> {
     let probe = format!("{} {}", requirement.binary, requirement.args.join(" "));
-    let output = match crate::noninteractive_process::command(requirement.binary)
-        .args(requirement.args)
-        .output()
-    {
+    let mut command = crate::noninteractive_process::command(requirement.binary);
+    command.args(requirement.args);
+    let output = match crate::noninteractive_process::output_with_timeout(
+        &mut command,
+        AGENT_VERSION_TIMEOUT,
+    ) {
         Ok(output) if output.status.success() => output,
         _ => {
             return Ok(Some(format!(

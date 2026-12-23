@@ -24,8 +24,13 @@ pub(crate) use super::unix_common::{
 };
 
 mod bootstrap;
-pub(crate) use bootstrap::{configure_server_daemon_context, prepare_server_process};
+pub(crate) use bootstrap::{
+    configure_server_daemon_context, holds_user_context, keep_server_context_through_launchd,
+    leave_ssh_login_for_user_context, macos_services, prepare_server_process,
+};
 
+mod host_stats;
+pub(crate) use host_stats::{cpu_sample, load_average, memory_usage, uptime_seconds};
 mod shutdown;
 pub(crate) use shutdown::monitor_host_shutdown;
 mod power;
@@ -33,6 +38,11 @@ pub(crate) use power::monitor_host_power;
 
 mod launchd_spawn;
 pub(crate) use launchd_spawn::{leave_launchd_job, spawn_launchd_job};
+
+mod disclaimed_spawn;
+pub(crate) use disclaimed_spawn::spawn_disclaimed_daemon;
+pub(crate) mod pane_anchor;
+pub(crate) mod pane_job;
 
 #[cfg(test)]
 mod config_file_tests;
@@ -183,7 +193,9 @@ pub(crate) fn write_config_temporary(
     output.sync_all()
 }
 
+// `proc_listpids` selectors from <sys/proc_info.h>.
 const PROC_PGRP_ONLY: u32 = 2;
+const PROC_PPID_ONLY: u32 = 6;
 const SERVER_NOFILE_LIMIT_TARGET: libc::rlim_t = 8192;
 
 pub(crate) fn should_draw_host_cursor_by_default() -> bool {
@@ -427,8 +439,16 @@ fn target_nofile_soft_limit(
     (current < target).then_some(target)
 }
 
-pub(crate) fn available_pane_shell(child_pid: u32) -> Option<String> {
-    super::available_pane_shell_from_job(child_pid, foreground_job(child_pid)?)
+pub(crate) fn available_pane_shell(
+    child_pid: u32,
+    is_wrapper: impl Fn(&super::ForegroundProcess) -> bool,
+) -> Option<String> {
+    super::available_pane_shell_behind_wrapper(
+        child_pid,
+        foreground_job(child_pid)?,
+        is_wrapper,
+        nested_foreground_job_with_owner,
+    )
 }
 
 /// Collect the foreground terminal job for a given child PID.
@@ -491,7 +511,115 @@ pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJo
     })
 }
 
+/// The foreground job of the PTY this process owns, or `None` when it owns no
+/// PTY of its own.
+pub fn nested_foreground_job(pid: u32) -> Option<ForegroundJob> {
+    nested_foreground_job_with_owner(pid).map(|(_, job)| job)
+}
+
+/// `nested_foreground_job`, also naming the child that owns the nested PTY.
+pub fn nested_foreground_job_with_owner(pid: u32) -> Option<(u32, ForegroundJob)> {
+    if pid == 0 {
+        return None;
+    }
+
+    let parent_terminal = controlling_terminal(pid)?;
+    super::nested_foreground_job_from_children(
+        parent_terminal,
+        child_pids(pid)
+            .into_iter()
+            .map(|child| (child, controlling_terminal(child))),
+        foreground_job,
+    )
+}
+
+/// Device id of a process's controlling terminal, or `None` when it has none.
+///
+/// The kernel reports "no controlling terminal" as `NODEV`, i.e. `(dev_t)-1`.
+fn controlling_terminal(pid: u32) -> Option<u64> {
+    let terminal = process_bsdinfo(pid)?.e_tdev;
+    (terminal != u32::MAX).then_some(u64::from(terminal))
+}
+
+/// The device id of `pid`'s controlling terminal, read from the process
+/// table alone: no filesystem lookup (fork issue 471).
+pub(super) fn controlling_terminal_id(pid: u32) -> Option<u64> {
+    controlling_terminal(pid)
+}
+
+/// The controlling terminal of `pid` as a path under `/dev` and its device id
+/// (openspec/changes/core-status-mirror, D4). The path comes from the
+/// program's own standard streams through `proc_pidfdinfo`, as `lsof` reads
+/// it, never from `devname`: that scans `/dev` and stats every node, and one
+/// wedged tty node there hung the whole server loop (fork issue 471).
+pub(super) fn controlling_terminal_device(pid: u32) -> Option<(PathBuf, u64)> {
+    let device = controlling_terminal(pid)?;
+    (0..3).find_map(|fd| {
+        let (path, rdev) = open_fd_vnode_path(pid, fd)?;
+        (rdev == device && path.starts_with("/dev/")).then_some((path, device))
+    })
+}
+
+/// `struct proc_fileinfo` from `<sys/proc_info.h>`; the libc crate has no
+/// binding for it.
+#[repr(C)]
+struct ProcFileInfo {
+    fi_openflags: u32,
+    fi_status: u32,
+    fi_offset: libc::off_t,
+    fi_type: i32,
+    fi_guardflags: u32,
+}
+
+/// `struct vnode_fdinfowithpath` from `<sys/proc_info.h>`.
+#[repr(C)]
+struct VnodeFdInfoWithPath {
+    pfi: ProcFileInfo,
+    pvip: libc::vnode_info_path,
+}
+
+/// `PROC_PIDFDVNODEPATHINFO` from `<sys/proc_info.h>`.
+const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+
+/// The path and device id of the vnode behind descriptor `fd` of `pid`, when
+/// it is one this user may read.
+fn open_fd_vnode_path(pid: u32, fd: libc::c_int) -> Option<(PathBuf, u64)> {
+    let mut info = std::mem::MaybeUninit::<VnodeFdInfoWithPath>::zeroed();
+    let size = std::mem::size_of::<VnodeFdInfoWithPath>() as libc::c_int;
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let returned = unsafe {
+        libc::proc_pidfdinfo(
+            pid,
+            fd,
+            PROC_PIDFDVNODEPATHINFO,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if returned != size {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    let rdev = u64::from(info.pvip.vip_vi.vi_stat.vst_rdev);
+    let raw = &info.pvip.vip_path;
+    let bytes = unsafe {
+        std::slice::from_raw_parts(raw.as_ptr().cast::<u8>(), std::mem::size_of_val(raw))
+    };
+    let end = bytes.iter().position(|&byte| byte == 0)?;
+    (end > 0).then(|| (PathBuf::from(OsStr::from_bytes(&bytes[..end])), rdev))
+}
+
 fn process_group_pids(process_group_id: u32) -> Vec<u32> {
+    listed_pids(PROC_PGRP_ONLY, process_group_id)
+}
+
+fn child_pids(parent_pid: u32) -> Vec<u32> {
+    listed_pids(PROC_PPID_ONLY, parent_pid)
+}
+
+/// Run `proc_listpids` for one selector, growing the buffer until the kernel
+/// stops filling it completely.
+fn listed_pids(selector: u32, value: u32) -> Vec<u32> {
     let mut capacity = 16usize;
 
     for _ in 0..8 {
@@ -499,8 +627,8 @@ fn process_group_pids(process_group_id: u32) -> Vec<u32> {
         let buffer_bytes = pids.len() * std::mem::size_of::<libc::pid_t>();
         let returned_bytes = unsafe {
             libc::proc_listpids(
-                PROC_PGRP_ONLY,
-                process_group_id,
+                selector,
+                value,
                 pids.as_mut_ptr() as *mut libc::c_void,
                 buffer_bytes as libc::c_int,
             )
@@ -932,6 +1060,31 @@ pub fn process_start_token(pid: u32) -> Option<u64> {
     process_bsdinfo(pid).map(|info| bsdinfo_start_token(&info))
 }
 
+/// `pid`'s start token, or `NoSuchProcess` only when the kernel says so
+/// (`ESRCH`); any other failure is `Unknown`.
+pub fn process_start(pid: u32) -> super::ProcessStart {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let ret = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size,
+        )
+    };
+    if ret == size {
+        return super::ProcessStart::Started(bsdinfo_start_token(&info));
+    }
+    let errno = std::io::Error::last_os_error().raw_os_error();
+    if pid > 0 && ret <= 0 && errno == Some(libc::ESRCH) {
+        super::ProcessStart::NoSuchProcess
+    } else {
+        super::ProcessStart::Unknown
+    }
+}
+
 /// Process group of `pid` while that same process, matched by its start
 /// token, is alive on the terminal of the pane shell `shell_pid`. A stopped or
 /// backgrounded job still counts.
@@ -942,6 +1095,13 @@ pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Op
         && bsdinfo_start_token(&process) == start_token
         && process.e_tdev == shell.e_tdev)
         .then_some(process.pbi_pgid)
+}
+
+/// When `pid` started, in unix seconds; `None` when it does not run or the
+/// probe fails.
+pub fn process_started_at(pid: u32) -> Option<f64> {
+    let info = process_bsdinfo(pid)?;
+    Some(info.pbi_start_tvsec as f64 + info.pbi_start_tvusec as f64 / 1_000_000.0)
 }
 
 fn bsdinfo_start_token(info: &libc::proc_bsdinfo) -> u64 {
@@ -965,9 +1125,32 @@ pub(super) fn socket_peer_pid(fd: RawFd) -> Option<u32> {
     (result == 0 && pid > 0).then_some(pid as u32)
 }
 
+/// The effective uid of the process on the other end of a Unix socket.
+pub(super) fn socket_peer_uid(fd: RawFd) -> Option<u32> {
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    let result = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
+    (result == 0).then_some(uid)
+}
+
+/// Fills `buf` from the OS random source.
+pub(super) fn fill_random(buf: &mut [u8]) -> std::io::Result<()> {
+    // SAFETY: fills the buffer with random bytes; never fails.
+    unsafe { libc::arc4random_buf(buf.as_mut_ptr().cast(), buf.len()) };
+    Ok(())
+}
+
 pub(super) fn process_name_and_parent(pid: u32) -> Option<(String, u32)> {
     let info = process_bsdinfo(pid)?;
     Some((comm_from_bsdinfo(&info)?, info.pbi_ppid))
+}
+
+/// When a process started, in unix ms.
+pub fn process_started_at_ms(pid: u32) -> Option<i64> {
+    let info = process_bsdinfo(pid)?;
+    let secs = i64::try_from(info.pbi_start_tvsec).ok()?;
+    let micros = i64::try_from(info.pbi_start_tvusec).ok()?;
+    Some(secs.saturating_mul(1000).saturating_add(micros / 1000))
 }
 
 fn process_bsdinfo(pid: u32) -> Option<libc::proc_bsdinfo> {
@@ -1013,6 +1196,15 @@ pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
     }
     let buf = kern_procargs2(pid)?;
     super::parse_agent_env_hint(procargs2_env(&buf)?)
+}
+
+/// The value of one environment variable of a process.
+pub fn process_env_var(pid: u32, name: &str) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let buf = kern_procargs2(pid)?;
+    super::env_block_value(procargs2_env(&buf)?, name)
 }
 
 fn procargs2_argv_start(rest: &[u8]) -> Option<usize> {
@@ -1185,12 +1377,63 @@ pub fn signal_processes(pids: &[u32], signal: Signal) {
     };
 
     for &pid in pids {
-        if pid == 0 {
+        // 1 is init or launchd; above i32::MAX a pid_t is negative, which
+        // kill reads as a process group.
+        if pid <= 1 || pid > i32::MAX as u32 {
             continue;
         }
         unsafe {
             libc::kill(pid as libc::c_int, sig);
         }
+    }
+}
+
+/// Whether `pid` still runs: it exists and is not a zombie that its parent
+/// has yet to reap. A process that exited is gone for a caller waiting on it,
+/// even while its parent holds its exit status.
+pub fn process_running(pid: u32) -> bool {
+    if !process_exists(pid) {
+        return false;
+    }
+    match process_bsdinfo(pid) {
+        Some(info) => info.pbi_status != libc::SZOMB,
+        // proc_pidinfo answers ESRCH for a zombie that kill(pid, 0) still finds.
+        None => std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH),
+    }
+}
+
+/// Signals `process` only while its pid has its start token (fork issue
+/// 409). macOS has no process descriptor to signal through, so the token is
+/// read right before `kill`; only the gap between the two calls is unchecked.
+pub fn signal_listed_process(process: super::ProgramIdentity, signal: Signal) {
+    if process_start(process.pid) == super::ProcessStart::Started(process.started) {
+        signal_processes(&[process.pid], signal);
+    }
+}
+
+/// Moves `source` to `destination` unless a file is already there
+/// (renamex_np with RENAME_EXCL). An error of kind `AlreadyExists` means
+/// `destination` was kept; `Unsupported` means the filesystem has no such
+/// rename.
+pub(crate) fn rename_no_replace(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
+    let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and live across the call.
+    let result =
+        unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOTSUP) => {
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, err))
+        }
+        _ => Err(err),
     }
 }
 
@@ -1209,6 +1452,37 @@ pub fn process_exists(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_descriptor_names_its_terminal_without_a_dev_scan() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (mut master_fd, mut slave_fd) = (-1, -1);
+        let opened = unsafe {
+            libc::openpty(
+                &mut master_fd,
+                &mut slave_fd,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(opened, 0, "openpty");
+        let slave = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(slave_fd) };
+        let master = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(master_fd) };
+        let name = unsafe { std::ffi::CStr::from_ptr(libc::ptsname(master_fd)) }
+            .to_str()
+            .expect("pty name")
+            .to_owned();
+        let device = slave.metadata().expect("fstat slave").rdev();
+
+        let (path, rdev) =
+            open_fd_vnode_path(std::process::id(), slave_fd).expect("our own descriptor");
+        assert_eq!(path, PathBuf::from(&name));
+        assert_eq!(rdev, device);
+        assert_eq!(open_fd_vnode_path(std::process::id(), -1), None);
+        drop((slave, master));
+    }
 
     #[test]
     fn nofile_target_raises_low_soft_limit_to_cap_when_hard_is_unlimited() {

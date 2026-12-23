@@ -5,8 +5,9 @@ use crate::api::schema::agents::{
     AgentSendKeysProjection, AgentStartProjection, AgentWaitProjection,
 };
 use crate::api::schema::{
-    AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentStatus, AgentTarget, AgentWaitParams, ReadFormat, ReadSource, READ_FORMATS, READ_SOURCES,
+    AgentListParams, AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams,
+    AgentStartParams, AgentStatus, AgentTarget, AgentWaitParams, ReadFormat, ReadSource,
+    READ_FORMATS, READ_SOURCES,
 };
 pub(crate) use crate::cli::projection::optional_text;
 use crate::cli::projection::{
@@ -225,7 +226,9 @@ cli_projection! {
 }
 
 pub(crate) enum Operation {
-    List,
+    List(AgentListParams),
+    Pin(AgentTarget),
+    Unpin(AgentTarget),
     Get(AgentTarget),
     Focus(AgentTarget),
     Read(AgentReadParams),
@@ -243,10 +246,13 @@ fn leaf(name: &'static str, arguments: Vec<clap::Arg>, about: &'static str) -> C
 }
 
 pub(crate) fn command() -> Command {
-    Command::new("agent")
+    let mut command = Command::new("agent")
         .about("Control and inspect agent panes")
         .subcommand_required(true)
-        .subcommand(leaf("list", Vec::new(), "List agents"))
+        .subcommand(leaf("list", { let mut arguments = AgentListProjection::arguments(); arguments.push(clap::Arg::new("json").long("json").action(clap::ArgAction::SetTrue)); arguments }, "List agents"))
+        .subcommand(leaf("pin", TargetProjection::arguments(), "Pin an agent to the top of the agent panel"))
+        .subcommand(leaf("unpin", TargetProjection::arguments(), "Unpin an agent"))
+        .subcommand(message_command())
         .subcommand(leaf("get", TargetProjection::arguments(), "Show an agent"))
         .subcommand(leaf("focus", TargetProjection::arguments(), "Focus an agent"))
         .subcommand(leaf("read", AgentReadProjection::arguments(), "Read agent terminal output")
@@ -269,7 +275,24 @@ pub(crate) fn command() -> Command {
         .subcommand(leaf("attach", AttachProjection::arguments(), "Attach directly to an agent terminal")
             .override_usage("herdr agent attach <TARGET> [OPTIONS]"))
         .subcommand(leaf("explain", ExplainProjection::arguments(), "Explain agent detection state")
-            .group(ArgGroup::new("explain_source").args(["target", "file"]).required(true)))
+            .group(ArgGroup::new("explain_source").args(["target", "file"]).required(true)));
+    let commands = crate::cli::fork_help::ordered(
+        command.get_subcommands().cloned(),
+        &[
+            ("message", "send-keys", true),
+            ("pin", "focus", true),
+            ("unpin", "pin", true),
+        ],
+    );
+    for (index, child) in commands.iter().enumerate() {
+        command = command.mut_subcommand(child.get_name(), |child| child.display_order(index));
+    }
+    for name in ["pin", "unpin"] {
+        command = command.mut_subcommand(name, |command| {
+            command.mut_arg("target", |argument| argument.value_name("target"))
+        });
+    }
+    command
 }
 
 pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError> {
@@ -277,7 +300,9 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         return Err(ParseError::Usage("missing agent command".into()));
     };
     Ok(match name {
-        "list" => Operation::List,
+        "list" => Operation::List(AgentListProjection::from_matches(matches)?),
+        "pin" => Operation::Pin(TargetProjection::from_matches(matches)?),
+        "unpin" => Operation::Unpin(TargetProjection::from_matches(matches)?),
         "get" => Operation::Get(TargetProjection::from_matches(matches)?),
         "focus" => Operation::Focus(TargetProjection::from_matches(matches)?),
         "read" => {
@@ -308,4 +333,41 @@ mod choice_tests {
     fn agent_statuses_cover_every_api_value() {
         crate::cli::projection::assert_choices_cover_api_enum(super::STATUSES);
     }
+}
+
+cli_projection! { pub(crate) AgentListProjection for AgentListParams {
+    input_box => Field::new(false).input(crate::cli::projection::boolean("input-box", true)),
+} }
+fn message_command() -> Command {
+    Command::new("message")
+        .about("Send one line of text to an agent, typed as you or as a note")
+        .override_usage("herdr agent message <TARGET> <TEXT> [OPTIONS]\n       herdr agent message <TARGET> --answer KEY")
+        .arg(clap::Arg::new("target").value_name("TARGET").required(true))
+        .arg(
+            clap::Arg::new("text")
+                .value_name("TEXT")
+                .num_args(0..)
+                .allow_hyphen_values(true),
+        )
+        .arg(
+            clap::Arg::new("note")
+                .long("note")
+                .help("Send a peer message through the note command instead of typing the text")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
+            clap::Arg::new("interrupt")
+                .long("interrupt")
+                .help("Interrupt a working agent first")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(clap::Arg::new("answer").long("answer").value_name("KEY").help("Press this option's key for an agent blocked on a prompt, instead of typing text"))
+        .after_help("Typed text goes in as typing, in pieces, then Enter, so it works with agents that collapse a large paste. A working agent takes it at its next pause unless --interrupt is given. Free text is refused for an agent that is blocked on a prompt; answer it with --answer. A note is delivered by palette.send.note_command (unset by default, which turns notes off) and approves nothing.")
+}
+pub(crate) fn raw() -> Input<ReadFormat> {
+    Input::flag("raw", |slot, _| {
+        *slot = ReadFormat::Ansi;
+        Ok(())
+    })
+    .hidden()
 }

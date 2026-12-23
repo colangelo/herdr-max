@@ -1,0 +1,25 @@
+# The Rex server this adapter was tested against (D4). `herdr_rex.py pin` prints a fresh
+# one; commit it only after `just rex-viewer-smoke` passes on that Rex version.
+[rex]
+version = "1.0.2-preview.2"
+api_revision = 37
+
+# sha256 of the name + input/args schema + output schema of `rex api describe <method> --json`
+[digests]
+"block.close" = "ef85788ccec081be177b12a2d354284c85e6e37503515e9dc7877059233c80a5"
+"com.superlogical.terminal.format" = "d5958b9ece82d953a084f0818b58b84eb6527d0efa50d05eabd7df3cd1a3c205"
+"com.superlogical.terminal.process" = "47e9d3035b05ef03f3b2fb178a44d01071b350dd0d24a97db258c49667075d34"
+"server.version" = "49880893e26790374b16f9c5fbccf780352613f6dfdd19b995ded783823fe3d9"
+"session.create" = "8d7c1b1c57597b7ae91963afe369852ee3901f429c74556ad814775fa2339d27"
+"session.destroy" = "706b7882105d21c0539706a105e8756666ff399a708b7c52bd34215eb7d39186"
+"session.list" = "a038cca7c2f3f33ebb37307713b31e03a84ea0103c2394d30859126bbd1f227b"
+"session.move_window" = "4bc115eec3a4beca685d49cb13604408241d976b8584edff2ec1de27166b26aa"
+"session.new_split" = "bdef0037ee9972d1adf4b18acbcd90f8060130c39c722ee0fde742005b292db0"
+"session.new_window" = "8bb6744b7e43fa15c641fd8995d313a9b32bbd43ea05cbea64e722379c2387dc"
+"session.resize_pane" = "d91c31861fee2a27e47661d535d39a7a4b66810e83cce34f4c0e2ec005871d5e"
+"session.set_block_label" = "4d6ed2b3d95e4ed04f28067265b36f213352af04aba23a9364274d969220992c"
+"session.set_label" = "4cde5a8fc1b161ce587b0bbd8bd1983e6f21c13e21a0573cf947a5d2b42122d9"
+"session.set_window_label" = "522c2cffde6a9f44172ae4af3cdc78643ff8401563c62db7511b399a10869438"
+"session.swap_blocks" = "ccf2cd2c8cb55036bbfd0c8e647456fbc7167d495936ddd73cdaa1c0c3dd9234"
+"session.view" = "e84c0e5e74abcd1ef01620eb6b6c92e6026f018284ce9470c44f87cdc8005b25"
+"session.zoom_block" = "11971bf3687e46b68395587432cb196444a665da48a5e8feb45ce175afa89e21"

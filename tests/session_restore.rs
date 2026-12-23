@@ -62,7 +62,7 @@ fn server_restores_while_git_metadata_is_blocked() {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let base = PathBuf::from(format!("/tmp/herdr-restore-{}-{nonce}", std::process::id()));
+        let base = support::test_tmp_dir(&format!("herdr-restore-{}-{nonce}", std::process::id()));
         fs::create_dir_all(&base).unwrap();
         let base = fs::canonicalize(base).unwrap();
         let config_home = base.join("config");
@@ -98,12 +98,17 @@ fn server_restores_while_git_metadata_is_blocked() {
             })
         });
         let healthy = base.join("healthy");
-        assert!(Command::new("git")
+        let init = Command::new("git")
             .args(["init", "--quiet", "--initial-branch=main"])
             .arg(&healthy)
-            .status()
-            .unwrap()
-            .success());
+            .output()
+            .unwrap();
+        assert!(
+            init.status.success(),
+            "git init failed ({}): {}",
+            init.status,
+            String::from_utf8_lossy(&init.stderr)
+        );
         let healthy_membership = serde_json::json!({
             "key": healthy.join(".git"), "label": "healthy", "repo_root": healthy,
             "checkout_path": healthy, "is_linked_worktree": false
@@ -127,7 +132,9 @@ fn server_restores_while_git_metadata_is_blocked() {
         fs::write(data_dir.join("config.toml"),
             "onboarding = false\n[terminal]\ndefault_shell = \"/bin/sh\"\n[ui.sidebar.spaces]\nrows = [[\"workspace\"]]\n").unwrap();
         support::register_runtime_dir(&runtime_dir);
-        let child = Command::new(env!("CARGO_BIN_EXE_herdr"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_herdr"));
+        support::bind_server_to_test_process(&mut command);
+        let child = command
             .arg("server")
             .env("XDG_CONFIG_HOME", &config_home)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
@@ -144,7 +151,7 @@ fn server_restores_while_git_metadata_is_blocked() {
             .unwrap();
         support::register_spawned_herdr_pid(Some(child.id()));
         let mut herdr = RestoredServer { child, base };
-        support::wait_for_socket(&socket_path, Duration::from_secs(5));
+        support::wait_for_socket(&socket_path);
 
         let workspaces = restore_request(&socket_path, "workspace.list");
         let restored = &workspaces["result"]["workspaces"][0];

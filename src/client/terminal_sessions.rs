@@ -140,6 +140,7 @@ fn write_terminal_session_output(mut stream: LocalStream) -> io::Result<()> {
                     "full": frame.full,
                     "bytes": encoded,
                 });
+                // Not `cli::json_text`: this is a frame stream between our own processes, not far text printed for a person.
                 serde_json::to_writer(&mut stdout, &line)?;
                 stdout.write_all(b"\n")?;
                 stdout.flush()?;

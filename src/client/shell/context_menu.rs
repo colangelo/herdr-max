@@ -4,8 +4,11 @@ impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         use ClientContextMenuAction as Action;
 
-        let item = |label, action| ClientContextMenuItem { label, action };
-        match &self.target {
+        let item = |label: &'static str, action| ClientContextMenuItem {
+            label: label.into(),
+            action,
+        };
+        let mut items = match &self.target {
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -50,10 +53,18 @@ impl ClientContextMenuOverlay {
                 item("Rename", Action::Rename),
                 item("Close", Action::Close),
             ],
+            ClientContextMenuTarget::Agent { rename, .. } => {
+                if *rename {
+                    vec![item("Rename pane", Action::RenamePane)]
+                } else {
+                    Vec::new()
+                }
+            }
             ClientContextMenuTarget::Pane {
                 source_pane_id,
                 has_manual_label,
                 right_click_passthrough,
+                machines,
                 ..
             } => {
                 let mut items = vec![item("Rename pane", Action::RenamePane)];
@@ -66,6 +77,14 @@ impl ClientContextMenuOverlay {
                 items.extend([
                     item("Split right", Action::SplitRight),
                     item("Split down", Action::SplitDown),
+                ]);
+                items.extend(machines.iter().enumerate().map(|(index, (name, gate))| {
+                    ClientContextMenuItem {
+                        label: format!("Split right on {name} · {gate}").into(),
+                        action: Action::SplitOnMachine(index),
+                    }
+                }));
+                items.extend([
                     item("Zoom", Action::Zoom),
                     item(
                         if *right_click_passthrough {
@@ -79,7 +98,38 @@ impl ClientContextMenuOverlay {
                 ]);
                 items
             }
+        };
+        // Fork issue 276: bulk "mark read" entries, last in the menu.
+        match &self.target {
+            ClientContextMenuTarget::Workspace {
+                space_unread,
+                any_unread,
+                ..
+            } => {
+                if *space_unread {
+                    items.push(item("Mark space read", Action::MarkSpaceRead));
+                }
+                if *any_unread {
+                    items.push(item("Mark all read", Action::MarkAllRead));
+                }
+            }
+            ClientContextMenuTarget::Agent { any_unread, .. } if *any_unread => {
+                items.push(item("Mark all read", Action::MarkAllRead));
+            }
+            _ => {}
         }
+        let pinned = match &self.target {
+            ClientContextMenuTarget::Workspace { pinned, .. }
+            | ClientContextMenuTarget::Agent { pinned, .. } => *pinned,
+            _ => None,
+        };
+        if let Some(pinned) = pinned {
+            items.insert(
+                0,
+                item(if pinned { "Unpin" } else { "Pin" }, Action::TogglePin),
+            );
+        }
+        items
     }
 }
 
@@ -105,22 +155,94 @@ impl ClientShellState {
                 })
         });
         let close_group = super::sidebar::workspace_close_is_group(snapshot, workspace);
+        let can_mark_seen = self.endpoint_advertises_mark_seen();
+        let unread = |in_space: bool| {
+            can_mark_seen
+                && snapshot.agents.iter().any(|agent| {
+                    agent.agent_status == crate::api::schema::AgentStatus::Done
+                        && (!in_space || agent.workspace_id == workspace_id)
+                })
+        };
+        let space_unread = unread(true);
+        let any_unread = unread(false);
         let collapsed = worktree.is_some_and(|worktree| {
             self.group_is_collapsed(&self.active_endpoint_id, &worktree.key)
         });
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
+                pinned: snapshot
+                    .resource_facts
+                    .as_ref()
+                    .and_then(|f| f.workspace_pins.as_ref())
+                    .map(|pins| pins.contains_key(&workspace_id)),
                 workspace_id,
                 is_git: worktree.is_some() || workspace.branch.is_some(),
                 is_linked_worktree: worktree.is_some_and(|worktree| worktree.is_linked_worktree),
                 has_worktree_children,
                 close_group,
                 collapsed,
+                space_unread,
+                any_unread,
             },
             x,
             y,
             highlighted: 0,
         }));
+    }
+
+    /// Whether the active endpoint is a view of a core machine.
+    #[cfg(unix)]
+    fn active_endpoint_is_view(&self) -> bool {
+        matches!(
+            self.active_endpoint_id,
+            crate::client::endpoint::ClientEndpointId::Core(_)
+        )
+    }
+
+    #[cfg(not(unix))]
+    fn active_endpoint_is_view(&self) -> bool {
+        false
+    }
+
+    pub(super) fn open_agent_context_menu(&mut self, pane_id: String, x: u16, y: u16) {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        let Some(agent) = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.pane_id == pane_id)
+        else {
+            return;
+        };
+        let any_unread = self.endpoint_advertises_mark_seen()
+            && snapshot
+                .agents
+                .iter()
+                .any(|agent| agent.agent_status == crate::api::schema::AgentStatus::Done);
+        // A view renames only a pane of the tab the window shows.
+        let rename = !self.active_endpoint_is_view()
+            || snapshot.focused_tab_id.as_deref() == Some(agent.tab_id.as_str());
+        let menu = ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::Agent {
+                rename,
+                any_unread,
+                workspace_id: agent.workspace_id.clone(),
+                pinned: snapshot
+                    .resource_facts
+                    .as_ref()
+                    .and_then(|f| f.pane_pins.as_ref())
+                    .map(|pins| pins.contains_key(&pane_id)),
+                pane_id,
+            },
+            x,
+            y,
+            highlighted: 0,
+        };
+        // Nothing to offer: no menu rather than an empty one.
+        if !menu.items().is_empty() {
+            self.overlay = Some(ClientShellOverlay::ContextMenu(menu));
+        }
     }
 
     pub(super) fn open_tab_context_menu(&mut self, tab_id: String, x: u16, y: u16) {
@@ -160,6 +282,7 @@ impl ClientShellState {
                 source_pane_id,
                 has_manual_label: pane.label.is_some(),
                 right_click_passthrough: pane.right_click_passthrough,
+                machines: self.split_machines(),
             },
             x,
             y,
@@ -167,7 +290,93 @@ impl ClientShellState {
         }));
     }
 
-    pub(super) fn move_context_menu_selection(&mut self, delta: isize) {
+    /// The core machines a split from this endpoint may start on: the Local
+    /// endpoint's linked machines, only while Local advertises
+    /// `spawn_on_machine` (an older server would ignore `on` and start the
+    /// pane on its own host). Other endpoints offer none: their machines are
+    /// the far side's (core-phase5 C.5).
+    pub(super) fn split_machines(&self) -> Vec<(String, String)> {
+        let local = &ClientEndpointId::Local;
+        if &self.active_endpoint_id != local || !self.spawn_on_machine_endpoints.contains(local) {
+            return Vec::new();
+        }
+        self.local_core_machines.clone()
+    }
+
+    fn split_on_machine(
+        &mut self,
+        pane_id: String,
+        workspace_id: String,
+        machine: String,
+        outcome: &mut ClientShellInput,
+    ) {
+        use crate::api::schema::{Method, PaneSplitParams, SplitDirection};
+        self.push_endpoint_method(
+            Method::PaneSplit(PaneSplitParams {
+                workspace_id: Some(workspace_id),
+                target_pane_id: Some(pane_id),
+                direction: SplitDirection::Right,
+                ratio: None,
+                cwd: None,
+                focus: true,
+                right_click: Default::default(),
+                env: Default::default(),
+                on: Some(machine),
+            }),
+            outcome,
+        );
+    }
+
+    /// Fork issue 276: whether the connected endpoint advertises `pane.mark_seen`.
+    /// A missing method list cannot promise an additive method, so it hides the items.
+    fn endpoint_advertises_mark_seen(&self) -> bool {
+        let method = crate::api::schema::Method::PaneMarkSeen(Default::default());
+        self.endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .is_some_and(|endpoint| endpoint.methods.is_some())
+            && self.supports_endpoint_method(&method)
+    }
+
+    /// Acknowledge locally, then ask the server, so the JSON API agrees.
+    pub(super) fn mark_seen(
+        &mut self,
+        workspace_id: Option<String>,
+        outcome: &mut ClientShellInput,
+    ) {
+        self.acknowledge_agents_locally(workspace_id.as_deref());
+        self.push_endpoint_method(
+            crate::api::schema::Method::PaneMarkSeen(crate::api::schema::PaneMarkSeenParams {
+                workspace_id,
+            }),
+            outcome,
+        );
+    }
+
+    /// `done` is per client: clear this client's own completion bookkeeping
+    /// for the agents in scope (all agents when `workspace_id` is `None`).
+    fn acknowledge_agents_locally(&mut self, workspace_id: Option<&str>) {
+        let Some(endpoint) = self
+            .endpoints
+            .iter_mut()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+        else {
+            return;
+        };
+        if let Some(snapshot) = endpoint.snapshot.as_deref_mut() {
+            endpoint
+                .agent_presentation
+                .acknowledge_agents(snapshot, workspace_id);
+        }
+        if let Some(snapshot) = self.snapshot.as_deref_mut() {
+            endpoint
+                .agent_presentation
+                .acknowledge_agents(snapshot, workspace_id);
+        }
+    }
+
+    /// A shared list chord: a row, half the menu, or an end; clamped.
+    pub(super) fn chord_context_menu_selection(&mut self, chord: super::move_picker::Chord) {
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
             return;
         };
@@ -175,8 +384,7 @@ impl ClientShellState {
         if item_count == 0 {
             return;
         }
-        menu.highlighted = (menu.highlighted as isize + delta)
-            .clamp(0, item_count.saturating_sub(1) as isize) as usize;
+        menu.highlighted = chord.target(menu.highlighted, item_count, item_count);
     }
 
     pub(super) fn activate_context_menu_item(
@@ -197,10 +405,35 @@ impl ClientShellState {
                 close_group,
                 ..
             } => self.activate_workspace_context_action(workspace_id, close_group, action, outcome),
+            ClientContextMenuTarget::Agent {
+                pane_id,
+                workspace_id,
+                ..
+            } => self.activate_pane_context_action(
+                pane_id,
+                workspace_id,
+                None,
+                false,
+                action,
+                outcome,
+            ),
             ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id,
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
+            ClientContextMenuTarget::Pane {
+                pane_id,
+                workspace_id,
+                machines,
+                ..
+            } if matches!(action, ClientContextMenuAction::SplitOnMachine(_)) => {
+                let ClientContextMenuAction::SplitOnMachine(index) = action else {
+                    return;
+                };
+                if let Some((machine, _)) = machines.get(index) {
+                    self.split_on_machine(pane_id, workspace_id, machine.clone(), outcome);
+                }
+            }
             ClientContextMenuTarget::Pane {
                 pane_id,
                 workspace_id,
@@ -229,6 +462,7 @@ impl ClientShellState {
         use crate::input::KeybindAction;
 
         match action {
+            ClientContextMenuAction::TogglePin => self.toggle_workspace_pin(workspace_id, outcome),
             ClientContextMenuAction::Rename => {
                 let label = self
                     .snapshot
@@ -260,6 +494,8 @@ impl ClientShellState {
             ClientContextMenuAction::RemoveWorktree => {
                 self.begin_worktree_action_for(KeybindAction::RemoveWorktree, workspace_id, outcome)
             }
+            ClientContextMenuAction::MarkSpaceRead => self.mark_seen(Some(workspace_id), outcome),
+            ClientContextMenuAction::MarkAllRead => self.mark_seen(None, outcome),
             ClientContextMenuAction::ToggleGroup => {
                 let key = self.snapshot.as_deref().and_then(|snapshot| {
                     snapshot
@@ -326,6 +562,7 @@ impl ClientShellState {
                             focus: true,
                             label: None,
                             env: Default::default(),
+                            on: None,
                         }),
                         outcome,
                     );
@@ -370,6 +607,7 @@ impl ClientShellState {
         };
 
         match action {
+            ClientContextMenuAction::TogglePin => self.toggle_agent_pin(pane_id, outcome),
             ClientContextMenuAction::RenamePane => {
                 let label = self.snapshot.as_deref().and_then(|snapshot| {
                     snapshot
@@ -425,6 +663,7 @@ impl ClientShellState {
                         focus: true,
                         right_click: Default::default(),
                         env: Default::default(),
+                        on: None,
                     }),
                     outcome,
                 );
@@ -448,6 +687,7 @@ impl ClientShellState {
                 outcome,
             ),
             ClientContextMenuAction::ClosePane => self.request_pane_close(pane_id, outcome),
+            ClientContextMenuAction::MarkAllRead => self.mark_seen(None, outcome),
             _ => {}
         }
     }

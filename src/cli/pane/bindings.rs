@@ -4,9 +4,12 @@ use clap::{ArgMatches, Command};
 
 use crate::api::schema::panes::*;
 use crate::api::schema::{
-    Method, OutputMatch, PaneAgentState, PaneDirection, PaneTarget, PaneWaitForOutputParams,
-    ReadFormat, ReadSource, Request, SplitDirection, READ_FORMATS, READ_SOURCES,
+    AgentHintKind, AppliedLayoutPreset, LayoutApplyPresetParams, LayoutBalanceParams, LayoutPreset,
+    LayoutSetPresetParams, Method, OutputMatch, PaneAgentState, PaneCloseParams, PaneDirection,
+    PaneReportHintParams, PaneRespawnParams, PaneSyncParams, PaneTarget, PaneWaitForOutputParams,
+    ReadFormat, ReadSource, Request, SplitDirection, SyncMode, READ_FORMATS, READ_SOURCES,
 };
+use crate::api::schema::{EmptyParams, PaneOrphanParams, PaneRedrawParams};
 pub(crate) use crate::cli::projection::parse_choice;
 use crate::cli::projection::{choices, choices_where, Choice};
 
@@ -378,8 +381,34 @@ cli_projection! { pub(crate) PaneWaitProjection for PaneWaitForOutputParams {
     strip_ansi => Field::new(true).input(boolean("raw", false).help("Keep ANSI escape sequences while matching")),
 } }
 
+cli_projection! { pub(crate) PaneCloseProjection for PaneCloseParams {
+    pane_id => Field::new(String::new()).input(pane_id()),
+    force => Field::new(false).input(boolean("force", true)),
+} }
+
 cli_projection! { pub(crate) PaneTargetProjection for PaneTarget {
     pane_id => Field::new(String::new()).input(pane_id()),
+} }
+
+// Fork issue 347: herdr-core programs of this session that no pane shows.
+cli_projection! { pub(crate) PaneOrphanListProjection for EmptyParams {} }
+
+cli_projection! { pub(crate) PaneOrphanAdoptProjection for PaneOrphanParams {
+    terminal => Field::new(String::new()).input(Input::positional("terminal", 0, |slot, value| {
+        *slot = value.to_owned();
+        Ok(())
+    }).value_name("TERMINAL").required()),
+    core_session => Field::new(None).input(optional_text("core-session", "NAME").help("The core session the terminal lives in, when two list it")),
+    workspace_id => Field::new(None).input(optional_text("workspace", "ID").help("Show it in a new tab of this workspace instead of a new workspace")),
+} }
+
+cli_projection! { pub(crate) PaneOrphanEndProjection for PaneOrphanParams {
+    terminal => Field::new(String::new()).input(Input::positional("terminal", 0, |slot, value| {
+        *slot = value.to_owned();
+        Ok(())
+    }).value_name("TERMINAL").required()),
+    core_session => Field::new(None).input(optional_text("core-session", "NAME").help("The core session the terminal lives in, when two list it")),
+    workspace_id => Field::new(None::<String>),
 } }
 
 #[derive(Clone, Copy)]
@@ -401,14 +430,15 @@ pub(super) struct Leaf {
 impl Leaf {
     pub(super) fn command(&self) -> Command {
         let command = projection::command(self.name, (self.arguments)()).about(self.about);
-        match self.name {
+        let command = match self.name {
             "input" => command.group(clap::ArgGroup::new("selector").args(["pane_id", "pane", "current"]).required(true)),
             "move" => command.group(clap::ArgGroup::new("destination").args(["tab", "new-tab", "new-workspace"]).required(true)),
             "send-text" => command.after_help("next: herdr pane run <PANE_ID> <COMMAND> sends text and Enter in one call"),
             "send-keys" => command.after_help("Use esc as the canonical Escape key name; escape is also accepted."),
             "wait-output" => command.after_help("The selected snapshot is searched immediately, including existing output, then polled. Without --timeout, this waits indefinitely."),
             _ => command,
-        }
+        };
+        crate::cli::fork_help::pane_leaf(command)
     }
 
     pub(super) fn request(&self, args: &[String]) -> Result<Request, ParseError> {
@@ -451,6 +481,158 @@ macro_rules! leaf {
 }
 
 pub(super) const LEAVES: &[Leaf] = &[
+    // Fork issue 347: a herdr-core program no pane shows, seen, adopted
+    // into a new pane, or ended.
+    leaf!(
+        "orphans",
+        "List this session's herdr-core programs that no pane shows",
+        "cli:pane:orphans",
+        Json,
+        PaneOrphanListProjection,
+        PaneOrphanList
+    ),
+    leaf!(
+        "adopt",
+        "Show a herdr-core program that no pane shows in a new pane",
+        "cli:pane:adopt",
+        Json,
+        PaneOrphanAdoptProjection,
+        PaneOrphanAdopt
+    ),
+    leaf!(
+        "end-orphan",
+        "End a herdr-core program that no pane shows",
+        "cli:pane:end-orphan",
+        Json,
+        PaneOrphanEndProjection,
+        PaneOrphanEnd
+    ),
+    leaf!(
+        "clear",
+        "Clear a pane's saved scrollback",
+        "cli:request",
+        Quiet,
+        PaneClearScrollbackProjection,
+        PaneClearScrollback
+    ),
+    // Fork issue 522: every pane, or one, repaints at herdr's size.
+    leaf!(
+        "redraw",
+        "Make every pane (or the --pane one) repaint at herdr's size",
+        "cli:pane:redraw",
+        Json,
+        PaneRedrawProjection,
+        PaneRedraw
+    ),
+    // Fork issue 276: clear every unread pane, in one space or the session.
+    leaf!(
+        "mark-seen",
+        "Mark unread panes read, in one space or the whole session",
+        "cli:pane:mark-seen",
+        Json,
+        PaneMarkSeenProjection,
+        PaneMarkSeen
+    ),
+    // Fork: `--resume` sends `pane.respawn_agent`, which brings the pane's
+    // agent back from its saved session as a restore does
+    // (fork issue 238).
+    Leaf {
+        name: "respawn",
+        about: "Restart a pane's process in place",
+        id: "cli:pane:respawn",
+        output: Output::Json,
+        arguments: || {
+            let mut arguments = PaneRespawnProjection::arguments();
+            arguments.push(
+                clap::Arg::new("resume")
+                    .long("resume")
+                    .action(clap::ArgAction::SetTrue)
+                    .help("Start the pane's agent again from its saved session, as a restore does"),
+            );
+            // Fork: `--if-idle` sends `pane.respawn_if_idle`, the idle move
+            // onto the primary herdr-core session
+            // (fork issue 295, D9).
+            arguments.push(
+                clap::Arg::new("if_idle")
+                    .long("if-idle")
+                    .action(clap::ArgAction::SetTrue)
+                    .conflicts_with_all(["resume", "force"])
+                    .help("Move the pane onto the primary herdr-core session, only if it is idle"),
+            );
+            arguments.push(
+                clap::Arg::new("check")
+                    .long("check")
+                    .action(clap::ArgAction::SetTrue)
+                    .requires("if_idle")
+                    .help("With --if-idle: only say whether the pane would move"),
+            );
+            arguments
+        },
+        method: |matches| {
+            let params = PaneRespawnProjection::from_matches(matches)?;
+            Ok(if matches.get_flag("if_idle") {
+                Method::PaneRespawnIfIdle(crate::api::schema::PaneRespawnIfIdleParams {
+                    pane_id: params.pane_id,
+                    check_only: matches.get_flag("check"),
+                })
+            } else if matches.get_flag("resume") {
+                Method::PaneRespawnAgent(params)
+            } else {
+                Method::PaneRespawn(params)
+            })
+        },
+    },
+    Leaf {
+        name: "sync",
+        about: "Put a pane in or out of its tab's synced input",
+        id: "cli:pane:sync",
+        output: Output::Json,
+        arguments: PaneSyncProjection::arguments,
+        method: |matches| {
+            validate_sync_mode(matches)?;
+            PaneSyncProjection::from_matches(matches).map(Method::PaneSync)
+        },
+    },
+    Leaf {
+        name: "balance",
+        about: "Balance the pane layout",
+        id: "cli:pane:balance",
+        output: Output::Json,
+        arguments: LayoutBalanceProjection::arguments,
+        method: |matches| {
+            let mut params = LayoutBalanceProjection::from_matches(matches)?;
+            params.pane_id = super::caller_target(
+                matches,
+                params.pane_id,
+                crate::cli::target::caller_pane_id().as_deref(),
+                false,
+                false,
+            )?;
+            Ok(Method::LayoutBalance(params))
+        },
+    },
+    Leaf {
+        name: "report-hint",
+        about: "Report that an agent waits on a question or a permission, or that it stopped",
+        id: "cli:request",
+        output: Output::Quiet,
+        arguments: PaneReportHintProjection::arguments,
+        method: |matches| {
+            let params = PaneReportHintProjection::from_matches(matches)?;
+            if params.source.trim().is_empty() {
+                return Err(ParseError::Usage("missing required --source".into()));
+            }
+            if params.agent.trim().is_empty() {
+                return Err(ParseError::Usage("missing required --agent".into()));
+            }
+            if !params.clear && params.kind.is_none() {
+                return Err(ParseError::Usage(
+                    "give --kind, or --clear to end the hint".into(),
+                ));
+            }
+            Ok(Method::PaneReportHint(params))
+        },
+    },
     leaf!(
         "list",
         "List panes",
@@ -490,7 +672,15 @@ pub(super) const LEAVES: &[Leaf] = &[
         about: "Show pane layout information",
         id: "cli:pane:layout",
         output: Output::Json,
-        arguments: PaneLayoutProjection::arguments,
+        arguments: || {
+            let mut arguments = PaneLayoutProjection::arguments();
+            arguments.extend(
+                LayoutApplyPresetProjection::arguments()
+                    .into_iter()
+                    .filter(|arg| arg.get_id().as_str() == "preset"),
+            );
+            arguments
+        },
         method: |matches| {
             let mut params = PaneLayoutProjection::from_matches(matches)?;
             params.pane_id = super::caller_target(
@@ -500,7 +690,30 @@ pub(super) const LEAVES: &[Leaf] = &[
                 false,
                 false,
             )?;
-            Ok(Method::PaneLayout(params))
+            let Some(preset) = matches.get_one::<String>("preset") else {
+                return Ok(Method::PaneLayout(params));
+            };
+            let _ = preset;
+            let preset = LayoutApplyPresetProjection::from_matches(matches)?.preset;
+            match preset {
+                AppliedLayoutPreset::MainVertical => {
+                    Ok(Method::LayoutApplyPreset(LayoutApplyPresetParams {
+                        tab_id: None,
+                        pane_id: params.pane_id,
+                        preset,
+                    }))
+                }
+                _ => Ok(Method::LayoutSetPreset(LayoutSetPresetParams {
+                    tab_id: None,
+                    pane_id: params.pane_id,
+                    preset: match preset {
+                        AppliedLayoutPreset::EvenHorizontal => LayoutPreset::EvenHorizontal,
+                        AppliedLayoutPreset::EvenVertical => LayoutPreset::EvenVertical,
+                        AppliedLayoutPreset::Tiled => LayoutPreset::Tiled,
+                        AppliedLayoutPreset::MainVertical => unreachable!("handled above"),
+                    },
+                })),
+            }
         },
     },
     Leaf {
@@ -650,7 +863,7 @@ pub(super) const LEAVES: &[Leaf] = &[
         "Close a pane",
         "cli:pane:close",
         Json,
-        PaneTargetProjection,
+        PaneCloseProjection,
         PaneClose
     ),
     leaf!(
@@ -734,7 +947,16 @@ pub(super) const LEAVES: &[Leaf] = &[
 pub(super) fn command() -> Command {
     Command::new("pane")
         .about("Control terminal panes")
-        .subcommands(LEAVES.iter().map(Leaf::command))
+        .subcommands(crate::cli::fork_help::ordered(
+            LEAVES.iter().map(Leaf::command),
+            &[
+                ("sync", "zoom", true),
+                ("clear", "close", false),
+                ("respawn", "close", true),
+                ("report-hint", "report-metadata", true),
+                ("balance", "layout", true),
+            ],
+        ))
 }
 
 #[cfg(test)]
@@ -749,3 +971,107 @@ mod choice_tests {
         assert_choices_cover_api_enum(super::STATES);
     }
 }
+
+pub(crate) fn sync_mode() -> Field<SyncMode> {
+    Field::new(SyncMode::Toggle)
+        .input(
+            Input::flag("toggle", |slot, _| {
+                *slot = SyncMode::Toggle;
+                Ok(())
+            })
+            .configure(|arg| arg.conflicts_with_all(["on", "off"])),
+        )
+        .input(
+            Input::flag("on", |slot, _| {
+                *slot = SyncMode::On;
+                Ok(())
+            })
+            .configure(|arg| arg.conflicts_with_all(["off", "toggle"])),
+        )
+        .input(
+            Input::flag("off", |slot, _| {
+                *slot = SyncMode::Off;
+                Ok(())
+            })
+            .configure(|arg| arg.conflicts_with_all(["on", "toggle"])),
+        )
+}
+fn validate_sync_mode(matches: &ArgMatches) -> Result<(), ParseError> {
+    for name in ["on", "off", "toggle"] {
+        if matches
+            .indices_of(name)
+            .is_some_and(|indices| indices.len() > 1)
+        {
+            return Err(ParseError::Usage(
+                "provide only one of --toggle, --on, or --off".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+fn clear_target() -> Field<String> {
+    Field::new(crate::cli::target::caller_pane_id().unwrap_or_default())
+        .input(pane_id().configure(|arg| arg.required(false)))
+        .input(text("pane", "ID"))
+        .input(Input::flag("current", |slot, _| {
+            *slot = crate::cli::target::caller_pane_id().unwrap_or_default();
+            Ok(())
+        }))
+        .validate(|value| {
+            if value.is_empty() {
+                Err(ParseError::Usage(
+                    "no pane specified: pass <pane_id>, or use --current inside a herdr pane"
+                        .into(),
+                ))
+            } else {
+                Ok(())
+            }
+        })
+}
+fn layout_preset(value: &str) -> Result<AppliedLayoutPreset, ParseError> {
+    match value {
+        "even-h" | "even-horizontal" => Ok(AppliedLayoutPreset::EvenHorizontal),
+        "even-v" | "even-vertical" => Ok(AppliedLayoutPreset::EvenVertical),
+        "main-v" | "main-vertical" => Ok(AppliedLayoutPreset::MainVertical),
+        "tiled" => Ok(AppliedLayoutPreset::Tiled),
+        _ => Err(ParseError::Usage(format!("unknown layout preset: {value}"))),
+    }
+}
+cli_projection! { pub(crate) PaneClearScrollbackProjection for PaneTarget {
+    pane_id => clear_target(),
+} }
+cli_projection! { pub(crate) PaneRedrawProjection for PaneRedrawParams {
+    pane_id => Field::new(None::<String>).input(Input::value("pane", "PANE_ID", |slot, value| { *slot = Some(crate::cli::normalize_pane_id(value)); Ok(()) })),
+} }
+cli_projection! { pub(crate) PaneMarkSeenProjection for PaneMarkSeenParams {
+    workspace_id => Field::new(None::<String>).input(Input::value("workspace", "WORKSPACE_ID", |slot, value| { *slot = Some(crate::cli::normalize_workspace_id(value)); Ok(()) })),
+} }
+cli_projection! { pub(crate) PaneRespawnProjection for PaneRespawnParams {
+    pane_id => Field::new(String::new()).input(pane_id().value_name("pane_id")),
+    force => Field::new(false).input(boolean("force", true)),
+} }
+cli_projection! { pub(crate) PaneSyncProjection for PaneSyncParams {
+    pane_id => target(true),
+    mode => sync_mode(),
+} }
+cli_projection! { pub(crate) LayoutBalanceProjection for LayoutBalanceParams {
+    tab_id => Field::new(None::<String>), pane_id => target(false),
+} }
+cli_projection! { pub(crate) LayoutApplyPresetProjection for LayoutApplyPresetParams {
+    tab_id => Field::new(None::<String>), pane_id => target(false),
+    preset => Field::new(AppliedLayoutPreset::Tiled).input(Input::value("preset", "PRESET", |slot, value| { *slot = layout_preset(value)?; Ok(()) })
+        .configure(|arg| arg.visible_alias("set").display_order(0).value_parser(["even-horizontal", "even-h", "even-vertical", "even-v", "tiled", "main-vertical", "main-v"]))),
+} }
+cli_projection! { pub(crate) PaneReportHintProjection for PaneReportHintParams {
+    pane_id => Field::new(String::new()).input(pane_id()),
+    source => Field::new(String::new()).input(source()),
+    agent => Field::new(String::new()).input(text("agent", "LABEL").required()),
+    kind => Field::new(None::<AgentHintKind>).input(Input::value("kind", "question|permission", |slot, value| {
+        *slot = Some(match value { "question" => AgentHintKind::Question, "permission" => AgentHintKind::Permission,
+            _ => return Err(ParseError::Usage(format!("unknown hint kind: {value}"))), }); Ok(())
+    }).configure(|arg| arg.conflicts_with("clear").hide_possible_values(true).value_parser(crate::cli::fork_help::Values(crate::cli::fork_help::HINT_KINDS)))),
+    id => Field::new(None).input(optional_text("id", "ID")),
+    ttl_ms => Field::new(None).input(number("ttl-ms", "N")),
+    clear => Field::new(false).input(boolean("clear", true)),
+    seq => Field::new(None).input(number("seq", "N")),
+} }

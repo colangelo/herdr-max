@@ -42,7 +42,10 @@ fn write_delayed_shell_and_fake_pi(
     fs::create_dir_all(&bin).unwrap();
     fs::write(
         &delayed_shell,
-        format!("#!/bin/sh\n/bin/sleep {shell_delay_seconds}\nexec /bin/sh\n"),
+        format!(
+            "#!/bin/sh\n'{}' {shell_delay_seconds}\nexec /bin/sh\n",
+            readable_sleep(&bin).display()
+        ),
     )
     .unwrap();
     fs::write(
@@ -77,7 +80,7 @@ fn agent_start_waits_for_a_new_pane_shell_to_finish_initializing() {
         Some(&bin),
         &config,
     );
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     let seed = run_cli_json(
         &socket_path,
         &["workspace", "create", "--cwd", base.to_str().unwrap()],
@@ -146,7 +149,9 @@ fn agent_start_stops_retrying_when_the_pane_shell_stays_busy() {
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("herdr.sock");
-    let (bin, delayed_shell, invocations) = write_delayed_shell_and_fake_pi(&base, "2.3");
+    // The shell stays busy until the test ends the sleep, so no machine speed
+    // lets it free itself inside the CLI's retry window.
+    let (bin, delayed_shell, invocations) = write_delayed_shell_and_fake_pi(&base, "317");
     let config = format!(
         "onboarding = false\n[terminal]\ndefault_shell = {:?}\nshell_mode = \"non_login\"\n",
         delayed_shell.to_str().unwrap()
@@ -158,13 +163,32 @@ fn agent_start_stops_retrying_when_the_pane_shell_stays_busy() {
         Some(&bin),
         &config,
     );
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     let created = run_cli_json(
         &socket_path,
         &["workspace", "create", "--cwd", base.to_str().unwrap()],
     );
     let pane_id = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
 
+    let mut sleep_pid = None;
+    assert!(wait_until(
+        Duration::from_secs(10),
+        Duration::from_millis(20),
+        || {
+            let info = run_cli_json(&socket_path, &["pane", "process-info", "--pane", pane_id]);
+            sleep_pid = info["result"]["process_info"]["foreground_processes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|process| {
+                    process["argv"]
+                        .as_array()
+                        .is_some_and(|argv| argv.iter().any(|arg| arg == "317"))
+                })
+                .and_then(|process| process["pid"].as_u64());
+            sleep_pid.is_some()
+        },
+    ));
     let started_at = Instant::now();
     let unavailable = run_cli(
         &socket_path,
@@ -184,8 +208,15 @@ fn agent_start_stops_retrying_when_the_pane_shell_stays_busy() {
     let error: serde_json::Value = serde_json::from_slice(&unavailable.stderr).unwrap();
     assert_eq!(error["error"]["code"], "agent_pane_busy");
     assert!(started_at.elapsed() >= Duration::from_secs(2));
-    assert!(started_at.elapsed() < Duration::from_secs(4));
+    // Below the 8 s --timeout: the retry stopped, it did not time out.
+    assert!(started_at.elapsed() < Duration::from_secs(6));
     assert!(!invocations.exists());
+
+    let killed = std::process::Command::new("kill")
+        .arg(sleep_pid.unwrap().to_string())
+        .status()
+        .unwrap();
+    assert!(killed.success());
 
     let retried = run_cli_json(
         &socket_path,
@@ -233,7 +264,7 @@ fn agent_start_command_works() {
     fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
 
     let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     let created = run_cli_json(
         &socket_path,
         &["workspace", "create", "--cwd", base.to_str().unwrap()],
@@ -389,8 +420,6 @@ fn agent_start_command_works() {
     assert_eq!(blocked_prompt.status.code(), Some(1));
     let blocked_prompt: serde_json::Value = serde_json::from_slice(&blocked_prompt.stderr).unwrap();
     assert_eq!(blocked_prompt["error"]["code"], "agent_blocked");
-    thread::sleep(Duration::from_millis(400));
-    assert_eq!(fs::read(&captured_prompts).unwrap(), prompts_before_blocked);
 
     let report_agent = |state| {
         run_cli(
@@ -467,6 +496,22 @@ fn agent_start_command_works() {
     );
     let prompted: serde_json::Value = serde_json::from_slice(&prompted.stdout).unwrap();
     assert_eq!(prompted["result"]["type"], "agent_prompted");
+    // The blocked prompt was never submitted. The prompts the agent recorded
+    // arrive in order, so once the last one is recorded a wrongly submitted
+    // blocked prompt would already be in the file ahead of it.
+    assert!(wait_until(
+        Duration::from_secs(5),
+        Duration::from_millis(25),
+        || String::from_utf8_lossy(&fs::read(&captured_prompts).unwrap_or_default())
+            .ends_with("Review this diff\n")
+    ));
+    let recorded = fs::read(&captured_prompts).unwrap();
+    assert!(recorded.starts_with(&prompts_before_blocked));
+    assert_eq!(
+        String::from_utf8_lossy(&recorded[prompts_before_blocked.len()..]),
+        "finish active\nReview this diff\n",
+        "a prompt refused while blocked must not reach the agent"
+    );
 
     let duplicate = run_cli(
         &socket_path,
@@ -496,7 +541,7 @@ fn agent_start_rejects_a_shell_replaced_by_a_foreground_program() {
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("herdr.sock");
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     let created = run_cli_json(
         &socket_path,
         &["workspace", "create", "--cwd", base.to_str().unwrap()],
@@ -557,7 +602,7 @@ fn agent_start_timeout_releases_the_name_for_reuse() {
     fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
 
     let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     let created = run_cli_json(
         &socket_path,
         &["workspace", "create", "--cwd", base.to_str().unwrap()],
@@ -633,13 +678,16 @@ fn agent_start_reports_detected_kind_mismatch_before_released_name() {
     let fake_pi = bin.join("pi");
     fs::write(
         &fake_pi,
-        "#!/bin/sh\nHERDR_AGENT=codex exec /bin/sleep 10\n",
+        format!(
+            "#!/bin/sh\nHERDR_AGENT=codex exec '{}' 10\n",
+            readable_sleep(&bin).display()
+        ),
     )
     .unwrap();
     fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
 
     let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     let created = run_cli_json(
         &socket_path,
         &["workspace", "create", "--cwd", base.to_str().unwrap()],
@@ -707,12 +755,24 @@ fn agent_start_follows_its_named_terminal_when_the_pane_moves() {
     let socket_path = runtime_dir.join("herdr.sock");
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
+    // The fake agent shows itself only once the test has moved the pane, so
+    // the start (which settles a fixed delay after the agent shows) cannot
+    // finish on the old pane however slow the host is.
+    let moved_marker = base.join("moved");
     let fake_pi = bin.join("pi");
-    fs::write(&fake_pi, "#!/bin/sh\nHERDR_AGENT=pi exec /bin/sleep 10\n").unwrap();
+    fs::write(
+        &fake_pi,
+        format!(
+            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nHERDR_AGENT=pi exec '{}' 10\n",
+            moved_marker.display(),
+            readable_sleep(&bin).display()
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
 
     let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     let created = run_cli_json(
         &socket_path,
         &["workspace", "create", "--cwd", base.to_str().unwrap()],
@@ -739,8 +799,10 @@ fn agent_start_follows_its_named_terminal_when_the_pane_moves() {
             ],
         )
     });
+    // As long as the start itself may take (--timeout 8000): a busy host
+    // registers the agent later than 2 s.
     assert!(wait_until(
-        Duration::from_secs(2),
+        Duration::from_secs(8),
         Duration::from_millis(25),
         || run_cli(&socket_path, &["agent", "get", "worker"])
             .status
@@ -764,6 +826,7 @@ fn agent_start_follows_its_named_terminal_when_the_pane_moves() {
         "move failed: {}",
         String::from_utf8_lossy(&moved.stderr)
     );
+    fs::write(&moved_marker, "").unwrap();
 
     let started = starter.join().unwrap();
     assert!(
@@ -784,7 +847,7 @@ fn agent_start_and_rename_reject_invalid_names() {
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("herdr.sock");
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     let created = run_cli_json(
         &socket_path,
         &["workspace", "create", "--cwd", base.to_str().unwrap()],
@@ -845,7 +908,7 @@ fn agent_commands_work() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = run_cli(
         &socket_path,
@@ -1089,7 +1152,7 @@ fn agent_wait_returns_immediately_for_unseen_done_agent() {
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("herdr.sock");
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = run_cli_json(
         &socket_path,
@@ -1162,7 +1225,7 @@ fn agent_wait_tolerates_detection_uncertainty_and_pane_target_rename() {
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("herdr.sock");
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     let created = run_cli_json(
         &socket_path,
         &["workspace", "create", "--cwd", base.to_str().unwrap()],
@@ -1301,7 +1364,7 @@ fn agent_wait_pins_the_original_terminal_when_name_is_reused() {
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("herdr.sock");
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = run_cli_json(
         &socket_path,
@@ -1391,7 +1454,7 @@ fn agent_wait_ignores_other_panes_and_errors_when_its_pane_closes() {
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("herdr.sock");
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = run_cli_json(
         &socket_path,

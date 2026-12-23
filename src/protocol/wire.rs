@@ -19,6 +19,13 @@ use serde::{Deserialize, Serialize};
 /// Current protocol version. Bumped when wire format changes incompatibly.
 pub const PROTOCOL_VERSION: u32 = 22;
 
+/// The `ServerShutdown` reason a server sends its clients when it hands off to
+/// a new server. A client that sees it reconnects instead of exiting. The text
+/// is unchanged from earlier releases, so clients recognise it from older
+/// servers too.
+pub const LIVE_HANDOFF_SHUTDOWN_REASON: &str =
+    "live update in progress; reconnect after handoff completes";
+
 /// Maximum allowed frame payload size (2 MB). Frames larger than this are
 /// rejected to prevent denial-of-service via oversized length prefixes.
 pub const MAX_FRAME_SIZE: usize = 2 * 1024 * 1024;
@@ -914,6 +921,13 @@ where
 /// Initial resource projection used by the stable client-owned shell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientShellSnapshot {
+    /// JSON-only extension; deliberately omitted from every frozen core codec.
+    #[serde(skip)]
+    pub resource_facts: Option<super::ClientShellResourceFacts>,
+    /// JSON-only extension (fork issue 317 M2): a view's binding revision,
+    /// omitted from every frozen core codec.
+    #[serde(skip)]
+    pub view_binding: Option<u64>,
     /// Changes whenever the endpoint process restarts.
     pub boot_id: String,
     /// Monotonic replacement revision within one endpoint boot.
@@ -2725,6 +2739,106 @@ mod tests {
                 .expect("encoded server message should include enum tag")
         }
 
+        // Literal tags, taken from the variant order of ServerMessage in
+        // wire.rs at cc88b3b8 (feat: add stable client endpoint
+        // compatibility), the commit that froze generation 1; the same order
+        // is in preview-2026-09-06-9e9bc8a14466, the first published preview
+        // that contains it. Never regenerate these from the current enum.
+        assert_eq!(
+            tag(&ServerMessage::Welcome {
+                version: 0,
+                encoding: RenderEncoding::SemanticFrame,
+                error: None,
+            }),
+            0
+        );
+        assert_eq!(
+            tag(&ServerMessage::Terminal(TerminalFrame {
+                seq: 0,
+                width: 0,
+                height: 0,
+                full: false,
+                bytes: Vec::new(),
+            })),
+            1
+        );
+        assert_eq!(tag(&ServerMessage::Graphics { bytes: Vec::new() }), 2);
+        assert_eq!(tag(&ServerMessage::ServerShutdown { reason: None }), 3);
+        assert_eq!(
+            tag(&ServerMessage::Notify {
+                kind: NotifyKind::Sound,
+                message: String::new(),
+                body: None,
+            }),
+            4
+        );
+        assert_eq!(
+            tag(&ServerMessage::Clipboard {
+                data: String::new(),
+            }),
+            5
+        );
+        assert_eq!(tag(&ServerMessage::WindowTitle { title: None }), 6);
+        assert_eq!(tag(&ServerMessage::ReloadSoundConfig), 7);
+        assert_eq!(
+            tag(&ServerMessage::MouseCapture {
+                enabled: false,
+                sgr_pixels: false,
+            }),
+            8
+        );
+        assert_eq!(tag(&ServerMessage::TerminalBell { count: 0 }), 9);
+        assert_eq!(
+            tag(&ServerMessage::GraphicsFile {
+                path: String::new(),
+                expected_len: 0,
+                image_id: 0,
+                transfer_id: 0,
+                leading: Vec::new(),
+                control: String::new(),
+                surface_asset: None,
+            }),
+            10
+        );
+        assert_eq!(
+            tag(&ServerMessage::GraphicsTransmissionRetired {
+                transfer_id: 0,
+                image_id: 0,
+            }),
+            11
+        );
+        assert_eq!(
+            tag(&ServerMessage::ClientShellSnapshot(Box::new(
+                ClientShellSnapshot {
+                    resource_facts: None,
+                    view_binding: None,
+                    boot_id: String::new(),
+                    revision: 0,
+                    config_diagnostic: None,
+                    product_announcement: None,
+                    update_available: None,
+                    update_install_command: String::new(),
+                    server_keybindings_toml: None,
+                    latest_release_notes_available: false,
+                    integration_updates_available: false,
+                    worktree_directory: String::new(),
+                    release_notes: None,
+                    focused_workspace_id: None,
+                    focused_tab_id: None,
+                    focused_pane_id: None,
+                    tab_bar_right: Vec::new(),
+                    tab_bar_right_separator: String::new(),
+                    agent_view_label: None,
+                    agent_order: Vec::new(),
+                    workspaces: Vec::new(),
+                    tabs: Vec::new(),
+                    panes: Vec::new(),
+                    agents: Vec::new(),
+                    commands: Vec::new(),
+                }
+            ))),
+            12
+        );
         let empty_frame = || PaneSurfaceFrame {
             boot_id: "boot".into(),
             projection_revision: 1,
@@ -2744,10 +2858,31 @@ mod tests {
         };
         assert_eq!(tag(&ServerMessage::PaneSurface(empty_frame())), 13);
         assert_eq!(
+            tag(&ServerMessage::SemanticNotification(SemanticNotification {
+                kind: SemanticNotificationKind::NeedsAttention,
+                title: String::new(),
+                body: None,
+                sound: None,
+                agent: None,
+                workspace_id: None,
+                tab_id: None,
+                pane_id: None,
+                position: None,
+            })),
+            14
+        );
+        assert_eq!(
             tag(&ServerMessage::ClientShellError {
                 message: String::new(),
             }),
             15
+        );
+        assert_eq!(
+            tag(&ServerMessage::DirectTerminalKeyboardProtocol {
+                flags: 0,
+                modify_other_keys_level: 0,
+            }),
+            16
         );
         assert_eq!(
             tag(&ServerMessage::ClientShellKeyboardReportAll { enabled: false }),
@@ -2786,6 +2921,8 @@ mod tests {
     #[test]
     fn client_shell_snapshot_roundtrip() {
         let msg = ServerMessage::ClientShellSnapshot(Box::new(ClientShellSnapshot {
+            resource_facts: None,
+            view_binding: None,
             boot_id: "boot-1".into(),
             revision: 1,
             config_diagnostic: Some("endpoint config warning".into()),

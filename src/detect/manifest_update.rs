@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{agent_label, parse_agent_label, Agent};
 
-pub(crate) const MANIFEST_ENGINE_VERSION: u32 = 3;
+pub(crate) const MANIFEST_ENGINE_VERSION: u32 = 4;
 const DEFAULT_CATALOG_URL: &str = "https://herdr.dev/agent-detection/index.toml";
 const CATALOG_URL_ENV: &str = "HERDR_AGENT_DETECTION_MANIFEST_CATALOG_URL";
 const MAX_FETCH_BYTES: usize = 256 * 1024;
@@ -319,11 +319,19 @@ fn process_agent_manifest(
     let parsed = super::manifest::parse_remote_manifest_for_agent(agent, content)?;
     if let Some(current) = cached_remote_version(agent) {
         match parsed.version.cmp(&current) {
+            // The catalog index names the manifest each agent should run, and
+            // it passed full validation above. A lower version is therefore a
+            // correction (a mistyped high version, or a bad publish being
+            // rolled back), not a stale mirror to ignore: otherwise one bad
+            // high-version publish would pin every client until the user
+            // deleted the cache by hand (fork issue 456).
             Ordering::Less => {
-                return Err(format!(
-                    "remote version {} is older than cached {current}",
-                    parsed.version
-                ))
+                tracing::warn!(
+                    agent = agent_label(agent),
+                    remote = %parsed.version,
+                    cached = %current,
+                    "catalog serves an older manifest version than the cache; replacing the cache with it"
+                );
             }
             Ordering::Equal => {
                 let committed = fs::read_to_string(remote_manifest_path(agent)).unwrap_or_default();
@@ -506,9 +514,50 @@ fn catalog_url() -> String {
         .unwrap_or_else(|| DEFAULT_CATALOG_URL.to_string())
 }
 
+/// curl protocol pins for a catalog or manifest URL. The request itself is
+/// https-only except for a `file:` URL or a loopback `http:` URL (the
+/// `HERDR_AGENT_DETECTION_MANIFEST_CATALOG_URL` override, used for local
+/// catalogs and tests); every redirect is https-only in all cases, so a
+/// redirect can never downgrade to http or leave for another scheme.
+fn curl_protocol_args(url: &str) -> Result<[&'static str; 4], String> {
+    let lower = url.trim().to_ascii_lowercase();
+    let request_protocols = if lower.starts_with("https://") {
+        "=https"
+    } else if lower.starts_with("file://") {
+        "=file"
+    } else if is_loopback_http_url(&lower) {
+        "=http"
+    } else {
+        return Err(format!(
+            "refusing to fetch {url}: agent detection catalogs must use https"
+        ));
+    };
+    Ok(["--proto", request_protocols, "--proto-redir", "=https"])
+}
+
+fn is_loopback_http_url(lower_url: &str) -> bool {
+    let Some(rest) = lower_url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // `user@host` sends the request to `host`: a loopback name before the
+    // `@` is only credentials, so any userinfo is refused.
+    if authority.contains('@') {
+        return false;
+    }
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
 fn fetch_text(url: &str) -> Result<String, String> {
+    let protocol_args = curl_protocol_args(url)?;
     let max_fetch_bytes = MAX_FETCH_BYTES.to_string();
     let mut child = crate::noninteractive_process::curl_command()
+        .args(protocol_args)
         .args([
             "-sfL",
             "--retry",
@@ -633,6 +682,49 @@ contains = ["{contains}"]
         crate::detect::manifest::reload_manifests();
         let _ = fs::remove_dir_all(&dir);
         result
+    }
+
+    // Fork issue 139: a newer downloaded claude manifest must not shadow the
+    // bundled one that carries this fork's rules; codex still takes remote.
+    #[test]
+    fn a_newer_remote_never_shadows_a_fork_owned_bundled_manifest() {
+        with_state_dir("fork-owned-bundled", || {
+            let claude = remote_manifest_for("claude", "9999.01.01.1", "upstream-only-text");
+            process_agent_manifest(Agent::Claude, &claude, 1).unwrap();
+            let codex = remote_manifest("9999.01.01.1", "remote-codex-text");
+            process_agent_manifest(Agent::Codex, &codex, 1).unwrap();
+            crate::detect::manifest::reload_manifests();
+
+            let explain = crate::detect::manifest::explain(Agent::Claude, "upstream-only-text");
+            assert!(
+                matches!(
+                    explain.source,
+                    Some(crate::detect::manifest::ManifestSource::Bundled)
+                ),
+                "bundled wins: {:?}",
+                explain.source
+            );
+            assert_eq!(
+                explain.matched_rule.as_ref().map(|rule| rule.id.as_str()),
+                None,
+                "upstream's rule is not in force"
+            );
+            let warning = explain.warning.expect("it says why");
+            assert!(
+                warning.contains("fork-owned bundled manifest wins"),
+                "{warning}"
+            );
+            assert_eq!(
+                explain.cached_remote_version.as_deref(),
+                Some("9999.01.01.1")
+            );
+
+            let explain = crate::detect::manifest::explain(Agent::Codex, "remote-codex-text");
+            assert!(matches!(
+                explain.source,
+                Some(crate::detect::manifest::ManifestSource::Remote { .. })
+            ));
+        });
     }
 
     #[test]
@@ -924,14 +1016,51 @@ path = "missing-cursor.toml"
         });
     }
 
+    // Fork issue 456: the catalog's current manifest replaces a cached higher
+    // version, so a bad high-version publish cannot pin clients.
     #[test]
-    fn process_agent_manifest_rejects_downgrade_and_keeps_cached_manifest() {
-        with_state_dir("reject-downgrade", || {
-            let current = remote_manifest("9999.01.01.1", "current");
+    fn process_agent_manifest_replaces_cached_manifest_with_catalog_lower_version() {
+        with_state_dir("replace-with-lower", || {
+            let bad = remote_manifest("9999.01.01.9", "bad-text");
+            process_agent_manifest(Agent::Codex, &bad, 1).unwrap();
+            crate::detect::manifest::reload_manifests();
+
+            let fixed = remote_manifest("9999.01.01.1", "fixed-text");
+            let commit = process_agent_manifest(Agent::Codex, &fixed, 2)
+                .unwrap()
+                .expect("the lower catalog version is committed");
+            assert_eq!(
+                commit.version,
+                ManifestVersion::parse("9999.01.01.1").unwrap()
+            );
+            assert_eq!(
+                fs::read_to_string(remote_manifest_path(Agent::Codex)).unwrap(),
+                fixed
+            );
+            assert_eq!(
+                cached_remote_version(Agent::Codex),
+                Some(ManifestVersion::parse("9999.01.01.1").unwrap())
+            );
+
+            crate::detect::manifest::reload_manifests();
+            let explain = crate::detect::manifest::explain(Agent::Codex, "fixed-text");
+            assert_eq!(
+                explain.matched_rule.as_ref().map(|rule| rule.id.as_str()),
+                Some("idle")
+            );
+            let explain = crate::detect::manifest::explain(Agent::Codex, "bad-text");
+            assert!(explain.matched_rule.is_none());
+        });
+    }
+
+    #[test]
+    fn invalid_lower_catalog_manifest_does_not_replace_the_cached_manifest() {
+        with_state_dir("invalid-lower-keeps-cache", || {
+            let current = remote_manifest("9999.01.01.9", "current");
             process_agent_manifest(Agent::Codex, &current, 1).unwrap();
 
-            let older = remote_manifest("9999.01.01.0", "older");
-            assert!(process_agent_manifest(Agent::Codex, &older, 2).is_err());
+            let invalid = remote_manifest("9999.01.01.1", "x").replace("idle", "not-a-state");
+            assert!(process_agent_manifest(Agent::Codex, &invalid, 2).is_err());
             assert_eq!(
                 fs::read_to_string(remote_manifest_path(Agent::Codex)).unwrap(),
                 current
@@ -994,6 +1123,39 @@ path = "codex-2.toml"
 "#
         )
         .is_err());
+    }
+
+    // Fork issue 455: the request and every redirect are pinned to https.
+    #[test]
+    fn catalog_fetch_pins_https_for_the_request_and_every_redirect() {
+        assert_eq!(
+            curl_protocol_args("https://herdr.dev/agent-detection/index.toml").unwrap(),
+            ["--proto", "=https", "--proto-redir", "=https"]
+        );
+        for url in [
+            "file:///tmp/catalog/index.toml",
+            "http://127.0.0.1:8080/index.toml",
+            "http://localhost/index.toml",
+            "http://[::1]:9/index.toml",
+        ] {
+            let args = curl_protocol_args(url).unwrap();
+            assert_eq!(args[2..], ["--proto-redir", "=https"], "{url}");
+        }
+    }
+
+    #[test]
+    fn catalog_fetch_refuses_plain_http_and_other_schemes() {
+        for url in [
+            "http://herdr.dev/agent-detection/index.toml",
+            "http://localhost.evil.example/index.toml",
+            "http://127.0.0.1@evil.example/index.toml",
+            "http://localhost:80@evil.example/index.toml",
+            "ftp://herdr.dev/index.toml",
+            "herdr.dev/index.toml",
+        ] {
+            assert!(curl_protocol_args(url).is_err(), "{url}");
+            assert!(fetch_text(url).is_err(), "{url}");
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@ fn unique_test_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    PathBuf::from(format!("/tmp/hapi-{}-{nanos}", std::process::id()))
+    support::test_tmp_dir(&format!("hapi-{}-{nanos}", std::process::id()))
 }
 
 struct SpawnedHerdr {
@@ -63,15 +63,8 @@ fn test_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn wait_for_socket(path: &Path, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if path.exists() && UnixStream::connect(path).is_ok() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    panic!("socket did not appear at {}", path.display());
+fn wait_for_socket(path: &Path) {
+    support::wait_for_socket(path);
 }
 
 #[cfg(target_os = "linux")]
@@ -142,6 +135,7 @@ fn spawn_herdr_with_options(
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     support::isolate_herdr_test_process(&mut cmd);
+    cmd.env_remove("HERDR_STARTUP_CWD");
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
@@ -153,6 +147,8 @@ fn spawn_herdr_with_options(
         cmd.env("PATH", path);
     }
 
+    // Read the server's terminal so a chatty server never blocks on a full pty buffer.
+    crate::support::PtyTail::drain(pair.master.try_clone_reader().unwrap());
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
 
@@ -181,9 +177,15 @@ impl JsonLineReader {
         self.stream.flush().unwrap();
     }
 
+    /// A line that must arrive. `timeout` is the wait the test expects; the
+    /// server is given at least `support::REPLY_PATIENCE`, because it may be
+    /// busy starting its pane anchor or starved by a loaded machine. The line
+    /// is returned when it comes, so a wrong reply fails the test's own assert
+    /// at once. For a line that must NOT arrive use `try_read_json_line`.
     fn read_json_line(&mut self, timeout: Duration) -> serde_json::Value {
-        self.try_read_json_line(timeout)
-            .unwrap_or_else(|| panic!("timed out waiting for json line"))
+        let wait = support::must_arrive_within(timeout);
+        self.try_read_json_line(wait)
+            .unwrap_or_else(|| panic!("no json line within {wait:?}"))
     }
 
     fn try_read_json_line(&mut self, timeout: Duration) -> Option<serde_json::Value> {
@@ -218,7 +220,7 @@ impl JsonLineReader {
 fn send_request(socket_path: &Path, json: &str) -> serde_json::Value {
     let mut reader = JsonLineReader::connect(socket_path);
     reader.send_line(json);
-    reader.read_json_line(Duration::from_secs(5))
+    reader.read_json_line(support::REPLY_PATIENCE)
 }
 
 fn open_subscription(socket_path: &Path, json: &str) -> JsonLineReader {
@@ -296,7 +298,7 @@ fn ping_over_socket_returns_version() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let child = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let value = send_request(
         &socket_path,
@@ -336,7 +338,7 @@ fn spawned_server_ignores_inherited_pane_env() {
             None => std::env::remove_var(name),
         }
     }
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let value = send_request(
         &socket_path,
@@ -362,7 +364,7 @@ fn server_reload_agent_manifests_reports_runtime_override() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let child = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let override_dir = config_home.join("herdr-dev").join("agent-detection");
     fs::create_dir_all(&override_dir).unwrap();
@@ -408,7 +410,7 @@ fn shutdown_preserves_session_after_shell_is_signaled() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let mut child = spawn_herdr_with_shell(&config_home, &runtime_dir, &socket_path, "/bin/sh");
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -480,7 +482,7 @@ fn workspace_list_and_create_round_trip() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let child = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let empty = send_request(
         &socket_path,
@@ -613,7 +615,17 @@ fn workspace_list_and_create_round_trip() {
     );
     assert_eq!(send_enter["result"]["type"], "ok");
 
-    std::thread::sleep(Duration::from_millis(300));
+    // Wait for the command's own output: a line that is exactly `gamma`. The
+    // echoed command line also contains the word, so a substring would match
+    // before the output exists.
+    let output_ready = send_request(
+        &socket_path,
+        &format!(
+            r#"{{"id":"req_10b","method":"pane.wait_for_output","params":{{"pane_id":"{}","source":"recent","lines":50,"match":{{"type":"regex","value":"^gamma\\s*$"}},"timeout_ms":10000}}}}"#,
+            pane_id
+        ),
+    );
+    assert_eq!(output_ready["result"]["type"], "output_matched");
 
     let recent = send_request(
         &socket_path,
@@ -623,7 +635,13 @@ fn workspace_list_and_create_round_trip() {
         ),
     );
     let recent_text = recent["result"]["read"]["text"].as_str().unwrap();
-    assert!(recent_text.contains("beta") || recent_text.contains("gamma"));
+    let output_lines: Vec<&str> = recent_text.lines().map(str::trim_end).collect();
+    for word in ["alpha", "beta", "gamma"] {
+        assert!(
+            output_lines.contains(&word),
+            "the command did not print {word} on its own line: {recent_text:?}"
+        );
+    }
 
     for source in ["visible", "detection"] {
         let limited = send_request(
@@ -720,7 +738,7 @@ fn tab_methods_round_trip_over_socket() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let child = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -843,7 +861,7 @@ fn pane_info_reports_foreground_cwd_without_changing_pane_cwd() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let child = spawn_herdr_with_shell(&config_home, &runtime_dir, &socket_path, "/bin/bash");
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -1003,7 +1021,7 @@ fn new_terminal_cwd_follow_ignores_nonleader_group_member_cwd() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let child = spawn_herdr_with_shell(&config_home, &runtime_dir, &socket_path, "/bin/bash");
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -1144,7 +1162,7 @@ fn agent_start_targets_existing_pane_over_socket() {
     fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
 
     let child = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
     let workspace = send_request(
         &socket_path,
         &serde_json::json!({
@@ -1218,7 +1236,7 @@ fn agent_methods_round_trip_over_socket() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let child = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -1382,7 +1400,7 @@ fn tab_create_with_no_focus_preserves_active_tab() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let child = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -1464,7 +1482,7 @@ fn events_subscribe_streams_workspace_tab_and_agent_events() {
         &socket_path,
         Some(Path::new(&path_override)),
     );
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let mut reader = open_subscription(
         &socket_path,
@@ -1586,7 +1604,7 @@ fn events_subscribe_streams_pane_split_and_close_events() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let child = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -1669,7 +1687,7 @@ fn events_subscribe_streams_tab_and_workspace_close_events() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let child = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -1772,7 +1790,7 @@ fn pane_report_agent_updates_effective_state() {
         &socket_path,
         Some(Path::new(&path_override)),
     );
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -1970,7 +1988,7 @@ fn pane_report_agent_accepts_unknown_agent_labels() {
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("herdr.sock");
     let child = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -2043,7 +2061,7 @@ fn official_release_waits_for_confirmed_process_exit() {
         &socket_path,
         Some(Path::new(&path_override)),
     );
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -2194,7 +2212,7 @@ fn pane_clear_agent_authority_restores_fallback_state() {
         &socket_path,
         Some(Path::new(&path_override)),
     );
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -2319,7 +2337,7 @@ fn events_subscribe_streams_output_and_agent_status_events() {
         &socket_path,
         Some(Path::new(&path_override)),
     );
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -2447,7 +2465,7 @@ fn pane_info_and_subscriptions_expose_done_agent_status() {
         &socket_path,
         Some(Path::new(&path_override)),
     );
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -2570,7 +2588,7 @@ fn metadata_status_subscription_filter_and_ttl_expiry_are_observable() {
     let socket_path = runtime_dir.join("herdr.sock");
 
     let child = spawn_herdr(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
+    wait_for_socket(&socket_path);
 
     let created = send_request(
         &socket_path,
@@ -2654,4 +2672,46 @@ fn metadata_status_subscription_filter_and_ttl_expiry_are_observable() {
     assert!(expiry_event["data"]["title"].is_null());
 
     cleanup_spawned_herdr(child, base);
+}
+
+#[test]
+fn a_slow_reply_is_read_and_a_wrong_one_is_returned_at_once() {
+    // A server that answers after 1.5 s: far over the 100 ms the caller names,
+    // well under the patience, so it must be read and not given up on.
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let mut reader = JsonLineReader {
+        stream: client,
+        buf: Vec::new(),
+    };
+    let slow = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1500));
+        server
+            .write_all(b"{\"id\":\"slow\",\"result\":{}}\n")
+            .unwrap();
+        server
+    });
+    let started = Instant::now();
+    let reply = reader.read_json_line(Duration::from_millis(100));
+    assert_eq!(reply["id"], "slow");
+    assert!(started.elapsed() >= Duration::from_millis(1400));
+    let mut server = slow.join().unwrap();
+
+    // A wrong reply comes back as soon as it is sent, so the test's own assert
+    // on it fails fast instead of waiting out the patience.
+    server.write_all(b"{\"id\":\"wrong\"}\n").unwrap();
+    let started = Instant::now();
+    let reply = reader.read_json_line(Duration::from_secs(2));
+    assert_eq!(reply["id"], "wrong");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // What must not arrive is still checked with the caller's short wait.
+    let started = Instant::now();
+    assert!(reader
+        .try_read_json_line(Duration::from_millis(200))
+        .is_none());
+    assert!(started.elapsed() < Duration::from_secs(2));
 }

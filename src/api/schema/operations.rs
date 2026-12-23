@@ -57,6 +57,36 @@ pub(crate) fn client_shell_method_names() -> &'static [&'static str] {
 
 #[cfg(test)]
 mod tests {
+    // Fork UI classifications measured from f3fb2099 request_changes_ui.
+    const FORK_UI_CHANGING_METHODS: &[&str] = &[
+        "agent.message",
+        "agent.pin",
+        "agent.unpin",
+        "layout.apply_preset",
+        "layout.balance",
+        "layout.set_preset",
+        "notification.clear",
+        "notification.mark_seen",
+        "pane.clear_scrollback",
+        "pane.close_if_terminal",
+        "pane.mark_seen",
+        "pane.orphan.adopt",
+        "pane.rename_if_terminal",
+        "pane.report_hint",
+        "pane.respawn",
+        "pane.respawn_agent",
+        "pane.respawn_if_idle",
+        "pane.scroll_application",
+        "pane.scroll_to_last_answer",
+        "pane.split_if_terminal",
+        "pane.sync",
+        "pane.sync_pair",
+        "plugin.popup.close",
+        "tab.sync",
+        "workspace.pin",
+        "workspace.unpin",
+    ];
+
     use std::collections::BTreeSet;
 
     use super::super::{Method, Request};
@@ -207,6 +237,7 @@ mod tests {
             "plugin.pane.close",
         ]
         .into_iter()
+        .chain(FORK_UI_CHANGING_METHODS.iter().copied())
         .collect::<BTreeSet<_>>();
         let actual = Method::OPERATIONS
             .iter()

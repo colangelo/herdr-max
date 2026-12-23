@@ -121,8 +121,16 @@ pub fn notification_toast_for_pane_state_update(
     )
 }
 
-fn toast_agent_label(agent_label: &str) -> &str {
-    agent_label
+/// What a notification calls the agent (fork issue 131): its name, explicit
+/// or its title fallback, else its kind ("claude").
+pub(crate) fn notification_agent_name(
+    state: &AppState,
+    terminal_id: &crate::terminal::TerminalId,
+    agent_label: &str,
+) -> String {
+    state
+        .agent_name(terminal_id)
+        .map_or_else(|| agent_label.to_string(), |(name, _)| name)
 }
 
 fn toast_event_text(kind: ToastKind) -> &'static str {
@@ -372,6 +380,16 @@ impl AppState {
         (changed_panes, changed_workspaces)
     }
 
+    /// The pane finished and nobody has looked at it yet ("done"); carried
+    /// by a live handoff (fork issue 128), which is unix-only.
+    #[cfg(unix)]
+    pub(crate) fn pane_is_unseen(&self, pane_id: PaneId) -> bool {
+        self.workspaces
+            .iter()
+            .find_map(|workspace| workspace.pane_state(pane_id))
+            .is_some_and(|pane| !pane.seen)
+    }
+
     pub(crate) fn pane_is_in_active_tab(&self, ws_idx: usize, pane_id: PaneId) -> bool {
         let Some(active_ws_idx) = self.active else {
             return false;
@@ -468,6 +486,36 @@ impl AppState {
                 pane.seen = true;
                 changed = true;
             }
+        }
+        self.core_view_dirty |= changed;
+        changed
+    }
+
+    /// Mark every unread pane read: in the workspace at `scope`, or in the
+    /// whole session when `scope` is `None`. Returns how many panes changed.
+    ///
+    /// Only `seen` flips. The terminal's completion marker identifies finished
+    /// work independently of who viewed it, so it is never touched; each client
+    /// acknowledges completions on its own.
+    pub(crate) fn mark_panes_seen(&mut self, scope: Option<usize>) -> usize {
+        let mut changed = 0;
+        for (ws_idx, workspace) in self.workspaces.iter_mut().enumerate() {
+            if scope.is_some_and(|scope| scope != ws_idx) {
+                continue;
+            }
+            for pane in workspace
+                .tabs
+                .iter_mut()
+                .flat_map(|tab| tab.panes.values_mut())
+            {
+                if !pane.seen {
+                    pane.seen = true;
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            self.mark_session_dirty();
         }
         changed
     }
@@ -1377,6 +1425,10 @@ impl AppState {
                 ws.cached_git_branch = result.branch;
                 changed = true;
             }
+            if result.demand.branch && ws.cached_git_detached_head != result.detached_head {
+                ws.cached_git_detached_head = result.detached_head;
+                changed = true;
+            }
             if result.demand.ahead_behind && ws.cached_git_ahead_behind != result.ahead_behind {
                 ws.cached_git_ahead_behind = result.ahead_behind;
                 changed = true;
@@ -1396,6 +1448,8 @@ impl AppState {
                 Vec::new()
             }
             AppEvent::WorktreeRuntimeRestoreFailed { .. } => Vec::new(),
+            // The task store feeds the app's task service, not this state.
+            AppEvent::TaskStore { .. } | AppEvent::TaskStatusDue { .. } => Vec::new(),
             AppEvent::UpdateReady {
                 version,
                 install_command,
@@ -1408,14 +1462,85 @@ impl AppState {
                     self.toast_config.delivery,
                     crate::config::ToastDelivery::Herdr
                 ) {
-                    self.toast = Some(ToastNotification {
+                    self.post_notification(ToastNotification {
                         kind: ToastKind::UpdateInstalled,
                         title: format!("v{version} available"),
                         context: crate::update::update_install_instruction(&install_command),
                         position: None,
                         target: None,
+                        anchor_pane: None,
                     });
                 }
+                Vec::new()
+            }
+            // The app attaches the waiting panes; the state has nothing to do.
+            #[cfg(unix)]
+            AppEvent::CoreSessionsAnswered { .. } => Vec::new(),
+            // The app adds the adopted orphan's pane.
+            #[cfg(unix)]
+            AppEvent::CoreOrphanFound(_) => Vec::new(),
+            // The app marks machines and attaches the panes waiting on them.
+            #[cfg(unix)]
+            AppEvent::CoreMachines { .. } => Vec::new(),
+            #[cfg(unix)]
+            AppEvent::View(_) => Vec::new(),
+            // The app installs resumed panes and raises the guard's notice.
+            AppEvent::PaneResumed { .. } => Vec::new(),
+            // The app ends the moved pane's program and starts its replacement.
+            AppEvent::IdleMoveStopped { .. } => Vec::new(),
+            #[cfg(unix)]
+            AppEvent::CoreGaveUp => Vec::new(),
+            #[cfg(unix)]
+            AppEvent::CoreLabels(_) | AppEvent::CoreViewer(_) => Vec::new(),
+            #[cfg(unix)]
+            AppEvent::CoreStartedOverSsh { session } => {
+                self.post_notification(ToastNotification {
+                    kind: ToastKind::NeedsAttention,
+                    title: "Herdr Core started over SSH".into(),
+                    context: format!(
+                        "Herdr Core in session {session} was started over SSH; restart it from a desktop terminal."
+                    ),
+                    position: None,
+                    target: None,
+                    anchor_pane: None,
+                });
+                Vec::new()
+            }
+            AppEvent::CoreGridSized { pane_id } => {
+                if let Some(terminal) = self.pane_terminal_mut(pane_id) {
+                    terminal.revision = terminal.revision.saturating_add(1);
+                }
+                Vec::new()
+            }
+            AppEvent::CoreUnreachable { pane_id, since } => {
+                if let Some(terminal) = self.pane_terminal_mut(pane_id) {
+                    if terminal.core_unreachable_since != since {
+                        terminal.core_unreachable_since = since;
+                        terminal.revision = terminal.revision.saturating_add(1);
+                    }
+                }
+                Vec::new()
+            }
+            AppEvent::CoreUnavailable { reason } => {
+                self.post_notification(ToastNotification {
+                    kind: ToastKind::NeedsAttention,
+                    title: "herdr-core unavailable".into(),
+                    context: format!("{reason}. New panes use the PTY."),
+                    position: None,
+                    target: None,
+                    anchor_pane: None,
+                });
+                Vec::new()
+            }
+            AppEvent::PaneJobsUnavailable { reason } => {
+                self.post_notification(ToastNotification {
+                    kind: ToastKind::NeedsAttention,
+                    title: "pane jobs unavailable".into(),
+                    context: format!("{reason}. New panes start without their own launchd job."),
+                    position: None,
+                    target: None,
+                    anchor_pane: None,
+                });
                 Vec::new()
             }
             AppEvent::AgentDetectionManifestsUpdated {
@@ -1440,12 +1565,13 @@ impl AppState {
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    self.toast = Some(ToastNotification {
+                    self.post_notification(ToastNotification {
                         kind: ToastKind::UpdateInstalled,
                         title: "Agent detection rules updated".to_string(),
                         context: agent_list,
                         position: None,
                         target: None,
+                        anchor_pane: None,
                     });
                 }
                 Vec::new()
@@ -1454,9 +1580,14 @@ impl AppState {
                 pane_id,
                 agent,
                 observed_at,
+                replaced_process,
             } => self
                 .update_terminal_state(pane_id, |terminal| {
-                    Some(terminal.set_detected_agent_process_at(agent, observed_at))
+                    Some(if replaced_process {
+                        terminal.set_detected_agent_replacement_process_at(agent, observed_at)
+                    } else {
+                        terminal.set_detected_agent_process_at(agent, observed_at)
+                    })
                 })
                 .into_iter()
                 .collect(),
@@ -1466,27 +1597,56 @@ impl AppState {
                 })
                 .into_iter()
                 .collect(),
+            AppEvent::BackgroundCountObserved { pane_id, count } => self
+                .update_terminal_state(pane_id, |terminal| {
+                    terminal.set_background_count(count);
+                    None
+                })
+                .into_iter()
+                .collect(),
+            AppEvent::AgentLaunchObserved {
+                pane_id,
+                agent,
+                launch,
+            } => {
+                // No state change to report: the record only changes what a
+                // restore runs, and `update_terminal_state` saves it.
+                self.update_terminal_state(pane_id, |terminal| {
+                    if terminal.detected_agent == Some(agent) {
+                        terminal.record_agent_launch(agent, launch.as_ref());
+                    }
+                    None
+                });
+                Vec::new()
+            }
             AppEvent::StateChanged {
                 pane_id,
                 agent,
                 state,
                 visible_blocker,
                 visible_working,
+                background_work,
+                blocked_reason,
                 process_exited,
                 observed_at,
             } => self
                 .update_terminal_state(pane_id, |terminal| {
-                    (!terminal.program_status_active()).then(|| {
-                        terminal.set_detected_state_with_screen_signals_at(
-                            agent,
-                            state,
-                            visible_blocker,
-                            false,
-                            visible_working,
-                            process_exited,
-                            observed_at,
-                        )
-                    })
+                    if terminal.program_status_active() {
+                        return None;
+                    }
+                    let mutation = terminal.set_detected_screen_state_at(
+                        agent,
+                        state,
+                        visible_blocker,
+                        blocked_reason,
+                        visible_working,
+                        process_exited,
+                        observed_at,
+                    );
+                    // Recorded after the state is applied: another authority
+                    // (a hook, a process exit) may have won this transition.
+                    terminal.set_background_work_observed(background_work);
+                    Some(mutation)
                 })
                 .into_iter()
                 .collect(),
@@ -1561,6 +1721,33 @@ impl AppState {
                 })
                 .into_iter()
                 .collect(),
+            #[cfg(unix)]
+            AppEvent::CodexThreadResolved { pane_id, thread_id } => self
+                .update_terminal_state(pane_id, |terminal| {
+                    terminal.record_resolved_codex_thread(thread_id)
+                })
+                .into_iter()
+                .collect(),
+            AppEvent::ClaudeRegistrySessionObserved {
+                pane_id,
+                session_id,
+            } => {
+                let recovered = self
+                    .workspaces
+                    .iter()
+                    .find_map(|ws| ws.pane_state(pane_id))
+                    .map(|pane| pane.attached_terminal_id.clone())
+                    .and_then(|terminal_id| self.terminals.get_mut(&terminal_id))
+                    .is_some_and(|terminal| terminal.recover_claude_registry_session(session_id));
+                if recovered {
+                    tracing::info!(
+                        pane = pane_id.raw(),
+                        "claude session recovered from its registry"
+                    );
+                    self.mark_session_dirty();
+                }
+                Vec::new()
+            }
             AppEvent::AgentSessionReported {
                 pane_id,
                 source,
@@ -1609,6 +1796,16 @@ impl AppState {
                         seq,
                     })
                 })
+                .into_iter()
+                .collect(),
+            AppEvent::AgentHintReported { pane_id, report } => self
+                .update_terminal_state(pane_id, |terminal| {
+                    terminal.set_agent_hint_at(report, Instant::now())
+                })
+                .into_iter()
+                .collect(),
+            AppEvent::AgentHintExpired { pane_id, now } => self
+                .update_terminal_state(pane_id, |terminal| terminal.expire_agent_hint_at(now))
                 .into_iter()
                 .collect(),
             AppEvent::HookAuthorityCleared {
@@ -1960,11 +2157,13 @@ impl AppState {
         kind: ToastKind,
         expected_state: AgentState,
     ) -> Option<AgentNotificationDelivery> {
-        let terminal_state = self
+        let terminal_id = self
             .workspaces
             .get(ws_idx)?
-            .pane_state(pane_id)
-            .and_then(|pane| self.terminals.get(&pane.attached_terminal_id))?;
+            .pane_state(pane_id)?
+            .attached_terminal_id
+            .clone();
+        let terminal_state = self.terminals.get(&terminal_id)?;
         if terminal_state.state != expected_state {
             return None;
         }
@@ -1980,24 +2179,25 @@ impl AppState {
             active_tab_suppresses_notifications(is_active_tab, self.outer_terminal_focus);
         let sound = sound_for_toast_kind(kind, suppress_active_tab_notifications)
             .filter(|_| self.sound.allows(known_agent));
+        let agent_name = notification_agent_name(self, &terminal_id, &agent_label);
         let build_toast = || {
+            // The stored-cwd name: delivery is decided in `AppState`, without
+            // the runtime registry. The server's forwarded notification
+            // resolves the live name (`forward_agent_notification_delivery`).
             let workspace_label =
                 self.workspaces[ws_idx].display_name_from_terminals(&self.terminals);
             let context =
                 notification_context(&self.workspaces[ws_idx], &workspace_label, ws_idx, pane_id);
             ToastNotification {
                 kind,
-                title: format!(
-                    "{} {}",
-                    toast_agent_label(&agent_label),
-                    toast_event_text(kind)
-                ),
+                title: format!("{agent_name} {}", toast_event_text(kind)),
                 context,
                 position: None,
                 target: Some(ToastTarget {
                     workspace_id: workspace_id.clone(),
                     pane_id,
                 }),
+                anchor_pane: None,
             }
         };
         let toast = (!is_active_tab).then(build_toast);
@@ -2025,7 +2225,7 @@ impl AppState {
             crate::config::ToastDelivery::Herdr
         ) {
             if let Some(toast) = delivery.toast.clone() {
-                self.toast = Some(toast);
+                self.post_notification(toast);
             }
         }
     }
@@ -2146,6 +2346,50 @@ impl AppState {
 // Tests
 // ---------------------------------------------------------------------------
 
+// Restored fork items (v0.9.3 sync): re-home next to their kin later.
+/// The command a pane was launched with, reduced to its basename. Shared with
+/// the `todo.*` link handlers so a stored link and the navigator name a plain
+/// shell the same way.
+impl AppState {
+    /// Shared cached identity label used by pane labels, pickers and todo headings.
+    pub(crate) fn pane_display_label(&self, ws_idx: usize, pane_id: PaneId) -> String {
+        let pane_number = self
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.public_pane_number(pane_id))
+            .unwrap_or(0);
+        let terminal = self
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.pane_state(pane_id))
+            .and_then(|pane| self.terminals.get(&pane.attached_terminal_id));
+        terminal
+            .and_then(|terminal| terminal.effective_title())
+            .or_else(|| {
+                terminal.and_then(|terminal| terminal.manual_label.as_deref().map(str::to_string))
+            })
+            .or_else(|| terminal.and_then(|terminal| terminal.terminal_title_stripped()))
+            .or_else(|| {
+                terminal.and_then(|terminal| terminal.agent_name.as_deref().map(str::to_string))
+            })
+            .or_else(|| {
+                terminal.and_then(|terminal| terminal.effective_agent_label().map(str::to_string))
+            })
+            .or_else(|| launch_label(terminal.and_then(|terminal| terminal.launch_argv.as_ref())))
+            .unwrap_or_else(|| format!("pane {pane_number}"))
+    }
+}
+
+pub(super) fn launch_label(argv: Option<&Vec<String>>) -> Option<String> {
+    let argv = argv?;
+    let command = argv.first()?;
+    std::path::Path::new(command)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+        .or_else(|| Some(command.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2166,6 +2410,154 @@ mod tests {
             state.mode = Mode::Terminal;
         }
         state
+    }
+
+    fn set_all_unread(state: &mut AppState) {
+        for ws in &mut state.workspaces {
+            for tab in &mut ws.tabs {
+                for pane in tab.panes.values_mut() {
+                    pane.seen = false;
+                }
+            }
+        }
+    }
+
+    fn unread_in(state: &AppState, ws_idx: usize) -> usize {
+        state.workspaces[ws_idx]
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.panes.values())
+            .filter(|pane| !pane.seen)
+            .count()
+    }
+
+    // Fork issue 276: `pane.mark_seen` state helper.
+    #[test]
+    fn mark_panes_seen_without_scope_reads_every_space() {
+        let mut state = app_with_workspaces(&["a", "b"]);
+        set_all_unread(&mut state);
+        state.session_dirty = false;
+        assert_eq!(state.mark_panes_seen(None), 2);
+        assert_eq!(unread_in(&state, 0) + unread_in(&state, 1), 0);
+        assert!(state.session_dirty);
+    }
+
+    #[test]
+    fn mark_panes_seen_with_scope_reads_only_that_space() {
+        let mut state = app_with_workspaces(&["a", "b"]);
+        set_all_unread(&mut state);
+        assert_eq!(state.mark_panes_seen(Some(0)), 1);
+        assert_eq!(unread_in(&state, 0), 0);
+        assert_eq!(unread_in(&state, 1), 1);
+    }
+
+    #[test]
+    fn mark_panes_seen_is_idempotent() {
+        let mut state = app_with_workspaces(&["a", "b"]);
+        set_all_unread(&mut state);
+        assert_eq!(state.mark_panes_seen(None), 2);
+        state.session_dirty = false;
+        assert_eq!(state.mark_panes_seen(None), 0);
+        assert!(!state.session_dirty, "nothing changed, nothing to save");
+    }
+
+    #[test]
+    fn canonical_pane_label_keeps_number_command_and_assigned_name_fallbacks() {
+        let mut state = app_with_workspaces(&["labels"]);
+        let pane = state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = state.workspaces[0]
+            .pane_state(pane)
+            .unwrap()
+            .attached_terminal_id
+            .clone();
+        assert_eq!(state.pane_display_label(0, pane), "pane 1");
+        state.terminals.get_mut(&terminal_id).unwrap().launch_argv =
+            Some(vec!["/usr/bin/runner".into()]);
+        assert_eq!(state.pane_display_label(0, pane), "runner");
+        state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .set_manual_label("assigned".into());
+        assert_eq!(state.pane_display_label(0, pane), "assigned");
+        state.terminals.remove(&terminal_id);
+        assert_eq!(
+            state.pane_display_label(0, pane),
+            "pane 1",
+            "unavailable terminal keeps the stable pane number"
+        );
+    }
+
+    #[test]
+    fn an_unavailable_core_raises_a_notice_naming_the_reason() {
+        let mut state = app_with_workspaces(&["one"]);
+
+        state.handle_app_event(AppEvent::CoreUnavailable {
+            reason: "herdr-core 0.1.17 is older than 0.1.21".into(),
+        });
+
+        let toast = state.toast.as_ref().expect("a notice");
+        assert_eq!(toast.kind, ToastKind::NeedsAttention);
+        assert_eq!(toast.title, "herdr-core unavailable");
+        assert_eq!(
+            toast.context,
+            "herdr-core 0.1.17 is older than 0.1.21. New panes use the PTY."
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_core_started_over_ssh_raises_a_notice_naming_its_session() {
+        let mut state = app_with_workspaces(&["one"]);
+
+        state.handle_app_event(AppEvent::CoreStartedOverSsh {
+            session: "default".into(),
+        });
+
+        let toast = state.toast.as_ref().expect("a notice");
+        assert_eq!(toast.kind, ToastKind::NeedsAttention);
+        assert_eq!(
+            toast.context,
+            "Herdr Core in session default was started over SSH; restart it from a desktop terminal."
+        );
+    }
+
+    #[test]
+    fn panes_without_their_job_raise_a_notice_naming_the_reason() {
+        let mut state = app_with_workspaces(&["one"]);
+
+        state.handle_app_event(AppEvent::PaneJobsUnavailable {
+            reason: "launchd did not take the pane job: exit status 5".into(),
+        });
+
+        let toast = state.toast.as_ref().expect("a notice");
+        assert_eq!(toast.kind, ToastKind::NeedsAttention);
+        assert_eq!(toast.title, "pane jobs unavailable");
+        assert_eq!(
+            toast.context,
+            "launchd did not take the pane job: exit status 5. New panes start without their \
+             own launchd job."
+        );
+    }
+
+    #[test]
+    fn update_ready_toast_is_also_logged() {
+        let mut state = app_with_workspaces(&["one"]);
+        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+
+        state.handle_app_event(AppEvent::UpdateReady {
+            version: "9.9.9".into(),
+            install_command: "brew upgrade herdr".into(),
+        });
+
+        assert!(state.toast.is_some());
+        let entry = state
+            .notification_log
+            .entries_newest_first()
+            .next()
+            .expect("update toast logged");
+        assert_eq!(entry.title, "v9.9.9 available");
+        assert_eq!(entry.kind, ToastKind::UpdateInstalled);
     }
 
     fn mark_linked_worktree(state: &mut AppState, ws_idx: usize) {
@@ -2605,6 +2997,7 @@ mod tests {
                 demand: crate::workspace::GitStatusRefreshDemand::ALL,
                 auto_label: "one".into(),
                 branch: Some("main".into()),
+                detached_head: None,
                 ahead_behind: Some((2, 1)),
                 space: None,
             }],
@@ -2674,6 +3067,7 @@ mod tests {
                 demand: crate::workspace::GitStatusRefreshDemand::ALL,
                 auto_label: "stale".into(),
                 branch: Some("main".into()),
+                detached_head: None,
                 ahead_behind: Some((0, 1)),
                 space: None,
             }],
@@ -2705,6 +3099,7 @@ mod tests {
                 },
                 auto_label: "one".into(),
                 branch: Some("new".into()),
+                detached_head: None,
                 ahead_behind: None,
                 space: None,
             }],
@@ -2732,6 +3127,7 @@ mod tests {
                 demand: crate::workspace::GitStatusRefreshDemand::ALL,
                 auto_label: "one".into(),
                 branch: None,
+                detached_head: None,
                 ahead_behind: None,
                 space: None,
             }],
@@ -2740,6 +3136,45 @@ mod tests {
         assert!(changed);
         assert_eq!(state.workspaces[0].branch(), None);
         assert_eq!(state.workspaces[0].git_ahead_behind(), None);
+    }
+
+    #[test]
+    fn apply_workspace_git_statuses_swaps_branch_for_detached_head_and_back() {
+        let mut state = app_with_workspaces(&["one"]);
+        let workspace_id = state.workspaces[0].id.clone();
+        let cwd = state.workspaces[0].resolved_identity_cwd().unwrap();
+        state.workspaces[0].cached_git_branch = Some("main".into());
+        let terminal_runtimes = crate::terminal::TerminalRuntimeRegistry::new();
+        let status = |branch: Option<&str>, detached: Option<&str>| WorkspaceGitStatus {
+            workspace_id: workspace_id.clone(),
+            resolved_identity_cwd: cwd.clone(),
+            status_cache_key: cwd.clone(),
+            demand: crate::workspace::GitStatusRefreshDemand::ALL,
+            auto_label: "one".into(),
+            branch: branch.map(str::to_string),
+            detached_head: detached.map(|oid| crate::workspace::DetachedHead {
+                short_oid: oid.into(),
+                operation: None,
+            }),
+            ahead_behind: None,
+            space: None,
+        };
+
+        // `git checkout <sha>`: the branch goes, the detached fact arrives,
+        // and the row keeps something to say.
+        assert!(state
+            .apply_workspace_git_statuses(&terminal_runtimes, vec![status(None, Some("a620c06"))]));
+        assert_eq!(state.workspaces[0].branch(), None);
+        assert_eq!(
+            state.workspaces[0].head_label().as_deref(),
+            Some("@a620c06")
+        );
+
+        // Back on a branch: the detached fact is cleared, not left stale.
+        assert!(state
+            .apply_workspace_git_statuses(&terminal_runtimes, vec![status(Some("main"), None)]));
+        assert_eq!(state.workspaces[0].head_label().as_deref(), Some("main"));
+        assert_eq!(state.workspaces[0].cached_git_detached_head, None);
     }
 
     #[test]
@@ -2760,6 +3195,7 @@ mod tests {
                 demand: crate::workspace::GitStatusRefreshDemand::ALL,
                 auto_label: "other".into(),
                 branch: Some("scratch".into()),
+                detached_head: None,
                 ahead_behind: None,
                 space: Some(crate::workspace::GitSpaceMetadata {
                     key: "other-repo-key".into(),
@@ -3031,6 +3467,8 @@ mod tests {
             state: AgentState::Working,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3069,6 +3507,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3102,6 +3542,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3124,6 +3566,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3147,6 +3591,7 @@ mod tests {
                 pane_id,
                 agent: Agent::Pi,
                 observed_at: Instant::now(),
+                replaced_process: false,
             });
         }
         for &state in states {
@@ -3156,6 +3601,8 @@ mod tests {
                 state,
                 visible_blocker: state == AgentState::Blocked,
                 visible_working: state == AgentState::Working,
+                background_work: false,
+                blocked_reason: None,
                 process_exited: false,
                 observed_at: Instant::now(),
             });
@@ -3236,6 +3683,8 @@ mod tests {
                     state,
                     visible_blocker: state == AgentState::Blocked,
                     visible_working: state == AgentState::Working,
+                    background_work: false,
+                    blocked_reason: None,
                     process_exited: false,
                     observed_at: Instant::now(),
                 });
@@ -3276,6 +3725,8 @@ mod tests {
             state: AgentState::Unknown,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: Instant::now(),
         });
@@ -3344,6 +3795,8 @@ mod tests {
                         state,
                         visible_blocker: false,
                         visible_working: state == AgentState::Working,
+                        background_work: false,
+                        blocked_reason: None,
                         process_exited: false,
                         observed_at: Instant::now(),
                     });
@@ -3381,6 +3834,126 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_unseen_pane_is_reported_for_the_handoff() {
+        let mut state = app_with_workspaces(&["a", "b"]);
+        let pane_id = *state.workspaces[1].panes.keys().next().unwrap();
+        assert!(!state.pane_is_unseen(pane_id));
+
+        state.workspaces[1].panes.get_mut(&pane_id).unwrap().seen = false;
+
+        assert!(state.pane_is_unseen(pane_id));
+    }
+
+    // Fork issues 123/127: the launch flags of the agent running in the pane
+    // are kept and saved; a read for an agent that no longer runs is ignored.
+    #[test]
+    fn an_observed_launch_is_kept_only_for_the_agent_running_there() {
+        let mut state = app_with_workspaces(&["active"]);
+        let pane_id = state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = state.workspaces[0]
+            .terminal_id(pane_id)
+            .cloned()
+            .expect("pane terminal");
+        let observed = |agent: Agent, argv: &[&str]| AppEvent::AgentLaunchObserved {
+            pane_id,
+            agent,
+            launch: Some(crate::agent_resume::AgentLaunchArgv {
+                argv: argv.iter().map(|word| word.to_string()).collect(),
+                cwd: None,
+                started_at_ms: None,
+                env: Vec::new(),
+            }),
+        };
+        let flags = |state: &AppState| {
+            state
+                .terminals
+                .get(&terminal_id)
+                .and_then(|terminal| terminal.agent_launch_for_snapshot())
+                .map(|record| record.flags.clone())
+        };
+        state.handle_app_event(AppEvent::AgentProcessDetected {
+            pane_id,
+            agent: Agent::Claude,
+            observed_at: Instant::now(),
+            replaced_process: false,
+        });
+        state.session_dirty = false;
+
+        state.handle_app_event(observed(Agent::Codex, &["codex", "-m", "x"]));
+        assert_eq!(flags(&state), None, "codex does not run here");
+
+        state.handle_app_event(observed(
+            Agent::Claude,
+            &["claude", "--settings", "/u/g.json"],
+        ));
+        assert_eq!(
+            flags(&state),
+            Some(vec!["--settings".to_string(), "/u/g.json".to_string()])
+        );
+        assert!(state.session_dirty, "the record is saved");
+    }
+
+    // #112, through the app's event order: `herdr pane run <pane> "claude …"`
+    // right after the previous Claude quit. The new SessionStart arrives while
+    // the old session is on record, then detection sees the old Claude's exit,
+    // then the new Claude. The pane ends with the new session.
+    #[test]
+    fn pane_run_claude_restart_keeps_its_agent_session() {
+        let mut state = app_with_workspaces(&["active"]);
+        let pane_id = state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = state.workspaces[0]
+            .terminal_id(pane_id)
+            .cloned()
+            .expect("pane terminal");
+        let report = |session: &str, seq: u64| AppEvent::AgentSessionReported {
+            pane_id,
+            source: "herdr:claude".into(),
+            agent_label: "claude".into(),
+            seq: Some(seq),
+            session_ref: crate::agent_resume::AgentSessionRef::id(session),
+            session_start_source: Some("startup".into()),
+        };
+        let session = |state: &AppState| {
+            state
+                .terminals
+                .get(&terminal_id)
+                .and_then(|terminal| terminal.persisted_agent_session.as_ref())
+                .map(|session| session.session_ref.value.clone())
+        };
+
+        state.handle_app_event(AppEvent::AgentProcessDetected {
+            pane_id,
+            agent: Agent::Claude,
+            observed_at: Instant::now(),
+            replaced_process: false,
+        });
+        state.handle_app_event(report("old-session", 1));
+        assert_eq!(session(&state).as_deref(), Some("old-session"));
+
+        state.handle_app_event(report("new-session", 2));
+        state.handle_app_event(AppEvent::StateChanged {
+            pane_id,
+            agent: Some(Agent::Claude),
+            state: AgentState::Idle,
+            visible_blocker: false,
+            visible_working: false,
+            background_work: false,
+            blocked_reason: None,
+            process_exited: true,
+            observed_at: Instant::now(),
+        });
+        state.handle_app_event(AppEvent::AgentProcessDetected {
+            pane_id,
+            agent: Agent::Claude,
+            observed_at: Instant::now(),
+            replaced_process: true,
+        });
+
+        assert_eq!(session(&state).as_deref(), Some("new-session"));
+    }
+
     #[test]
     fn first_idle_after_process_detection_is_not_completion() {
         let mut state = app_with_workspaces(&["active", "background"]);
@@ -3392,6 +3965,7 @@ mod tests {
             pane_id,
             agent: Agent::Pi,
             observed_at: Instant::now(),
+            replaced_process: false,
         });
         let direct_idle = state
             .handle_app_event(AppEvent::StateChanged {
@@ -3400,6 +3974,8 @@ mod tests {
                 state: AgentState::Idle,
                 visible_blocker: false,
                 visible_working: false,
+                background_work: false,
+                blocked_reason: None,
                 process_exited: false,
                 observed_at: Instant::now(),
             })
@@ -3411,6 +3987,7 @@ mod tests {
             pane_id,
             agent: Agent::Pi,
             observed_at: Instant::now(),
+            replaced_process: false,
         });
         for agent_state in [AgentState::Working, AgentState::Blocked] {
             state.handle_app_event(AppEvent::StateChanged {
@@ -3419,6 +3996,8 @@ mod tests {
                 state: agent_state,
                 visible_blocker: agent_state == AgentState::Blocked,
                 visible_working: agent_state == AgentState::Working,
+                background_work: false,
+                blocked_reason: None,
                 process_exited: false,
                 observed_at: Instant::now(),
             });
@@ -3430,6 +4009,8 @@ mod tests {
                 state: AgentState::Idle,
                 visible_blocker: false,
                 visible_working: false,
+                background_work: false,
+                blocked_reason: None,
                 process_exited: false,
                 observed_at: Instant::now(),
             })
@@ -3447,6 +4028,7 @@ mod tests {
             pane_id,
             agent: Agent::Codex,
             observed_at: Instant::now(),
+            replaced_process: false,
         });
         state.handle_app_event(AppEvent::StateChanged {
             pane_id,
@@ -3454,6 +4036,8 @@ mod tests {
             state: AgentState::Working,
             visible_blocker: false,
             visible_working: true,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: Instant::now(),
         });
@@ -3464,6 +4048,8 @@ mod tests {
                 state: AgentState::Idle,
                 visible_blocker: false,
                 visible_working: false,
+                background_work: false,
+                blocked_reason: None,
                 process_exited: true,
                 observed_at: Instant::now(),
             })
@@ -3509,6 +4095,8 @@ mod tests {
             state: AgentState::Blocked,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3533,6 +4121,8 @@ mod tests {
             state: AgentState::Blocked,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3565,6 +4155,8 @@ mod tests {
             state: AgentState::Blocked,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3576,6 +4168,8 @@ mod tests {
             state: AgentState::Working,
             visible_blocker: false,
             visible_working: true,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3599,6 +4193,8 @@ mod tests {
             state: AgentState::Blocked,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3624,6 +4220,8 @@ mod tests {
             state: AgentState::Blocked,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3651,6 +4249,8 @@ mod tests {
             state: AgentState::Blocked,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3756,6 +4356,7 @@ mod tests {
             pane_id,
             agent: Agent::Pi,
             observed_at: std::time::Instant::now(),
+            replaced_process: false,
         });
         state.handle_app_event(AppEvent::AgentResumeReported {
             pane_id,
@@ -3773,6 +4374,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: true,
             observed_at: std::time::Instant::now(),
         });
@@ -3836,6 +4439,7 @@ mod tests {
             pane_id,
             agent: Agent::Pi,
             observed_at: std::time::Instant::now(),
+            replaced_process: false,
         });
         state.handle_app_event(AppEvent::HookStateReported {
             pane_id,
@@ -3901,6 +4505,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3919,6 +4525,8 @@ mod tests {
             state: AgentState::Blocked,
             visible_blocker: true,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3949,6 +4557,8 @@ mod tests {
             state: AgentState::Working,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3972,6 +4582,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -3998,6 +4610,8 @@ mod tests {
             state: AgentState::Working,
             visible_blocker: false,
             visible_working: true,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -4058,6 +4672,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -4170,6 +4786,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(cwd);
     }
 
+    // Fork issue 131: a notification names the agent, explicit name first,
+    // then its title fallback (fork issue 130), then its kind.
+    fn background_finish_title(name: Option<&str>, title: Option<&str>) -> String {
+        let mut state = app_with_workspaces(&["active", "background"]);
+        state.active = Some(0);
+        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        let bg_pane_id = *state.workspaces[1].panes.keys().next().unwrap();
+        let bg_terminal_id = state.workspaces[1].panes[&bg_pane_id]
+            .attached_terminal_id
+            .clone();
+        let terminal = state.terminals.get_mut(&bg_terminal_id).unwrap();
+        terminal.state = AgentState::Working;
+        terminal.agent_name = name.map(str::to_string);
+        terminal.terminal_title = title.map(str::to_string);
+
+        state.handle_app_event(AppEvent::StateChanged {
+            pane_id: bg_pane_id,
+            agent: Some(Agent::Claude),
+            state: AgentState::Idle,
+            visible_blocker: false,
+            visible_working: false,
+            background_work: false,
+            blocked_reason: None,
+            process_exited: false,
+            observed_at: std::time::Instant::now(),
+        });
+        let toast = state.toast.as_ref().expect("finished toast");
+        assert_eq!(
+            toast.context, "background · 2",
+            "the context line is unchanged"
+        );
+        toast.title.clone()
+    }
+
+    #[test]
+    fn a_finished_toast_names_the_agent() {
+        assert_eq!(
+            background_finish_title(Some("direction-builder"), Some("\u{2733} other")),
+            "direction-builder finished"
+        );
+        assert_eq!(
+            background_finish_title(None, Some("\u{2733} jev-astra")),
+            "jev-astra finished"
+        );
+        assert_eq!(
+            background_finish_title(None, Some("\u{2733} Claude Code")),
+            "claude finished"
+        );
+        assert_eq!(background_finish_title(None, None), "claude finished");
+    }
+
     #[test]
     fn background_idle_sets_finished_toast() {
         let mut state = app_with_workspaces(&["active", "background"]);
@@ -4190,6 +4857,8 @@ mod tests {
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -4219,6 +4888,8 @@ mod tests {
             state: AgentState::Blocked,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -4245,6 +4916,8 @@ mod tests {
             state: AgentState::Blocked,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -4268,6 +4941,8 @@ mod tests {
             state: AgentState::Blocked,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });
@@ -4289,6 +4964,8 @@ mod tests {
             state: AgentState::Blocked,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
             process_exited: false,
             observed_at: std::time::Instant::now(),
         });

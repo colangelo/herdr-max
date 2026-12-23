@@ -7,11 +7,21 @@ use std::time::{Duration, Instant};
 // remains only for session-only/custom hook paths and fallback detection.
 // Process-exit updates clear matching hook authority before recomputing state.
 
-use crate::detect::{Agent, AgentState, ProgramStatus};
+use crate::detect::{Agent, AgentState, BlockedReason, ProgramStatus};
 use crate::terminal::TerminalId;
 
+/// How far apart a restarted agent's first session report and detection's
+/// sighting of the new process may be and still be paired. Claude sends its
+/// SessionStart once it has started, which can take seconds with plugins and
+/// MCP servers; detection polls every 300 ms. A minute covers both without
+/// letting an unrelated later report pair with an old restart.
+pub(crate) const REPLACED_PROCESS_SESSION_WINDOW: Duration = Duration::from_secs(60);
+
+#[path = "hint.rs"]
+mod hint;
 #[path = "metadata.rs"]
 mod metadata;
+pub use hint::AgentHintReport;
 pub use metadata::{AgentMetadata, AgentMetadataReport, EffectivePresentation};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -121,6 +131,33 @@ struct RecentAgentProcessExit {
     observed_at: Instant,
 }
 
+/// A `startup` session report refused because the pane still had another
+/// session of the same agent on record. It is either a nested run of the agent
+/// inside the pane (refused for good) or the first report of a restarted agent
+/// whose old process detection has not yet seen go; which one is known only
+/// when detection does or does not report a replacement process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeldSessionStartReport {
+    source: String,
+    agent_label: String,
+    session_ref: crate::agent_resume::AgentSessionRef,
+    received_at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BlockedSpell {
+    reason: BlockedReason,
+    since_unix_ms: i64,
+}
+
+fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
 /// Pure state for a server-owned terminal.
 ///
 /// During the migration this is still one-to-one with a pane-backed PTY, but
@@ -132,7 +169,20 @@ pub struct TerminalState {
     pub detected_agent: Option<Agent>,
     pub fallback_state: AgentState,
     fallback_visible_blocker: bool,
+    /// Why screen detection last reported Blocked; `None` unless
+    /// `fallback_state` is Blocked.
+    fallback_blocked_reason: Option<BlockedReason>,
     fallback_observed_at: Option<Instant>,
+    /// The current blocked spell (fork issue 137): why the effective state is
+    /// Blocked, and when it became Blocked, in unix ms. Set on entering
+    /// Blocked, kept while it stays Blocked, cleared on leaving. A runtime fact
+    /// that is not persisted and restarts after a restore or live handoff.
+    blocked_spell: Option<BlockedSpell>,
+    /// A source's claim that the agent waits on the user (fork issue 157).
+    /// Runtime only: not saved, not carried through a handoff.
+    agent_hint: Option<hint::AgentHint>,
+    /// The newest `seq` accepted from each hint source.
+    agent_hint_sequences: HashMap<String, u64>,
     pub hook_authority: Option<HookAuthority>,
     program_status: Option<ProgramStatus>,
     program_status_fallback_agent_label: Option<String>,
@@ -140,9 +190,24 @@ pub struct TerminalState {
     pub agent_metadata: HashMap<String, AgentMetadata>,
     pub metadata_tokens: crate::metadata_tokens::MetadataTokens,
     pub persisted_agent_session: Option<crate::agent_resume::PersistedAgentSession>,
+    /// The session id taken from Claude Code's registry (fork issue 511): a
+    /// guess, so any hook report may replace it.
+    registry_recovered_session: Option<String>,
     reported_resume: Option<crate::agent_resume::ReportedAgentResume>,
     reported_resume_revision: u64,
+    /// The launch-only flags of the agent that runs here, read from its
+    /// command line; added to its resume command on restore.
+    agent_launch: Option<crate::agent_resume::AgentLaunchFlags>,
     pub terminal_title: Option<String>,
+    /// Last screen-detection answer to "is this Working because the agent
+    /// launched background work rather than doing work itself"; read through
+    /// [`Self::background_work`], which also requires the live state to be
+    /// Working so a stale flag can never reach the UI.
+    background_work_observed: bool,
+    /// Background items (shells, monitors, agents, MCP tasks) the agent's
+    /// screen lists, for the sidebar mark. A presentation fact: unlike
+    /// [`Self::background_work`] it says nothing about the status.
+    background_count: u8,
     pub manual_label: Option<String>,
     pub agent_name: Option<String>,
     agent_name_owner: Option<AgentNameOwner>,
@@ -156,15 +221,214 @@ pub struct TerminalState {
     metadata_report_agents: HashMap<String, Agent>,
     metadata_token_sequence_sources: std::collections::HashSet<String>,
     pub state: AgentState,
+    /// Since when `state` and the effective agent have held: the idle move
+    /// asks for an agent idle 60 s (core-phase3 D9). Runtime only; a restore
+    /// or handoff starts it again.
+    pub(crate) state_since: Instant,
     pub last_agent_state_change_seq: Option<u64>,
     pub last_agent_completion_seq: Option<u64>,
     pub revision: u64,
     pub launch_argv: Option<Vec<String>>,
+    pub(crate) todos: Vec<crate::terminal::todo::PaneTodo>,
+    pub(crate) next_todo_id: u64,
+    /// Bumped on every todo change, so a client can tell its cached list is
+    /// stale even when the counts did not move (an edited text, say).
+    pub(crate) todo_revision: u64,
+    /// The pane's last-input time carried over a restore, in unix ms. The live
+    /// time is on the pane runtime; `pane_last_input_at_ms` reads the newer.
+    pub(crate) restored_last_input_at_ms: Option<i64>,
+    /// `restored_last_input_at_ms` for client keystrokes and pastes only.
+    pub(crate) restored_last_human_input_at_ms: Option<i64>,
+    /// Where this agent sits in the pinned block at the top of the agent
+    /// panel (fork issue 148): `Some` is pinned, a lower number is higher up.
+    /// Session state, saved with the pane and carried through a handoff.
+    pub pin_order: Option<u64>,
+    /// A stable id for this pane (a ULID), made when the terminal is created.
+    /// Saved with the pane and restored, so it outlives a restart, a move to
+    /// another space and a live handoff, unlike the public pane id.
+    pub pane_key: String,
+    /// The run this pane was started for, taken from `HERDR_RUN_ID` in the
+    /// env of `pane.split` or `tab.create`. Saved with the pane, so a server
+    /// can find the pane of a run after a crash.
+    pub run_id: Option<String>,
     pub respawn_shell_on_exit: bool,
     recent_agent_process_exit: Option<RecentAgentProcessExit>,
+    /// An agent process exit observed since detection last saw an agent
+    /// process start. Unlike `recent_agent_process_exit`, later state updates
+    /// do not reset it; the next process sighting does.
+    last_observed_agent_exit: Option<RecentAgentProcessExit>,
+    /// When the session on record was accepted from a session-start report,
+    /// with its value, so a stale time cannot be read against a newer session.
+    persisted_agent_session_recorded: Option<(String, Instant)>,
+    /// See [`HeldSessionStartReport`].
+    held_session_start_report: Option<HeldSessionStartReport>,
+    /// A replacement process seen before its session report arrived: the
+    /// next conflicting `startup` report of that agent is its own.
+    unclaimed_agent_replacement: Option<(Agent, Instant)>,
     agent_process_acquisition_pending: bool,
     pub pending_agent_resume_plan: Option<crate::agent_resume::AgentResumePlan>,
     pub restore_error: Option<String>,
+    /// Why the pane has no runtime but keeps its place and its resume plan
+    /// (fork issue 288; openspec/changes/archive/2026-11-22-core-phase3, D1 and D1b).
+    pub hold: Option<PaneHold>,
+    /// When herdr-core stopped answering this core pane (unix ms), while it
+    /// keeps retrying; the program keeps running (core-phase3 D1a).
+    pub core_unreachable_since: Option<u64>,
+    /// A view server's pane (core-phase5 D6): the far terminal's size
+    /// (rows, cols), shown in the pane border when the pane's rect differs,
+    /// and whether the view can type into it.
+    pub view_far_size: Option<(u16, u16)>,
+    pub view_read_only: bool,
+    /// A view server's pane whose far terminal changed under it (security
+    /// review M3): it takes no input until a person clicks or focuses it.
+    pub view_input_held: bool,
+}
+
+/// Why a pane without a runtime keeps its place (core-phase3 D1, D1b, D2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneHold {
+    /// The session or the runtime ended the program, not the program itself:
+    /// the pane starts again in place once its old program is gone.
+    Suspended(Suspension),
+    /// Its program may still run in a core herdr cannot reach: nothing is
+    /// started for the pane until it attaches again.
+    // Only the Unix-only core backend restores a pane waiting for core.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    CoreWaiting(CoreWaiting),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suspension {
+    pub cause: crate::platform::SuspendCause,
+    /// The pane's program as recorded when it started (D2's dead-program check).
+    pub program: Option<crate::platform::ProgramIdentity>,
+    /// The agent process detection saw in the pane, which a shell may have
+    /// started with its own pid.
+    pub agent: Option<crate::platform::ProgramIdentity>,
+    /// Where the program ran in herdr-core, saved so a restore checks it
+    /// before starting the pane fresh.
+    pub core_link: Option<crate::pane::CoreTerminalLink>,
+    /// Why the last resume did not start it.
+    pub blocked: Option<ResumeBlock>,
+    /// Its program is being started again off the server loop
+    /// (core-phase3 D2); input waits until it lands.
+    pub resuming: bool,
+}
+
+impl Suspension {
+    pub(crate) fn new(cause: crate::platform::SuspendCause) -> Self {
+        Self {
+            cause,
+            program: None,
+            agent: None,
+            core_link: None,
+            blocked: None,
+            resuming: false,
+        }
+    }
+
+    /// Whether the old program may still run (core-phase3 D2): the program
+    /// it last ran, or the agent detection saw in it. A program never
+    /// recorded may run; an agent never recorded adds nothing. Each program
+    /// is probed once and that one answer decides: a second probe could say
+    /// otherwise, and only `Gone` for both lets the pane start (fork issue
+    /// 369).
+    pub(crate) fn resume_block(
+        &self,
+        lookup: crate::platform::StartTokenLookup,
+    ) -> Option<ResumeBlock> {
+        use crate::platform::{ProgramIdentity, ProgramLiveness};
+        let probe = |identity: Option<ProgramIdentity>, unrecorded: ProgramLiveness| {
+            identity.map_or((0, unrecorded), |identity| {
+                (
+                    identity.pid,
+                    ProgramIdentity::liveness(Some(identity), lookup),
+                )
+            })
+        };
+        let probes = [
+            probe(self.program, ProgramLiveness::Unknown),
+            probe(self.agent, ProgramLiveness::Gone),
+        ];
+        if let Some((pid, _)) = probes
+            .iter()
+            .find(|(_, liveness)| *liveness == ProgramLiveness::Runs)
+        {
+            return Some(ResumeBlock::StillRuns(*pid));
+        }
+        // A failed probe proves nothing gone (security review M3, Sol H6).
+        probes
+            .iter()
+            .any(|(_, liveness)| *liveness != ProgramLiveness::Gone)
+            .then_some(ResumeBlock::CannotConfirm)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeBlock {
+    /// The old program, by pid, still runs.
+    StillRuns(u32),
+    /// No identity was recorded, so the old program may run.
+    CannotConfirm,
+}
+
+// Only the Unix-only core backend restores a pane waiting for core.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreWaiting {
+    pub link: crate::pane::CoreTerminalLink,
+    /// The pane id the terminal's labels name.
+    pub public_pane_id: Option<String>,
+    pub why: CoreWaitReason,
+}
+
+/// Why a pane holds its core link and starts nothing. The hold is the
+/// link's durable home: every save keeps it until it resolves (security
+/// review M3, Sol H5).
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreWaitReason {
+    /// Its program may run where a core did not answer.
+    Unreachable,
+    /// Several live terminals are labelled for the pane: a person closes
+    /// the ones that are not its own.
+    Conflict(Vec<crate::pane::CoreTerminalLink>),
+    /// Its saved directory is gone: the pane only attaches to its program,
+    /// never starts one.
+    DirectoryUnavailable,
+    /// Its program runs on a core machine that is not connected
+    /// (core-phase5 D5): `dormant` when no lease allows the link (a key in
+    /// the pane wakes it), else the link is down. It attaches when the
+    /// machine is connected again, and is never started fresh.
+    MachineAway { machine: String, dormant: bool },
+    /// Its core machine is connected, but core does not list its terminal
+    /// there as this pane's (not listed, labelled for another pane, or in
+    /// no known state): core may not have all of the machine's terminals
+    /// yet (P5), so this is never final (core-phase5 D5). It is asked about
+    /// again on every machine poll; nothing starts, here or there.
+    MachineMissing { machine: String },
+    /// Its program on a core machine has ended: core gave its record as
+    /// finished (core-phase5 D5, the only end taken as final). The hold
+    /// keeps the link so every save keeps it and the next restore asks core
+    /// about that terminal again, never starting the pane anywhere; a
+    /// person closes it, which sends nothing to core. `notice` says what
+    /// core found.
+    MachineEnded { machine: String, notice: String },
+}
+
+impl CoreWaitReason {
+    /// The API's `core_waiting_cause`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Unreachable => "unreachable",
+            Self::Conflict(_) => "conflict",
+            Self::DirectoryUnavailable => "directory_unavailable",
+            Self::MachineAway { dormant: true, .. } => "machine_dormant",
+            Self::MachineAway { dormant: false, .. } => "machine_unreachable",
+            Self::MachineMissing { .. } => "machine_terminal_missing",
+            Self::MachineEnded { .. } => "machine_ended",
+        }
+    }
 }
 
 impl TerminalState {
@@ -175,7 +439,11 @@ impl TerminalState {
             detected_agent: None,
             fallback_state: AgentState::Unknown,
             fallback_visible_blocker: false,
+            fallback_blocked_reason: None,
             fallback_observed_at: None,
+            blocked_spell: None,
+            agent_hint: None,
+            agent_hint_sequences: HashMap::new(),
             hook_authority: None,
             program_status: None,
             program_status_fallback_agent_label: None,
@@ -183,9 +451,13 @@ impl TerminalState {
             agent_metadata: HashMap::new(),
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             persisted_agent_session: None,
+            registry_recovered_session: None,
             reported_resume: None,
             reported_resume_revision: 0,
+            agent_launch: None,
             terminal_title: None,
+            background_work_observed: false,
+            background_count: 0,
             manual_label: None,
             agent_name: None,
             agent_name_owner: None,
@@ -199,15 +471,60 @@ impl TerminalState {
             metadata_report_agents: HashMap::new(),
             metadata_token_sequence_sources: std::collections::HashSet::new(),
             state: AgentState::Unknown,
+            state_since: Instant::now(),
             last_agent_state_change_seq: None,
             last_agent_completion_seq: None,
             revision: 0,
             launch_argv: None,
+            todos: Vec::new(),
+            next_todo_id: 1,
+            todo_revision: 0,
+            restored_last_input_at_ms: None,
+            restored_last_human_input_at_ms: None,
+            pin_order: None,
+            pane_key: crate::ulid::new_ulid(),
+            run_id: None,
             respawn_shell_on_exit: false,
             recent_agent_process_exit: None,
+            last_observed_agent_exit: None,
+            persisted_agent_session_recorded: None,
+            held_session_start_report: None,
+            unclaimed_agent_replacement: None,
             agent_process_acquisition_pending: false,
             pending_agent_resume_plan: None,
             restore_error: None,
+            hold: None,
+            core_unreachable_since: None,
+            view_far_size: None,
+            view_read_only: false,
+            view_input_held: false,
+        }
+    }
+
+    pub fn is_suspended(&self) -> bool {
+        matches!(self.hold, Some(PaneHold::Suspended(_)))
+    }
+
+    pub fn suspension(&self) -> Option<&Suspension> {
+        match &self.hold {
+            Some(PaneHold::Suspended(suspension)) => Some(suspension),
+            _ => None,
+        }
+    }
+
+    /// The core link a pane without a runtime holds: a save keeps it, so
+    /// the next restore checks that terminal first (core-phase3 D1b).
+    pub fn held_core_link(&self) -> Option<crate::pane::CoreTerminalLink> {
+        match self.hold.as_ref()? {
+            PaneHold::CoreWaiting(waiting) => Some(waiting.link.clone()),
+            PaneHold::Suspended(suspension) => suspension.core_link.clone(),
+        }
+    }
+
+    pub fn core_waiting(&self) -> Option<&CoreWaiting> {
+        match &self.hold {
+            Some(PaneHold::CoreWaiting(waiting)) => Some(waiting),
+            _ => None,
         }
     }
 
@@ -216,6 +533,9 @@ impl TerminalState {
         agent: Agent,
         now: Instant,
     ) -> TerminalStateMutation {
+        // An observed exit pairs with the next process detection sees, and
+        // no later one: see `session_recorded_since_exit`.
+        self.last_observed_agent_exit = None;
         let starts_acquisition = self.program_status.is_none()
             && !self.should_ignore_detected_state_under_full_lifecycle_hook(Some(agent), false)
             && !self.detected_state_observed_before_release_suppression(Some(agent), now);
@@ -256,8 +576,98 @@ impl TerminalState {
         }
         self.detected_agent = crate::detect::parse_agent_label(&snapshot.authority.agent_label);
         self.state = snapshot.authority.state;
+        self.state_since = Instant::now();
         self.hook_authority = Some(snapshot.authority);
         self.agent_process_acquisition_pending = snapshot.acquisition_pending;
+    }
+
+    /// Detection saw a new process of the agent the pane already had: after
+    /// the old one's exit, or as the agent's process group changing between
+    /// polls. The session on record belonged to the old process, so a
+    /// `startup` report refused for it is the new process's own and is
+    /// adopted; with none held yet, the next one is let through.
+    pub fn set_detected_agent_replacement_process_at(
+        &mut self,
+        agent: Agent,
+        now: Instant,
+    ) -> TerminalStateMutation {
+        let previous_session = self.current_session_identity_for_persistence();
+        let replaced_exit = self
+            .last_observed_agent_exit
+            .filter(|exit| exit.agent == agent);
+        let mut mutation = self.set_detected_agent_process_at(agent, now);
+        let held = self.held_session_start_report.take().filter(|held| {
+            crate::detect::parse_agent_label(&held.agent_label) == Some(agent)
+                && now.saturating_duration_since(held.received_at)
+                    <= REPLACED_PROCESS_SESSION_WINDOW
+        });
+        if let Some(held) = held {
+            self.unclaimed_agent_replacement = None;
+            self.record_session_start_session(
+                held.source,
+                held.agent_label,
+                held.session_ref,
+                held.received_at,
+            );
+        } else if !self.session_recorded_since_exit(replaced_exit) {
+            self.unclaimed_agent_replacement = Some((agent, now));
+        }
+        mutation.session_ref_changed |=
+            previous_session != self.current_session_identity_for_persistence();
+        mutation
+    }
+
+    /// Whether the session on record came from a session-start report that
+    /// arrived after the replaced process's observed exit: then it is the new
+    /// process's already, and the replacement has nothing left to claim. With
+    /// the exit missed (`None`), the session on record is the old process's.
+    fn session_recorded_since_exit(&self, exit: Option<RecentAgentProcessExit>) -> bool {
+        let Some(exit) = exit else {
+            return false;
+        };
+        let Some(session) = self.persisted_agent_session.as_ref() else {
+            return false;
+        };
+        self.persisted_agent_session_recorded
+            .as_ref()
+            .is_some_and(|(value, recorded_at)| {
+                *value == session.session_ref.value && *recorded_at > exit.observed_at
+            })
+    }
+
+    /// A replacement process of `agent_label`'s agent seen recently and not
+    /// yet claimed: taking it lets one conflicting `startup` report through.
+    fn claim_agent_replacement(&mut self, agent_label: &str, now: Instant) -> bool {
+        let claimed = self
+            .unclaimed_agent_replacement
+            .is_some_and(|(agent, seen_at)| {
+                crate::detect::parse_agent_label(agent_label) == Some(agent)
+                    && now.saturating_duration_since(seen_at) <= REPLACED_PROCESS_SESSION_WINDOW
+            });
+        if claimed {
+            self.unclaimed_agent_replacement = None;
+        }
+        claimed
+    }
+
+    fn record_session_start_session(
+        &mut self,
+        source: String,
+        agent_label: String,
+        session_ref: crate::agent_resume::AgentSessionRef,
+        recorded_at: Instant,
+    ) {
+        self.reconcile_agent_name_owner(&agent_label, Some(&session_ref));
+        self.persisted_agent_session_recorded = Some((session_ref.value.clone(), recorded_at));
+        let persisted_session = crate::agent_resume::PersistedAgentSession {
+            source,
+            agent: agent_label,
+            session_ref,
+        };
+        if self.managed_agent_launch_session.as_ref() == Some(&persisted_session) {
+            self.managed_agent_launch_session = None;
+        }
+        self.persisted_agent_session = Some(persisted_session);
     }
 
     #[cfg(unix)]
@@ -315,6 +725,57 @@ impl TerminalState {
             self.agent_process_acquisition_pending = false;
         }
         suppress_completion
+    }
+
+    /// True when the agent is Working only because of work it launched — a
+    /// background shell, a background agent, an MCP task — and is itself
+    /// parked at its prompt. The state check keeps a stale observation from
+    /// outliving the Working state it belongs to.
+    pub fn background_work(&self) -> bool {
+        self.background_work_observed && self.state == AgentState::Working
+    }
+
+    pub(crate) fn set_background_work_observed(&mut self, observed: bool) {
+        self.background_work_observed = observed;
+    }
+
+    /// Background items the agent's screen lists; 0 when none or no agent.
+    pub fn background_count(&self) -> u8 {
+        self.background_count
+    }
+
+    pub(crate) fn set_background_count(&mut self, count: u8) {
+        self.background_count = count;
+    }
+
+    /// Why the agent is blocked; `None` unless the state is Blocked.
+    pub fn blocked_reason(&self) -> Option<BlockedReason> {
+        (self.state == AgentState::Blocked).then(|| {
+            self.blocked_spell
+                .map_or(BlockedReason::Other, |spell| spell.reason)
+        })
+    }
+
+    /// When the current blocked spell began, in unix ms; `None` unless the
+    /// state is Blocked.
+    pub fn blocked_since_unix_ms(&self) -> Option<i64> {
+        self.blocked_spell
+            .filter(|_| self.state == AgentState::Blocked)
+            .map(|spell| spell.since_unix_ms)
+    }
+
+    /// Start, update or end the blocked spell for the effective state. Runs
+    /// on state recomputation only, never per frame; the clock is read only
+    /// when a spell starts.
+    fn sync_blocked_spell(&mut self, reason: Option<BlockedReason>) {
+        self.blocked_spell = match (reason, self.blocked_spell) {
+            (None, _) => None,
+            (Some(reason), Some(spell)) => Some(BlockedSpell { reason, ..spell }),
+            (Some(reason), None) => Some(BlockedSpell {
+                reason,
+                since_unix_ms: unix_now_ms(),
+            }),
+        };
     }
 
     pub(crate) fn terminal_title_stripped(&self) -> Option<String> {
@@ -470,6 +931,7 @@ impl TerminalState {
         self.detected_agent = None;
         self.fallback_state = AgentState::Unknown;
         self.fallback_visible_blocker = false;
+        self.fallback_blocked_reason = None;
         self.fallback_observed_at = None;
         self.recent_agent_process_exit = None;
         self.agent_process_acquisition_pending = false;
@@ -508,6 +970,30 @@ impl TerminalState {
         fallback_state: AgentState,
         visible_blocker: bool,
         _visible_idle: bool,
+        _visible_working: bool,
+        process_exited: bool,
+        now: Instant,
+    ) -> TerminalStateMutation {
+        self.set_detected_screen_state_at(
+            agent,
+            fallback_state,
+            visible_blocker,
+            None,
+            _visible_working,
+            process_exited,
+            now,
+        )
+    }
+
+    /// Apply a screen detection result. `blocked_reason` is why the screen
+    /// reads Blocked (the matched rule's reason); ignored unless
+    /// `fallback_state` is Blocked, and `None` there reads as `Other`.
+    pub fn set_detected_screen_state_at(
+        &mut self,
+        agent: Option<Agent>,
+        fallback_state: AgentState,
+        visible_blocker: bool,
+        blocked_reason: Option<BlockedReason>,
         _visible_working: bool,
         process_exited: bool,
         now: Instant,
@@ -588,6 +1074,9 @@ impl TerminalState {
             let agent_label = crate::detect::agent_label(agent);
             self.reconcile_agent_name_owner(agent_label, None);
         }
+        if !process_exited && agent != previous_detected_agent {
+            self.reconcile_session_with_detected_agent(now);
+        }
         if !process_exited {
             self.clear_full_lifecycle_hook_suppression_for_detected_agent(
                 if replacement_process_detected {
@@ -600,6 +1089,8 @@ impl TerminalState {
         }
         self.fallback_state = fallback_state;
         self.fallback_visible_blocker = visible_blocker && fallback_state == AgentState::Blocked;
+        self.fallback_blocked_reason = (fallback_state == AgentState::Blocked)
+            .then(|| blocked_reason.unwrap_or(BlockedReason::Other));
         self.fallback_observed_at = Some(now);
         if process_exited {
             if let Some(agent) = agent {
@@ -607,6 +1098,7 @@ impl TerminalState {
                     agent,
                     observed_at: now,
                 });
+                self.last_observed_agent_exit = self.recent_agent_process_exit;
             }
         } else if agent.is_some() {
             self.recent_agent_process_exit = None;
@@ -1454,6 +1946,74 @@ impl TerminalState {
             })
     }
 
+    /// The session a snapshot saves for this pane, as
+    /// `(source, agent, kind, value)`.
+    pub fn session_for_snapshot(
+        &self,
+    ) -> Option<(
+        String,
+        String,
+        crate::agent_resume::AgentSessionRefKind,
+        String,
+    )> {
+        // Never another agent's session: while an agent runs, only its own
+        // session may be saved (fork issue 127). A pane back at its shell
+        // keeps the last one.
+        self.current_session_identity_for_persistence()
+            .filter(|(_, agent, _, _)| self.session_agent_matches_detected(agent))
+    }
+
+    /// False only when an agent runs and it is not `agent_label`'s.
+    fn session_agent_matches_detected(&self, agent_label: &str) -> bool {
+        self.detected_agent
+            .is_none_or(|detected| crate::detect::agent_label(detected) == agent_label)
+    }
+
+    /// When a different agent now runs in the pane, the session on record
+    /// belongs to the one that left, and so does a report held for it. A report
+    /// held for the agent that arrived is its own and is taken.
+    fn reconcile_session_with_detected_agent(&mut self, now: Instant) {
+        let Some(detected) = self.detected_agent else {
+            return;
+        };
+        let label = crate::detect::agent_label(detected);
+        if self
+            .persisted_agent_session
+            .as_ref()
+            .is_some_and(|session| session.agent != label)
+        {
+            self.persisted_agent_session = None;
+            self.persisted_agent_session_recorded = None;
+        }
+        if self
+            .agent_launch
+            .as_ref()
+            .is_some_and(|record| record.agent != label)
+        {
+            self.set_agent_launch(None);
+        }
+        let held = self.held_session_start_report.take();
+        match held {
+            Some(held)
+                if held.agent_label == label
+                    && now.saturating_duration_since(held.received_at)
+                        <= REPLACED_PROCESS_SESSION_WINDOW
+                    && self.persisted_agent_session.is_none() =>
+            {
+                self.record_session_start_session(
+                    held.source,
+                    held.agent_label,
+                    held.session_ref,
+                    held.received_at,
+                );
+            }
+            Some(held) if held.agent_label == label => {
+                self.held_session_start_report = Some(held);
+            }
+            _ => {}
+        }
+    }
+
     fn current_session_identity_for_persistence(
         &self,
     ) -> Option<(
@@ -1588,6 +2148,47 @@ impl TerminalState {
             == ("herdr:opencode", "opencode", Some("select"), None)
     }
 
+    /// Keep the Codex daemon thread herdr resolved for this pane as its agent
+    /// session, under the official `herdr:codex` source so restore resumes it.
+    ///
+    /// Codex's own hook never reaches herdr from a daemon-hosted thread, so
+    /// this is the only way such a pane learns its session. It yields to a
+    /// session a hook reported, and to a pane that no longer runs Codex.
+    /// Naming runs on unix only.
+    #[cfg(unix)]
+    pub fn record_resolved_codex_thread(
+        &mut self,
+        thread_id: String,
+    ) -> Option<TerminalStateMutation> {
+        let runs_codex = self.effective_agent_label() == Some("codex")
+            || self.managed_agent_kind() == Some(Agent::Codex);
+        let hook_session = self
+            .hook_authority
+            .as_ref()
+            .is_some_and(|authority| authority.session_ref.is_some());
+        if !runs_codex || hook_session {
+            return None;
+        }
+        let session_ref = crate::agent_resume::AgentSessionRef::id(thread_id)?;
+        if self
+            .persisted_agent_session
+            .as_ref()
+            .is_some_and(|session| session.agent == "codex" && session.session_ref == session_ref)
+        {
+            return None;
+        }
+        self.persisted_agent_session = Some(crate::agent_resume::PersistedAgentSession {
+            source: "herdr:codex".into(),
+            agent: "codex".into(),
+            session_ref,
+        });
+        Some(TerminalStateMutation {
+            effective_state_change: None,
+            session_ref_changed: true,
+            agent_released: false,
+        })
+    }
+
     pub fn set_persisted_agent_session(
         &mut self,
         session: crate::agent_resume::PersistedAgentSession,
@@ -1601,6 +2202,47 @@ impl TerminalState {
     ) {
         self.persisted_agent_session = Some(session.clone());
         self.managed_agent_launch_session = Some(session);
+    }
+
+    /// Fork issue 511: a live Claude pane that no session report reached takes
+    /// the session Claude Code's own registry names. It only fills a gap: a
+    /// session already known (a hook report, a launch record) wins, and any
+    /// later hook report replaces this one.
+    pub fn recover_claude_registry_session(&mut self, session_id: String) -> bool {
+        if self.detected_agent != Some(crate::detect::Agent::Claude)
+            || self.recent_agent_process_exit.is_some()
+            || (self.current_session_identity_for_persistence().is_some()
+                && !self.holds_only_a_registry_recovered_session())
+            || self.registry_recovered_session.as_deref() == Some(session_id.as_str())
+        {
+            return false;
+        }
+        let Some(session_ref) = crate::agent_resume::AgentSessionRef::id(session_id) else {
+            return false;
+        };
+        self.registry_recovered_session = Some(session_ref.value.clone());
+        self.persisted_agent_session = Some(crate::agent_resume::PersistedAgentSession {
+            source: "herdr:claude".into(),
+            agent: "claude".into(),
+            session_ref,
+        });
+        true
+    }
+
+    /// The session on record is still the one the registry gave, and no hook
+    /// confirmed a session since: a hook report naming another one wins.
+    fn holds_only_a_registry_recovered_session(&self) -> bool {
+        let hook_session = self
+            .hook_authority
+            .as_ref()
+            .is_some_and(|authority| authority.session_ref.is_some());
+        !hook_session
+            && self.registry_recovered_session.is_some()
+            && self
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| &session.session_ref.value)
+                == self.registry_recovered_session.as_ref()
     }
 
     pub fn set_agent_session_ref(
@@ -1747,6 +2389,17 @@ impl TerminalState {
             return None;
         }
         if self.known_agent_label_conflicts_with_detected_agent(&agent_label) {
+            // Usually the hook of an agent that just started, reporting before
+            // the process probe sees it: kept until detection catches up
+            // (fork issue 127).
+            if Self::session_start_source_is_recognized(session_start_source.as_deref()) {
+                self.held_session_start_report = Some(HeldSessionStartReport {
+                    source,
+                    agent_label,
+                    session_ref,
+                    received_at: Instant::now(),
+                });
+            }
             return None;
         }
         let session_replacement_allowed = Self::session_report_allows_session_replacement(
@@ -1778,6 +2431,19 @@ impl TerminalState {
                 session_start_source.as_deref(),
             );
         if owner_conflicts && !foreground_takeover_allowed {
+            // Another agent's session is on record and detection has not yet
+            // confirmed this one: kept until it does (fork issue 127).
+            if Self::session_start_source_is_recognized(session_start_source.as_deref())
+                && known_agent.is_some()
+                && self.detected_agent != known_agent
+            {
+                self.held_session_start_report = Some(HeldSessionStartReport {
+                    source,
+                    agent_label,
+                    session_ref,
+                    received_at: Instant::now(),
+                });
+            }
             return None;
         }
         if self
@@ -1788,7 +2454,19 @@ impl TerminalState {
                 session_start_source.as_deref(),
             )
             .is_some()
+            && !self.holds_only_a_registry_recovered_session()
+            && !self.claim_agent_replacement(&agent_label, Instant::now())
         {
+            // Nested run or restart: see `HeldSessionStartReport`. Only a
+            // `startup` can be a restarted process's first report.
+            if session_start_source.as_deref() == Some("startup") {
+                self.held_session_start_report = Some(HeldSessionStartReport {
+                    source,
+                    agent_label,
+                    session_ref,
+                    received_at: Instant::now(),
+                });
+            }
             return None;
         }
         let replaced_hook_session = self.same_owner_full_lifecycle_hook_authority_session_ref(
@@ -1822,16 +2500,11 @@ impl TerminalState {
             );
             self.hook_authority = None;
         }
-        self.reconcile_agent_name_owner(&agent_label, Some(&session_ref));
-        let persisted_session = crate::agent_resume::PersistedAgentSession {
-            source,
-            agent: agent_label,
-            session_ref,
-        };
-        if self.managed_agent_launch_session.as_ref() == Some(&persisted_session) {
-            self.managed_agent_launch_session = None;
-        }
-        self.persisted_agent_session = Some(persisted_session);
+        // A session taken from a report settles any held one and any
+        // unclaimed replacement: the new process has its session now.
+        self.held_session_start_report = None;
+        self.unclaimed_agent_replacement = None;
+        self.record_session_start_session(source, agent_label, session_ref, Instant::now());
         let current_session = self.current_session_identity_for_persistence();
         if previous_session.is_some() && previous_session != current_session {
             // Rebinding can expose a cached Working screen; only a fresh report ends acquisition.
@@ -2007,6 +2680,7 @@ impl TerminalState {
             self.detected_agent = None;
             self.fallback_state = AgentState::Unknown;
             self.fallback_visible_blocker = false;
+            self.fallback_blocked_reason = None;
             self.fallback_observed_at = None;
             self.clear_agent_name();
         }
@@ -2147,6 +2821,8 @@ impl TerminalState {
         true
     }
 
+    /// Persistence reads the field itself; this is for the tests' asserts.
+    #[cfg(test)]
     pub fn reported_resume(&self) -> Option<&crate::agent_resume::ReportedAgentResume> {
         self.reported_resume.as_ref()
     }
@@ -2192,6 +2868,164 @@ impl TerminalState {
         {
             self.set_reported_resume(None);
         }
+    }
+
+    /// Records the launch flags of `agent`'s process as detection first sees
+    /// it. Without a command line (the OS would not say), a record of the same
+    /// agent is kept: a restored pane's record describes the process restore
+    /// started.
+    pub fn record_agent_launch(
+        &mut self,
+        agent: Agent,
+        launch: Option<&crate::agent_resume::AgentLaunchArgv>,
+    ) {
+        let label = crate::detect::agent_label(agent);
+        // A Codex started as `codex resume <id>` names its session on its
+        // command line: taken when no report named one (fork issue 127).
+        if agent == Agent::Codex && self.current_session_identity_for_persistence().is_none() {
+            let session_ref = launch
+                .and_then(|launch| crate::codex_app_server::resumed_thread_id(&launch.argv))
+                .and_then(crate::agent_resume::AgentSessionRef::id);
+            if let Some(session_ref) = session_ref {
+                self.record_session_start_session(
+                    "herdr:codex".into(),
+                    label.into(),
+                    session_ref,
+                    Instant::now(),
+                );
+            }
+        }
+        let next = match launch {
+            Some(launch) => Some(crate::agent_resume::AgentLaunchFlags::from_launch(
+                label, launch,
+            )),
+            None => self
+                .agent_launch
+                .take()
+                .filter(|record| record.agent == label),
+        };
+        self.set_agent_launch(next);
+    }
+
+    /// The launch flags a snapshot saves: never another agent's.
+    pub fn agent_launch_for_snapshot(&self) -> Option<&crate::agent_resume::AgentLaunchFlags> {
+        self.agent_launch
+            .as_ref()
+            .filter(|record| self.session_agent_matches_detected(&record.agent))
+    }
+
+    /// The name `[experimental] core_pty_panes` matches (core-phase3 D13).
+    pub fn stable_name(&self) -> Option<&str> {
+        crate::pane::stable_name(self.agent_launch.as_ref(), self.agent_name.as_deref())
+    }
+
+    pub fn restore_agent_launch(&mut self, record: crate::agent_resume::AgentLaunchFlags) {
+        self.set_agent_launch(Some(record));
+    }
+
+    /// The saved session and launch flags a restore is resuming, taken when
+    /// the resume command is typed.
+    pub fn resume_identity(
+        &self,
+    ) -> (
+        Option<crate::agent_resume::PersistedAgentSession>,
+        Option<crate::agent_resume::AgentLaunchFlags>,
+    ) {
+        (
+            self.persisted_agent_session.clone(),
+            self.agent_launch.clone(),
+        )
+    }
+
+    /// Puts back what [`Self::resume_identity`] took when the typed resume
+    /// command died before its agent ran (fork issue 201): the session must
+    /// survive for the next restart, and the dead attempt is not a new launch.
+    /// Returns whether anything changed.
+    pub fn reinstate_resume_identity(
+        &mut self,
+        session: Option<crate::agent_resume::PersistedAgentSession>,
+        launch: Option<crate::agent_resume::AgentLaunchFlags>,
+    ) -> bool {
+        let mut changed = false;
+        if session.is_some() && self.persisted_agent_session != session {
+            self.persisted_agent_session = session;
+            changed = true;
+        }
+        if launch.is_some() && self.agent_launch != launch {
+            self.set_agent_launch(launch);
+            changed = true;
+        }
+        if changed {
+            self.revision = self.revision.saturating_add(1);
+        }
+        changed
+    }
+
+    fn set_agent_launch(&mut self, record: Option<crate::agent_resume::AgentLaunchFlags>) {
+        if self.agent_launch != record {
+            self.agent_launch = record;
+            // Saved with the resume command, so it shares its revision.
+            self.reported_resume_revision += 1;
+        }
+    }
+
+    /// The command a restore of the current snapshot would run: the reported
+    /// resume command, else the built-in one for the saved session, with the
+    /// launch flags added. Same order as `persist::restore`.
+    /// Marks the pane suspended (see [`PaneHold::Suspended`]). An agent whose
+    /// process the session ended reads as idle until it is resumed, and the
+    /// session it resumes stays on record: this is not the agent leaving.
+    pub(crate) fn suspend(&mut self, now: Instant, suspension: Suspension) {
+        self.hold = Some(PaneHold::Suspended(suspension));
+        self.core_unreachable_since = None;
+        if let Some(agent) = self.effective_known_agent().or(self.detected_agent) {
+            let _ = self.set_detected_state_with_screen_signals_at(
+                Some(agent),
+                AgentState::Idle,
+                false,
+                false,
+                false,
+                false,
+                now,
+            );
+        }
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    pub fn restore_plan_preview(&self) -> Option<crate::agent_resume::AgentResumePlan> {
+        let plan = match self
+            .reported_resume_for_snapshot()
+            .filter(|resume| crate::agent_resume::validate_resume_argv(&resume.argv).is_ok())
+        {
+            Some(resume) => resume.plan(&self.cwd),
+            None => {
+                let (source, agent, kind, value) = self.session_for_snapshot()?;
+                let session =
+                    crate::agent_resume::session_ref_from_snapshot(&source, &agent, kind, &value)?;
+                let plan = crate::agent_resume::plan(&source, &agent, &session.session_ref)?;
+                // No hook report: the transcript shows the model, effort and
+                // mode it runs in now (fork issue 123).
+                if plan.agent == "claude" {
+                    let transcript = crate::agent_resume::claude_transcript_resume(
+                        &value,
+                        self.agent_launch_for_snapshot(),
+                    );
+                    plan.with_claude_transcript(transcript)
+                } else {
+                    plan
+                }
+            }
+        };
+        Some(plan.with_launch_flags(self.agent_launch_for_snapshot()))
+    }
+
+    /// The reported resume command a snapshot saves: never another agent's.
+    pub fn reported_resume_for_snapshot(
+        &self,
+    ) -> Option<&crate::agent_resume::ReportedAgentResume> {
+        self.reported_resume
+            .as_ref()
+            .filter(|resume| self.session_agent_matches_detected(&resume.agent))
     }
 
     fn hook_authority_is_effective(&self, authority: &HookAuthority) -> bool {
@@ -2505,11 +3339,17 @@ impl TerminalState {
         self.reset_process_detection();
         self.hook_authority = None;
         self.persisted_agent_session = None;
+        self.persisted_agent_session_recorded = None;
+        self.held_session_start_report = None;
+        self.unclaimed_agent_replacement = None;
+        self.last_observed_agent_exit = None;
         self.agent_metadata.clear();
         self.metadata_report_agents.clear();
         self.suppressed_full_lifecycle_hook_reports.clear();
         self.stale_full_lifecycle_hook_sessions.clear();
         self.state = AgentState::Unknown;
+        self.state_since = Instant::now();
+        self.blocked_spell = None;
         self.last_agent_state_change_seq = None;
         self.last_agent_completion_seq = None;
         self.launch_argv = None;
@@ -2581,17 +3421,37 @@ impl TerminalState {
         previous_presentation: EffectivePresentation,
         now: Instant,
     ) -> Option<EffectiveStateChange> {
-        let state = if let Some(status) = self.program_status {
-            status.state
+        // The screen's blocked reason applies when the screen decides the
+        // state; a hook report carries no reason, so it reads as `Other`.
+        let (state, screen_decides) = if let Some(status) = self.program_status {
+            (status.state, false)
         } else if self.visible_blocker_overrides_hook() {
-            AgentState::Blocked
+            (AgentState::Blocked, true)
         } else {
             self.hook_authority
                 .as_ref()
                 .filter(|authority| self.hook_authority_is_effective(authority))
-                .map(|authority| authority.state)
-                .unwrap_or(self.fallback_state)
+                .map_or((self.fallback_state, true), |authority| {
+                    (authority.state, false)
+                })
         };
+        // A live hint (fork issue 157) raises Blocked with its own reason over
+        // the screen. Without one this is exactly the screen's answer.
+        self.note_agent_hint_screen(now);
+        let hint_kind = self.live_agent_hint_kind(now);
+        let state = if hint_kind.is_some() {
+            AgentState::Blocked
+        } else {
+            state
+        };
+        let blocked_reason = (state == AgentState::Blocked).then(|| {
+            hint_kind.unwrap_or_else(|| {
+                self.fallback_blocked_reason
+                    .filter(|_| screen_decides)
+                    .unwrap_or(BlockedReason::Other)
+            })
+        });
+        self.sync_blocked_spell(blocked_reason);
         let agent_label = self.effective_agent_label().map(str::to_string);
         let known_agent = self.effective_known_agent();
 
@@ -2605,6 +3465,9 @@ impl TerminalState {
             return None;
         }
 
+        if self.state != state || previous_agent_label != agent_label {
+            self.state_since = now;
+        }
         self.state = state;
         Some(EffectiveStateChange {
             previous_agent_label,
@@ -2624,12 +3487,69 @@ pub(crate) fn stabilize_agent_detection(detection: crate::detect::AgentDetection
 }
 
 #[cfg(test)]
+mod agent_identity_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::detect::AgentDetection;
 
     fn test_terminal() -> TerminalState {
         TerminalState::new(TerminalId::alloc(), "/tmp".into())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resolved_codex_thread_becomes_the_pane_session() {
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Codex), terminal.fallback_state);
+
+        let mutation = terminal.record_resolved_codex_thread("thread-1".into());
+
+        assert!(mutation.is_some_and(|mutation| mutation.session_ref_changed));
+        let session = terminal.persisted_agent_session.clone().expect("recorded");
+        assert_eq!(session.source, "herdr:codex");
+        assert_eq!(session.agent, "codex");
+        assert_eq!(
+            session.session_ref.kind,
+            crate::agent_resume::AgentSessionRefKind::Id
+        );
+        assert_eq!(session.session_ref.value, "thread-1");
+        assert!(
+            terminal
+                .record_resolved_codex_thread("thread-1".into())
+                .is_none(),
+            "the same thread again changes nothing"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resolved_codex_thread_counts_during_a_managed_launch() {
+        let mut terminal = test_terminal();
+        terminal.begin_managed_agent(
+            "worker".into(),
+            Agent::Codex,
+            Instant::now(),
+            Duration::from_millis(100),
+            Duration::from_secs(30),
+        );
+
+        assert!(terminal
+            .record_resolved_codex_thread("thread-1".into())
+            .is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resolved_codex_thread_is_dropped_when_the_pane_left_codex() {
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Claude), terminal.fallback_state);
+
+        assert!(terminal
+            .record_resolved_codex_thread("thread-1".into())
+            .is_none());
+        assert!(terminal.persisted_agent_session.is_none());
     }
 
     fn test_session_path(name: &str) -> String {
@@ -2929,6 +3849,8 @@ mod tests {
             visible_idle: false,
             visible_blocker: false,
             visible_working: false,
+            background_work: false,
+            blocked_reason: None,
         };
 
         assert_eq!(stabilize_agent_detection(detection), AgentState::Idle);
@@ -5168,6 +6090,179 @@ mod tests {
         }
     }
 
+    fn claude_session_value(terminal: &TerminalState) -> Option<&str> {
+        terminal
+            .persisted_agent_session
+            .as_ref()
+            .filter(|session| session.source == "herdr:claude" && session.agent == "claude")
+            .map(|session| session.session_ref.value.as_str())
+    }
+
+    fn report_claude_startup(terminal: &mut TerminalState, session: &str, seq: u64) -> bool {
+        terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:claude".into(),
+                "claude".into(),
+                crate::agent_resume::AgentSessionRef::id(session),
+                Some(seq),
+                Some("startup".into()),
+            )
+            .is_some()
+    }
+
+    /// A pane running a detected Claude whose SessionStart recorded `session`.
+    fn claude_running_session(session: &str) -> TerminalState {
+        let mut terminal = test_terminal();
+        terminal.set_detected_agent_process_at(Agent::Claude, Instant::now());
+        assert!(report_claude_startup(&mut terminal, session, 20));
+        assert_eq!(claude_session_value(&terminal), Some(session));
+        terminal
+    }
+
+    // #112: `herdr pane run <pane> "claude …"` right after the previous Claude
+    // quit. The new Claude's SessionStart lands while the old session is still
+    // on record, is refused as a possible nested Claude, and the old process's
+    // exit is seen only afterwards (the laptop's report: the pane ends with no
+    // session). Once detection reports the replacement process, the refused
+    // report is the new process's and is adopted.
+    #[test]
+    fn session_report_survives_an_older_process_exit() {
+        let mut terminal = claude_running_session("old-session");
+        let now = Instant::now();
+
+        assert!(!report_claude_startup(&mut terminal, "new-session", 21));
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Claude),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            true,
+            now,
+        );
+        terminal.set_detected_agent_replacement_process_at(Agent::Claude, now);
+
+        assert_eq!(claude_session_value(&terminal), Some("new-session"));
+    }
+
+    // #112, the other outcome: detection never sees the shell between the two
+    // Claudes (the gap fell between polls), only the Claude process group
+    // changing. The old session must not outlive its process.
+    #[test]
+    fn claude_restart_with_a_missed_exit_takes_the_new_session() {
+        let mut terminal = claude_running_session("old-session");
+
+        assert!(!report_claude_startup(&mut terminal, "new-session", 21));
+        let mutation =
+            terminal.set_detected_agent_replacement_process_at(Agent::Claude, Instant::now());
+
+        assert!(mutation.session_ref_changed);
+        assert_eq!(claude_session_value(&terminal), Some("new-session"));
+    }
+
+    #[test]
+    fn claude_restart_report_after_the_replacement_takes_the_session() {
+        let mut terminal = claude_running_session("old-session");
+
+        terminal.set_detected_agent_replacement_process_at(Agent::Claude, Instant::now());
+        assert!(report_claude_startup(&mut terminal, "new-session", 21));
+
+        assert_eq!(claude_session_value(&terminal), Some("new-session"));
+    }
+
+    // The guard `claude_startup_session_ref_does_not_replace_existing_session_ref`
+    // exists for: a nested `claude -p` inside the pane reports a startup too.
+    // A replacement lets through one session, the replacing process's own.
+    #[test]
+    fn a_replacement_lets_through_one_startup_session_only() {
+        let mut terminal = claude_running_session("old-session");
+
+        terminal.set_detected_agent_replacement_process_at(Agent::Claude, Instant::now());
+        assert!(report_claude_startup(&mut terminal, "new-session", 21));
+        assert!(!report_claude_startup(&mut terminal, "nested-session", 22));
+
+        assert_eq!(claude_session_value(&terminal), Some("new-session"));
+    }
+
+    // The ordinary restart: detection saw the exit first, so the new report
+    // was taken at once. The replacement sighting that follows has nothing to
+    // claim, and a nested Claude's startup is still refused.
+    #[test]
+    fn a_replacement_after_the_new_session_claims_nothing() {
+        let mut terminal = claude_running_session("old-session");
+        let exit_at = Instant::now();
+
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Claude),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            true,
+            exit_at,
+        );
+        assert!(report_claude_startup(&mut terminal, "new-session", 21));
+        terminal.set_detected_agent_replacement_process_at(Agent::Claude, Instant::now());
+        assert!(!report_claude_startup(&mut terminal, "nested-session", 22));
+
+        assert_eq!(claude_session_value(&terminal), Some("new-session"));
+    }
+
+    // Seen live: one restart whose exit detection saw, then one whose exit it
+    // missed. The first restart's exit must not make the second one's session
+    // look settled already.
+    #[test]
+    fn a_later_restart_with_a_missed_exit_still_takes_its_session() {
+        let mut terminal = claude_running_session("first-session");
+
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Claude),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            true,
+            Instant::now(),
+        );
+        assert!(report_claude_startup(&mut terminal, "second-session", 21));
+        terminal.set_detected_agent_replacement_process_at(Agent::Claude, Instant::now());
+
+        terminal.set_detected_agent_replacement_process_at(Agent::Claude, Instant::now());
+        assert!(report_claude_startup(&mut terminal, "third-session", 22));
+
+        assert_eq!(claude_session_value(&terminal), Some("third-session"));
+    }
+
+    #[test]
+    fn a_stale_refused_startup_report_is_not_adopted() {
+        let mut terminal = claude_running_session("old-session");
+
+        assert!(!report_claude_startup(&mut terminal, "nested-session", 21));
+        terminal.set_detected_agent_replacement_process_at(
+            Agent::Claude,
+            Instant::now() + REPLACED_PROCESS_SESSION_WINDOW + Duration::from_secs(1),
+        );
+
+        assert_eq!(claude_session_value(&terminal), Some("old-session"));
+    }
+
+    #[test]
+    fn session_is_cleared_by_its_own_process_exit() {
+        let mut terminal = claude_running_session("old-session");
+
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Claude),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            true,
+            Instant::now(),
+        );
+
+        assert_eq!(claude_session_value(&terminal), None);
+    }
+
     #[test]
     fn codex_lifecycle_session_ref_replaces_existing_session_ref() {
         for session_start_source in ["startup", "clear", "resume", "compact"] {
@@ -5757,12 +6852,14 @@ mod tests {
     #[test]
     fn grok_new_session_does_not_replace_a_different_owner() {
         let mut terminal = test_terminal();
+        // Detecting a different agent drops the session of the one that left
+        // (fork issue 127), so the other owner's session is recorded after.
+        terminal.set_detected_state(Some(Agent::Grok), AgentState::Idle);
         terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
             source: "herdr:claude".into(),
             agent: "claude".into(),
             session_ref: crate::agent_resume::AgentSessionRef::id("claude-session").unwrap(),
         });
-        terminal.set_detected_state(Some(Agent::Grok), AgentState::Idle);
 
         let mutation = terminal.set_agent_session_ref_for_session_start(
             "herdr:grok".into(),
@@ -5823,12 +6920,14 @@ mod tests {
     fn foreground_agent_session_requires_lifecycle_source_to_replace_different_owner() {
         for session_start_source in [None, Some("other")] {
             let mut terminal = test_terminal();
+            terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+            // Set after detection: a session of another agent is dropped when
+            // that agent is detected (fork issue 127); this checks the path below.
             terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
                 source: "herdr:codex".into(),
                 agent: "codex".into(),
                 session_ref: crate::agent_resume::AgentSessionRef::id("codex-session").unwrap(),
             });
-            terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
 
             let mutation = terminal.set_agent_session_ref_for_session_start(
                 "herdr:claude".into(),
@@ -5892,12 +6991,14 @@ mod tests {
     #[test]
     fn custom_session_report_does_not_replace_different_owner_session_ref() {
         let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        // Set after detection: a session of another agent is dropped when
+        // that agent is detected (fork issue 127); this checks the path below.
         terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
             source: "herdr:codex".into(),
             agent: "codex".into(),
             session_ref: crate::agent_resume::AgentSessionRef::id("codex-session").unwrap(),
         });
-        terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
 
         let mutation = terminal.set_agent_session_ref_for_session_start(
             "custom:claude".into(),
@@ -6419,12 +7520,14 @@ mod tests {
     #[test]
     fn release_agent_preserves_foreign_persisted_session_ref() {
         let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
+        // Set after detection: a session of another agent is dropped when
+        // that agent is detected (fork issue 127); this checks the path below.
         terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
             source: "herdr:claude".into(),
             agent: "claude".into(),
             session_ref: crate::agent_resume::AgentSessionRef::id("claude-session").unwrap(),
         });
-        terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
 
         let mutation = terminal
             .release_agent_with_mutation("herdr:pi", "pi", Some(21))
@@ -6479,12 +7582,14 @@ mod tests {
     #[test]
     fn process_exit_preserves_foreign_persisted_session_ref() {
         let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Working);
+        // Set after detection: a session of another agent is dropped when
+        // that agent is detected (fork issue 127); this checks the path below.
         terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
             source: "herdr:claude".into(),
             agent: "claude".into(),
             session_ref: crate::agent_resume::AgentSessionRef::id("claude-session").unwrap(),
         });
-        terminal.set_detected_state(Some(Agent::Pi), AgentState::Working);
 
         let mutation = terminal.set_detected_state_with_screen_signals_at(
             Some(Agent::Pi),
@@ -6732,5 +7837,151 @@ mod tests {
             terminal.hook_authority.as_ref().unwrap().source,
             "custom:pi"
         );
+    }
+
+    // Fork issue 137: a watcher needs to know why and since when a pane is
+    // blocked. The spell starts on entering Blocked, survives further blocked
+    // updates (even with another reason) and ends on leaving Blocked.
+    #[test]
+    fn a_blocked_spell_records_its_reason_and_start_until_it_ends() {
+        use crate::detect::BlockedReason;
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.set_detected_screen_state_at(
+            Some(Agent::Claude),
+            AgentState::Idle,
+            false,
+            None,
+            false,
+            false,
+            now,
+        );
+        assert_eq!(terminal.blocked_reason(), None);
+        assert_eq!(terminal.blocked_since_unix_ms(), None);
+
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_millis() as i64;
+        terminal.set_detected_screen_state_at(
+            Some(Agent::Claude),
+            AgentState::Blocked,
+            true,
+            Some(BlockedReason::Question),
+            false,
+            false,
+            now + Duration::from_millis(10),
+        );
+        assert_eq!(terminal.state, AgentState::Blocked);
+        assert_eq!(terminal.blocked_reason(), Some(BlockedReason::Question));
+        let since = terminal.blocked_since_unix_ms().expect("blocked since");
+        assert!(since >= before, "{since} < {before}");
+
+        std::thread::sleep(Duration::from_millis(5));
+        terminal.set_detected_screen_state_at(
+            Some(Agent::Claude),
+            AgentState::Blocked,
+            true,
+            Some(BlockedReason::Permission),
+            false,
+            false,
+            now + Duration::from_millis(20),
+        );
+        assert_eq!(terminal.blocked_reason(), Some(BlockedReason::Permission));
+        assert_eq!(terminal.blocked_since_unix_ms(), Some(since));
+
+        terminal.set_detected_screen_state_at(
+            Some(Agent::Claude),
+            AgentState::Idle,
+            false,
+            None,
+            false,
+            false,
+            now + Duration::from_millis(30),
+        );
+        assert_eq!(terminal.blocked_reason(), None);
+        assert_eq!(terminal.blocked_since_unix_ms(), None);
+
+        // A new spell gets a new start.
+        std::thread::sleep(Duration::from_millis(5));
+        terminal.set_detected_screen_state_at(
+            Some(Agent::Claude),
+            AgentState::Blocked,
+            false,
+            None,
+            false,
+            false,
+            now + Duration::from_millis(40),
+        );
+        assert_eq!(terminal.blocked_reason(), Some(BlockedReason::Other));
+        assert!(terminal.blocked_since_unix_ms().expect("new spell") > since);
+    }
+
+    #[test]
+    fn a_blocked_state_from_a_hook_reports_other() {
+        use crate::detect::BlockedReason;
+        let mut terminal = test_terminal();
+        terminal.set_hook_authority(
+            "custom:pi".into(),
+            "pi".into(),
+            AgentState::Blocked,
+            None,
+            None,
+        );
+        assert_eq!(terminal.state, AgentState::Blocked);
+        assert_eq!(terminal.blocked_reason(), Some(BlockedReason::Other));
+        assert!(terminal.blocked_since_unix_ms().is_some());
+
+        terminal.set_hook_authority(
+            "custom:pi".into(),
+            "pi".into(),
+            AgentState::Idle,
+            None,
+            None,
+        );
+        assert_eq!(terminal.blocked_reason(), None);
+        assert_eq!(terminal.blocked_since_unix_ms(), None);
+    }
+
+    /// Fork issue 201: a typed resume that died must not take the pane's
+    /// saved session or its launch flags with it.
+    #[test]
+    fn a_dead_resume_attempt_gets_its_session_and_launch_flags_back() {
+        let mut terminal = TerminalState::new(TerminalId::alloc(), "/repo".into());
+        let session = crate::agent_resume::PersistedAgentSession {
+            source: "herdr:codex".into(),
+            agent: "codex".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id("t1").unwrap(),
+        };
+        let launch = crate::agent_resume::AgentLaunchFlags {
+            agent: "codex".into(),
+            flags: ["-s", "read-only"].map(String::from).to_vec(),
+            started_at_ms: None,
+            env: Vec::new(),
+        };
+        terminal.set_persisted_agent_session(session.clone());
+        terminal.restore_agent_launch(launch.clone());
+        let taken = terminal.resume_identity();
+
+        // The dead attempt: its exit forgot the session and its command line
+        // was recorded as a launch of its own.
+        terminal.persisted_agent_session = None;
+        terminal.restore_agent_launch(crate::agent_resume::AgentLaunchFlags {
+            agent: "codex".into(),
+            flags: ["-s", "read-only", "-C", "/repo"]
+                .map(String::from)
+                .to_vec(),
+            started_at_ms: Some(1),
+            env: Vec::new(),
+        });
+        let revision = terminal.revision;
+
+        assert!(terminal.reinstate_resume_identity(taken.0.clone(), taken.1.clone()));
+        assert_eq!(terminal.persisted_agent_session, Some(session));
+        assert_eq!(terminal.resume_identity().1, Some(launch));
+        assert!(terminal.revision > revision);
+        assert!(!terminal.reinstate_resume_identity(taken.0, taken.1));
+        // Nothing taken, nothing put back.
+        assert!(!terminal.reinstate_resume_identity(None, None));
     }
 }

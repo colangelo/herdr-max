@@ -258,7 +258,12 @@ impl ActionKeybinds {
             .any(|binding| binding.trigger.is_prefix() && binding.matches_terminal_key(key))
     }
 
+    /// A direct binding never takes an Alt key the reader joined from a held ESC (fork issue
+    /// 331): on a legacy host that is as likely Esc then the key, typed fast, so the pane gets it.
     pub fn matches_direct_key(&self, key: &TerminalKey) -> bool {
+        if key.alt_from_held_escape() {
+            return false;
+        }
         self.bindings
             .iter()
             .any(|binding| binding.trigger.is_direct() && binding.matches_terminal_key(key))
@@ -305,23 +310,137 @@ impl ActionKeybinds {
 pub struct IndexedKeybind {
     pub trigger: BindingTrigger,
     pub label: String,
+    /// The row (0-based entry) a press of this binding reaches, resolved once
+    /// when the binding is parsed. `None` when no press can reach a row, such
+    /// as a letter the action's [`JumpRows`] rule leaves out. Matching and the
+    /// spaces sidebar label both read this field, so they cannot disagree.
+    pub row: Option<usize>,
 }
 
 impl IndexedKeybind {
     pub fn matched_index(&self, key: &TerminalKey) -> Option<usize> {
+        let row = self.row?;
         let combo = self.trigger.combo();
-        let (expected_code, _) = normalize_key_combo(combo);
-        let KeyCode::Char(key_number @ '1'..='9') = expected_code else {
-            return None;
-        };
+        let key_symbol = jump_key_symbol(self.trigger)?;
         let legacy_shifted_number = matches!(key.code, KeyCode::Char(c)
-            if shifted_number_symbol(c) == Some(key_number)
-                && indexed_shifted_number_matches(key, combo, key_number));
-        if terminal_key_matches_combo(key, combo) || legacy_shifted_number {
-            Some((key_number as usize) - ('1' as usize))
-        } else {
-            None
+            if shifted_number_symbol(c) == Some(key_symbol)
+                && indexed_shifted_number_matches(key, combo, key_symbol));
+        (terminal_key_matches_combo(key, combo) || legacy_shifted_number).then_some(row)
+    }
+}
+
+/// The digit or letter an indexed binding is pressed with, if it is one.
+fn jump_key_symbol(trigger: BindingTrigger) -> Option<char> {
+    match normalize_key_combo(trigger.combo()).0 {
+        KeyCode::Char(symbol @ ('1'..='9' | 'a'..='z')) => Some(symbol),
+        _ => None,
+    }
+}
+
+/// How the letter bindings of an indexed action pick the row they reach.
+/// Digits always reach rows 1-9 (`1` is row 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JumpRows {
+    /// A letter reaches the row of its place in [`jump_letters`], whatever the
+    /// configuration binds. `focus_agent` and `switch_tab`.
+    Sequence,
+    /// Letters reach rows 10, 11, ... in the order they are bound, counted per
+    /// trigger kind and modifiers, so `["prefix+a", "prefix+c"]` sends `c` to
+    /// row 11. A key another action holds is never bound here (the binding
+    /// registry gives each key one action), so it never takes a row.
+    /// `switch_workspace` (fork issue 481).
+    BindingOrder,
+}
+
+impl JumpRows {
+    /// The row `trigger` reaches when it is appended after `earlier`, the
+    /// action's bindings resolved so far.
+    fn row_for(self, trigger: BindingTrigger, earlier: &[IndexedKeybind]) -> Option<usize> {
+        let symbol = jump_key_symbol(trigger)?;
+        if symbol.is_ascii_digit() {
+            return index_for_jump_symbol(symbol);
         }
+        match self {
+            Self::Sequence => index_for_jump_symbol(symbol),
+            Self::BindingOrder => {
+                if !letter_reaches_herdr(trigger, symbol) {
+                    return None;
+                }
+                let family = jump_family(trigger);
+                let earlier_letters = earlier
+                    .iter()
+                    .filter(|binding| jump_family(binding.trigger) == family)
+                    .filter(|binding| binding.row.is_some_and(|row| row >= 9))
+                    .count();
+                Some(9 + earlier_letters)
+            }
+        }
+    }
+}
+
+/// Bindings of one family share a row numbering: `prefix+a` and `prefix+alt+a`
+/// count their letters separately, the same way `prefix+1` and `ctrl+1` both
+/// reach row 0.
+fn jump_family(trigger: BindingTrigger) -> (bool, KeyModifiers) {
+    (trigger.is_prefix(), normalize_key_combo(trigger.combo()).1)
+}
+
+/// Whether a press of this letter binding arrives at all. An alt+letter on a
+/// macOS Option dead key is composed into an accent by the OS and never sent;
+/// any other letter, prefix+letter included, arrives.
+fn letter_reaches_herdr(trigger: BindingTrigger, letter: char) -> bool {
+    let alt = normalize_key_combo(trigger.combo())
+        .1
+        .contains(KeyModifiers::ALT);
+    !(alt && cfg!(target_os = "macos") && MACOS_DEAD_KEY_LETTERS.contains(&letter))
+}
+
+/// Letters macOS Latin keyboard layouts consume as Option dead keys for
+/// combining diacriticals, so `alt+<letter>` never reaches the application.
+/// Measured on ABC: option+e emits U+00B4 (´) and option+i / option+u emit
+/// nothing at all, arming a pending accent instead — even with Ghostty's
+/// `macos-option-as-alt`, which defeats the plain Option translation but not
+/// dead-key composition. Advertising these as jump letters promises a shortcut
+/// that cannot be pressed, so [`jump_letters`] skips them entirely and
+/// [`JumpRows::BindingOrder`] gives an alt binding on one of them no row.
+/// `prefix+e` is a plain `e` after the prefix and is not affected.
+const MACOS_DEAD_KEY_LETTERS: [char; 4] = ['e', 'i', 'n', 'u'];
+
+/// `prefix+h/j/k/l` move pane focus by default, so a jump entry labelled with
+/// one of them could never be pressed for its agent or tab. They are left out
+/// of [`jump_letters`] on every platform (fork issue 465, ac 2026-11-29: "hjkl
+/// need to be removed as they're not usable").
+const PANE_FOCUS_LETTERS: [char; 4] = ['h', 'j', 'k', 'l'];
+
+/// The fixed letter sequence of [`JumpRows::Sequence`], in order. Pure
+/// cross-platform policy — both branches compile everywhere — so this is one
+/// of the cases `cfg!` is preferred over a `#[cfg]` split.
+fn jump_letters() -> impl Iterator<Item = char> {
+    ('a'..='z')
+        .filter(|letter| !PANE_FOCUS_LETTERS.contains(letter))
+        .filter(|letter| !(cfg!(target_os = "macos") && MACOS_DEAD_KEY_LETTERS.contains(letter)))
+}
+
+/// Jump symbol for an agent or tab entry under [`JumpRows::Sequence`]: rows
+/// 1-9 use digits, then rows continue with [`jump_letters`]. Beyond that there
+/// is no symbol. Both this label and `focus_agent` / `switch_tab` matching
+/// derive from `jump_letters`, so the label never advertises a letter that
+/// matching does not accept. Space rows use
+/// [`Keybinds::workspace_jump_symbol`] instead.
+pub fn jump_symbol(index: usize) -> Option<char> {
+    match index {
+        0..=8 => char::from_digit(index as u32 + 1, 10),
+        _ => jump_letters().nth(index - 9),
+    }
+}
+
+fn index_for_jump_symbol(symbol: char) -> Option<usize> {
+    match symbol {
+        '1'..='9' => Some(symbol as usize - '1' as usize),
+        'a'..='z' => jump_letters()
+            .position(|letter| letter == symbol)
+            .map(|pos| 9 + pos),
+        _ => None,
     }
 }
 
@@ -358,12 +477,26 @@ pub struct Keybinds {
     pub open_worktree: ActionKeybinds,
     pub remove_worktree: ActionKeybinds,
     pub rename_workspace: ActionKeybinds,
+    pub toggle_pin_workspace: ActionKeybinds,
+    pub toggle_sync_panes: ActionKeybinds,
+    pub redraw_panes: ActionKeybinds,
+    pub toggle_pane_sync: ActionKeybinds,
+    pub toggle_pin_agent: ActionKeybinds,
+    pub mark_all_read: ActionKeybinds,
     pub close_workspace: ActionKeybinds,
     pub workspace_picker: ActionKeybinds,
     pub goto: ActionKeybinds,
     pub detach: ActionKeybinds,
     pub reload_config: ActionKeybinds,
     pub open_notification_target: ActionKeybinds,
+    pub open_notification_center: ActionKeybinds,
+    pub open_pane_todos: ActionKeybinds,
+    pub add_pane_todo: ActionKeybinds,
+    pub open_todo_board: ActionKeybinds,
+    pub open_work_panel: ActionKeybinds,
+    pub command_palette: ActionKeybinds,
+    pub display_panes: ActionKeybinds,
+    pub info_mode: ActionKeybinds,
     pub previous_workspace: ActionKeybinds,
     pub next_workspace: ActionKeybinds,
     pub previous_agent: ActionKeybinds,
@@ -379,9 +512,21 @@ pub struct Keybinds {
     pub switch_workspace: Vec<IndexedKeybind>,
     pub close_tab: ActionKeybinds,
     pub rename_pane: ActionKeybinds,
+    pub break_pane: ActionKeybinds,
+    pub move_pane_to_tab: ActionKeybinds,
+    pub move_pane_next_tab: ActionKeybinds,
+    pub move_pane_prev_tab: ActionKeybinds,
     pub edit_scrollback: ActionKeybinds,
     pub clear_pane: ActionKeybinds,
+    pub clear_scrollback: ActionKeybinds,
     pub copy_mode: ActionKeybinds,
+    pub copy_mode_page_up: ActionKeybinds,
+    pub copy_mode_half_page_up: ActionKeybinds,
+    pub copy_mode_line_up: ActionKeybinds,
+    pub copy_mode_page_down: ActionKeybinds,
+    pub copy_mode_half_page_down: ActionKeybinds,
+    pub copy_mode_line_down: ActionKeybinds,
+    pub scroll_to_last_answer: ActionKeybinds,
     pub focus_pane_left: ActionKeybinds,
     pub focus_pane_down: ActionKeybinds,
     pub focus_pane_up: ActionKeybinds,
@@ -396,12 +541,15 @@ pub struct Keybinds {
     pub split_vertical: ActionKeybinds,
     pub split_horizontal: ActionKeybinds,
     pub close_pane: ActionKeybinds,
+    pub respawn_pane: ActionKeybinds,
     pub zoom: ActionKeybinds,
     pub resize_mode: ActionKeybinds,
     pub resize_pane_left: ActionKeybinds,
     pub resize_pane_down: ActionKeybinds,
     pub resize_pane_up: ActionKeybinds,
     pub resize_pane_right: ActionKeybinds,
+    pub balance_panes: ActionKeybinds,
+    pub next_layout: ActionKeybinds,
     pub toggle_sidebar: ActionKeybinds,
     pub custom_commands: Vec<CustomCommandKeybind>,
 }
@@ -409,6 +557,23 @@ pub struct Keybinds {
 impl Default for Keybinds {
     fn default() -> Self {
         Config::default().keybinds()
+    }
+}
+
+impl Keybinds {
+    /// The jump symbol a space row shows: its digit for rows 1-9, and past
+    /// that the letter of the `switch_workspace` binding that reaches the row,
+    /// or nothing when no binding does. The label comes from the same resolved
+    /// [`IndexedKeybind::row`] that a keypress matches, so it never names a
+    /// key that does not switch to that space (fork issue 481).
+    pub fn workspace_jump_symbol(&self, index: usize) -> Option<char> {
+        if index < 9 {
+            return jump_symbol(index);
+        }
+        self.switch_workspace
+            .iter()
+            .find(|binding| binding.row == Some(index))
+            .and_then(|binding| jump_key_symbol(binding.trigger))
     }
 }
 
@@ -434,6 +599,10 @@ struct BindingRegistry {
     prefix_source: BindingSource,
     direct: std::collections::HashMap<KeyCombo, RegisteredBinding>,
     prefix: std::collections::HashMap<KeyCombo, RegisteredBinding>,
+    /// Actions left with no key because user bindings took all their default
+    /// keys. Warnings, not diagnostics: the configuration still applies as
+    /// written, so they must not turn a reload into a partial one.
+    unbound_warnings: Vec<String>,
 }
 
 impl BindingRegistry {
@@ -446,6 +615,7 @@ impl BindingRegistry {
             prefix_source,
             direct: std::collections::HashMap::new(),
             prefix: std::collections::HashMap::new(),
+            unbound_warnings: Vec::new(),
         }
     }
 
@@ -499,6 +669,22 @@ impl Config {
     pub(super) fn validated_keybinds(
         &self,
     ) -> (Option<String>, Vec<KeyCombo>, Vec<String>, Keybinds) {
+        let (prefix_diag, prefix, diagnostics, keybinds, _warnings) =
+            self.validated_keybinds_and_warnings();
+        (prefix_diag, prefix, diagnostics, keybinds)
+    }
+
+    /// `validated_keybinds` plus the unbound-key warnings: actions left with no
+    /// key because user bindings took all their default keys.
+    pub(super) fn validated_keybinds_and_warnings(
+        &self,
+    ) -> (
+        Option<String>,
+        Vec<KeyCombo>,
+        Vec<String>,
+        Keybinds,
+        Vec<String>,
+    ) {
         let (prefix_keys, prefix_diag, mut diagnostics) = parse_prefix_keys(&self.keys.prefix);
         if let Some(diag) = &prefix_diag {
             warn!(message = %diag, "config diagnostic");
@@ -541,12 +727,26 @@ impl Config {
             open_worktree: empty_action!(),
             remove_worktree: empty_action!(),
             rename_workspace: empty_action!(),
+            toggle_pin_workspace: empty_action!(),
+            toggle_sync_panes: empty_action!(),
+            redraw_panes: empty_action!(),
+            toggle_pane_sync: empty_action!(),
+            toggle_pin_agent: empty_action!(),
+            mark_all_read: empty_action!(),
             close_workspace: empty_action!(),
             workspace_picker: empty_action!(),
             goto: empty_action!(),
             detach: empty_action!(),
             reload_config: empty_action!(),
             open_notification_target: empty_action!(),
+            open_notification_center: empty_action!(),
+            open_pane_todos: empty_action!(),
+            add_pane_todo: empty_action!(),
+            open_todo_board: empty_action!(),
+            open_work_panel: empty_action!(),
+            command_palette: empty_action!(),
+            display_panes: empty_action!(),
+            info_mode: empty_action!(),
             previous_workspace: empty_action!(),
             next_workspace: empty_action!(),
             previous_agent: empty_action!(),
@@ -562,9 +762,21 @@ impl Config {
             switch_workspace: Vec::new(),
             close_tab: empty_action!(),
             rename_pane: empty_action!(),
+            break_pane: empty_action!(),
+            move_pane_to_tab: empty_action!(),
+            move_pane_next_tab: empty_action!(),
+            move_pane_prev_tab: empty_action!(),
             edit_scrollback: empty_action!(),
             clear_pane: empty_action!(),
+            clear_scrollback: empty_action!(),
             copy_mode: empty_action!(),
+            copy_mode_page_up: empty_action!(),
+            copy_mode_half_page_up: empty_action!(),
+            copy_mode_line_up: empty_action!(),
+            copy_mode_page_down: empty_action!(),
+            copy_mode_half_page_down: empty_action!(),
+            copy_mode_line_down: empty_action!(),
+            scroll_to_last_answer: empty_action!(),
             focus_pane_left: empty_action!(),
             focus_pane_down: empty_action!(),
             focus_pane_up: empty_action!(),
@@ -579,12 +791,15 @@ impl Config {
             split_vertical: empty_action!(),
             split_horizontal: empty_action!(),
             close_pane: empty_action!(),
+            respawn_pane: empty_action!(),
             zoom: empty_action!(),
             resize_mode: empty_action!(),
             resize_pane_left: empty_action!(),
             resize_pane_down: empty_action!(),
             resize_pane_up: empty_action!(),
             resize_pane_right: empty_action!(),
+            balance_panes: empty_action!(),
+            next_layout: empty_action!(),
             toggle_sidebar: empty_action!(),
             custom_commands: Vec::new(),
         };
@@ -616,6 +831,7 @@ impl Config {
                 $target:expr,
                 $field:ident,
                 $legacy_config:expr,
+                $rows:expr,
                 $source:expr
             ) => {
                 if field_source!($field) == $source {
@@ -626,6 +842,7 @@ impl Config {
                         $target = parse_indexed_bindings(
                             concat!("keys.", stringify!($field)),
                             &self.keys.$field,
+                            $rows,
                             &mut registry,
                             &mut diagnostics,
                             $source,
@@ -670,6 +887,12 @@ impl Config {
             apply_action!(keybinds.open_worktree, open_worktree, source);
             apply_action!(keybinds.remove_worktree, remove_worktree, source);
             apply_action!(keybinds.rename_workspace, rename_workspace, source);
+            apply_action!(keybinds.toggle_pin_workspace, toggle_pin_workspace, source);
+            apply_action!(keybinds.toggle_sync_panes, toggle_sync_panes, source);
+            apply_action!(keybinds.redraw_panes, redraw_panes, source);
+            apply_action!(keybinds.toggle_pane_sync, toggle_pane_sync, source);
+            apply_action!(keybinds.toggle_pin_agent, toggle_pin_agent, source);
+            apply_action!(keybinds.mark_all_read, mark_all_read, source);
             apply_action!(keybinds.close_workspace, close_workspace, source);
             apply_action!(keybinds.workspace_picker, workspace_picker, source);
             apply_action!(keybinds.goto, goto, source);
@@ -680,6 +903,18 @@ impl Config {
                 open_notification_target,
                 source
             );
+            apply_action!(
+                keybinds.open_notification_center,
+                open_notification_center,
+                source
+            );
+            apply_action!(keybinds.open_pane_todos, open_pane_todos, source);
+            apply_action!(keybinds.add_pane_todo, add_pane_todo, source);
+            apply_action!(keybinds.open_todo_board, open_todo_board, source);
+            apply_action!(keybinds.open_work_panel, open_work_panel, source);
+            apply_action!(keybinds.command_palette, command_palette, source);
+            apply_action!(keybinds.display_panes, display_panes, source);
+            apply_action!(keybinds.info_mode, info_mode, source);
             apply_action!(keybinds.previous_workspace, previous_workspace, source);
             apply_action!(keybinds.next_workspace, next_workspace, source);
             apply_action!(keybinds.previous_agent, previous_agent, source);
@@ -688,6 +923,7 @@ impl Config {
                 keybinds.focus_agent,
                 focus_agent,
                 &self.keys.indexed.agents,
+                JumpRows::Sequence,
                 source
             );
             apply_action!(keybinds.new_tab, new_tab, source);
@@ -700,19 +936,45 @@ impl Config {
                 keybinds.switch_tab,
                 switch_tab,
                 &self.keys.indexed.tabs,
+                JumpRows::Sequence,
                 source
             );
             apply_indexed!(
                 keybinds.switch_workspace,
                 switch_workspace,
                 &self.keys.indexed.workspaces,
+                JumpRows::BindingOrder,
                 source
             );
             apply_action!(keybinds.close_tab, close_tab, source);
             apply_action!(keybinds.rename_pane, rename_pane, source);
+            apply_action!(keybinds.break_pane, break_pane, source);
+            apply_action!(keybinds.move_pane_to_tab, move_pane_to_tab, source);
+            apply_action!(keybinds.move_pane_next_tab, move_pane_next_tab, source);
+            apply_action!(keybinds.move_pane_prev_tab, move_pane_prev_tab, source);
             apply_action!(keybinds.edit_scrollback, edit_scrollback, source);
             apply_action!(keybinds.clear_pane, clear_pane, source);
+            apply_action!(keybinds.clear_scrollback, clear_scrollback, source);
             apply_action!(keybinds.copy_mode, copy_mode, source);
+            apply_action!(keybinds.copy_mode_page_up, copy_mode_page_up, source);
+            apply_action!(
+                keybinds.copy_mode_half_page_up,
+                copy_mode_half_page_up,
+                source
+            );
+            apply_action!(keybinds.copy_mode_line_up, copy_mode_line_up, source);
+            apply_action!(keybinds.copy_mode_page_down, copy_mode_page_down, source);
+            apply_action!(
+                keybinds.copy_mode_half_page_down,
+                copy_mode_half_page_down,
+                source
+            );
+            apply_action!(keybinds.copy_mode_line_down, copy_mode_line_down, source);
+            apply_action!(
+                keybinds.scroll_to_last_answer,
+                scroll_to_last_answer,
+                source
+            );
             apply_action!(keybinds.focus_pane_left, focus_pane_left, source);
             apply_action!(keybinds.focus_pane_down, focus_pane_down, source);
             apply_action!(keybinds.focus_pane_up, focus_pane_up, source);
@@ -727,12 +989,15 @@ impl Config {
             apply_action!(keybinds.split_vertical, split_vertical, source);
             apply_action!(keybinds.split_horizontal, split_horizontal, source);
             apply_action!(keybinds.close_pane, close_pane, source);
+            apply_action!(keybinds.respawn_pane, respawn_pane, source);
             apply_action!(keybinds.zoom, zoom, source);
             apply_action!(keybinds.resize_mode, resize_mode, source);
             apply_action!(keybinds.resize_pane_left, resize_pane_left, source);
             apply_action!(keybinds.resize_pane_down, resize_pane_down, source);
             apply_action!(keybinds.resize_pane_up, resize_pane_up, source);
             apply_action!(keybinds.resize_pane_right, resize_pane_right, source);
+            apply_action!(keybinds.balance_panes, balance_panes, source);
+            apply_action!(keybinds.next_layout, next_layout, source);
             apply_action!(keybinds.toggle_sidebar, toggle_sidebar, source);
 
             if source == field_source!(indexed) {
@@ -772,7 +1037,12 @@ impl Config {
             }
         }
 
-        (prefix_diag, prefix, diagnostics, keybinds)
+        let warnings = registry
+            .unbound_warnings
+            .into_iter()
+            .chain(navigate_registry.unbound_warnings)
+            .collect();
+        (prefix_diag, prefix, diagnostics, keybinds, warnings)
     }
 }
 
@@ -865,6 +1135,7 @@ fn parse_action_bindings(
     source: BindingSource,
 ) -> ActionKeybinds {
     let mut bindings = Vec::new();
+    let mut displaced = Vec::new();
     for raw in config.values() {
         let raw = raw.trim();
         if raw.is_empty() {
@@ -872,7 +1143,9 @@ fn parse_action_bindings(
         }
         match parse_binding_string(raw) {
             Some(ParsedBinding::Single(binding)) => {
+                let taken_by = displaced_by(&binding, registry, source);
                 if reject_binding(field, &binding, registry, diagnostics, source) {
+                    displaced.extend(taken_by.map(|by| (binding.label.clone(), by)));
                     continue;
                 }
                 registry.register(&binding, field, source);
@@ -890,7 +1163,51 @@ fn parse_action_bindings(
             }
         }
     }
+    warn_if_left_unbound(field, &bindings, &displaced, registry);
     ActionKeybinds { bindings }
+}
+
+/// A default binding that a user binding already holds is dropped without a
+/// diagnostic, because the user chose that key. Name the user binding that took
+/// it, so an action left with no key at all can be reported.
+fn displaced_by(
+    binding: &ResolvedBinding,
+    registry: &BindingRegistry,
+    source: BindingSource,
+) -> Option<String> {
+    if source != BindingSource::Default {
+        return None;
+    }
+    if binding.trigger.is_prefix() && registry.prefix_rhs_is_reserved(binding.trigger.combo()) {
+        return (registry.prefix_source == BindingSource::User).then(|| "keys.prefix".into());
+    }
+    registry
+        .conflict(binding)
+        .filter(|first| first.source == BindingSource::User)
+        .map(|first| first.field.clone())
+}
+
+/// Warn when every default binding of an action was taken by user bindings, so
+/// the action silently ended up with no key.
+fn warn_if_left_unbound(
+    field: &str,
+    bindings: &[ResolvedBinding],
+    displaced: &[(String, String)],
+    registry: &mut BindingRegistry,
+) {
+    if !bindings.is_empty() || displaced.is_empty() {
+        return;
+    }
+    let taken = displaced
+        .iter()
+        .map(|(label, by)| format!("{label} is taken by {by}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let diag = format!(
+        "{field} has no keybinding: its default {taken}; bind {field} to another key, or set it to \"\" to leave it unbound"
+    );
+    warn!(message = %diag, "config warning");
+    registry.unbound_warnings.push(diag);
 }
 
 fn parse_navigate_bindings(
@@ -901,6 +1218,7 @@ fn parse_navigate_bindings(
     source: BindingSource,
 ) -> ActionKeybinds {
     let mut bindings = Vec::new();
+    let mut displaced = Vec::new();
     for raw in config.values() {
         let raw = raw.trim();
         if raw.is_empty() {
@@ -908,7 +1226,9 @@ fn parse_navigate_bindings(
         }
         match parse_binding_string(raw) {
             Some(ParsedBinding::Single(binding)) => {
+                let taken_by = displaced_by(&binding, registry, source);
                 if reject_navigate_binding(field, &binding, registry, diagnostics, source) {
+                    displaced.extend(taken_by.map(|by| (binding.label.clone(), by)));
                     continue;
                 }
                 registry.register(&binding, field, source);
@@ -926,12 +1246,14 @@ fn parse_navigate_bindings(
             }
         }
     }
+    warn_if_left_unbound(field, &bindings, &displaced, registry);
     ActionKeybinds { bindings }
 }
 
 fn parse_indexed_bindings(
     field: &'static str,
     config: &BindingConfig,
+    rows: JumpRows,
     registry: &mut BindingRegistry,
     diagnostics: &mut Vec<String>,
     source: BindingSource,
@@ -944,13 +1266,22 @@ fn parse_indexed_bindings(
         }
         match parse_binding_string(raw) {
             Some(ParsedBinding::Single(binding)) => {
-                push_indexed_binding(field, binding, registry, diagnostics, source, &mut bindings);
+                push_indexed_binding(
+                    field,
+                    binding,
+                    rows,
+                    registry,
+                    diagnostics,
+                    source,
+                    &mut bindings,
+                );
             }
             Some(ParsedBinding::Range(range)) => {
                 for binding in range {
                     push_indexed_binding(
                         field,
                         binding,
+                        rows,
                         registry,
                         diagnostics,
                         source,
@@ -971,14 +1302,18 @@ fn parse_indexed_bindings(
 fn push_indexed_binding(
     field: &str,
     binding: ResolvedBinding,
+    rows: JumpRows,
     registry: &mut BindingRegistry,
     diagnostics: &mut Vec<String>,
     source: BindingSource,
     bindings: &mut Vec<IndexedKeybind>,
 ) {
-    if !matches!(binding.trigger.combo().0, KeyCode::Char('1'..='9')) {
+    if !matches!(
+        binding.trigger.combo().0,
+        KeyCode::Char('1'..='9' | 'a'..='z')
+    ) {
         let diag = format!(
-            "indexed keybinding must use 1..9: {field} = {:?}; disabling binding",
+            "indexed keybinding must use 1..9 or a..z: {field} = {:?}; disabling binding",
             binding.label
         );
         warn!(message = %diag, "config diagnostic");
@@ -989,9 +1324,11 @@ fn push_indexed_binding(
         return;
     }
     registry.register(&binding, field, source);
+    let row = rows.row_for(binding.trigger, bindings);
     bindings.push(IndexedKeybind {
         trigger: binding.trigger,
         label: binding.label,
+        row,
     });
 }
 
@@ -1031,6 +1368,7 @@ fn append_legacy_indexed_bindings(
         target.push(IndexedKeybind {
             trigger: binding.trigger,
             label: binding.label,
+            row: Some(idx as usize - 1),
         });
     }
 }
@@ -1129,13 +1467,11 @@ fn parse_binding_string(raw: &str) -> Option<ParsedBinding> {
         (false, trimmed)
     };
 
-    if let Some(range_modifiers) = parse_range_modifiers(body) {
-        let bindings = (1..=9)
-            .map(|idx| {
-                let combo = (
-                    KeyCode::Char(char::from_digit(idx, 10).unwrap_or('1')),
-                    range_modifiers,
-                );
+    if let Some((range_chars, range_modifiers)) = parse_range_modifiers(body) {
+        let bindings = range_chars
+            .chars()
+            .map(|c| {
+                let combo = (KeyCode::Char(c), range_modifiers);
                 let key_label = format_key_combo(combo);
                 ResolvedBinding {
                     trigger: if trigger_prefix {
@@ -1204,6 +1540,8 @@ pub fn format_key_combo(binding: KeyCombo) -> String {
         KeyCode::Right => "right".to_string(),
         KeyCode::Up => "up".to_string(),
         KeyCode::Down => "down".to_string(),
+        KeyCode::PageUp => "pageup".to_string(),
+        KeyCode::PageDown => "pagedown".to_string(),
         KeyCode::F(n) => format!("f{n}"),
         _ => format!("{:?}", code).to_lowercase(),
     };
@@ -1239,21 +1577,41 @@ fn parse_modifier_token(token: &str) -> Option<KeyModifiers> {
     }
 }
 
-fn parse_range_modifiers(s: &str) -> Option<KeyModifiers> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeChars {
+    Digits,
+    Letters,
+}
+
+impl RangeChars {
+    fn chars(self) -> std::ops::RangeInclusive<char> {
+        match self {
+            Self::Digits => '1'..='9',
+            Self::Letters => 'a'..='z',
+        }
+    }
+}
+
+fn parse_range_modifiers(s: &str) -> Option<(RangeChars, KeyModifiers)> {
     let mut modifiers = KeyModifiers::empty();
-    let mut saw_range = false;
+    let mut range = None;
     for part in s.split('+') {
         let trimmed = part.trim();
-        if trimmed == "1..9" {
-            if saw_range {
+        let range_chars = match trimmed {
+            "1..9" => Some(RangeChars::Digits),
+            "a..z" => Some(RangeChars::Letters),
+            _ => None,
+        };
+        if let Some(range_chars) = range_chars {
+            if range.is_some() {
                 return None;
             }
-            saw_range = true;
+            range = Some(range_chars);
         } else {
             modifiers |= parse_modifier_token(trimmed)?;
         }
     }
-    saw_range.then_some(modifiers)
+    range.map(|range| (range, modifiers))
 }
 
 fn parse_modifier_combo(s: &str) -> Option<KeyModifiers> {
@@ -1323,6 +1681,8 @@ pub(crate) fn parse_key_combo(s: &str) -> Option<KeyCombo> {
         "right" => KeyCode::Right,
         "up" => KeyCode::Up,
         "down" => KeyCode::Down,
+        "pageup" | "page_up" => KeyCode::PageUp,
+        "pagedown" | "page_down" => KeyCode::PageDown,
         "minus" => KeyCode::Char('-'),
         "comma" => KeyCode::Char(','),
         "period" => KeyCode::Char('.'),
@@ -1571,6 +1931,15 @@ fn is_unmodified_printable(combo: KeyCombo) -> bool {
         && combo.1.difference(KeyModifiers::SHIFT).is_empty()
 }
 
+// Restored fork items (v0.9.3 sync): re-home next to their kin later.
+impl Config {
+    /// Keybinding warnings: things that apply as configured but are probably
+    /// not what the user meant, such as an action left with no key.
+    pub fn keybind_warnings(&self) -> Vec<String> {
+        self.validated_keybinds_and_warnings().4
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1676,6 +2045,48 @@ next_tab = "prefix+n"
     }
 
     #[test]
+    fn open_pane_todos_defaults_to_prefix_ctrl_t() {
+        let kb = Config::default().keybinds();
+        assert_eq!(
+            binding_triggers(&kb.open_pane_todos),
+            // `KeyCombo` is the bare `(KeyCode, KeyModifiers)` tuple, not a
+            // `TerminalKey` — see `new_worktree_defaults_to_prefix_shift_g`.
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('t'),
+                KeyModifiers::CONTROL
+            ))]
+        );
+        assert!(
+            Config::default().collect_diagnostics().is_empty(),
+            "prefix+ctrl+t must not collide with an existing default"
+        );
+    }
+
+    #[test]
+    fn add_pane_todo_is_unset_by_default_and_maps_when_bound() {
+        assert!(Config::default()
+            .keybinds()
+            .add_pane_todo
+            .bindings
+            .is_empty());
+
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+add_pane_todo = "prefix+ctrl+y"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            binding_triggers(&config.keybinds().add_pane_todo),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('y'),
+                KeyModifiers::CONTROL
+            ))]
+        );
+    }
+
+    #[test]
     fn goto_defaults_to_prefix_g() {
         let kb = Config::default().keybinds();
         assert_eq!(
@@ -1702,6 +2113,32 @@ next_tab = "prefix+n"
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('['),
                 KeyModifiers::empty()
+            ))]
+        );
+    }
+
+    #[test]
+    fn copy_mode_scroll_entry_defaults() {
+        let kb = Config::default().keybinds();
+        assert_eq!(
+            binding_triggers(&kb.copy_mode_page_up),
+            vec![BindingTrigger::Prefix((
+                KeyCode::PageUp,
+                KeyModifiers::empty()
+            ))]
+        );
+        assert_eq!(
+            binding_triggers(&kb.copy_mode_half_page_up),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('u'),
+                KeyModifiers::CONTROL
+            ))]
+        );
+        assert_eq!(
+            binding_triggers(&kb.copy_mode_line_up),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('k'),
+                KeyModifiers::CONTROL
             ))]
         );
     }
@@ -2293,6 +2730,310 @@ switch_workspace = "prefix+shift+1..9"
     }
 
     #[test]
+    fn letter_range_extends_indexed_bindings_past_nine() {
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+focus_agent = ["prefix+alt+1..9", "prefix+alt+a..z"]
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        assert_eq!(kb.focus_agent.len(), 9 + 26);
+        assert_eq!(
+            kb.focus_agent[9].trigger,
+            BindingTrigger::Prefix((KeyCode::Char('a'), KeyModifiers::ALT))
+        );
+        assert_eq!(kb.focus_agent[9].label, "prefix+alt+a");
+
+        // `a..z` still expands to all 26 bindings, so a binding's position in
+        // this vec is NOT its resolved jump index — the index comes from the
+        // pressed letter's place in `jump_letters()`, which skips the letters
+        // macOS cannot deliver.
+        let alt_key = |c| TerminalKey::new(KeyCode::Char(c), KeyModifiers::ALT);
+        assert_eq!(kb.focus_agent[9].matched_index(&alt_key('a')), Some(9));
+        assert_eq!(kb.focus_agent[10].matched_index(&alt_key('b')), Some(10));
+
+        // `z` is the last letter binding either way; only the index it resolves
+        // to moves (34 with all 26 letters, 30 on macOS with four skipped).
+        let last_index = 9 + jump_letters().count() - 1;
+        assert_eq!(
+            kb.focus_agent[9 + 25].matched_index(&alt_key('z')),
+            Some(last_index)
+        );
+        assert_eq!(kb.focus_agent[9].matched_index(&alt_key('b')), None);
+
+        // A dead-key binding still exists but is inert: nothing can resolve it,
+        // which is honest, because the keypress never arrives.
+        if cfg!(target_os = "macos") {
+            assert_eq!(kb.focus_agent[9 + 4].label, "prefix+alt+e");
+            assert_eq!(kb.focus_agent[9 + 4].matched_index(&alt_key('e')), None);
+        }
+    }
+
+    #[test]
+    fn jump_symbol_covers_digits_then_letters() {
+        assert_eq!(jump_symbol(0), Some('1'));
+        assert_eq!(jump_symbol(8), Some('9'));
+        assert_eq!(jump_symbol(9), Some('a'));
+
+        // `z` always closes the sequence; only its index moves.
+        let last = 9 + jump_letters().count() - 1;
+        assert_eq!(jump_symbol(last), Some('z'));
+        assert_eq!(jump_symbol(last + 1), None);
+    }
+
+    /// The label and the matcher must agree for every index, or the sidebar
+    /// advertises a letter that the keypress path refuses.
+    #[test]
+    fn jump_symbol_round_trips_through_index_for_every_entry() {
+        for index in 0..(9 + jump_letters().count()) {
+            let symbol = jump_symbol(index).expect("every in-range index has a symbol");
+            assert_eq!(
+                index_for_jump_symbol(symbol),
+                Some(index),
+                "symbol {symbol:?} for index {index} did not round-trip"
+            );
+        }
+    }
+
+    /// The pane-focus letters are never jump labels and never resolve to an
+    /// index, on any platform.
+    #[test]
+    fn pane_focus_letters_are_absent_from_the_jump_sequence() {
+        let letters: Vec<char> = jump_letters().collect();
+        for letter in PANE_FOCUS_LETTERS {
+            assert!(!letters.contains(&letter), "{letter} is a jump letter");
+            assert_eq!(index_for_jump_symbol(letter), None, "{letter}");
+        }
+        assert_eq!(jump_symbol(9), Some('a'));
+    }
+
+    /// macOS Option dead keys never arrive, so they must not appear as labels
+    /// and must not resolve to an index.
+    #[test]
+    fn macos_dead_key_letters_are_absent_from_the_jump_sequence() {
+        let letters: Vec<char> = jump_letters().collect();
+        for dead in MACOS_DEAD_KEY_LETTERS {
+            if cfg!(target_os = "macos") {
+                assert!(
+                    !letters.contains(&dead),
+                    "{dead:?} is an Option dead key and must be skipped on macOS"
+                );
+                assert_eq!(
+                    index_for_jump_symbol(dead),
+                    None,
+                    "{dead:?} must not resolve to a jump index on macOS"
+                );
+            } else {
+                assert!(
+                    letters.contains(&dead),
+                    "{dead:?} is reachable off macOS and must be kept"
+                );
+            }
+        }
+    }
+
+    /// The `switch_workspace` list of a real 20-space config (fork issue 481).
+    const SPACE_LETTERS_CONFIG: &str = r#"
+[keys]
+switch_workspace = ["prefix+1..9", "prefix+a", "prefix+b", "prefix+c", "prefix+d", "prefix+f", "prefix+g"]
+"#;
+
+    /// What prefix+<key> does, through the real prefix-mode resolver.
+    fn prefix_press(kb: &Keybinds, key: char) -> Option<crate::input::KeybindAction> {
+        let key = TerminalKey::new(KeyCode::Char(key), KeyModifiers::empty());
+        match crate::input::resolve_prefix_binding(kb, &key)? {
+            crate::input::KeybindMatch::Action(action) => Some(action),
+            crate::input::KeybindMatch::Command(_) => None,
+        }
+    }
+
+    /// Space rows 10-15 keep the letters they had before issue 481, on every
+    /// platform. `f` used to be space 14 only because macOS skipped `e`; now it
+    /// is 14 because it is the fifth letter in the list.
+    #[test]
+    fn explicit_space_letters_keep_reaching_spaces_ten_to_fifteen() {
+        use crate::input::KeybindAction::SwitchWorkspace;
+        let kb = toml::from_str::<Config>(SPACE_LETTERS_CONFIG)
+            .unwrap()
+            .keybinds();
+
+        for (letter, space) in [
+            ('a', 10),
+            ('b', 11),
+            ('c', 12),
+            ('d', 13),
+            ('f', 14),
+            ('g', 15),
+        ] {
+            assert_eq!(prefix_press(&kb, letter), Some(SwitchWorkspace(space - 1)));
+            assert_eq!(kb.workspace_jump_symbol(space - 1), Some(letter));
+        }
+        assert_eq!(prefix_press(&kb, '3'), Some(SwitchWorkspace(2)));
+        assert_eq!(kb.workspace_jump_symbol(2), Some('3'));
+    }
+
+    /// Spaces 16-20 used to be labelled m o p q r, keys that belong to other
+    /// actions. No binding reaches them, so they show no letter, and the keys
+    /// keep doing what they did.
+    #[test]
+    fn space_rows_no_binding_reaches_show_no_letter() {
+        use crate::input::KeybindAction;
+        let kb = toml::from_str::<Config>(SPACE_LETTERS_CONFIG)
+            .unwrap()
+            .keybinds();
+
+        for row in 15..40 {
+            assert_eq!(kb.workspace_jump_symbol(row), None, "row {row}");
+        }
+        assert_eq!(prefix_press(&kb, 'm'), Some(KeybindAction::MovePaneToTab));
+        assert_eq!(prefix_press(&kb, 'q'), Some(KeybindAction::Detach));
+        assert_eq!(prefix_press(&kb, 'r'), Some(KeybindAction::EnterResizeMode));
+    }
+
+    /// `u` is a macOS Option dead key, but prefix+u is a plain `u` after the
+    /// prefix, so it reaches the next space on every platform.
+    #[test]
+    fn appending_prefix_u_reaches_space_sixteen_and_shows_u() {
+        use crate::input::KeybindAction::SwitchWorkspace;
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+1..9", "prefix+a", "prefix+b", "prefix+c", "prefix+d", "prefix+f", "prefix+g", "prefix+u"]
+"#,
+        )
+        .unwrap();
+        assert!(config.collect_diagnostics().is_empty());
+        let kb = config.keybinds();
+
+        assert_eq!(prefix_press(&kb, 'u'), Some(SwitchWorkspace(15)));
+        assert_eq!(kb.workspace_jump_symbol(15), Some('u'));
+        assert_eq!(prefix_press(&kb, 'g'), Some(SwitchWorkspace(14)));
+        assert_eq!(kb.workspace_jump_symbol(16), None);
+    }
+
+    /// A letter another user binding already holds is refused with a
+    /// diagnostic, keeps doing that other action, and takes no space row: the
+    /// next letter in the list moves up into the row instead.
+    #[test]
+    fn space_letter_held_by_another_user_binding_is_refused_and_takes_no_row() {
+        use crate::input::KeybindAction;
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+next_workspace = "prefix+n"
+switch_workspace = ["prefix+a", "prefix+n", "prefix+u"]
+"#,
+        )
+        .unwrap();
+        let diagnostics = config.collect_diagnostics();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d == "prefix+n: kept keys.next_workspace, disabled keys.switch_workspace"),
+            "{diagnostics:?}"
+        );
+        let kb = config.keybinds();
+
+        assert_eq!(prefix_press(&kb, 'n'), Some(KeybindAction::NextWorkspace));
+        assert_eq!(
+            prefix_press(&kb, 'u'),
+            Some(KeybindAction::SwitchWorkspace(10))
+        );
+        assert_eq!(kb.workspace_jump_symbol(9), Some('a'));
+        assert_eq!(kb.workspace_jump_symbol(10), Some('u'));
+        assert_eq!(kb.workspace_jump_symbol(11), None);
+    }
+
+    /// A letter whose only owner is a default binding goes to the space, as
+    /// any user binding beats a default, and `config check` warns that the
+    /// default action lost its key.
+    #[test]
+    fn space_letter_taking_a_default_key_switches_and_warns() {
+        use crate::input::KeybindAction::SwitchWorkspace;
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+a", "prefix+m"]
+"#,
+        )
+        .unwrap();
+        assert!(config.collect_diagnostics().is_empty());
+        let kb = config.keybinds();
+
+        assert_eq!(prefix_press(&kb, 'm'), Some(SwitchWorkspace(10)));
+        assert_eq!(kb.workspace_jump_symbol(10), Some('m'));
+        let warnings = config.keybind_warnings();
+        assert!(
+            warnings.iter().any(|w| w.starts_with(
+                "keys.move_pane_to_tab has no keybinding: its default prefix+m is taken by keys.switch_workspace"
+            )),
+            "{warnings:?}"
+        );
+    }
+
+    /// The macOS dead-key filter still applies to alt-based space letters,
+    /// which the OS composes into accents instead of sending.
+    #[test]
+    fn alt_space_letters_skip_macos_dead_keys() {
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+alt+d", "prefix+alt+e", "prefix+alt+f"]
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        let alt_press = |letter| {
+            let key = TerminalKey::new(KeyCode::Char(letter), KeyModifiers::ALT);
+            kb.switch_workspace
+                .iter()
+                .find_map(|binding| binding.matched_index(&key))
+        };
+
+        assert_eq!(alt_press('d'), Some(9));
+        assert_eq!(kb.workspace_jump_symbol(9), Some('d'));
+        if cfg!(target_os = "macos") {
+            assert_eq!(alt_press('e'), None);
+            assert_eq!(alt_press('f'), Some(10));
+            assert_eq!(kb.workspace_jump_symbol(10), Some('f'));
+        } else {
+            assert_eq!(alt_press('e'), Some(10));
+            assert_eq!(alt_press('f'), Some(11));
+            assert_eq!(kb.workspace_jump_symbol(10), Some('e'));
+        }
+    }
+
+    /// Letter rows are numbered per trigger family, so a prefix list and a
+    /// direct list both start their letters at row 10.
+    #[test]
+    fn each_space_binding_family_numbers_its_own_letters() {
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+a", "prefix+b", "ctrl+alt+x"]
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        let rows: Vec<_> = kb
+            .switch_workspace
+            .iter()
+            .map(|binding| (binding.label.as_str(), binding.row))
+            .collect();
+
+        assert_eq!(
+            rows,
+            vec![
+                ("prefix+a", Some(9)),
+                ("prefix+b", Some(10)),
+                ("ctrl+alt+x", Some(9)),
+            ]
+        );
+    }
+
+    #[test]
     fn legacy_indexed_user_bindings_displace_modern_defaults() {
         let config: Config = toml::from_str(
             r#"
@@ -2438,7 +3179,7 @@ new_workspace = "prefix+n"
     }
 
     #[test]
-    fn user_binding_silently_displaces_default_binding() {
+    fn user_binding_that_takes_an_actions_only_key_warns() {
         let config: Config = toml::from_str(
             r#"
 [keys]
@@ -2452,6 +3193,13 @@ previous_workspace = "prefix+shift+l"
 
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
+            config.keybind_warnings(),
+            vec![
+                "keys.swap_pane_right has no keybinding: its default prefix+shift+l is taken by keys.previous_workspace; bind keys.swap_pane_right to another key, or set it to \"\" to leave it unbound"
+                    .to_string()
+            ]
+        );
+        assert_eq!(
             binding_triggers(&kb.previous_workspace),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('l'),
@@ -2462,7 +3210,7 @@ previous_workspace = "prefix+shift+l"
     }
 
     #[test]
-    fn user_prefix_silently_displaces_default_prefix_rhs_binding() {
+    fn user_prefix_that_takes_an_actions_only_key_warns() {
         let config: Config = toml::from_str(
             r#"
 [keys]
@@ -2476,6 +3224,70 @@ prefix = "n"
 
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert!(kb.next_tab.bindings.is_empty());
+        let warnings = config.keybind_warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("keys.next_tab has no keybinding:")
+                    && w.contains("is taken by keys.prefix")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn letter_workspace_jumps_warn_about_every_action_they_leave_without_a_key() {
+        // The shape of a real config: letter jumps took prefix+b, prefix+c and
+        // prefix+g, the only keys of toggle_sidebar, new_tab and goto.
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+1..9", "prefix+a", "prefix+b", "prefix+c", "prefix+d", "prefix+f", "prefix+g"]
+"#,
+        )
+        .unwrap();
+
+        assert!(config.collect_diagnostics().is_empty());
+        let warnings = config.keybind_warnings();
+        for field in ["keys.new_tab", "keys.toggle_sidebar", "keys.goto"] {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.starts_with(&format!("{field} has no keybinding:"))
+                        && w.contains("is taken by keys.switch_workspace")),
+                "missing warning for {field}: {warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_unbound_warning_when_the_action_keeps_a_key_or_is_cleared_on_purpose() {
+        let moved: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+c"]
+new_tab = "prefix+ctrl+c"
+"#,
+        )
+        .unwrap();
+        assert!(
+            moved.keybind_warnings().is_empty(),
+            "{:?}",
+            moved.keybind_warnings()
+        );
+
+        let cleared: Config = toml::from_str(
+            r#"
+[keys]
+switch_workspace = ["prefix+c"]
+new_tab = ""
+"#,
+        )
+        .unwrap();
+        assert!(
+            cleared.keybind_warnings().is_empty(),
+            "{:?}",
+            cleared.keybind_warnings()
+        );
     }
 
     #[test]

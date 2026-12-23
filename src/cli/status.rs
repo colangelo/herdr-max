@@ -1,7 +1,9 @@
+use crate::build_info::{named_eprintln, named_println};
 use serde::Serialize;
 
 use crate::api;
 use crate::api::client::ApiClientError;
+use crate::remote::visible_line;
 
 pub(super) fn run_status_command(args: &[String]) -> std::io::Result<i32> {
     let Some((scope, json)) = parse_status_args(args) else {
@@ -63,7 +65,7 @@ fn parse_status_scope_args(
         None => Some((scope, false)),
         Some("--json") if args.len() == 2 => Some((scope, true)),
         _ => {
-            eprintln!("usage: {usage}");
+            named_eprintln!("usage: {usage}");
             None
         }
     }
@@ -75,6 +77,8 @@ enum ServerRuntimeStatus {
         version: Option<String>,
         protocol: Option<u32>,
         capabilities: Option<crate::api::schema::ServerCapabilities>,
+        macos_services: Option<crate::api::schema::MacosServicesInfo>,
+        core: Option<String>,
     },
     NotRunning,
 }
@@ -91,24 +95,24 @@ fn print_full_status(json: bool) -> std::io::Result<i32> {
         return Ok(0);
     }
 
-    println!("client:");
-    println!("  version: {}", crate::build_info::version());
-    println!(
+    named_println!("client:");
+    named_println!("  version: {}", crate::build_info::version());
+    named_println!(
         "  channel: {}",
         crate::config::Config::load().config.update.channel.as_str()
     );
-    println!("  protocol: {}", crate::protocol::PROTOCOL_VERSION);
-    println!(
+    named_println!("  protocol: {}", crate::protocol::PROTOCOL_VERSION);
+    named_println!(
         "  endpoint_protocol_generation: {}",
         crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION
     );
-    println!();
-    println!("server:");
+    named_println!();
+    named_println!("server:");
     print_server_status_body(&server, "  ");
-    println!();
-    println!("update:");
-    println!("  restart_needed: {}", restart_needed_label(&server));
-    println!(
+    named_println!();
+    named_println!("update:");
+    named_println!("  restart_needed: {}", restart_needed_label(&server));
+    named_println!(
         "  server_binary_stale: {}",
         server_binary_stale_label(&server)
     );
@@ -132,44 +136,70 @@ fn print_client_status(json: bool) -> std::io::Result<()> {
         return Ok(());
     }
 
-    println!("version: {}", crate::build_info::version());
-    println!(
+    named_println!("version: {}", crate::build_info::version());
+    named_println!(
         "channel: {}",
         crate::config::Config::load().config.update.channel.as_str()
     );
-    println!("protocol: {}", crate::protocol::PROTOCOL_VERSION);
-    println!(
+    named_println!("protocol: {}", crate::protocol::PROTOCOL_VERSION);
+    named_println!(
         "endpoint_protocol_generation: {}",
         crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION
     );
-    println!("binary: {}", current_exe_label());
+    named_println!("binary: {}", current_exe_label());
     Ok(())
 }
 
 fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str) {
+    for line in server_status_lines(server, &super::target::socket_label()) {
+        println!("{indent}{line}");
+    }
+}
+
+/// The human-readable server status, one line each. A `--machine` status
+/// shows the far server's own strings, so they are shown with their
+/// controls escaped (security review 2026-11-23 M1).
+fn server_status_lines(server: &ServerRuntimeStatus, socket: &str) -> Vec<String> {
     match server {
         ServerRuntimeStatus::Running {
             version,
             protocol,
             capabilities,
+            macos_services,
+            core,
         } => {
-            println!("{indent}status: running");
-            println!("{indent}version: {}", option_label(version.as_deref()));
-            println!(
-                "{indent}endpoint_compatible: {}",
-                endpoint_compatibility_label(capabilities.as_ref())
-            );
-            println!("{indent}private_protocol: {}", protocol_label(*protocol));
-            println!(
-                "{indent}private_protocol_compatible: {}",
-                compatibility_label(*protocol)
-            );
-            println!("{indent}socket: {}", super::target::socket_label());
+            let mut lines = vec![
+                "status: running".to_string(),
+                format!(
+                    "version: {}",
+                    visible_line(option_label(version.as_deref()))
+                ),
+                format!(
+                    "endpoint_compatible: {}",
+                    endpoint_compatibility_label(capabilities.as_ref())
+                ),
+                format!("private_protocol: {}", protocol_label(*protocol)),
+                format!(
+                    "private_protocol_compatible: {}",
+                    compatibility_label(*protocol)
+                ),
+                format!("socket: {}", visible_line(socket)),
+            ];
+            if let Some(services) = macos_services {
+                lines.push(format!(
+                    "macos_services: {}",
+                    macos_services_label(services)
+                ));
+            }
+            if let Some(core) = core {
+                lines.push(format!("core: {}", visible_line(core)));
+            }
+            lines
         }
-        ServerRuntimeStatus::NotRunning => {
-            println!("{indent}status: not running");
-            println!("{indent}socket: {}", super::target::socket_label());
-        }
+        ServerRuntimeStatus::NotRunning => vec![
+            "status: not running".to_string(),
+            format!("socket: {}", visible_line(socket)),
+        ],
     }
 }
 
@@ -179,6 +209,8 @@ fn read_server_runtime_status() -> std::io::Result<ServerRuntimeStatus> {
             version: status.version,
             protocol: status.protocol,
             capabilities: status.capabilities,
+            macos_services: status.macos_services,
+            core: status.core,
         }),
         Err(err) if super::target::is_remote() => Err(super::target::remote_error(
             super::api_client_error_to_io(err),
@@ -188,6 +220,20 @@ fn read_server_runtime_status() -> std::io::Result<ServerRuntimeStatus> {
         }
         Err(err) => Err(super::api_client_error_to_io(err)),
     }
+}
+
+/// `user context, reachable` reads as healthy; a `session` context dies with
+/// its login, and `unreachable` means it already has (fork issue 228).
+pub(super) fn macos_services_label(services: &crate::api::schema::MacosServicesInfo) -> String {
+    format!(
+        "{} context, {}",
+        visible_line(&services.context),
+        if services.reachable {
+            "reachable"
+        } else {
+            "unreachable: run `herdr server restart` from Terminal.app"
+        }
+    )
 }
 
 fn option_label(value: Option<&str>) -> &str {
@@ -256,6 +302,14 @@ struct ClientStatusJson {
     remote_bridge_idle_timeout: bool,
     binary: String,
     session: Option<String>,
+    /// The Herdr Core session this herdr session's panes run in when they
+    /// run in core (core-phase3 D5), from this process's session and build,
+    /// so a fleet CLI on another Mac can check that it reaches the herdr
+    /// whose core it was linked to (core-phase5 D7). Reported whether or not
+    /// the server uses core; absent only on a platform without a core
+    /// backend (Windows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    core_session: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -271,6 +325,11 @@ struct ServerStatusJson {
     session: Option<String>,
     restart_needed: Option<bool>,
     server_binary_stale: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    macos_services: Option<crate::api::schema::MacosServicesInfo>,
+    /// `gave_up` when the server stopped using Herdr Core (core-phase3 D3a).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    core: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -304,6 +363,7 @@ fn client_status_json() -> ClientStatusJson {
         remote_bridge_idle_timeout: crate::platform::REMOTE_BRIDGE_IDLE_TIMEOUT_SUPPORTED,
         binary: current_exe_label(),
         session: crate::session::active_name(),
+        core_session: Some(crate::pane::core_session_name()).filter(|name| !name.is_empty()),
     }
 }
 
@@ -313,6 +373,8 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
             version,
             protocol,
             capabilities,
+            macos_services,
+            core,
         } => ServerStatusJson {
             status: "running",
             running: true,
@@ -338,6 +400,8 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
             session: crate::session::active_name(),
             restart_needed: restart_needed_bool(server),
             server_binary_stale: server_binary_stale_bool(server),
+            macos_services: macos_services.clone(),
+            core: core.clone(),
         },
         ServerRuntimeStatus::NotRunning => ServerStatusJson {
             status: "not_running",
@@ -351,6 +415,8 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
             session: crate::session::active_name(),
             restart_needed: Some(false),
             server_binary_stale: Some(false),
+            macos_services: None,
+            core: None,
         },
     };
     if let Some((_, session)) = super::target::remote_identity() {
@@ -390,7 +456,7 @@ fn server_binary_stale_bool(server: &ServerRuntimeStatus) -> Option<bool> {
 }
 
 fn print_json(value: &impl Serialize) -> std::io::Result<()> {
-    println!("{}", serde_json::to_string(value)?);
+    super::print_json(value);
     Ok(())
 }
 
@@ -401,14 +467,14 @@ fn current_exe_label() -> String {
 }
 
 fn print_status_help() {
-    eprintln!("herdr status commands:");
-    eprintln!("  herdr status [--json]         show local client and running server status");
-    eprintln!("  herdr status server [--json]  show running server status");
-    eprintln!("  herdr status client [--json]  show local client binary status");
+    named_eprintln!("herdr status commands:");
+    named_eprintln!("  herdr status [--json]         show local client and running server status");
+    named_eprintln!("  herdr status server [--json]  show running server status");
+    named_eprintln!("  herdr status client [--json]  show local client binary status");
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::cli) mod tests {
     use super::*;
 
     fn running_server(
@@ -425,8 +491,59 @@ mod tests {
                 surface_interest: true,
                 health_check: true,
                 ssh_agent_registration: false,
+                spawn_on_machine: false,
             }),
+            macos_services: None,
+            core: None,
         }
+    }
+
+    /// security review 2026-11-23 M1: a far server's version, core state
+    /// and macOS services context show their controls as escapes.
+    /// `status server` as printed for a far server, for the all-commands walk.
+    pub(in crate::cli) fn walk_text() -> String {
+        let mut server = running_server(Some(crate::cli::target::FAR_CONTROLS), None);
+        if let ServerRuntimeStatus::Running {
+            macos_services,
+            core,
+            ..
+        } = &mut server
+        {
+            *macos_services = Some(crate::api::schema::MacosServicesInfo {
+                context: crate::cli::target::FAR_CONTROLS.into(),
+                reachable: true,
+            });
+            *core = Some(crate::cli::target::FAR_CONTROLS.into());
+        }
+        let mut text = server_status_lines(&server, crate::cli::target::FAR_CONTROLS).join("\n");
+        text.push('\n');
+        text
+    }
+
+    #[test]
+    fn far_status_strings_print_their_controls_escaped() {
+        let osc52 = "\x1b]52;c;aGk=\x07";
+        let mut server = running_server(Some(&format!("0.9.3{osc52}")), None);
+        if let ServerRuntimeStatus::Running {
+            macos_services,
+            core,
+            ..
+        } = &mut server
+        {
+            *macos_services = Some(crate::api::schema::MacosServicesInfo {
+                context: "user\x1b]0;title\x1b\\".into(),
+                reachable: true,
+            });
+            *core = Some("gave_up\x1b[2K\x1b[1A".into());
+        }
+        let lines = server_status_lines(&server, "machine:core:loop/default");
+        for line in &lines {
+            assert!(!line.chars().any(char::is_control), "{line:?}");
+        }
+        assert!(lines.contains(&"version: 0.9.3\\x1b]52;c;aGk=\\x07".to_string()));
+        assert!(lines
+            .contains(&"macos_services: user\\x1b]0;title\\x1b\\ context, reachable".to_string()));
+        assert!(lines.contains(&"core: gave_up\\x1b[2K\\x1b[1A".to_string()));
     }
 
     #[test]

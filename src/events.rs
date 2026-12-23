@@ -64,6 +64,19 @@ pub struct WorktreeReadResult {
     pub(crate) respond_to: std::sync::mpsc::Sender<String>,
 }
 
+/// A `pane.orphan.adopt` request whose worker found its orphan (fork issue
+/// 347): `found` is the link a new pane attaches with and the orphan's
+/// folder, or why it is not adopted.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct CoreOrphanFound {
+    pub(crate) id: String,
+    pub(crate) workspace_id: Option<String>,
+    pub(crate) orphan: crate::pane::UnclaimedCoreTerminal,
+    pub(crate) found: Result<(crate::pane::CoreTerminalLink, Option<std::path::PathBuf>), String>,
+    pub(crate) respond_to: std::sync::mpsc::Sender<String>,
+}
+
 #[derive(Debug)]
 pub(crate) struct WorktreeReadData {
     pub source_checkout_path: std::path::PathBuf,
@@ -73,9 +86,41 @@ pub(crate) struct WorktreeReadData {
     pub entries: Vec<crate::worktree::ExistingWorktree>,
 }
 
+/// What the resume worker did for one suspended pane (core-phase3 D2).
+pub enum ResumeOutcome {
+    Started(Box<crate::terminal::TerminalRuntime>),
+    /// The program could not start.
+    Failed(String),
+    /// The core it needs did not answer: the pane stays suspended.
+    CoreNotReady,
+}
+
+impl std::fmt::Debug for ResumeOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Started(_) => f.write_str("Started"),
+            Self::Failed(err) => f.debug_tuple("Failed").field(err).finish(),
+            Self::CoreNotReady => f.write_str("CoreNotReady"),
+        }
+    }
+}
+
 /// An event from a background task to the main loop.
 #[derive(Debug)]
 pub enum AppEvent {
+    /// The task store thread reported (fork issue 241).
+    TaskStore {
+        /// Which task service sent it; events of one that was replaced are
+        /// dropped.
+        generation: u64,
+        event: crate::tasks::StoreEvent,
+    },
+    /// A run of a task crossed its five minutes: its shown status changed with
+    /// the clock alone (fork issue 241).
+    TaskStatusDue {
+        /// Which task service the timer was armed for.
+        generation: u64,
+    },
     /// A pane's child process exited.
     PaneDied {
         pane_id: PaneId,
@@ -88,9 +133,24 @@ pub enum AppEvent {
         pane_id: PaneId,
         agent: Agent,
         observed_at: Instant,
+        /// A new process of the agent the pane already had, not the first
+        /// sighting of one: a restart, seen as an exit followed by the new
+        /// process or as the agent's process group changing between polls.
+        replaced_process: bool,
+    },
+    /// The command line of the agent process detection identified in a pane,
+    /// read once per agent process so a restore can give it back its launch
+    /// flags (fork issues 123, 127). `None` when the OS would not say.
+    AgentLaunchObserved {
+        pane_id: PaneId,
+        agent: Agent,
+        launch: Option<crate::agent_resume::AgentLaunchArgv>,
     },
     /// The current Codex input screen is visible during managed startup.
     CodexPromptObserved { pane_id: PaneId, ready: bool },
+    /// How many background items the agent's screen lists (fork issue 172);
+    /// sent when the count changes, 0 when the agent or its work is gone.
+    BackgroundCountObserved { pane_id: PaneId, count: u8 },
     /// Fallback detector state changed in a pane.
     StateChanged {
         pane_id: PaneId,
@@ -98,6 +158,12 @@ pub enum AppEvent {
         state: AgentState,
         visible_blocker: bool,
         visible_working: bool,
+        /// Working because of work the agent launched, not work it is doing;
+        /// see `crate::detect::AgentDetection::background_work`.
+        background_work: bool,
+        /// Why the state is Blocked, from the matched detection rule; see
+        /// `crate::detect::AgentDetection::blocked_reason`.
+        blocked_reason: Option<crate::detect::BlockedReason>,
         process_exited: bool,
         observed_at: Instant,
     },
@@ -117,6 +183,13 @@ pub enum AppEvent {
         seq: Option<u64>,
         session_ref: Option<crate::agent_resume::AgentSessionRef>,
     },
+    /// A Codex naming job resolved the daemon thread a pane runs (naming
+    /// runs on unix only).
+    #[cfg(unix)]
+    CodexThreadResolved { pane_id: PaneId, thread_id: String },
+    /// Claude Code's own registry names the session of the Claude process in
+    /// a pane (fork issue 511). Taken only by a pane with no session.
+    ClaudeRegistrySessionObserved { pane_id: PaneId, session_id: String },
     /// Agent session identity was reported without state authority.
     AgentSessionReported {
         pane_id: PaneId,
@@ -154,6 +227,17 @@ pub enum AppEvent {
         seq: Option<u64>,
         ttl: Option<std::time::Duration>,
     },
+    /// A source reported (or ended) a hint that the agent waits on the user.
+    AgentHintReported {
+        pane_id: PaneId,
+        report: crate::terminal::AgentHintReport,
+    },
+    /// A pane's hint is due to be dropped (its time is up, or the screen no
+    /// longer backs it).
+    AgentHintExpired {
+        pane_id: PaneId,
+        now: std::time::Instant,
+    },
     /// Hook authority was explicitly cleared for a pane.
     HookAuthorityCleared {
         pane_id: PaneId,
@@ -168,6 +252,60 @@ pub enum AppEvent {
         known_agent: Option<Agent>,
         seq: Option<u64>,
     },
+    /// `[experimental] runtime = "core"` is set but herdr-core cannot be used,
+    /// so new panes run on the PTY (core-backend D1). Sent once per server.
+    CoreUnavailable { reason: String },
+    /// A core pane's core stopped answering (`since`, unix ms) or answers
+    /// again (`None`); its program keeps running (core-phase3 D1a).
+    CoreUnreachable { pane_id: PaneId, since: Option<u64> },
+    /// A core pane's grid took a size core sent in its stream (fork issue
+    /// 523), on the pane's parser thread: the terminal's facts changed.
+    CoreGridSized { pane_id: PaneId },
+    /// Herdr Core kept ending panes, so the server gave up on it: no more
+    /// core starts, panes resume on the PTY (core-phase3 D3a).
+    #[cfg(unix)]
+    CoreGaveUp,
+    /// A fact from the core label subscription (openspec/changes/core-phase4,
+    /// D11).
+    #[cfg(unix)]
+    CoreLabels(crate::pane::CoreFact),
+    /// What core says about another viewer of one of this session's
+    /// terminals: the size it gave it (the pane's grid follows, rex-viewer
+    /// D3) or what a person typed through it (the draft guard, D7).
+    #[cfg(unix)]
+    CoreViewer(crate::pane::CoreViewerFact),
+    /// The core of `session` herdr connected to was started over SSH
+    /// (core-phase3 D7). Sent once per core process.
+    #[cfg(unix)]
+    CoreStartedOverSsh { session: String },
+    /// The resume worker's answer for one suspended pane (core-phase3 D2).
+    PaneResumed {
+        pane_id: PaneId,
+        terminal_id: crate::terminal::TerminalId,
+        outcome: ResumeOutcome,
+    },
+    /// The thread that stops a moved pane's agent has finished (fork issue 302).
+    IdleMoveStopped { pane_id: PaneId, serial: u64 },
+    /// Of the core sessions panes wait for, the ones that answered a probe
+    /// (core-phase3 D1b).
+    #[cfg(unix)]
+    CoreSessionsAnswered { sessions: Vec<String> },
+    /// What a `pane.orphan.adopt` worker found (fork issue 347): the loop
+    /// adds the pane that shows it and answers the request.
+    #[cfg(unix)]
+    CoreOrphanFound(Box<CoreOrphanFound>),
+    /// What the server's poll, or a dialer of its own, found of the core
+    /// machines its panes run on (core-phase5 D5).
+    #[cfg(unix)]
+    CoreMachines {
+        probes: Vec<crate::core_machine::panes::Probe>,
+    },
+    /// What a view server's watcher found of its machine (core-phase5 D6).
+    #[cfg(unix)]
+    View(crate::view::watch::ViewEvent),
+    /// `[experimental] pane_jobs` is on but a pane started without its own
+    /// launchd job (fork issue 288). Sent once per server.
+    PaneJobsUnavailable { reason: String },
     /// A new version is available through the active installation manager.
     UpdateReady {
         version: String,
@@ -182,9 +320,14 @@ pub enum AppEvent {
     /// A pane child emitted one or more executable BEL characters.
     /// The host-facing process forwards them to its outer terminal.
     TerminalBell { pane_id: PaneId, count: u16 },
-    /// A pane child emitted a valid OSC 52 clipboard write. The main loop
-    /// re-emits it through herdr's own clipboard writer.
-    ClipboardWrite { content: Vec<u8> },
+    /// A pane child emitted a valid OSC 52 clipboard write, or herdr copied
+    /// text itself. The main loop re-emits it through herdr's own clipboard
+    /// writer. `source_pane` is the pane the text came from, when there is
+    /// one, so the feedback can show there (fork issue 129).
+    ClipboardWrite {
+        content: Vec<u8>,
+        source_pane: Option<PaneId>,
+    },
     /// A pane child reported its shell current directory through terminal
     /// metadata such as OSC 7.
     TerminalCwdReported {

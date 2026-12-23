@@ -79,6 +79,11 @@ pub(crate) struct EndpointCatalog {
     pub(crate) selected_profile: Option<ProfileId>,
     #[serde(default)]
     pub(crate) ssh: Vec<SavedSshEndpoint>,
+    /// The core machines herdr links, each a view endpoint (core-phase5
+    /// D6). Read from their state folders at load, never saved here.
+    #[cfg(unix)]
+    #[serde(skip)]
+    pub(crate) core: Vec<crate::core_machine::command::LinkedMachine>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,13 +99,30 @@ impl Default for EndpointCatalog {
             version: CATALOG_VERSION,
             selected_profile: None,
             ssh: Vec::new(),
+            #[cfg(unix)]
+            core: Vec::new(),
         }
     }
 }
 
 impl EndpointCatalog {
+    /// The saved SSH machines and the selection: files only, no core call.
+    /// The old `--remote <host>` path and `herdr machine` use this (V21).
     pub(crate) fn load() -> Result<Self, String> {
         Self::load_from_paths(&catalog_path(), &selection_path())
+    }
+
+    /// `load`, with the core machines the primary core lists as view
+    /// endpoints (core-phase5 D6): the TUI's catalog. One `machine.list` on
+    /// a running primary core, only when herdr links some machine.
+    pub(crate) fn load_with_core_machines() -> Result<Self, String> {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut catalog = Self::load()?;
+        #[cfg(unix)]
+        {
+            catalog.core = crate::core_machine::command::linked_machines_of_primary();
+        }
+        Ok(catalog)
     }
 
     pub(crate) fn load_profiles() -> Result<Vec<SavedSshEndpoint>, String> {
@@ -207,6 +229,10 @@ impl EndpointCatalog {
                 true
             }
             super::ClientEndpointId::Ssh(profile_id) => self.select_ssh(profile_id),
+            // A core view is not a saved profile: the selection stays as it
+            // was saved (core-phase5 D6).
+            #[cfg(unix)]
+            super::ClientEndpointId::Core(_) => true,
         }
     }
 
@@ -224,6 +250,37 @@ impl EndpointCatalog {
 
     pub(crate) fn has_enabled_ssh(&self) -> bool {
         self.ssh.iter().any(|profile| profile.enabled)
+    }
+
+    /// The core machines' names, the view endpoints (core-phase5 D6).
+    #[cfg(unix)]
+    pub(crate) fn core_names(&self) -> Vec<crate::core_machine::MachineName> {
+        self.core
+            .iter()
+            .map(|machine| machine.name.clone())
+            .collect()
+    }
+
+    /// Saved machines and core machines that reach one host (D8).
+    #[cfg(unix)]
+    pub(crate) fn machines_on_two_paths(&self) -> Vec<(String, crate::core_machine::MachineName)> {
+        let saved: Vec<(String, String)> = self
+            .ssh
+            .iter()
+            .filter(|profile| profile.enabled)
+            .map(|profile| (profile.label.clone(), profile.target.clone()))
+            .collect();
+        crate::core_machine::command::same_host_pairs(&saved, &self.core)
+    }
+
+    /// Whether this client shows other machines: a saved machine, or a core
+    /// machine's view (core-phase5 D6).
+    pub(crate) fn has_other_machines(&self) -> bool {
+        #[cfg(unix)]
+        if !self.core.is_empty() {
+            return true;
+        }
+        self.has_enabled_ssh()
     }
 
     pub(crate) fn contains_enabled_target_session(&self, target: &str, session: &str) -> bool {

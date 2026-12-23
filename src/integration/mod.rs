@@ -1,4 +1,5 @@
 mod actions;
+mod claude_mod;
 mod claude_settings;
 mod command;
 mod config_edit;
@@ -6,10 +7,11 @@ mod config_file;
 mod env;
 mod file_ops;
 mod opencode_config;
+mod registration;
 mod registry;
 mod targets;
 mod types;
-mod version;
+pub(crate) mod version;
 
 pub(crate) use actions::{
     install_experimental_letta, install_target, uninstall_experimental_letta, uninstall_target,
@@ -49,7 +51,7 @@ const CLAUDE_HOOK_ASSET: &str = if cfg!(windows) {
 } else {
     include_str!("assets/claude/herdr-agent-state.sh")
 };
-const CLAUDE_INTEGRATION_VERSION: u32 = 11;
+const CLAUDE_INTEGRATION_VERSION: u32 = 13;
 const CODEX_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
     "herdr-agent-state.ps1"
 } else {
@@ -323,6 +325,8 @@ const GROK_INTEGRATION_VERSION: u32 = 3;
 
 pub(crate) const INSTALL_WARNING_PREFIX: &str = "warning:";
 
+#[cfg(all(test, unix))]
+mod claude_hook_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

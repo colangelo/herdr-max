@@ -410,6 +410,41 @@ pub(super) fn read_terminal_grid_size() -> std::io::Result<(u16, u16)> {
     crossterm::terminal::size()
 }
 
+/// Moves `source` to `destination` unless a file is already there, written
+/// through to disk (MoveFileExW with MOVEFILE_WRITE_THROUGH and without
+/// MOVEFILE_REPLACE_EXISTING). An error of kind `AlreadyExists` means
+/// `destination` was kept.
+pub(crate) fn publish_file(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+
+    let source = source
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let destination = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let moved = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 pub(crate) fn replace_file(
     source: &std::path::Path,
     destination: &std::path::Path,
@@ -640,12 +675,14 @@ use windows_sys::{
                 MEMORY_BASIC_INFORMATION,
             },
             Ole::{CF_DIB, CF_DIBV5, CF_LOCALE, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT},
+            SystemInformation::GetSystemTimeAsFileTime,
             Threading::{
                 GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, IsWow64Process2,
                 OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread,
                 TerminateProcess, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS,
                 PROCESS_BASIC_INFORMATION, PROCESS_QUERY_INFORMATION,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, THREAD_SUSPEND_RESUME,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
+                THREAD_SUSPEND_RESUME,
             },
         },
         UI::{
@@ -1303,6 +1340,25 @@ pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::pr
     detached_custom_command_process_with_comspec(command, std::env::var_os("ComSpec"))
 }
 
+/// Host load, uptime, CPU ticks and memory are not read on this platform; the
+/// tab bar's `load`, `uptime`, `cpu` and `memory` entries stay hidden (fork
+/// issues 502 and 507).
+pub(crate) fn cpu_sample() -> Option<crate::host_stats::CpuSample> {
+    None
+}
+
+pub(crate) fn load_average() -> Option<[f64; 3]> {
+    None
+}
+
+pub(crate) fn uptime_seconds() -> Option<u64> {
+    None
+}
+
+pub(crate) fn memory_usage() -> Option<crate::host_stats::MemoryUsage> {
+    None
+}
+
 pub(crate) fn status_commands_supported() -> bool {
     true
 }
@@ -1512,6 +1568,13 @@ pub(crate) fn configure_background_command_platform(command: &mut std::process::
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
+/// Windows children get no process group here; a timeout stops the child only.
+pub(crate) fn isolate_background_command(_command: &mut std::process::Command) {}
+
+pub(crate) fn kill_background_child(child: &mut std::process::Child) {
+    let _ = child.kill();
+}
+
 pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std::io::Result<u32> {
     if current_job_kills_processes_on_close()? {
         launch_server_daemon_with_wmi(command)
@@ -1703,7 +1766,32 @@ pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
     select_pane_foreground_job_cached(child_pid)
 }
 
-pub(crate) fn available_pane_shell(child_pid: u32) -> Option<String> {
+/// The foreground job of the PTY this process owns, or `None` when it owns no
+/// PTY of its own.
+///
+/// Always `None` here. ConPTY wrappers do not present this shape — there is no
+/// controlling terminal to differ from the parent's, and process detection
+/// already walks the pane's descendants — so a stub keeps the contract total
+/// rather than pretending to support a nested lookup.
+pub fn nested_foreground_job(_pid: u32) -> Option<ForegroundJob> {
+    None
+}
+
+/// Always `None`, for the same reason as `nested_foreground_job`.
+pub fn nested_foreground_job_with_owner(_pid: u32) -> Option<(u32, ForegroundJob)> {
+    None
+}
+
+/// Not read on Windows: only Unix names Codex daemon threads.
+pub fn process_started_at_ms(_pid: u32) -> Option<i64> {
+    None
+}
+
+/// ConPTY presents no nested PTY to look behind, so `_is_wrapper` goes unused.
+pub(crate) fn available_pane_shell(
+    child_pid: u32,
+    _is_wrapper: impl Fn(&super::ForegroundProcess) -> bool,
+) -> Option<String> {
     let snapshot = ProcessSnapshot::new(snapshot_processes());
     available_pane_shell_from_snapshot(child_pid, &snapshot)
 }
@@ -2774,36 +2862,77 @@ pub fn session_processes(child_pid: u32) -> Vec<u32> {
     }
 
     let snapshot = ProcessSnapshot::new(snapshot_processes());
-    session_processes_from_snapshot(child_pid, &snapshot)
+    session_processes_from_snapshot(child_pid, &snapshot, live_process_creation_time)
 }
 
-fn session_processes_from_snapshot(child_pid: u32, snapshot: &ProcessSnapshot) -> Vec<u32> {
+/// A live process's creation time through a query-only handle, or `None`
+/// when it cannot be opened or read.
+fn live_process_creation_time(pid: u32) -> Option<u64> {
+    let process = ProcessHandle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    process_creation_time(process.0)
+}
+
+/// The shell and the processes below it. A parent pid in a snapshot can name
+/// a process that exited and whose pid was reused, so an edge counts only
+/// when the child was created after its parent (fork issue 421).
+fn session_processes_from_snapshot(
+    child_pid: u32,
+    snapshot: &ProcessSnapshot,
+    created: impl Fn(u32) -> Option<u64>,
+) -> Vec<u32> {
     if snapshot.entry(child_pid).is_none() {
         return Vec::new();
     }
 
+    let links: Vec<(u32, u32)> = snapshot
+        .entries
+        .iter()
+        .map(|entry| (entry.pid, entry.parent_pid))
+        .collect();
     let mut pids = vec![child_pid];
-    pids.extend(
-        descendant_entries(child_pid, snapshot)
-            .into_iter()
-            .map(|entry| entry.pid),
-    );
+    pids.extend(super::session_ancestry::session_descendants(
+        child_pid, &links, created,
+    ));
     pids
 }
 
-pub fn signal_processes(pids: &[u32], signal: Signal) {
+/// Whether `pid` still runs: it exists and is not a zombie that its parent
+/// has yet to reap. A process that exited is gone for a caller waiting on it,
+/// even while its parent holds its exit status.
+pub fn process_running(pid: u32) -> bool {
+    process_exists(pid)
+}
+
+/// Ends `process` only while its pid is still that process (fork issue 409):
+/// its creation time is read through the handle `TerminateProcess` then
+/// uses, and while that handle is open no other process can get the pid.
+/// Windows has no hangup, so that stage sends nothing.
+pub fn signal_listed_process(process: super::ProgramIdentity, signal: Signal) {
     if signal == Signal::Hangup {
         return;
     }
-
-    for &pid in pids {
-        let Some(process) = ProcessHandle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
-            continue;
-        };
-        unsafe {
-            TerminateProcess(process.0, 1);
-        }
+    let Some(handle) = ProcessHandle::open(
+        process.pid,
+        PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+    ) else {
+        return;
+    };
+    if process_creation_time(handle.0) != Some(process.started) {
+        return;
     }
+    unsafe {
+        TerminateProcess(handle.0, 1);
+    }
+}
+
+/// Now, in the units of a creation time (`process_start_token`): a process
+/// that had a pid before this reading was created before it, so one created
+/// at or after it took the pid since (fork issue 409).
+pub fn start_token_now() -> Option<u64> {
+    let mut now = FILETIME::default();
+    // SAFETY: GetSystemTimeAsFileTime only writes the FILETIME it is given.
+    unsafe { GetSystemTimeAsFileTime(&mut now) };
+    Some((u64::from(now.dwHighDateTime) << 32) | u64::from(now.dwLowDateTime))
 }
 
 pub fn process_exists(pid: u32) -> bool {
@@ -3930,8 +4059,10 @@ mod tests {
             .decode(encoded)
             .unwrap();
         let utf16 = bytes
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| u16::from_le_bytes(*chunk))
             .collect::<Vec<_>>();
         assert_eq!(
             String::from_utf16(&utf16).unwrap(),
@@ -5407,10 +5538,34 @@ mod tests {
         ];
 
         let snapshot = super::ProcessSnapshot::new(entries);
-        let mut pids = super::session_processes_from_snapshot(10, &snapshot);
+        let mut pids =
+            super::session_processes_from_snapshot(10, &snapshot, |pid| Some(u64::from(pid)));
         pids.sort_unstable();
 
         assert_eq!(pids, vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn windows_session_processes_leaves_out_a_child_created_before_its_parent() {
+        let entries = vec![
+            test_entry(10, 1, "powershell.exe", &["powershell.exe"]),
+            test_entry(20, 10, "stale.exe", &["stale.exe"]),
+            test_entry(30, 20, "stale-child.exe", &["stale-child.exe"]),
+            test_entry(40, 10, "real.exe", &["real.exe"]),
+        ];
+        let created = |pid: u32| match pid {
+            10 => Some(500),
+            20 => Some(100),
+            30 => Some(600),
+            40 => Some(700),
+            _ => None,
+        };
+
+        let snapshot = super::ProcessSnapshot::new(entries);
+        let mut pids = super::session_processes_from_snapshot(10, &snapshot, created);
+        pids.sort_unstable();
+
+        assert_eq!(pids, vec![10, 40]);
     }
 
     #[test]

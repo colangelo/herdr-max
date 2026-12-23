@@ -3,9 +3,9 @@ use clap::Command;
 use crate::api::schema::tabs::{
     tab_id, TabCreateProjection, TabListProjection, TabRenameProjection,
 };
-use crate::api::schema::{Method, Request, TabTarget};
+use crate::api::schema::{Method, Request, TabCloseParams, TabSyncParams, TabTarget};
 
-use super::super::projection::{self, cli_projection, Field, Leaf, ParseError};
+use crate::cli::projection::{self, cli_projection, Field, Leaf, ParseError};
 
 cli_projection! {
     pub(crate) TabTargetProjection for TabTarget {
@@ -13,7 +13,19 @@ cli_projection! {
     }
 }
 
-const LEAVES: [Leaf; 6] = [
+cli_projection! { pub(crate) TabCloseProjection for TabCloseParams {
+    tab_id => Field::new(String::new()).input(tab_id()),
+    force => Field::new(false).input(crate::cli::projection::boolean("force", true)),
+} }
+
+const LEAVES: [Leaf; 7] = [
+    Leaf {
+        name: "sync",
+        about: "Type into every pane of a tab at once, or stop",
+        id: "cli:tab:sync",
+        arguments: TabSyncProjection::arguments,
+        method: |matches| TabSyncProjection::from_matches(matches).map(Method::TabSync),
+    },
     Leaf {
         name: "list",
         about: "List tabs",
@@ -53,8 +65,8 @@ const LEAVES: [Leaf; 6] = [
         name: "close",
         about: "Close a tab",
         id: "cli:tab:close",
-        arguments: TabTargetProjection::arguments,
-        method: |matches| TabTargetProjection::from_matches(matches).map(Method::TabClose),
+        arguments: TabCloseProjection::arguments,
+        method: |matches| TabCloseProjection::from_matches(matches).map(Method::TabClose),
     },
 ];
 
@@ -62,7 +74,10 @@ pub(crate) fn command() -> Command {
     Command::new("tab")
         .about("Manage tabs over the socket API")
         .subcommand_required(true)
-        .subcommands(LEAVES.iter().map(Leaf::command))
+        .subcommands(crate::cli::fork_help::ordered(
+            LEAVES.iter().map(Leaf::command),
+            &[("sync", "close", false)],
+        ))
 }
 
 pub(crate) fn request(args: &[String]) -> Result<Request, ParseError> {
@@ -168,3 +183,11 @@ mod tests {
         command().debug_assert();
     }
 }
+
+cli_projection! { pub(crate) TabSyncProjection for TabSyncParams {
+    tab_id => Field::new(None::<String>)
+        .input(crate::cli::projection::optional_text("tab", "ID"))
+        .input(crate::cli::projection::Input::positional("tab_id", 0, |slot, value| { if value.starts_with("--") { return Err(ParseError::Usage(format!("unknown option: {value}"))); } *slot = Some(value.to_owned()); Ok(()) }).value_name("TAB_ID").configure(|arg| arg.required(false)))
+        .input(crate::cli::projection::Input::flag("current", |slot, _| { *slot = None; Ok(()) })),
+    mode => crate::cli::pane::bindings::sync_mode(),
+} }

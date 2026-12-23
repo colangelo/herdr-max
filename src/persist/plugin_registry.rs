@@ -59,18 +59,8 @@ fn resolve_write_target(path: &Path) -> std::io::Result<PathBuf> {
 
 fn save_json_to_path<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Result<()> {
     let target = resolve_write_target(path)?;
-    let path = target.as_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let json = serde_json::to_string_pretty(value)?;
-    let tmp_path = path.with_extension("json.tmp");
-    std::fs::write(&tmp_path, json)?;
-    if let Err(err) = crate::platform::replace_file(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
+    super::io::write_synced_atomic(&target, json.as_bytes())
 }
 
 pub fn save_to_path(path: &Path, plugins: &[InstalledPluginInfo]) -> std::io::Result<()> {

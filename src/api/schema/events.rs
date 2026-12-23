@@ -82,6 +82,12 @@ pub enum Subscription {
     PaneScrollChanged { pane_id: String },
     #[serde(rename = "layout.updated")]
     LayoutUpdated {},
+    #[serde(rename = "notification.posted")]
+    NotificationPosted {},
+    #[serde(rename = "todo.changed")]
+    TodoChanged {},
+    #[serde(rename = "task.changed")]
+    TaskChanged {},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -218,6 +224,9 @@ pub enum EventKind {
     PaneAgentDetected,
     PaneAgentStatusChanged,
     LayoutUpdated,
+    NotificationPosted,
+    TodoChanged,
+    TaskChanged,
 }
 
 impl EventKind {
@@ -249,39 +258,12 @@ impl EventKind {
             EventKind::PaneAgentDetected => "pane.agent_detected",
             EventKind::PaneAgentStatusChanged => "pane.agent_status_changed",
             EventKind::LayoutUpdated => "layout.updated",
+            EventKind::NotificationPosted => "notification.posted",
+            EventKind::TodoChanged => "todo.changed",
+            EventKind::TaskChanged => "task.changed",
         }
     }
 }
-
-#[cfg(test)]
-pub const KNOWN_EVENT_KINDS: &[EventKind] = &[
-    EventKind::WorkspaceCreated,
-    EventKind::WorkspaceUpdated,
-    EventKind::WorkspaceMetadataUpdated,
-    EventKind::WorkspaceClosed,
-    EventKind::WorkspaceRenamed,
-    EventKind::WorkspaceMoved,
-    EventKind::WorkspaceReordered,
-    EventKind::WorkspaceFocused,
-    EventKind::WorktreeCreated,
-    EventKind::WorktreeOpened,
-    EventKind::WorktreeRemoved,
-    EventKind::TabCreated,
-    EventKind::TabClosed,
-    EventKind::TabRenamed,
-    EventKind::TabMoved,
-    EventKind::TabFocused,
-    EventKind::PaneCreated,
-    EventKind::PaneClosed,
-    EventKind::PaneUpdated,
-    EventKind::PaneFocused,
-    EventKind::PaneMoved,
-    EventKind::PaneOutputChanged,
-    EventKind::PaneExited,
-    EventKind::PaneAgentDetected,
-    EventKind::PaneAgentStatusChanged,
-    EventKind::LayoutUpdated,
-];
 
 pub const PLUGIN_HOOK_EVENT_KINDS: &[EventKind] = &[
     EventKind::WorkspaceCreated,
@@ -308,15 +290,6 @@ pub const PLUGIN_HOOK_EVENT_KINDS: &[EventKind] = &[
     EventKind::PaneAgentStatusChanged,
 ];
 
-#[cfg(test)]
-pub fn known_event_names() -> Vec<&'static str> {
-    KNOWN_EVENT_KINDS
-        .iter()
-        .copied()
-        .map(EventKind::dot_name)
-        .collect()
-}
-
 /// Event names that manifest `[[events]] on` hooks can reference. This is
 /// intentionally narrower than `EventKind` until high-volume output-change hook
 /// semantics are implemented.
@@ -332,19 +305,48 @@ pub fn plugin_hook_event_names() -> Vec<&'static str> {
 mod known_event_name_tests {
     use super::*;
 
+    /// Every wire name of `EventKind` is read off its published schema, so a
+    /// new variant is covered without editing a list here. Each one must
+    /// deserialize and carry the dotted public name of its wire name.
     #[test]
-    fn known_event_names_stay_in_sync_with_event_kind() {
-        let mut from_kind = KNOWN_EVENT_KINDS
-            .iter()
-            .map(|kind| kind.dot_name())
-            .collect::<Vec<_>>();
-        from_kind.sort_unstable();
-        let mut known = known_event_names();
-        known.sort_unstable();
-        assert_eq!(
-            from_kind, known,
-            "known_event_names() out of sync with EventKind"
+    fn every_event_kind_has_the_dotted_name_of_its_wire_name() {
+        fn wire_names(value: &serde_json::Value, out: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, inner) in map {
+                        if key == "enum" {
+                            out.extend(
+                                inner
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|name| name.as_str().map(str::to_string)),
+                            );
+                        } else if key == "const" {
+                            out.extend(inner.as_str().map(str::to_string));
+                        } else {
+                            wire_names(inner, out);
+                        }
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter().for_each(|item| wire_names(item, out));
+                }
+                _ => {}
+            }
+        }
+        let schema = serde_json::to_value(schemars::schema_for!(EventKind)).unwrap();
+        let mut names = Vec::new();
+        wire_names(&schema, &mut names);
+        assert!(
+            !names.is_empty(),
+            "the schema lists the event kinds: {names:?}"
         );
+        for name in names {
+            let kind: EventKind = serde_json::from_value(serde_json::Value::String(name.clone()))
+                .unwrap_or_else(|error| panic!("{name} is not an event kind: {error}"));
+            assert_eq!(kind.dot_name(), name.replacen('_', ".", 1), "{name}");
+        }
     }
 
     #[test]
@@ -552,5 +554,31 @@ pub enum EventData {
     },
     LayoutUpdated {
         layout: super::panes::PaneLayoutSnapshot,
+    },
+    NotificationPosted {
+        notification: super::notifications::NotificationInfo,
+    },
+    /// Emitted once per mutating `todo.*` call, naming the affected pane. The
+    /// todos themselves are read back with `todo.list` so the event stays small
+    /// and consumers see one shape.
+    TodoChanged {
+        pane_id: String,
+    },
+    /// The task store changed. A change someone made names the task (`key`)
+    /// and the store `revision` of the cache; a write that ended carries its
+    /// `write_id` and `outcome`; a settled conflict carries its `ticket` and
+    /// `resolution`. The tasks themselves are read back with `task.list`.
+    TaskChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        revision: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        write_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<super::tasks::TaskOutcomeInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<super::tasks::TaskResolutionInfo>,
     },
 }

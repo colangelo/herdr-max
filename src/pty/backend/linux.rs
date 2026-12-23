@@ -91,6 +91,7 @@ mod tests {
                 "exec sleep 30",
                 &PaneLaunchEnv::default(),
                 AgentDetection::Disabled,
+                crate::pane::RuntimeChoice::Preferred,
                 0,
                 crate::terminal_theme::TerminalTheme::default(),
                 None,

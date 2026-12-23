@@ -19,7 +19,28 @@ pub(super) fn socket_peer_pid(_fd: std::os::fd::RawFd) -> Option<u32> {
 }
 
 #[cfg(unix)]
+pub(super) fn socket_peer_uid(_fd: std::os::fd::RawFd) -> Option<u32> {
+    None
+}
+
+#[cfg(unix)]
+pub(super) fn fill_random(buf: &mut [u8]) -> std::io::Result<()> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")?.read_exact(buf)
+}
+
+#[cfg(unix)]
 pub(super) fn process_name_and_parent(_pid: u32) -> Option<(String, u32)> {
+    None
+}
+
+#[cfg(unix)]
+pub(super) fn controlling_terminal_id(_pid: u32) -> Option<u64> {
+    None
+}
+
+#[cfg(unix)]
+pub(super) fn controlling_terminal_device(_pid: u32) -> Option<(PathBuf, u64)> {
     None
 }
 
@@ -145,6 +166,25 @@ pub(crate) fn local_datetime() -> Option<time::PrimitiveDateTime> {
     None
 }
 
+/// Host load, uptime, CPU ticks and memory are not read on this platform; the
+/// tab bar's `load`, `uptime`, `cpu` and `memory` entries stay hidden (fork
+/// issues 502 and 507).
+pub(crate) fn cpu_sample() -> Option<crate::host_stats::CpuSample> {
+    None
+}
+
+pub(crate) fn load_average() -> Option<[f64; 3]> {
+    None
+}
+
+pub(crate) fn uptime_seconds() -> Option<u64> {
+    None
+}
+
+pub(crate) fn memory_usage() -> Option<crate::host_stats::MemoryUsage> {
+    None
+}
+
 pub(crate) fn status_commands_supported() -> bool {
     false
 }
@@ -198,7 +238,10 @@ pub fn current_process_is_detached_server_daemon() -> bool {
     false
 }
 
-pub(crate) fn available_pane_shell(_child_pid: u32) -> Option<String> {
+pub(crate) fn available_pane_shell(
+    _child_pid: u32,
+    _is_wrapper: impl Fn(&super::ForegroundProcess) -> bool,
+) -> Option<String> {
     None
 }
 
@@ -209,6 +252,21 @@ pub fn foreground_job(_child_pid: u32) -> Option<ForegroundJob> {
 
 /// Unsupported platform stub.
 pub fn foreground_group_leader_job(_process_group_id: u32) -> Option<ForegroundJob> {
+    None
+}
+
+/// Unsupported platform stub.
+pub fn nested_foreground_job(_pid: u32) -> Option<ForegroundJob> {
+    None
+}
+
+/// Unsupported platform stub.
+pub fn nested_foreground_job_with_owner(_pid: u32) -> Option<(u32, ForegroundJob)> {
+    None
+}
+
+/// Unsupported platform stub.
+pub fn process_started_at_ms(_pid: u32) -> Option<i64> {
     None
 }
 
@@ -231,6 +289,9 @@ pub fn session_processes(_child_pid: u32) -> Vec<u32> {
 pub fn signal_processes(_pids: &[u32], _signal: Signal) {}
 
 /// Unsupported platform stub.
+pub fn signal_listed_process(_process: super::ProgramIdentity, _signal: Signal) {}
+
+/// Unsupported platform stub.
 pub fn process_start_token(_pid: u32) -> Option<u64> {
     None
 }
@@ -238,6 +299,11 @@ pub fn process_start_token(_pid: u32) -> Option<u64> {
 /// Unsupported platform stub.
 pub fn live_pane_process_group(_shell_pid: u32, _pid: u32, _start_token: u64) -> Option<u32> {
     None
+}
+
+/// Unsupported platform stub.
+pub fn process_running(_pid: u32) -> bool {
+    false
 }
 
 /// Unsupported platform stub.
@@ -276,4 +342,13 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
 /// Unsupported platform stub.
 pub fn show_desktop_notification(_title: &str, _body: Option<&str>) -> std::io::Result<bool> {
     Ok(false)
+}
+
+/// Unsupported platform stub: no rename that refuses to replace.
+#[cfg(unix)]
+pub(crate) fn rename_no_replace(
+    _source: &std::path::Path,
+    _destination: &std::path::Path,
+) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
