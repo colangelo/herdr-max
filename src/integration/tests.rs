@@ -1037,6 +1037,64 @@ fn install_claude_is_idempotent_for_hook_entries() {
     let _ = fs::remove_dir_all(base);
 }
 
+/// `~/.claude` linked to `CLAUDE_CONFIG_DIR`: installs under both names leave
+/// one hook per event, under the name already in the settings (fork issue 527).
+#[cfg(unix)]
+#[test]
+fn install_claude_through_a_linked_config_dir_keeps_one_hook_per_event() {
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let home = base.join("home");
+    let real_dir = home.join(".config").join("claude");
+    fs::create_dir_all(&real_dir).unwrap();
+    std::os::unix::fs::symlink(&real_dir, home.join(".claude")).unwrap();
+    std::env::set_var("HOME", &home);
+    let real_dir = fs::canonicalize(&real_dir).unwrap();
+    let real_hook = real_dir.join("hooks").join(CLAUDE_HOOK_INSTALL_NAME);
+    let linked_hook = home
+        .join(".claude")
+        .join("hooks")
+        .join(CLAUDE_HOOK_INSTALL_NAME);
+
+    std::env::set_var(CLAUDE_CONFIG_DIR_ENV_VAR, &real_dir);
+    install_claude().unwrap();
+    std::env::remove_var(CLAUDE_CONFIG_DIR_ENV_VAR);
+    install_claude().unwrap();
+
+    let read = || -> Value {
+        serde_json::from_str(&fs::read_to_string(real_dir.join("settings.json")).unwrap()).unwrap()
+    };
+    let settings = read();
+    for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+        assert_only_claude_session_hook(&settings, event);
+        assert_eq!(
+            settings["hooks"][event][0]["hooks"][0]["command"],
+            hook_command(&real_hook, Some("session")),
+            "{event}"
+        );
+    }
+
+    // A file that already has both names is cleaned to the resolved one.
+    let mut doubled = settings.clone();
+    for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+        doubled["hooks"][event].as_array_mut().unwrap().push(serde_json::json!({
+            "hooks": [{"type": "command", "command": hook_command(&linked_hook, Some("session")), "timeout": 10}]
+        }));
+    }
+    fs::write(real_dir.join("settings.json"), doubled.to_string()).unwrap();
+    install_claude().unwrap();
+    assert_eq!(read(), settings);
+
+    uninstall_claude().unwrap();
+    assert!(!fs::read_to_string(real_dir.join("settings.json"))
+        .unwrap()
+        .contains(CLAUDE_HOOK_INSTALL_NAME));
+
+    clear_integration_path_env();
+    std::env::remove_var("HOME");
+    let _ = fs::remove_dir_all(base);
+}
+
 #[test]
 fn install_claude_removes_deprecated_completion_hooks_and_preserves_user_hooks() {
     let _lock = integration_env_lock();
