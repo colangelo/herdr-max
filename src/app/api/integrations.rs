@@ -7,9 +7,14 @@ use crate::app::App;
 use super::responses::{encode_error, encode_success};
 
 impl App {
-    pub(super) fn handle_integration_list(&self, id: String) -> String {
-        let integrations = crate::integration::integration_recommendations()
-            .into_iter()
+    pub(super) fn handle_integration_list(&mut self, id: String) -> String {
+        // Keep the server's snapshot in step with what the list shows, so the
+        // update badge clears once an integration was updated elsewhere.
+        self.state.integration_recommendations = crate::integration::integration_recommendations();
+        let integrations = self
+            .state
+            .integration_recommendations
+            .iter()
             .map(|recommendation| IntegrationInfo {
                 target: recommendation.target,
                 label: recommendation.label.to_owned(),
@@ -196,6 +201,19 @@ mod tests {
             "{messages:?}"
         );
         assert!(scratch.extension_file().is_file());
+        assert_eq!(pi_state(&app), Some(IntegrationStatusKind::Current));
+    }
+
+    #[test]
+    fn integration_list_refreshes_a_stale_snapshot() {
+        let scratch = ScratchPi::new("list");
+        std::fs::create_dir_all(scratch.agent_dir()).unwrap();
+        let mut app = test_app();
+        install(&mut app);
+        app.state.integration_recommendations = Vec::new();
+
+        app.handle_integration_list("req".into());
+
         assert_eq!(pi_state(&app), Some(IntegrationStatusKind::Current));
     }
 
