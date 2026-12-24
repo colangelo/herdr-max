@@ -22,8 +22,9 @@ use super::config_edit::{
 use super::config_file::{check_config_targets, write_config};
 use super::env::{
     antigravity_cli_dir, claude_dir, codex_dir, copilot_dir, cursor_dir, devin_dir, droid_dir,
-    grok_dir, hermes_dir, hermes_plugin_dir, kilo_dir, kimi_dir, letta_dir, mastracode_dir,
-    omp_extension_dir, opencode_dir, opencode_state_dir, pi_extension_dir, qodercli_dir, qwen_dir,
+    grok_dir, hermes_dir, hermes_plugin_dir, home_dir, kilo_dir, kimi_dir, letta_dir,
+    mastracode_dir, omp_extension_dir, opencode_dir, opencode_state_dir, pi_extension_dir,
+    qodercli_dir, qwen_dir,
 };
 use super::file_ops::{
     make_executable, remove_dir_all_if_exists, remove_file_if_exists, remove_legacy_bash_hook_file,
@@ -121,6 +122,30 @@ pub(crate) fn remove_legacy_pi_extension_from_omp_dir(dir: &Path) -> io::Result<
     Ok(false)
 }
 
+/// Every name of the Claude hook file, the resolved one first. `~/.claude` is
+/// often a link to `CLAUDE_CONFIG_DIR`; hooks written under one name are the
+/// same hooks under the other (fork issue 527).
+fn claude_hook_names(hook_path: &Path) -> Vec<PathBuf> {
+    let Ok(real) = fs::canonicalize(hook_path) else {
+        return vec![hook_path.to_path_buf()];
+    };
+    let default = home_dir().ok().map(|home| {
+        home.join(".claude")
+            .join("hooks")
+            .join(CLAUDE_HOOK_INSTALL_NAME)
+    });
+    let mut names: Vec<PathBuf> = Vec::new();
+    for name in [Some(real.clone()), Some(hook_path.to_path_buf()), default]
+        .into_iter()
+        .flatten()
+    {
+        if !names.contains(&name) && fs::canonicalize(&name).is_ok_and(|path| path == real) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 pub(crate) fn install_claude() -> io::Result<ClaudeInstallPaths> {
     let dir = claude_dir()?;
     check_config_targets(&dir, &["settings.json"])?;
@@ -144,7 +169,20 @@ pub(crate) fn install_claude() -> io::Result<ClaudeInstallPaths> {
     } else {
         "{}".to_string()
     };
-    let updated_settings = install_claude_settings(&existing_settings, &settings_path, &hook_path)?;
+    let names = claude_hook_names(&hook_path);
+    // Keep the name the settings already run, so installs under either name agree.
+    let kept = names
+        .iter()
+        .find(|name| {
+            uninstall_claude_settings(&existing_settings, &settings_path, name)
+                .is_ok_and(|removed| removed != existing_settings)
+        })
+        .unwrap_or(&hook_path);
+    let mut settings = existing_settings.clone();
+    for other in names.iter().filter(|name| *name != kept) {
+        settings = uninstall_claude_settings(&settings, &settings_path, other)?;
+    }
+    let updated_settings = install_claude_settings(&settings, &settings_path, kept)?;
     remove_legacy_bash_hook_file(&hook_path)?;
 
     if updated_settings != existing_settings {
@@ -581,8 +619,10 @@ pub(crate) fn uninstall_claude() -> io::Result<ClaudeUninstallResult> {
 
     if settings_path.is_file() {
         let existing_settings = fs::read_to_string(&settings_path)?;
-        let new_settings =
-            uninstall_claude_settings(&existing_settings, &settings_path, &hook_path)?;
+        let mut new_settings = existing_settings.clone();
+        for name in claude_hook_names(&hook_path) {
+            new_settings = uninstall_claude_settings(&new_settings, &settings_path, &name)?;
+        }
         updated_settings = new_settings != existing_settings;
         if updated_settings {
             write_config(&settings_path, new_settings)?;
