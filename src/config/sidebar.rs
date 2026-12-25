@@ -162,6 +162,8 @@ impl SidebarTokenStyle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentSidebarToken {
     StateIcon,
+    /// The icon and colour of the agent's space (fork issue 528).
+    SpaceIcon,
     StateText,
     Machine,
     Workspace,
@@ -181,6 +183,9 @@ pub enum AgentSidebarToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpaceSidebarToken {
     StateIcon,
+    /// The space's icon and colour (fork issue 528). It resolves to nothing
+    /// while no space in the list has one.
+    SpaceIcon,
     StateText,
     /// The machine's label. It has a value only in the merged spaces list
     /// (`ui.spaces_grouping = "merged"`, fork issue 420).
@@ -361,7 +366,10 @@ impl RawSidebarToken {
                     return Err("sidebar tokens may contain at most 16 rules".into());
                 }
                 if !token.rules.is_empty()
-                    && matches!(token.token.as_str(), "state_icon" | "git_status")
+                    && matches!(
+                        token.token.as_str(),
+                        "state_icon" | "space_icon" | "git_status"
+                    )
                 {
                     return Err("sidebar rules require a text-valued token".into());
                 }
@@ -447,6 +455,7 @@ where
 fn agent_token_name(token: &AgentSidebarToken) -> String {
     match token {
         AgentSidebarToken::StateIcon => "state_icon".into(),
+        AgentSidebarToken::SpaceIcon => "space_icon".into(),
         AgentSidebarToken::StateText => "state_text".into(),
         AgentSidebarToken::Machine => "machine".into(),
         AgentSidebarToken::Workspace => "workspace".into(),
@@ -463,6 +472,7 @@ fn agent_token_name(token: &AgentSidebarToken) -> String {
 fn space_token_name(token: &SpaceSidebarToken) -> String {
     match token {
         SpaceSidebarToken::StateIcon => "state_icon".into(),
+        SpaceSidebarToken::SpaceIcon => "space_icon".into(),
         SpaceSidebarToken::StateText => "state_text".into(),
         SpaceSidebarToken::Machine => "machine".into(),
         SpaceSidebarToken::Workspace => "workspace".into(),
@@ -507,6 +517,7 @@ impl<'de> Deserialize<'de> for AgentSidebarToken {
             value,
             &[
                 ("state_icon", Self::StateIcon),
+                ("space_icon", Self::SpaceIcon),
                 ("state_text", Self::StateText),
                 ("machine", Self::Machine),
                 ("workspace", Self::Workspace),
@@ -560,6 +571,7 @@ impl<'de> Deserialize<'de> for SpaceSidebarToken {
             value,
             &[
                 ("state_icon", Self::StateIcon),
+                ("space_icon", Self::SpaceIcon),
                 ("state_text", Self::StateText),
                 ("machine", Self::Machine),
                 ("workspace", Self::Workspace),
@@ -648,6 +660,7 @@ impl Default for SpacesSidebarConfig {
                 vec![
                     SpaceSidebarToken::StateIcon,
                     SpaceSidebarToken::Machine,
+                    SpaceSidebarToken::SpaceIcon,
                     SpaceSidebarToken::Workspace,
                 ],
                 vec![SpaceSidebarToken::Branch, SpaceSidebarToken::GitStatus],
@@ -736,6 +749,7 @@ mod tests {
                 vec![
                     SpaceSidebarToken::StateIcon,
                     SpaceSidebarToken::Machine,
+                    SpaceSidebarToken::SpaceIcon,
                     SpaceSidebarToken::Workspace,
                 ],
                 vec![SpaceSidebarToken::Branch, SpaceSidebarToken::GitStatus],
@@ -918,6 +932,39 @@ rows = [[{ token = "$status", rules = [{ contains = "error", bold = true }] }]]
                 .join(",");
             let input = format!("[agents]\nrows = [[{{ token = 'machine', rules = [{rules}] }}]]");
             assert_eq!(toml::from_str::<SidebarConfig>(&input).is_ok(), count == 16);
+        }
+    }
+
+    #[test]
+    fn space_icon_parses_in_both_row_kinds_and_refuses_rules() {
+        let config: SidebarConfig = toml::from_str(
+            r#"
+[agents]
+rows = [["state_icon", "space_icon", "workspace"]]
+[spaces]
+rows = [["state_icon", { token = "space_icon", bold = true }, "workspace"]]
+"#,
+        )
+        .expect("space_icon is a built-in token in both row kinds");
+        assert_eq!(config.agents.rows[0][1], AgentSidebarToken::SpaceIcon);
+        assert_eq!(
+            config.spaces.rows[0][1].parts().0,
+            &SpaceSidebarToken::SpaceIcon
+        );
+        let encoded = toml::to_string(&config).unwrap();
+        assert_eq!(toml::from_str::<SidebarConfig>(&encoded).unwrap(), config);
+
+        for section in ["agents", "spaces"] {
+            let input = format!(
+                "[{section}]\nrows = [[{{ token = 'space_icon', rules = [{{ equals = 'x' }}] }}]]"
+            );
+            let error = toml::from_str::<SidebarConfig>(&input).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("sidebar rules require a text-valued token"),
+                "{section}: {error}"
+            );
         }
     }
 

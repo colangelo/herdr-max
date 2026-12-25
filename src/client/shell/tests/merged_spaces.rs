@@ -760,3 +760,137 @@ fn a_new_space_is_still_created_on_the_active_machine() {
     let body = text_of(&mut state);
     assert!(body.contains("new · Local"), "{body}");
 }
+
+// ---- fork issue 528: each machine's own space appearance
+
+#[test]
+fn merged_list_shows_each_machines_own_appearance() {
+    use super::space_appearance::{appearance, compose};
+    let cfg = config(true, WorkspaceSortConfig::Manual, true);
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&cfg));
+    let profile = build();
+    let remote = ClientEndpointId::Ssh(profile.id.clone());
+    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+    // The same workspace id on both machines, each with its own colour.
+    let mut local = machine_snapshot("boot-1", &[("ws_1", "alpha", AgentStatus::Idle)]);
+    appearance(&mut local, &[("ws_1", Some("\u{f489}"), Some("mauve"))]);
+    state.set_snapshot(Box::new(local));
+    state.set_pane_surface(surface());
+    let mut other = machine_snapshot("remote-boot", &[("ws_1", "romeo", AgentStatus::Idle)]);
+    appearance(&mut other, &[("ws_1", Some("\u{f489}"), Some("red"))]);
+    state.set_endpoint_snapshot(&remote, Box::new(other));
+
+    let frame = compose(&mut state);
+    let (lx, ly) = frame.find("alpha");
+    let (rx, ry) = frame.find("romeo");
+    assert_eq!(lx, rx, "the names align across machines");
+    assert_eq!(
+        frame.cell(lx - 3, ly).fg,
+        crate::protocol::color_to_u32(ratatui::style::Color::Rgb(0xcb, 0xa6, 0xf7))
+    );
+    assert_eq!(
+        frame.cell(rx - 3, ry).fg,
+        crate::protocol::color_to_u32(ratatui::style::Color::Rgb(0xf3, 0x8b, 0xa8))
+    );
+}
+
+#[test]
+fn an_older_server_shows_no_icon_and_no_menu_entry() {
+    use super::space_appearance::{appearance, compose};
+    let cfg = config(true, WorkspaceSortConfig::Manual, true);
+    let (mut state, remote) = two_machines(
+        &cfg,
+        &[("A", "alpha", AgentStatus::Idle)],
+        &[("C", "charlie", AgentStatus::Idle)],
+    );
+    let mut local = machine_snapshot("boot-1", &[("A", "alpha", AgentStatus::Idle)]);
+    appearance(&mut local, &[("A", Some("\u{f489}"), Some("mauve"))]);
+    state.set_snapshot(Box::new(local));
+
+    let frame = compose(&mut state);
+    let (lx, _) = frame.find("alpha");
+    let (rx, ry) = frame.find("charlie");
+    assert_eq!(lx, rx, "the older server's row keeps the names' column");
+    assert_eq!(frame.cell(rx - 3, ry).symbol, " ", "and draws no icon");
+    assert_eq!(frame.cell(rx - 2, ry).symbol, " ");
+
+    // Right-click each row through the real hit test. Local advertises the
+    // method and offers the entry after Rename. The older server's row
+    // offers no entry: the client opens a space menu only for the active
+    // machine, so a right-click on an inactive machine's row opens none.
+    state.set_endpoint_methods(Some(vec!["workspace.set_appearance".into()]));
+    state.set_endpoint_methods_for(&remote, Some(vec!["workspace.pin".into()]));
+    let right_click = |state: &mut ClientShellState, name: &str| -> Option<Vec<String>> {
+        let frame = compose(state);
+        let (x, y) = frame.find(name);
+        assert!(
+            state
+                .hits
+                .workspaces
+                .iter()
+                .any(|hit| super::super::contains(hit.rect, (x, y))),
+            "{name} is a space row"
+        );
+        state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::empty(),
+        })]);
+        match state.overlay.take() {
+            Some(ClientShellOverlay::ContextMenu(menu)) => Some(
+                menu.items()
+                    .iter()
+                    .map(|item| item.label.to_string())
+                    .collect(),
+            ),
+            _ => None,
+        }
+    };
+    let local_menu = right_click(&mut state, "alpha").expect("Local's space menu");
+    let rename = local_menu
+        .iter()
+        .position(|label| label == "Rename")
+        .expect("Rename");
+    assert_eq!(local_menu[rename + 1], "Icon & colour...", "{local_menu:?}");
+    let older_menu = right_click(&mut state, "charlie");
+    assert!(
+        !older_menu
+            .iter()
+            .flatten()
+            .any(|label| label == "Icon & colour..."),
+        "{older_menu:?}"
+    );
+}
+
+#[test]
+fn agent_names_align_across_machines_when_one_has_an_appearance() {
+    use super::space_appearance::{appearance, compose};
+    let mut cfg = config(true, WorkspaceSortConfig::Manual, true);
+    cfg.ui.sidebar.agents.rows = vec![vec![
+        crate::config::AgentSidebarToken::StateIcon,
+        crate::config::AgentSidebarToken::SpaceIcon,
+        crate::config::AgentSidebarToken::Agent,
+    ]];
+    let (mut state, remote) = two_machines(
+        &cfg,
+        &[("A", "alpha", AgentStatus::Idle)],
+        &[("C", "charlie", AgentStatus::Idle)],
+    );
+    let mut local = machine_snapshot("boot-1", &[("A", "alpha", AgentStatus::Idle)]);
+    local.agents = vec![agent_in("A", "agent-local", AgentStatus::Idle, 1)];
+    appearance(&mut local, &[("A", Some("\u{f489}"), Some("mauve"))]);
+    state.set_snapshot(Box::new(local));
+    let mut other = machine_snapshot("remote-boot", &[("C", "charlie", AgentStatus::Idle)]);
+    other.agents = vec![agent_in("C", "agent-remote", AgentStatus::Idle, 2)];
+    state.set_endpoint_snapshot(&remote, Box::new(other));
+
+    let frame = compose(&mut state);
+    let (lx, ly) = frame.find("agent-local");
+    let (rx, ry) = frame.find("agent-remote");
+    assert_eq!(lx, rx, "the agent names start in one column");
+    assert_eq!(frame.cell(lx - 3, ly).symbol, "\u{f489}");
+    assert_eq!(frame.cell(rx - 3, ry).symbol, " ", "a blank slot");
+    assert_eq!(frame.cell(rx - 2, ry).symbol, " ");
+}

@@ -24,6 +24,8 @@ pub(crate) enum KeybindAction {
     RemoveWorktree,
     RenameWorkspace,
     TogglePinWorkspace,
+    /// Open the space icon and colour picker (fork issue 528).
+    WorkspaceAppearance,
     TogglePinAgent,
     MarkAllRead,
     CloseWorkspace,
@@ -138,6 +140,10 @@ pub(crate) fn resolve_non_indexed_action(
         (
             &keybinds.toggle_pin_workspace,
             KeybindAction::TogglePinWorkspace,
+        ),
+        (
+            &keybinds.workspace_appearance,
+            KeybindAction::WorkspaceAppearance,
         ),
         (&keybinds.toggle_pin_agent, KeybindAction::TogglePinAgent),
         (&keybinds.mark_all_read, KeybindAction::MarkAllRead),

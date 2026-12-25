@@ -8,7 +8,7 @@ use ratatui::{
 
 pub(crate) use self::tokens::{
     agent_rows as sidebar_agent_rows, space_rows as sidebar_space_rows, AgentTokenContext,
-    ResolvedToken, ResolvedTokenKind, SpaceTokenContext,
+    ResolvedToken, ResolvedTokenKind, SpaceIconValue, SpaceTokenContext,
 };
 use super::text::{display_width, truncate_end, truncate_start};
 use crate::app::state::Palette;
@@ -120,6 +120,7 @@ pub(crate) fn resolved_token_spans(
         .iter()
         .map(|token| match &token.kind {
             ResolvedTokenKind::StateIcon => display_width(state_icon.0),
+            ResolvedTokenKind::SpaceIcon { .. } => tokens::SPACE_ICON_SLOT,
             ResolvedTokenKind::GitStatus { ahead, behind } => {
                 usize::from(*ahead > 0) * display_width(&format!("↑{ahead}"))
                     + usize::from(*behind > 0) * display_width(&format!("↓{behind}"))
@@ -290,6 +291,17 @@ pub(crate) fn resolved_token_spans(
                 state_icon.0.to_string(),
                 apply_token_style(state_icon.1, token.style),
             )),
+            // The icon fills its slot; a 1-cell glyph gets a padding space,
+            // which a Nerd Font icon drawn 2 cells wide covers. Only the
+            // icon takes the space's colour; `fg` applies to one without.
+            ResolvedTokenKind::SpaceIcon { glyph, color } => {
+                let mut style = apply_token_style(workspace_style, token.style);
+                if let Some((red, green, blue)) = *color {
+                    style = style.fg(ratatui::style::Color::Rgb(red, green, blue));
+                }
+                let pad = tokens::SPACE_ICON_SLOT.saturating_sub(display_width(glyph));
+                spans.push(Span::styled(format!("{glyph}{:pad$}", ""), style));
+            }
             ResolvedTokenKind::StateText(text) => spans.push(Span::styled(
                 cut(token, text, budgets[index]),
                 apply_token_style(state_text_style, token.style),

@@ -75,6 +75,8 @@ pub(crate) fn classify(name: &str) -> Option<ViewMethod> {
         "workspace.create"
         | "workspace.pin"
         | "workspace.unpin"
+        // A space's icon and colour are the far herdr's (fork issue 528).
+        | "workspace.set_appearance"
         | "workspace.move"
         | "workspace.move_block"
         | "tab.sync"
@@ -278,6 +280,7 @@ mod tests {
             "workspace.create",
             "workspace.move",
             "workspace.pin",
+            "workspace.set_appearance",
             "tab.move",
             "tab.sync",
             "pane.swap",
@@ -307,6 +310,7 @@ mod tests {
         assert!(view.iter().all(|name| allows(name)), "{view:?}");
         assert_eq!(view.len(), all().iter().filter(|name| allows(name)).count());
         assert!(!view.iter().any(|name| name == "agent.message"));
+        assert!(!view.iter().any(|name| name == "workspace.set_appearance"));
         let machine = crate::core_machine::MachineName::parse("loop").unwrap();
         for name in all() {
             assert_eq!(

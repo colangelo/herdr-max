@@ -943,6 +943,7 @@ mod tests {
                     "pin",
                     "unpin",
                     "rename",
+                    "appearance",
                     "report-metadata",
                     "close",
                 ],
@@ -1049,6 +1050,7 @@ mod tests {
             "report-metadata",
             &["w1", "--source", "mod", "--token", "phase=review"],
         ),
+        ("workspace", "appearance", &["w1", "--color", "red"]),
         ("agent", "message", &["reviewer", "hello"]),
         (
             "pane",

@@ -91,6 +91,23 @@ fn fork_cli_requests_stay_at_the_pre_port_baseline() {
     }
 }
 
+/// Fork issue 528: `herdr workspace appearance` with no flag is a usage
+/// error and sends nothing.
+#[test]
+fn workspace_appearance_without_a_flag_sends_nothing() {
+    let capture = Capture::begin();
+    let argv: Vec<String> = ["herdr", "workspace", "appearance", "w1"]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+    let result = super::maybe_run(&argv).expect("CLI handler must not need a socket");
+    assert!(
+        matches!(result, super::CommandOutcome::Handled(code) if code != 0),
+        "a usage error exits non-zero"
+    );
+    assert!(capture.take().is_empty());
+}
+
 #[test]
 fn fork_methods_are_in_the_operations_table() {
     use crate::api::schema::Method;
@@ -141,6 +158,7 @@ fn fork_methods_are_in_the_operations_table() {
         "todo.remove",
         "todo.update",
         "workspace.pin",
+        "workspace.set_appearance",
         "workspace.unpin",
     ] {
         assert!(

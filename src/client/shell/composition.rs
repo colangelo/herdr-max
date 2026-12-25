@@ -962,6 +962,9 @@ impl ClientShellState {
                 self.hits.overlay_primary = rendered.primary;
                 self.hits.overlay_clear = rendered.clear;
                 self.hits.overlay_cancel = rendered.cancel;
+                self.hits.appearance_popup = rendered.appearance_popup;
+                self.hits.appearance_swatches = rendered.appearance_swatches;
+                self.hits.appearance_glyphs = rendered.appearance_glyphs;
                 self.hits.navigator_popup = rendered.navigator_popup;
                 self.hits.navigator_search = rendered.navigator_search;
                 self.hits.navigator_rows = rendered.navigator_rows;

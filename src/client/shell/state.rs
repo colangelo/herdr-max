@@ -184,6 +184,9 @@ pub(super) struct ShellHitMap {
     pub(super) overlay_primary: Rect,
     pub(super) overlay_clear: Rect,
     pub(super) overlay_cancel: Rect,
+    pub(super) appearance_popup: Rect,
+    pub(super) appearance_swatches: Vec<(Rect, usize)>,
+    pub(super) appearance_glyphs: Vec<(Rect, usize)>,
     pub(super) navigator_popup: Rect,
     pub(super) navigator_search: Rect,
     pub(super) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
@@ -375,6 +378,7 @@ pub(super) enum ClientShellOverlayKind {
     MovePicker,
     Palette,
     WorkPanel,
+    SpaceAppearance,
 }
 
 #[derive(Debug)]
@@ -618,6 +622,8 @@ pub(super) struct ClientWorktreeRemoveOverlay {
 pub(super) enum ClientContextMenuAction {
     TogglePin,
     Rename,
+    /// Open the space icon and colour picker (fork issue 528).
+    Appearance,
     Close,
     NewWorktree,
     OpenWorktree,
@@ -653,6 +659,8 @@ pub(super) enum ClientContextMenuTarget {
         space_unread: bool,
         /// Any pane is unread and the endpoint can clear it.
         any_unread: bool,
+        /// The endpoint advertises `workspace.set_appearance`.
+        appearance: bool,
     },
     Tab {
         tab_id: String,
@@ -770,6 +778,8 @@ pub(super) enum ClientShellOverlay {
     Palette(super::palette::ClientPaletteOverlay),
     /// Boxed: its feeds make it the largest overlay by far.
     WorkPanel(Box<super::work_panel::ClientWorkPanelOverlay>),
+    /// The space icon and colour picker (fork issue 528).
+    SpaceAppearance(super::space_appearance::ClientSpaceAppearanceOverlay),
 }
 
 impl ClientShellOverlay {
@@ -795,6 +805,7 @@ impl ClientShellOverlay {
             Self::MovePicker(_) => ClientShellOverlayKind::MovePicker,
             Self::Palette(_) => ClientShellOverlayKind::Palette,
             Self::WorkPanel(_) => ClientShellOverlayKind::WorkPanel,
+            Self::SpaceAppearance(_) => ClientShellOverlayKind::SpaceAppearance,
         }
     }
 }

@@ -449,6 +449,12 @@ impl App {
                     is_linked_worktree: space.is_linked_worktree,
                 }),
             pinned: ws.pin_order.is_some(),
+            appearance: ws.appearance.as_ref().map(|appearance| {
+                crate::api::schema::WorkspaceAppearanceInfo {
+                    glyph: appearance.glyph.clone(),
+                    color: appearance.color.clone(),
+                }
+            }),
         }
     }
 }

@@ -84,6 +84,7 @@ mod tests {
         "plugin.popup.close",
         "tab.sync",
         "workspace.pin",
+        "workspace.set_appearance",
         "workspace.unpin",
     ];
 

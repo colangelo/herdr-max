@@ -43,6 +43,22 @@ pub struct WorkspaceRenameParams {
     pub label: String,
 }
 
+/// Set a workspace's icon and colour (fork issue 528). With `clear`, the
+/// current appearance is removed first. An absent field keeps its part, `""`
+/// clears it, and any other value sets it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceSetAppearanceParams {
+    pub workspace_id: String,
+    /// One grapheme, 1 or 2 cells wide (a Nerd Font icon or an emoji).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<String>,
+    /// A Catppuccin accent name (`mauve`, `blue`, ..., `grey`) or `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub clear: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorkspaceMoveParams {
     pub workspace_id: String,
@@ -91,6 +107,18 @@ pub struct WorkspaceInfo {
     /// Pinned workspaces sit at the top of the workspace list in pin order.
     #[serde(default, skip_serializing_if = "super::is_false")]
     pub pinned: bool,
+    /// The workspace's icon and colour, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<WorkspaceAppearanceInfo>,
+}
+
+/// A workspace's icon and colour; each part is absent when unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceAppearanceInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -135,6 +163,25 @@ cli_projection! {
             .input(bindings::workspace_id().value_name("WORKSPACE_ID")),
         label => Field::new(String::new()).input(bindings::label()),
         }
+}
+
+cli_projection! {
+    pub(crate) WorkspaceSetAppearanceProjection for WorkspaceSetAppearanceParams {
+        workspace_id => Field::new(String::new())
+            .input(bindings::workspace_id().value_name("WORKSPACE_ID")),
+        glyph => Field::new(None)
+            .input(bindings::optional_text("glyph", "GLYPH")
+                .help("Icon: one character such as a Nerd Font icon or an emoji; \"\" clears it")
+                .order(0)),
+        color => Field::new(None)
+            .input(bindings::optional_text("color", "COLOR")
+                .help("Colour: mauve, blue, peach, ... grey, or #rrggbb; \"\" clears it")
+                .order(1)),
+        clear => Field::new(false)
+            .input(bindings::boolean("clear", true)
+                .help("Remove the icon and the colour first")
+                .order(2)),
+    }
 }
 
 cli_projection! {

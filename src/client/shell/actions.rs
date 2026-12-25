@@ -32,6 +32,7 @@ impl ClientShellState {
                         action,
                         crate::input::KeybindAction::RenameWorkspace
                             | crate::input::KeybindAction::TogglePinWorkspace
+                            | crate::input::KeybindAction::WorkspaceAppearance
                             | crate::input::KeybindAction::CloseWorkspace
                     )
                 {
@@ -54,6 +55,21 @@ impl ClientShellState {
                 if action == crate::input::KeybindAction::TogglePinWorkspace {
                     if let Some(id) = self.workspace_action_id() {
                         self.toggle_workspace_pin(id, outcome);
+                    }
+                    return;
+                }
+                if action == crate::input::KeybindAction::WorkspaceAppearance {
+                    let method_name = "workspace.set_appearance";
+                    if !self.endpoint_advertises_additive_method(method_name) {
+                        outcome.repaint |= self.push_endpoint_notice(
+                            ClientEndpointNoticeKind::Unsupported,
+                            method_name,
+                            "Action unavailable",
+                            unsupported_action_text(&self.active_endpoint_id, method_name),
+                        );
+                    } else if let Some(id) = self.workspace_action_id() {
+                        self.open_space_appearance(&id);
+                        outcome.repaint = true;
                     }
                     return;
                 }

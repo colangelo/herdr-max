@@ -365,11 +365,12 @@ pub(super) fn agent_rows(
     machine: Option<&str>,
 ) -> Vec<AgentRow> {
     let mut pin_rank = 0;
+    let reserve_space_icon = super::sidebar::has_space_appearance(snapshot);
     ordered_agent_pane_ids(snapshot, config.agent_sort(), Some(&config.sort_motion))
         .into_iter()
         .enumerate()
         .filter_map(|(index, pane_id)| {
-            let mut row = agent_row(snapshot, &pane_id, config, machine)?;
+            let mut row = agent_row(snapshot, &pane_id, config, machine, reserve_space_icon)?;
             row.jump_index = index;
             if super::pins::pane_pin(snapshot, &row.pane_id).is_some() {
                 row.pin_rank = Some(pin_rank);
@@ -380,11 +381,15 @@ pub(super) fn agent_rows(
         .collect()
 }
 
+/// `reserve_space_icon`: some space of the list this row is in has an icon
+/// or a colour, so a `space_icon` without one keeps a blank slot (fork issue
+/// 528). A list across machines decides it across all of them.
 pub(super) fn agent_row(
     snapshot: &ClientShellSnapshot,
     pane_id: &str,
     config: &ClientShellConfig,
     machine: Option<&str>,
+    reserve_space_icon: bool,
 ) -> Option<AgentRow> {
     let agent = snapshot
         .agents
@@ -431,6 +436,11 @@ pub(super) fn agent_row(
         &config.agents,
         crate::ui::AgentTokenContext {
             machine,
+            space_icon: super::sidebar::space_icon(
+                snapshot,
+                &agent.workspace_id,
+                reserve_space_icon,
+            ),
             workspace: &workspace.label,
             tab: tab_label,
             pane: agent

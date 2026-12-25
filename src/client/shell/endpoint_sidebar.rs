@@ -369,6 +369,19 @@ pub(super) fn render_expanded(
 
     let empty_collapsed_groups = HashSet::new();
     let merged = spaces_merged(state, config);
+    // The merged list is one list: a space without an icon keeps a blank
+    // slot when any machine's space has one. Per machine, each list decides
+    // for itself (fork issue 528).
+    let any_space_appearance = merged
+        && state.endpoints.iter().any(|endpoint| {
+            endpoint
+                .snapshot
+                .as_deref()
+                .is_some_and(super::sidebar::has_space_appearance)
+        });
+    let reserve_space_icon = |snapshot: &crate::protocol::ClientShellSnapshot| {
+        any_space_appearance || super::sidebar::has_space_appearance(snapshot)
+    };
     let rows = sidebar_rows(state, config);
     let body = Rect::new(
         workspace_area.x,
@@ -403,6 +416,7 @@ pub(super) fn render_expanded(
                                 ),
                                 entry.indented,
                                 merged.then_some(endpoint.label.as_str()),
+                                reserve_space_icon(snapshot),
                                 &config.spaces,
                             )
                             .len()
@@ -569,6 +583,7 @@ pub(super) fn render_expanded(
                     status,
                     entry.indented,
                     merged.then_some(endpoint.label.as_str()),
+                    reserve_space_icon(snapshot),
                     &config.spaces,
                 );
                 let height = (tokens.len().max(1).min(u16::MAX as usize) as u16)

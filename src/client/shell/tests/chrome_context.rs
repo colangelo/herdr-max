@@ -575,3 +575,93 @@ fn focused_workspace_follows_reorder_until_manual_scroll_disengages() {
     state.set_snapshot(Box::new(projected));
     assert!(state.config.follow_workspace);
 }
+
+// ---- fork issue 528: the space icon and colour picker's entry points (V22)
+
+fn menu_labels_for(advertised: Option<Vec<String>>) -> Vec<String> {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_endpoint_methods(advertised);
+    state.open_workspace_context_menu("ws_1".into(), 5, 3);
+    match state.overlay.as_ref() {
+        Some(ClientShellOverlay::ContextMenu(menu)) => menu
+            .items()
+            .iter()
+            .map(|item| item.label.to_string())
+            .collect(),
+        other => panic!("expected the space menu, got {other:?}"),
+    }
+}
+
+#[test]
+fn workspace_menu_offers_icon_and_colour_when_advertised() {
+    let offered = menu_labels_for(Some(vec!["workspace.set_appearance".into()]));
+    let rename = offered
+        .iter()
+        .position(|label| label == "Rename")
+        .expect("Rename");
+    assert_eq!(offered[rename + 1], "Icon & colour...", "{offered:?}");
+
+    for older in [None, Some(vec!["workspace.pin".into()])] {
+        let labels = menu_labels_for(older);
+        assert!(
+            !labels.iter().any(|label| label == "Icon & colour..."),
+            "{labels:?}"
+        );
+    }
+
+    // Choosing it opens the picker for that space.
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_endpoint_methods(Some(vec!["workspace.set_appearance".into()]));
+    state.open_workspace_context_menu("ws_1".into(), 5, 3);
+    let index = offered
+        .iter()
+        .position(|label| label == "Icon & colour...")
+        .expect("entry");
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(index, &mut outcome);
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::SpaceAppearance(ref picker)) if picker.workspace_id == "ws_1"
+    ));
+}
+
+#[test]
+fn workspace_appearance_key_is_in_help_and_opens_the_picker() {
+    let row = |config: &Config| {
+        let (live, _) = config.live_keybinds_with_diagnostics().expect("keybinds");
+        crate::input::keybind_help_groups(&live.keybinds, &live.prefix)
+            .into_iter()
+            .find(|(group, _)| *group == "workspaces / tabs")
+            .expect("group")
+            .1
+            .into_iter()
+            .find(|(_, label)| label == "space icon & colour")
+            .expect("the help row")
+            .0
+    };
+    assert_eq!(row(&Config::default()), "unset");
+
+    let config: Config =
+        toml::from_str("[keys]\nworkspace_appearance = \"prefix+shift+i\"\n").expect("config");
+    assert_eq!(row(&config), "prefix+shift+i");
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.set_endpoint_methods(Some(vec!["workspace.set_appearance".into()]));
+    for key in [
+        crate::input::TerminalKey::new(KeyCode::Char('b'), KeyModifiers::CONTROL),
+        crate::input::TerminalKey::new(KeyCode::Char('I'), KeyModifiers::SHIFT),
+    ] {
+        state.handle_raw_events(vec![RawInputEvent::Key(key)]);
+    }
+    assert!(
+        matches!(
+            state.overlay,
+            Some(ClientShellOverlay::SpaceAppearance(ref picker)) if picker.workspace_id == "ws_1"
+        ),
+        "{:?}",
+        state.overlay.as_ref().map(ClientShellOverlay::kind)
+    );
+}

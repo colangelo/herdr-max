@@ -551,6 +551,60 @@ mod tests {
         assert_eq!(decode_snapshot(&data).unwrap(), decoded);
     }
 
+    /// V11 (fork issue 528): each space's icon and colour is optional JSON
+    /// beside the frozen generation-1 snapshot, and a malformed entry drops
+    /// only itself.
+    #[test]
+    fn space_appearance_reaches_clients_without_touching_the_frozen_snapshot() {
+        use super::super::ClientWorkspaceAppearance;
+        let fixture = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-snapshot-v1.json"
+        ));
+        let frozen: ClientShellSnapshot = serde_json::from_str(fixture).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        value["resource_facts"] = serde_json::json!({
+            "workspace_pins": {"w1": 1},
+            "workspace_appearance": {
+                "w1": {"glyph": "\u{f489}", "color": "mauve"},
+                "w2": {"glyph": 7},
+            },
+        });
+        let json = value.to_string();
+
+        // A client that knows only the core reads the fixture's snapshot.
+        let core_only: ClientShellSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(core_only, frozen);
+
+        let decoded = decode_snapshot(&json).unwrap();
+        let facts = decoded.resource_facts.clone().unwrap();
+        assert_eq!(
+            facts.workspace_appearance,
+            Some(
+                [(
+                    "w1".to_string(),
+                    ClientWorkspaceAppearance {
+                        glyph: Some("\u{f489}".into()),
+                        color: Some("mauve".into()),
+                    },
+                )]
+                .into_iter()
+                .collect()
+            )
+        );
+        assert_eq!(facts.workspace_pins.unwrap()["w1"], 1);
+        assert_eq!(
+            bincode::serde::encode_to_vec(&decoded, bincode::config::standard()).unwrap(),
+            bincode::serde::encode_to_vec(&frozen, bincode::config::standard()).unwrap(),
+            "the binary core codec does not carry the fact"
+        );
+        let ServerMessage::EndpointControl { data, .. } = snapshot_message(&decoded).unwrap()
+        else {
+            panic!("snapshot JSON");
+        };
+        assert_eq!(decode_snapshot(&data).unwrap(), decoded);
+    }
+
     #[test]
     fn snapshot_message_uses_named_json_control() {
         let snapshot = snapshot();
