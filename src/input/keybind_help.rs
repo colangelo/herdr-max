@@ -279,6 +279,11 @@ pub(crate) fn command_table(
                     "switch workspace 1-9",
                 ),
                 act(
+                    KeybindAction::SwitchWorkspace(crate::config::ZERO_SPACE_INDEX),
+                    binding_label(&keybinds.switch_workspace_zero),
+                    "switch to workspace 0",
+                ),
+                act(
                     KeybindAction::PreviousAgent,
                     binding_label(&keybinds.previous_agent),
                     "previous agent",

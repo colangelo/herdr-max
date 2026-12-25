@@ -674,6 +674,9 @@ pub struct SpacesSidebarConfig {
     #[serde(deserialize_with = "deserialize_sidebar_rows")]
     pub rows: SpaceSidebarRows,
     pub row_gap: u16,
+    /// The name of a space that goes first with number 0 while it is pinned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zero: Option<String>,
 }
 
 impl Default for SpacesSidebarConfig {
@@ -689,6 +692,7 @@ impl Default for SpacesSidebarConfig {
                 vec![SpaceSidebarToken::Branch, SpaceSidebarToken::GitStatus],
             ],
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
+            zero: None,
         }
     }
 }

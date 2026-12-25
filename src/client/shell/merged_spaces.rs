@@ -60,7 +60,8 @@ pub(super) struct MergedSpaces<'a> {
     /// One block per machine that is not online, in machine order, after every
     /// online row.
     pub(super) offline: Vec<OfflineSpaces<'a>>,
-    /// The motion key of each unit in `rows`, in the same order.
+    /// The motion key of each unit in sorted order, for the motion's target. The
+    /// zero space, put first in `rows` after the motion, keeps its sorted place here.
     pub(super) units: Vec<(String, String)>,
 }
 
@@ -78,6 +79,8 @@ impl MergedSpaces<'_> {
 /// The (endpoint, workspace) a jump index or a key reaches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MergedSpaceTarget {
+    /// The `visible_index` of the row, which its jump key carries.
+    pub(super) number: usize,
     pub(super) endpoint_id: ClientEndpointId,
     pub(super) workspace_id: String,
 }
@@ -212,12 +215,33 @@ pub(super) fn merged_space_rows<'a>(
         }
     }
 
+    let keys = units.iter().map(|unit| unit.key.clone()).collect();
+    // After the motion, like the list of one machine. With the name pinned on
+    // two machines the first one drawn is it.
+    let zero = config.sort_motion.zero_space.as_deref().and_then(|name| {
+        units
+            .iter()
+            .position(|unit| super::pins::is_zero(unit.endpoint.snapshot, name, &unit.entries[0]))
+    });
+    if let Some(at) = zero {
+        units[..=at].rotate_right(1);
+        let machine = units[0].endpoint.endpoint_index;
+        super::pins::first_pin(
+            units
+                .iter_mut()
+                .filter(|unit| unit.endpoint.endpoint_index == machine)
+                .flat_map(|unit| &mut unit.entries),
+        );
+    }
+
     let mut rows = Vec::new();
-    let mut keys = Vec::new();
     for unit in units {
-        keys.push(unit.key);
         for mut entry in unit.entries {
-            entry.visible_index = rows.len();
+            entry.visible_index = match (zero, rows.len()) {
+                (Some(_), 0) => WorkspaceEntry::ZERO,
+                (Some(_), row) => row - 1,
+                (None, row) => row,
+            };
             rows.push(MergedSpaceRow {
                 endpoint: unit.endpoint,
                 entry,
@@ -287,6 +311,7 @@ impl ClientShellState {
             .rows
             .iter()
             .map(|row| MergedSpaceTarget {
+                number: row.entry.visible_index,
                 endpoint_id: row.endpoint.endpoint_id.clone(),
                 workspace_id: row.workspace().workspace_id.clone(),
             })

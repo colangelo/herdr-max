@@ -143,6 +143,51 @@ pub(super) fn assign_pin_ranks(snapshot: &ClientShellSnapshot, entries: &mut [Wo
     }
 }
 
+/// Whether `entry` is the space `ui.sidebar.spaces.zero` names (fork issue
+/// 550): that name, pinned, and not a child of a worktree group.
+pub(super) fn is_zero(snapshot: &ClientShellSnapshot, name: &str, entry: &WorkspaceEntry) -> bool {
+    let workspace = &snapshot.workspaces[entry.index];
+    !entry.indented
+        && workspace.label == name
+        && workspace_pin(snapshot, &workspace.workspace_id).is_some()
+}
+
+/// Puts the space named `name` first, with its children, and numbers it 0. The
+/// others count from 1 as if it was not there. Runs on the drawn, numbered list.
+pub(super) fn lead_with_zero(
+    snapshot: &ClientShellSnapshot,
+    name: &str,
+    entries: &mut [WorkspaceEntry],
+) {
+    let Some(at) = entries
+        .iter()
+        .position(|entry| is_zero(snapshot, name, entry))
+    else {
+        return;
+    };
+    let children = entries[at + 1..]
+        .iter()
+        .take_while(|entry| entry.indented)
+        .count();
+    entries[..=at + children].rotate_right(children + 1);
+    first_pin(entries.iter_mut());
+    entries[0].visible_index = WorkspaceEntry::ZERO;
+    for (number, entry) in entries[1..].iter_mut().enumerate() {
+        entry.visible_index = number;
+    }
+}
+
+/// Makes the first of one machine's `entries` its first pin, so that the colours
+/// of the pin marks still run down the list.
+pub(super) fn first_pin<'a>(mut entries: impl Iterator<Item = &'a mut WorkspaceEntry>) {
+    let Some(before) = entries.next().and_then(|entry| entry.pin_rank.replace(0)) else {
+        return;
+    };
+    for rank in entries.filter_map(|entry| entry.pin_rank.as_mut()) {
+        *rank += usize::from(*rank < before);
+    }
+}
+
 pub(super) fn order_workspaces(
     snapshot: &ClientShellSnapshot,
     grouped: &HashSet<&str>,
@@ -355,6 +400,71 @@ mod tests {
         assert_eq!(entries[0].pin_rank, Some(0));
         assert_eq!(entries[0].visible_index, 0);
     }
+    /// The drawn spaces as (name, jump symbol, pin rank).
+    fn zero_rows(pins: &[(&str, u64)], zero: &str) -> Vec<(String, Option<char>, Option<usize>)> {
+        let mut snapshot = super::super::tests::snapshot();
+        let template = snapshot.workspaces.remove(0);
+        for name in ["monitoring", "first", "mon", "last"] {
+            snapshot.workspaces.push(ClientShellWorkspace {
+                workspace_id: name.into(),
+                label: name.into(),
+                ..template.clone()
+            });
+        }
+        snapshot.resource_facts = Some(crate::protocol::ClientShellResourceFacts {
+            workspace_pins: Some(
+                pins.iter()
+                    .map(|(name, pin)| ((*name).into(), *pin))
+                    .collect(),
+            ),
+            ..Default::default()
+        });
+        let mut config = Config::default();
+        config.ui.sidebar.spaces.zero = Some(zero.into());
+        let motion = super::super::sort_motion::SortMotion::from_config(&config);
+        let keybinds = config.keybinds();
+        render::workspace_entries(&snapshot, &HashSet::new(), Some(&motion))
+            .into_iter()
+            .map(|entry| {
+                (
+                    snapshot.workspaces[entry.index].label.clone(),
+                    keybinds.workspace_jump_symbol(entry.visible_index),
+                    entry.pin_rank,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_zero_space_leads_the_pins_and_the_others_count_without_it() {
+        let row = |name: &str, number, rank: Option<usize>| (name.to_owned(), Some(number), rank);
+        let pinned = [("first", 1), ("mon", 2), ("last", 3)];
+        assert_eq!(
+            zero_rows(&pinned, "mon"),
+            [
+                row("mon", '0', Some(0)),
+                row("first", '1', Some(1)),
+                row("last", '2', Some(2)),
+                row("monitoring", '3', None),
+            ]
+        );
+        assert_eq!(
+            zero_rows(&pinned, "gone")[0],
+            row("first", '1', Some(0)),
+            "no space has the name"
+        );
+        assert_eq!(
+            zero_rows(&[("first", 1)], "mon"),
+            [
+                row("first", '1', Some(0)),
+                row("monitoring", '2', None),
+                row("mon", '3', None),
+                row("last", '4', None),
+            ],
+            "it is not pinned"
+        );
+    }
+
     #[test]
     fn pin_key_uses_public_id_and_never_mutates_shared_pin_fact_optimistically() {
         let mut snapshot = super::super::tests::snapshot();

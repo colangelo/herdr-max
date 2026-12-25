@@ -337,6 +337,10 @@ fn jump_key_symbol(trigger: BindingTrigger) -> Option<char> {
     }
 }
 
+/// The index `SwitchWorkspace` carries for the space numbered 0, the pinned one
+/// that `ui.sidebar.spaces.zero` names. No place in a list has it.
+pub const ZERO_SPACE_INDEX: usize = usize::MAX - 1;
+
 /// How the letter bindings of an indexed action pick the row they reach.
 /// Digits always reach rows 1-9 (`1` is row 0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -497,6 +501,7 @@ pub struct Keybinds {
     pub open_work_panel: ActionKeybinds,
     pub command_palette: ActionKeybinds,
     pub sidebar_search: ActionKeybinds,
+    pub switch_workspace_zero: ActionKeybinds,
     pub display_panes: ActionKeybinds,
     pub info_mode: ActionKeybinds,
     pub previous_workspace: ActionKeybinds,
@@ -569,6 +574,18 @@ impl Keybinds {
     /// [`IndexedKeybind::row`] that a keypress matches, so it never names a
     /// key that does not switch to that space (fork issue 481).
     pub fn workspace_jump_symbol(&self, index: usize) -> Option<char> {
+        if index == ZERO_SPACE_INDEX {
+            return self
+                .switch_workspace_zero
+                .bindings
+                .iter()
+                .find_map(
+                    |binding| match normalize_key_combo(binding.trigger.combo()).0 {
+                        KeyCode::Char(symbol) if symbol.is_ascii_alphanumeric() => Some(symbol),
+                        _ => None,
+                    },
+                );
+        }
         if index < 9 {
             return jump_symbol(index);
         }
@@ -749,6 +766,7 @@ impl Config {
             open_work_panel: empty_action!(),
             command_palette: empty_action!(),
             sidebar_search: empty_action!(),
+            switch_workspace_zero: empty_action!(),
             display_panes: empty_action!(),
             info_mode: empty_action!(),
             previous_workspace: empty_action!(),
@@ -919,6 +937,11 @@ impl Config {
             apply_action!(keybinds.open_work_panel, open_work_panel, source);
             apply_action!(keybinds.command_palette, command_palette, source);
             apply_action!(keybinds.sidebar_search, sidebar_search, source);
+            apply_action!(
+                keybinds.switch_workspace_zero,
+                switch_workspace_zero,
+                source
+            );
             apply_action!(keybinds.display_panes, display_panes, source);
             apply_action!(keybinds.info_mode, info_mode, source);
             apply_action!(keybinds.previous_workspace, previous_workspace, source);
@@ -2147,6 +2170,13 @@ add_pane_todo = "prefix+ctrl+y"
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('k'),
                 KeyModifiers::CONTROL
+            ))]
+        );
+        assert_eq!(
+            binding_triggers(&kb.switch_workspace_zero),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('0'),
+                KeyModifiers::empty()
             ))]
         );
     }

@@ -788,6 +788,12 @@
           "description": "Switch to workspace 1-9 by digit, then 10, 11, ... by each listed letter in order. Unset by default."
         },
         {
+          "key": "keys.switch_workspace_zero",
+          "type": "keybinding",
+          "default": "\"prefix+0\"",
+          "description": "Go to the space numbered 0, the pinned one that `ui.sidebar.spaces.zero` names. Does nothing without one."
+        },
+        {
           "key": "keys.close_tab",
           "type": "keybinding",
           "default": "\"prefix+shift+x\"",
@@ -1423,6 +1429,12 @@
           "type": "integer",
           "default": "0",
           "description": "Blank terminal rows between worktree groups and unrelated top-level Spaces. Worktree parents and their indented children remain packed."
+        },
+        {
+          "key": "ui.sidebar.spaces.zero",
+          "type": "string",
+          "default": "unset",
+          "description": "The name of one space. While it is pinned it is first in the list with number 0, `keys.switch_workspace_zero` goes to it, and the other spaces count from 1 without it. Reloads live."
         },
         {
           "key": "ui.sidebar.spaces.rows",

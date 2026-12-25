@@ -118,7 +118,7 @@ impl ClientShellState {
             let Some(target) = self
                 .merged_space_targets(self.mobile_layout_active())
                 .into_iter()
-                .nth(index)
+                .find(|target| target.number == index)
             else {
                 return true;
             };

@@ -223,6 +223,10 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.open_work_panel, KeybindAction::OpenWorkPanel),
         (&keybinds.command_palette, KeybindAction::CommandPalette),
         (&keybinds.sidebar_search, KeybindAction::SidebarSearch),
+        (
+            &keybinds.switch_workspace_zero,
+            KeybindAction::SwitchWorkspace(crate::config::ZERO_SPACE_INDEX),
+        ),
         (&keybinds.zoom, KeybindAction::Zoom),
         (&keybinds.resize_mode, KeybindAction::EnterResizeMode),
         (&keybinds.resize_pane_left, KeybindAction::ResizePaneLeft),

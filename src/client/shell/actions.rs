@@ -1278,7 +1278,12 @@ impl ClientShellState {
                 let entries = self.navigation_workspace_entries(snapshot);
                 let workspace_id = snapshot
                     .workspaces
-                    .get(entries.get(index)?.index)?
+                    .get(
+                        entries
+                            .iter()
+                            .find(|entry| entry.visible_index == index)?
+                            .index,
+                    )?
                     .workspace_id
                     .clone();
                 self.reveal_workspace(&workspace_id);
