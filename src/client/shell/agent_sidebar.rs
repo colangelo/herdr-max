@@ -24,6 +24,14 @@ pub(super) struct AgentRow {
 }
 
 impl AgentRow {
+    /// The row of an agent that no jump key reaches.
+    pub(super) fn unnumbered(self) -> Self {
+        Self {
+            jump_index: WorkspaceEntry::UNNUMBERED,
+            ..self
+        }
+    }
+
     pub(super) fn bar_state(&self) -> Option<super::sidebar_bars::BarState> {
         super::sidebar_bars::BarState::of(self.status, self.background)
     }
@@ -129,10 +137,31 @@ pub(super) fn render_agent_panel(
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    active_endpoint_id: &ClientEndpointId,
+    search: Option<&super::sidebar_search::SidebarSearch>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
-    let rows = agent_rows(snapshot, config, None);
+    let selected = |row: &AgentRow| {
+        search.is_some_and(|search| search.selects_pane(active_endpoint_id, &row.pane_id))
+    };
+    let mut rows = agent_rows(snapshot, config, None);
+    if let Some(search) = search {
+        let reserve_space_icon = super::sidebar::has_space_appearance(snapshot);
+        let mut listed = rows
+            .into_iter()
+            .map(|row| (row.pane_id.clone(), row))
+            .collect::<HashMap<_, _>>();
+        rows = search
+            .agents()
+            .filter_map(|(_, pane_id)| {
+                listed.remove(pane_id).or_else(|| {
+                    agent_row(snapshot, pane_id, config, None, reserve_space_icon)
+                        .map(AgentRow::unnumbered)
+                })
+            })
+            .collect();
+    }
     if !render_agent_panel_header(
         buffer,
         area,
@@ -148,16 +177,28 @@ pub(super) fn render_agent_panel(
         buffer,
         area,
         &rows,
-        snapshot
-            .agent_view_label
-            .as_ref()
-            .map(|_| " no matching agents"),
+        AgentListView {
+            empty_message: match search {
+                Some(_) => Some(super::sidebar_search::NO_MATCH),
+                None => snapshot
+                    .agent_view_label
+                    .as_ref()
+                    .map(|_| " no matching agents"),
+            },
+            reveal: match search {
+                Some(search) => rows.iter().position(selected).filter(|_| search.reveals()),
+                None => rows
+                    .iter()
+                    .position(|row| row.focused)
+                    .filter(|_| config.follow_agent),
+            },
+        },
         config,
         agent_scroll,
         hits,
         |row| row.rows.len(),
         |row| agent_edge_item(row, config),
-        |row| row.focused,
+        |row| row.focused || selected(row),
         |buffer, rect, row, hits| {
             if row.pin_rank.is_some() {
                 if let Some(marker) = super::pins::marker_rect(rect, 1, config) {
@@ -172,6 +213,15 @@ pub(super) fn render_agent_panel(
             }
             hits.agents.push((rect, row.pane_id.clone()));
             render_agent_row(buffer, rect, row, config);
+            if search.is_some() {
+                super::sidebar_search::mark_agent_result(
+                    buffer,
+                    rect,
+                    selected(row),
+                    row.focused,
+                    &config.palette,
+                );
+            }
         },
     );
 }
@@ -284,11 +334,18 @@ pub(super) fn render_agent_panel_header(
     true
 }
 
+/// What a draw of the agent list depends on besides its rows.
+pub(super) struct AgentListView<'a> {
+    pub(super) empty_message: Option<&'a str>,
+    /// The row to scroll into view.
+    pub(super) reveal: Option<usize>,
+}
+
 pub(super) fn render_agent_list<T>(
     buffer: &mut Buffer,
     area: Rect,
     rows: &[T],
-    empty_message: Option<&str>,
+    view: AgentListView<'_>,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
@@ -306,7 +363,7 @@ pub(super) fn render_agent_list<T>(
     hits.agent_body = body;
     if body.is_empty() || rows.is_empty() {
         *agent_scroll = 0;
-        if let Some(message) = empty_message.filter(|_| !body.is_empty()) {
+        if let Some(message) = view.empty_message.filter(|_| !body.is_empty()) {
             put_text(
                 buffer,
                 body.x,
@@ -336,17 +393,15 @@ pub(super) fn render_agent_list<T>(
             }
         })
         .collect::<Vec<_>>();
-    if config.follow_agent {
-        if let Some(target) = rows.iter().position(&exempt) {
-            *agent_scroll = super::sidebar_overflow::reveal_start(
-                &row_heights,
-                &gaps,
-                body.height,
-                *agent_scroll,
-                target,
-                config.sidebar_overflow.edge_rows(),
-            );
-        }
+    if let Some(target) = view.reveal {
+        *agent_scroll = super::sidebar_overflow::reveal_start(
+            &row_heights,
+            &gaps,
+            body.height,
+            *agent_scroll,
+            target,
+            config.sidebar_overflow.edge_rows(),
+        );
     }
     let (metrics, reserve, count) = super::sidebar_overflow::list_metrics(
         &row_heights,

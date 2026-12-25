@@ -113,9 +113,12 @@ fn prefix_page_up_enters_copy_mode_scrolled_and_repeats() {
 }
 
 #[test]
-fn prefix_ctrl_u_and_ctrl_k_enter_copy_mode_scrolled() {
-    for ch in ['u', 'k'] {
-        let mut state = copy_entry_state(&Config::default(), 0, 20);
+fn prefix_ctrl_u_and_a_bound_line_up_enter_copy_mode_scrolled() {
+    let line_up: Config =
+        toml::from_str("[keys]\ncopy_mode_line_up = \"prefix+ctrl+k\"\nsidebar_search = \"\"\n")
+            .unwrap();
+    for (config, ch) in [(Config::default(), 'u'), (line_up, 'k')] {
+        let mut state = copy_entry_state(&config, 0, 20);
         entry_prefix(&mut state);
         press(&mut state, KeyCode::Char(ch), KeyModifiers::CONTROL);
         assert_eq!(state.mode, ClientShellMode::Copy);

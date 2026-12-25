@@ -265,6 +265,10 @@ impl ClientShellState {
                     self.open_palette(outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::SidebarSearch {
+                    self.open_sidebar_search(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::WorkspacePicker {
                     self.pending_workspace_highlight = None;
                     self.mobile_switcher_scroll = 0;

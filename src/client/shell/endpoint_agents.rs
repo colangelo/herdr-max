@@ -9,7 +9,7 @@ pub(super) fn render_collapsed(
     config: &ClientShellConfig,
     hits: &mut ShellHitMap,
 ) {
-    let rows = agent_rows(endpoints, active_endpoint_id, config);
+    let rows = agent_rows(endpoints, active_endpoint_id, config, None);
     for (index, row) in rows.into_iter().take(area.height as usize).enumerate() {
         let rect = Rect::new(area.x, area.y + index as u16, area.width, 1);
         if row.agent.focused {
@@ -58,10 +58,14 @@ pub(super) fn render_expanded(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    search: Option<&super::sidebar_search::SidebarSearch>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
-    let rows = agent_rows(endpoints, active_endpoint_id, config);
+    let rows = agent_rows(endpoints, active_endpoint_id, config, search);
+    let selected = |row: &EndpointAgentRow| {
+        search.is_some_and(|search| search.selects_pane(&row.endpoint_id, &row.agent.pane_id))
+    };
     if !super::agent_sidebar::render_agent_panel_header(
         buffer,
         area,
@@ -76,15 +80,36 @@ pub(super) fn render_expanded(
         buffer,
         area,
         &rows,
-        agent_view_label.map(|_| " no matching agents"),
+        super::agent_sidebar::AgentListView {
+            empty_message: match search {
+                Some(_) => Some(super::sidebar_search::NO_MATCH),
+                None => agent_view_label.map(|_| " no matching agents"),
+            },
+            reveal: match search {
+                Some(search) => rows.iter().position(selected).filter(|_| search.reveals()),
+                None => rows
+                    .iter()
+                    .position(|row| row.agent.focused)
+                    .filter(|_| config.follow_agent),
+            },
+        },
         config,
         agent_scroll,
         hits,
         |row| row.agent.rows.len(),
         |row| super::agent_sidebar::agent_edge_item(&row.agent, config),
-        |row| row.agent.focused,
+        |row| row.agent.focused || selected(row),
         |buffer, rect, row, hits| {
             super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
+            if search.is_some() {
+                super::sidebar_search::mark_agent_result(
+                    buffer,
+                    rect,
+                    selected(row),
+                    row.agent.focused,
+                    &config.palette,
+                );
+            }
             if !row.stale && row.agent.pin_rank.is_some() {
                 if let Some(marker) = super::pins::marker_rect(rect, 1, config) {
                     hits.pin_markers.push((
@@ -120,7 +145,12 @@ impl ClientShellState {
         if body_height == 0 {
             return;
         }
-        let rows = agent_rows(&self.endpoints, &self.active_endpoint_id, &self.config);
+        let rows = agent_rows(
+            &self.endpoints,
+            &self.active_endpoint_id,
+            &self.config,
+            None,
+        );
         let Some(target) = rows
             .iter()
             .position(|row| &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id)
@@ -153,10 +183,14 @@ struct EndpointAgentRow {
     agent: super::agent_sidebar::AgentRow,
 }
 
+/// The rows of the panel, or `search`'s results in its order. A result keeps
+/// the jump number of its row in the panel, and has none when the panel leaves
+/// it out or its machine is not online.
 fn agent_rows(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    search: Option<&super::sidebar_search::SidebarSearch>,
 ) -> Vec<EndpointAgentRow> {
     // One list across machines: every `space_icon` slot is kept when any of
     // them has a space with an appearance, so the names stay in one column.
@@ -190,7 +224,7 @@ fn agent_rows(
         .collect::<HashMap<_, _>>();
 
     let mut pin_ranks = HashMap::<ClientEndpointId, usize>::new();
-    super::aggregate_navigation::aggregate_agent_rows(
+    let listed = super::aggregate_navigation::aggregate_agent_rows(
         endpoints,
         active_endpoint_id,
         config.agent_sort(),
@@ -217,5 +251,38 @@ fn agent_rows(
             agent,
         })
     })
-    .collect()
+    .collect::<Vec<_>>();
+    let Some(search) = search else {
+        return listed;
+    };
+    let mut listed = listed
+        .into_iter()
+        .map(|row| ((row.endpoint_id.clone(), row.agent.pane_id.clone()), row))
+        .collect::<HashMap<_, _>>();
+    search
+        .agents()
+        .filter_map(|(endpoint_id, pane_id)| {
+            let key = (endpoint_id.clone(), pane_id.to_owned());
+            let mut row = match listed.remove(&key) {
+                Some(row) => row,
+                None => {
+                    let endpoint = endpoints
+                        .iter()
+                        .find(|endpoint| &endpoint.endpoint_id == endpoint_id)?;
+                    let mut agent = rendered_rows.remove(&key)?.unnumbered();
+                    agent.focused &= endpoint_id == active_endpoint_id;
+                    EndpointAgentRow {
+                        endpoint_id: endpoint_id.clone(),
+                        machine_label: endpoint.label.clone(),
+                        stale: endpoint.status != ClientEndpointStatus::Online,
+                        agent,
+                    }
+                }
+            };
+            if row.stale {
+                row.agent = row.agent.unnumbered();
+            }
+            Some(row)
+        })
+        .collect()
 }

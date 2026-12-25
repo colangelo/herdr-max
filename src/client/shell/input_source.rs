@@ -17,6 +17,7 @@ impl ClientShellState {
                     | ClientShellOverlay::MovePicker(_)
                     | ClientShellOverlay::WorkPanel(_)
                     | ClientShellOverlay::Palette(_)
+                    | ClientShellOverlay::SidebarSearch(_)
             );
         }
         matches!(

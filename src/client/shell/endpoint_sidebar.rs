@@ -5,7 +5,10 @@ fn collapsed_groups_for_endpoint<'a>(
     state: &'a ShellRenderState<'_>,
     endpoint_id: &ClientEndpointId,
 ) -> Option<&'a HashSet<String>> {
-    if endpoint_id.is_local() {
+    // Search results are flat: a collapsed group stands for itself.
+    if state.filter().is_some() {
+        None
+    } else if endpoint_id.is_local() {
         Some(state.collapsed_groups)
     } else {
         state.remote_collapsed_groups.get(endpoint_id)
@@ -50,6 +53,13 @@ enum Row {
 /// spaces under it (fork issue 420).
 fn sidebar_rows(state: &ShellRenderState<'_>, config: &ClientShellConfig) -> Vec<Row> {
     let mut rows = Vec::new();
+    if let Some(search) = state.filter() {
+        rows.extend(search.spaces().iter().map(|space| Row::Workspace {
+            endpoint: space.endpoint,
+            entry: space.entry,
+        }));
+        return rows;
+    }
     if spaces_merged(state, config) {
         let spaces = merged_spaces(state, config);
         rows.extend(spaces.rows.iter().map(|row| Row::Workspace {
@@ -354,12 +364,19 @@ pub(super) fn render_expanded(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
+    let search = state.filter();
+    let (search_row, lists) = super::sidebar_search::split_sidebar(area, state.search_row);
+    hits.sidebar_search = search_row;
+    super::sidebar_search::render_field(buffer, search_row, state.search, palette);
     let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
+        crate::ui::expanded_sidebar_sections(lists, state.sidebar_section_split);
     hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
-    let merged = spaces_merged(state, config);
-    let (header, header_count) = if merged {
+        crate::ui::sidebar_section_divider_rect(lists, state.sidebar_section_split);
+    // Results are one list across the machines, under either grouping.
+    let merged = (search.is_some() && state.endpoints.len() > 1) || spaces_merged(state, config);
+    let (header, header_count) = if let Some(search) = search {
+        ("spaces", search.spaces().len())
+    } else if merged {
         (
             "spaces",
             super::merged_spaces::MergedSpaces::total(state.endpoints),
@@ -454,8 +471,12 @@ pub(super) fn render_expanded(
             _ => 0,
         })
         .collect::<Vec<_>>();
-    let reveal_navigation = !body.is_empty() && std::mem::take(state.reveal_navigation_workspace);
-    let reveal_focus = !body.is_empty() && std::mem::take(state.reveal_focused_workspace);
+    let reveal_navigation = match search {
+        Some(search) => search.reveals(),
+        None => !body.is_empty() && std::mem::take(state.reveal_navigation_workspace),
+    };
+    let reveal_focus =
+        search.is_none() && !body.is_empty() && std::mem::take(state.reveal_focused_workspace);
     if reveal_navigation || reveal_focus {
         let selected_row = rows.iter().position(|row| match row {
             Row::Workspace { endpoint, entry } => {
@@ -466,9 +487,7 @@ pub(super) fn render_expanded(
                     .and_then(|snapshot| snapshot.workspaces.get(entry.index))
                     .is_some_and(|workspace| {
                         if reveal_navigation {
-                            state.selected_workspace_id.is_some_and(|target| {
-                                target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
-                            })
+                            state.selects_space(&endpoint.endpoint_id, &workspace.workspace_id)
                         } else {
                             &endpoint.endpoint_id == state.active_endpoint_id
                                 && active_snapshot.is_some_and(|snapshot| {
@@ -554,6 +573,9 @@ pub(super) fn render_expanded(
             None,
             config,
         );
+    }
+    if search.is_some() && rows.is_empty() {
+        super::sidebar_search::render_no_match(buffer, body, palette);
     }
     // A space row is nested only under a machine's row. In the merged list the
     // online spaces come before the first one, so they start at the list edge
@@ -648,9 +670,7 @@ pub(super) fn render_expanded(
                     rect.height,
                 );
                 let endpoint_active = &endpoint.endpoint_id == state.active_endpoint_id;
-                let selected = state.selected_workspace_id.is_some_and(|target| {
-                    target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
-                });
+                let selected = state.selects_space(&endpoint.endpoint_id, &workspace.workspace_id);
                 visible.push(super::sidebar_overflow::VisibleItem {
                     index: row_index,
                     rect,
@@ -674,7 +694,7 @@ pub(super) fn render_expanded(
                     tokens,
                     endpoint_active && workspace.focused,
                     selected,
-                    state.selected_workspace_id.is_some(),
+                    state.spaces_have_cursor(),
                     false,
                     palette,
                 );
@@ -686,14 +706,18 @@ pub(super) fn render_expanded(
                             .add_modifier(Modifier::DIM),
                     );
                 }
-                let group_toggle = super::sidebar::render_parent_group_toggle(
-                    buffer,
-                    content,
-                    snapshot,
-                    entry.index,
-                    collapsed_groups,
-                    config,
-                );
+                let group_toggle = if search.is_some() {
+                    None
+                } else {
+                    super::sidebar::render_parent_group_toggle(
+                        buffer,
+                        content,
+                        snapshot,
+                        entry.index,
+                        collapsed_groups,
+                        config,
+                    )
+                };
                 if let Some(marker) = super::pins::workspace_marker(content, entry, config) {
                     hits.pin_markers.push((
                         marker,
@@ -786,6 +810,7 @@ pub(super) fn render_expanded(
         state.endpoints,
         state.active_endpoint_id,
         config,
+        search,
         state.agent_scroll,
         hits,
     );

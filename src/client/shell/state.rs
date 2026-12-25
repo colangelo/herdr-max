@@ -27,6 +27,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) host_background: Option<crate::terminal_theme::RgbColor>,
     pub(super) sidebar_overflow: crate::config::SidebarOverflowConfig,
     pub(super) bar_style: crate::config::BarStyleConfig,
+    /// `ui.sidebar_search`: the field is there when it is not in use too.
+    pub(super) sidebar_search: bool,
     pub(super) sidebar_fog: [u32; crate::config::SIDEBAR_FOG_ROWS],
     pub(super) sidebar_fog_tint: u32,
     pub(super) sidebar_fade: [u32; crate::config::SIDEBAR_FOG_ROWS],
@@ -163,6 +165,8 @@ pub(super) struct ShellHitMap {
     /// The `AGENTS (n)` label: held down, it shows the pane labels.
     pub(super) agent_header: Rect,
     pub(super) sidebar_divider: Rect,
+    /// The row of the search field on top of the sidebar, when it is drawn.
+    pub(super) sidebar_search: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
     pub(super) new_workspace: Rect,
@@ -386,6 +390,7 @@ pub(super) enum ClientShellOverlayKind {
     Palette,
     WorkPanel,
     SpaceAppearance,
+    SidebarSearch,
 }
 
 #[derive(Debug)]
@@ -480,6 +485,7 @@ pub(super) struct ClientNavigatorOverlay {
     /// Measured once at open over every row, so a query never resizes the box.
     pub(super) content_width: u16,
     pub(super) status_width: u16,
+    pub(super) search_use: super::search_use::SearchUseAt,
 }
 
 #[derive(Debug)]
@@ -787,6 +793,8 @@ pub(super) enum ClientShellOverlay {
     WorkPanel(Box<super::work_panel::ClientWorkPanelOverlay>),
     /// The space icon and colour picker (fork issue 528).
     SpaceAppearance(super::space_appearance::ClientSpaceAppearanceOverlay),
+    /// The search field on top of the sidebar, in use (fork issue 547).
+    SidebarSearch(super::sidebar_search::SidebarSearch),
 }
 
 impl ClientShellOverlay {
@@ -813,6 +821,7 @@ impl ClientShellOverlay {
             Self::Palette(_) => ClientShellOverlayKind::Palette,
             Self::WorkPanel(_) => ClientShellOverlayKind::WorkPanel,
             Self::SpaceAppearance(_) => ClientShellOverlayKind::SpaceAppearance,
+            Self::SidebarSearch(_) => ClientShellOverlayKind::SidebarSearch,
         }
     }
 }
@@ -1248,6 +1257,9 @@ pub(crate) struct ClientShellState {
     pub(super) endpoint_error: Option<String>,
     pub(super) endpoint_error_deadline: Option<std::time::Instant>,
     pub(super) dismissed_product_announcement: Option<(String, String)>,
+    /// What a search ranks by next to the match: opens and picks.
+    pub(super) search_use: super::search_use::SearchUse,
+    pub(super) focus_rest: super::search_use::FocusRest,
 }
 
 pub(super) fn product_announcement_state(
@@ -1274,7 +1286,7 @@ pub(super) fn release_notes_state(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct WorkspaceEntry {
     pub(super) pin_rank: Option<usize>,
     pub(super) visible_index: usize,
@@ -1326,6 +1338,11 @@ impl ClientShellState {
                 .or_default()
                 .extend(saved.collapsed_groups);
         }
+        let search_use = config
+            .preferences_path
+            .as_deref()
+            .map(|path| super::search_use::SearchUse::load(&super::search_use::path_beside(path)))
+            .unwrap_or_default();
         Self {
             layout_cycle_index: 0,
             machine_diagnostics: Default::default(),
@@ -1442,6 +1459,8 @@ impl ClientShellState {
             endpoint_error: None,
             endpoint_error_deadline: None,
             dismissed_product_announcement: None,
+            search_use,
+            focus_rest: Default::default(),
         }
     }
 
@@ -1946,6 +1965,7 @@ impl ClientShellState {
         self.snapshot = Some(snapshot);
         self.reconcile_application_scroll_projection();
         self.reconcile_pending_workspace_highlight();
+        self.track_focus_use(std::time::SystemTime::now());
         let pending_surface = self.pending_pane_surface.take();
         if let Some(surface) = pending_surface {
             let matching = self.snapshot.as_ref().is_some_and(|snapshot| {

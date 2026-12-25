@@ -306,6 +306,8 @@ mod palette;
 mod popup_focus_projection;
 #[cfg(unix)]
 mod quiet_reconnect;
+mod search_ranking;
+mod sidebar_search;
 mod space_appearance;
 mod startup_overlays;
 mod tab_bar_stats;

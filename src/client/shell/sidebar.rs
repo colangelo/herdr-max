@@ -5,7 +5,9 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 
-fn workspace_selection_background(palette: &Palette) -> ratatui::style::Color {
+pub(in crate::client::shell) fn workspace_selection_background(
+    palette: &Palette,
+) -> ratatui::style::Color {
     if palette.selection_bg == ratatui::style::Color::Reset {
         palette.active_row_bg
     } else {
@@ -235,23 +237,40 @@ pub(crate) fn render_sidebar(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
+    let search = state.filter();
+    let (search_row, lists) = super::sidebar_search::split_sidebar(area, state.search_row);
+    hits.sidebar_search = search_row;
+    super::sidebar_search::render_field(buffer, search_row, state.search, palette);
     let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
+        crate::ui::expanded_sidebar_sections(lists, state.sidebar_section_split);
     hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+        crate::ui::sidebar_section_divider_rect(lists, state.sidebar_section_split);
+    // Results are flat: a collapsed group stands for itself.
+    let no_groups = HashSet::new();
+    let collapsed_groups = match search {
+        Some(_) => &no_groups,
+        None => state.collapsed_groups,
+    };
+    let entries = match search {
+        Some(search) => search.entries_in(snapshot),
+        None => workspace_entries(snapshot, collapsed_groups, Some(&config.sort_motion)),
+    };
+    let header_count = match search {
+        Some(_) => entries.len(),
+        None => snapshot.workspaces.len(),
+    };
     if !config.color_bars() {
         put_text(
             buffer,
             workspace_area.x,
             workspace_area.y,
             workspace_area.width,
-            &super::sidebar_chrome::header_label(config, "spaces", snapshot.workspaces.len()),
+            &super::sidebar_chrome::header_label(config, "spaces", header_count),
             super::sidebar_chrome::header_style(config),
         );
         render_host_label(buffer, workspace_area, snapshot, config);
     }
 
-    let entries = workspace_entries(snapshot, state.collapsed_groups, Some(&config.sort_motion));
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -272,7 +291,7 @@ pub(crate) fn render_sidebar(
                     workspace_rows(
                         snapshot,
                         workspace,
-                        displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
+                        displayed_workspace_status(snapshot, workspace, collapsed_groups),
                         entry.indented,
                         None,
                         reserve_space_icon,
@@ -301,11 +320,20 @@ pub(crate) fn render_sidebar(
         *state.workspace_scroll,
         config.sidebar_overflow.edge_rows(),
     );
-    if !body.is_empty() && std::mem::take(state.reveal_focused_workspace) {
-        if let Some(target) = entries
-            .iter()
-            .position(|entry| snapshot.workspaces[entry.index].focused)
-        {
+    let reveal = match search {
+        Some(search) => search.reveals(),
+        None => !body.is_empty() && std::mem::take(state.reveal_focused_workspace),
+    };
+    if reveal {
+        if let Some(target) = entries.iter().position(|entry| {
+            let workspace = &snapshot.workspaces[entry.index];
+            match search {
+                Some(search) => {
+                    search.selects_space(state.active_endpoint_id, &workspace.workspace_id)
+                }
+                None => workspace.focused,
+            }
+        }) {
             *state.workspace_scroll = super::sidebar_overflow::reveal_start(
                 &row_heights,
                 &gaps,
@@ -332,13 +360,13 @@ pub(crate) fn render_sidebar(
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
     let bar_states = config
         .color_bars()
-        .then(|| super::sidebar_bars::SpaceBarStates::new(snapshot, state.collapsed_groups));
+        .then(|| super::sidebar_bars::SpaceBarStates::new(snapshot, collapsed_groups));
     let items = entries
         .iter()
         .map(|entry| {
             let workspace = &snapshot.workspaces[entry.index];
             let mut item = super::sidebar_overflow::item(
-                displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
+                displayed_workspace_status(snapshot, workspace, collapsed_groups),
                 entry.pin_rank,
             );
             item.bar = bar_states.as_ref().and_then(|states| states.of(workspace));
@@ -351,7 +379,7 @@ pub(crate) fn render_sidebar(
             buffer,
             workspace_area,
             ("spaces", palette.accent),
-            snapshot.workspaces.len(),
+            header_count,
             &items.iter().map(|item| item.bar).collect(),
             host.as_deref().map(|text| super::sidebar_bars::HeaderEnd {
                 text,
@@ -360,6 +388,9 @@ pub(crate) fn render_sidebar(
             }),
             config,
         );
+    }
+    if search.is_some() && entries.is_empty() {
+        super::sidebar_search::render_no_match(buffer, body, palette);
     }
     let mut visible = Vec::new();
     let mut y = body.y + reserve.top;
@@ -373,7 +404,7 @@ pub(crate) fn render_sidebar(
         let Some(workspace) = snapshot.workspaces.get(entry.index) else {
             continue;
         };
-        let status = displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
+        let status = displayed_workspace_status(snapshot, workspace, collapsed_groups);
         let rows = workspace_rows(
             snapshot,
             workspace,
@@ -389,9 +420,7 @@ pub(crate) fn render_sidebar(
             break;
         }
         let rect = Rect::new(body.x, y, content_width, row_height);
-        let selected = state.selected_workspace_id.is_some_and(|target| {
-            target.matches(state.active_endpoint_id, &workspace.workspace_id)
-        });
+        let selected = state.selects_space(state.active_endpoint_id, &workspace.workspace_id);
         let dragged = state.dragged_workspace_id == Some(workspace.workspace_id.as_str());
         visible.push(super::sidebar_overflow::VisibleItem {
             index: entry_position,
@@ -405,7 +434,7 @@ pub(crate) fn render_sidebar(
         } else if workspace.focused {
             buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
         }
-        let turns = space_icon_turns(snapshot, workspace, status, state.collapsed_groups);
+        let turns = space_icon_turns(snapshot, workspace, status, collapsed_groups);
         hits.space_icon_turns |= turns;
         render_workspace_rows(
             buffer,
@@ -416,18 +445,22 @@ pub(crate) fn render_sidebar(
             rows,
             workspace.focused,
             selected,
-            state.selected_workspace_id.is_some(),
+            state.spaces_have_cursor(),
             dragged,
             palette,
         );
-        let group_toggle = render_parent_group_toggle(
-            buffer,
-            rect,
-            snapshot,
-            entry.index,
-            state.collapsed_groups,
-            config,
-        );
+        let group_toggle = if search.is_some() {
+            None
+        } else {
+            render_parent_group_toggle(
+                buffer,
+                rect,
+                snapshot,
+                entry.index,
+                collapsed_groups,
+                config,
+            )
+        };
         if let Some(marker) = super::pins::workspace_marker(rect, entry, config) {
             hits.pin_markers.push((
                 marker,
@@ -548,6 +581,8 @@ pub(crate) fn render_sidebar(
         detail_area,
         snapshot,
         config,
+        state.active_endpoint_id,
+        search,
         state.agent_scroll,
         hits,
     );

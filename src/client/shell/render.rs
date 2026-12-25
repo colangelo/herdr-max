@@ -280,10 +280,37 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) tab_drag_insert_index: Option<usize>,
     pub(super) selected_workspace_id: Option<&'a WorkspaceNavigationTarget>,
     pub(super) reveal_navigation_workspace: &'a mut bool,
+    /// The search field, when it is in use.
+    pub(super) search: Option<&'a super::sidebar_search::SidebarSearch>,
+    /// The sidebar gives its first row to the search field.
+    pub(super) search_row: bool,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
     /// The notification the tab bar's `notification` entry shows, if any.
     pub(super) tab_bar_notification: Option<&'a ClientVisibleNotification>,
+}
+
+impl<'a> ShellRenderState<'a> {
+    /// The search field while a query filters the lists: they show its results.
+    pub(super) fn filter(&self) -> Option<&'a super::sidebar_search::SidebarSearch> {
+        self.search.filter(|search| search.filtering())
+    }
+
+    /// Whether the cursor of the spaces list is on this space.
+    pub(super) fn selects_space(&self, endpoint_id: &ClientEndpointId, id: &str) -> bool {
+        match self.filter() {
+            Some(search) => search.selects_space(endpoint_id, id),
+            None => self
+                .selected_workspace_id
+                .is_some_and(|target| target.matches(endpoint_id, id)),
+        }
+    }
+
+    /// Whether a cursor is on the spaces list, which then draws the focused row
+    /// apart from it.
+    pub(super) fn spaces_have_cursor(&self) -> bool {
+        self.filter().is_some() || self.selected_workspace_id.is_some()
+    }
 }
 
 pub(super) fn render_shell(

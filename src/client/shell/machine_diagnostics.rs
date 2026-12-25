@@ -132,7 +132,9 @@ impl ClientShellState {
         let RawInputEvent::Mouse(mouse) = event else {
             return false;
         };
-        if self.overlay.is_some()
+        // A click on a badge under the search field closes the field like any other.
+        let searching = self.sidebar_search().is_some();
+        if (self.overlay.is_some() && !searching)
             || self.popup_pending
             || self.hits.popup.is_some()
             || contains(self.hits.notification_toast, (mouse.column, mouse.row))
@@ -165,6 +167,10 @@ impl ClientShellState {
         }
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
             return false;
+        }
+        if searching {
+            self.overlay = None;
+            outcome.repaint = true;
         }
         outcome.repaint |= self.retry_machine(&id);
         true

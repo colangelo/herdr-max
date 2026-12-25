@@ -95,6 +95,22 @@ The look of the bars under `ui.bar_style = "color"`: coloured text and thin rule
 - **Icons:** a Nerd Font icon counts as one cell but is drawn wider, so leave a space after it.
 - A click area is exactly the text that is drawn.
 
+## Search field
+
+The field on top of the sidebar, under `ui.sidebar_search` or while it is in use. Origin:
+`openspec/changes/sidebar-search` and fork issue 547.
+
+- One row, ` ⌕ search`, on the first line of the sidebar. It has no frame, no rule and no fill.
+- **Not in use:** the icon and the word are `overlay0`.
+- **In use:** the icon is bold `accent`, the query is `text`, and the caret is the terminal's. The word
+  `search` stays, dim, until something is typed.
+- **Results:** the rows of the list they stand in for, flat, with the jump number only where the key
+  reaches it. The count in a section header is the number of results.
+- **Selected result:** the background of the sidebar's cursor row. The focused space or agent keeps its
+  own background next to it.
+- **None:** ` no match`, dim, in place of the first row.
+- The panes are not dimmed: the field is not a popup.
+
 ## Mode colour
 
 A mode that has its own colour keeps it. Its chip and its keys use that colour so modes tell apart

@@ -54,15 +54,26 @@ impl ClientShellState {
                 && self.endpoint_status(&self.active_endpoint_id)
                     == Some(ClientEndpointStatus::Online)
         });
+        let search_row = self.sidebar_search_row_shown(layout);
+        let mut result_scroll = self.search_result_scroll();
+        let (workspace_scroll, agent_scroll) = match result_scroll.as_mut() {
+            Some(scroll) => (&mut scroll.spaces, &mut scroll.agents),
+            None => (&mut self.workspace_scroll, &mut self.agent_scroll),
+        };
         let mut render_state = render::ShellRenderState {
+            search: match self.overlay.as_ref() {
+                Some(ClientShellOverlay::SidebarSearch(search)) => Some(search),
+                _ => None,
+            },
+            search_row,
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
             active_endpoint_id: &self.active_endpoint_id,
             collapsed_endpoints: &self.collapsed_endpoints,
             collapsed_groups: &self.collapsed_groups,
             remote_collapsed_groups: &self.remote_collapsed_groups,
-            workspace_scroll: &mut self.workspace_scroll,
-            agent_scroll: &mut self.agent_scroll,
+            workspace_scroll,
+            agent_scroll,
             tab_scroll: &mut self.tab_scroll,
             reveal_focused_workspace: &mut self.reveal_focused_workspace,
             reveal_focused_tab: &mut self.reveal_focused_tab,
@@ -98,8 +109,17 @@ impl ClientShellState {
                 &mut self.hits,
             );
         }
+        if let (Some(ClientShellOverlay::SidebarSearch(search)), Some(scroll)) =
+            (self.overlay.as_mut(), result_scroll)
+        {
+            search.finish_draw(scroll);
+        }
         if !self.config.mouse_capture {
-            self.hits = ShellHitMap::default();
+            // The caret of the search field is drawn at its row.
+            self.hits = ShellHitMap {
+                sidebar_search: self.hits.sidebar_search,
+                ..ShellHitMap::default()
+            };
         }
         let message = self.endpoint_error.clone().unwrap_or_else(|| {
             let status = self
@@ -145,7 +165,8 @@ impl ClientShellState {
                 &self.config.palette,
             );
         }
-        FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
+        let cursor = self.sidebar_search_cursor();
+        FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, cursor, &[])
     }
 
     pub(crate) fn compose(
@@ -176,6 +197,7 @@ impl ClientShellState {
             self.arm_pane_labels(false, std::time::Instant::now());
         }
         self.last_composed_size = Some((cols, rows));
+        self.prepare_sidebar_search(cols, rows);
         let valid_navigation_target = self.mode == ClientShellMode::Navigate
             && self
                 .navigate_workspace_id
@@ -224,6 +246,12 @@ impl ClientShellState {
             ),
             _ => (None, None),
         };
+        let search_row = self.sidebar_search_row_shown(layout);
+        let mut result_scroll = self.search_result_scroll();
+        let (workspace_scroll, agent_scroll) = match result_scroll.as_mut() {
+            Some(scroll) => (&mut scroll.spaces, &mut scroll.agents),
+            None => (&mut self.workspace_scroll, &mut self.agent_scroll),
+        };
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         self.hits = render::render_shell(
             &mut buffer,
@@ -231,14 +259,19 @@ impl ClientShellState {
             snapshot,
             &self.config,
             render::ShellRenderState {
+                search: match self.overlay.as_ref() {
+                    Some(ClientShellOverlay::SidebarSearch(search)) => Some(search),
+                    _ => None,
+                },
+                search_row,
                 machine_diagnostics: &self.machine_diagnostics,
                 endpoints: &self.endpoints,
                 active_endpoint_id: &self.active_endpoint_id,
                 collapsed_endpoints: &self.collapsed_endpoints,
                 collapsed_groups: &self.collapsed_groups,
                 remote_collapsed_groups: &self.remote_collapsed_groups,
-                workspace_scroll: &mut self.workspace_scroll,
-                agent_scroll: &mut self.agent_scroll,
+                workspace_scroll,
+                agent_scroll,
                 tab_scroll: &mut self.tab_scroll,
                 reveal_focused_workspace: &mut self.reveal_focused_workspace,
                 reveal_focused_tab: &mut self.reveal_focused_tab,
@@ -259,6 +292,11 @@ impl ClientShellState {
                     .filter(|_| self.visible_endpoint_notice.is_none()),
             },
         );
+        if let (Some(ClientShellOverlay::SidebarSearch(search)), Some(scroll)) =
+            (self.overlay.as_mut(), result_scroll)
+        {
+            search.finish_draw(scroll);
+        }
         self.hits.panes = surface
             .panes
             .iter()
@@ -835,7 +873,12 @@ impl ClientShellState {
         if let Some(bar) = mode_bar {
             occlusion.cover(bar);
         }
-        if let Some(overlay) = self.overlay.as_ref() {
+        // The sidebar has drawn the search field, and the panes stay as they are.
+        if let Some(overlay) = self
+            .overlay
+            .as_ref()
+            .filter(|overlay| !matches!(overlay, ClientShellOverlay::SidebarSearch(_)))
+        {
             let mut composed = frame.to_ratatui_buffer()?;
             let cursor = if let ClientShellOverlay::ContextMenu(menu) = overlay {
                 let rendered =
@@ -1014,6 +1057,9 @@ impl ClientShellState {
             self.hits.panes.clear();
             self.hits.pane_splits.clear();
             self.hits.popup = None;
+        }
+        if self.sidebar_search().is_some() {
+            frame.cursor = self.sidebar_search_cursor();
         }
         let graphics = self.compose_graphics(layout, &occlusion);
         Some(crate::client::frame_output::ComposedFrame { frame, graphics })

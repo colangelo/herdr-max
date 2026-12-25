@@ -26,7 +26,11 @@ impl ClientShellState {
         if divider.height == 0 {
             return;
         }
-        let ratio = row.saturating_sub(divider.y) as f32 / divider.height as f32;
+        // The search field's row is not part of what the two lists share.
+        let taken = self.hits.sidebar_search.height;
+        let top = divider.y + taken;
+        let height = divider.height.saturating_sub(taken).max(1);
+        let ratio = row.saturating_sub(top) as f32 / height as f32;
         let ratio = ratio.clamp(0.1, 0.9);
         if (self.sidebar_section_split - ratio).abs() > f32::EPSILON {
             self.sidebar_section_split = ratio;
@@ -757,6 +761,9 @@ impl ClientShellState {
             }
             Some(ClientShellOverlay::Palette(_)) => {
                 return self.route_palette_mouse(mouse, outcome);
+            }
+            Some(ClientShellOverlay::SidebarSearch(_)) => {
+                return self.route_sidebar_search_mouse(mouse, outcome);
             }
             _ => {}
         }
@@ -2071,6 +2078,10 @@ impl ClientShellState {
                 self.workspace_press = None;
                 self.tab_press = None;
                 self.chrome_drag = None;
+                if self.config.mouse_capture && super::contains(self.hits.sidebar_search, point) {
+                    self.open_sidebar_search(outcome);
+                    return;
+                }
                 // The toggle is painted over the agent scrollbar's last cell.
                 if super::contains(self.hits.sidebar_toggle, point) {
                     self.sidebar_collapsed = !self.sidebar_collapsed;

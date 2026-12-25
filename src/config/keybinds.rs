@@ -496,6 +496,7 @@ pub struct Keybinds {
     pub open_todo_board: ActionKeybinds,
     pub open_work_panel: ActionKeybinds,
     pub command_palette: ActionKeybinds,
+    pub sidebar_search: ActionKeybinds,
     pub display_panes: ActionKeybinds,
     pub info_mode: ActionKeybinds,
     pub previous_workspace: ActionKeybinds,
@@ -747,6 +748,7 @@ impl Config {
             open_todo_board: empty_action!(),
             open_work_panel: empty_action!(),
             command_palette: empty_action!(),
+            sidebar_search: empty_action!(),
             display_panes: empty_action!(),
             info_mode: empty_action!(),
             previous_workspace: empty_action!(),
@@ -916,6 +918,7 @@ impl Config {
             apply_action!(keybinds.open_todo_board, open_todo_board, source);
             apply_action!(keybinds.open_work_panel, open_work_panel, source);
             apply_action!(keybinds.command_palette, command_palette, source);
+            apply_action!(keybinds.sidebar_search, sidebar_search, source);
             apply_action!(keybinds.display_panes, display_panes, source);
             apply_action!(keybinds.info_mode, info_mode, source);
             apply_action!(keybinds.previous_workspace, previous_workspace, source);
@@ -2137,8 +2140,10 @@ add_pane_todo = "prefix+ctrl+y"
                 KeyModifiers::CONTROL
             ))]
         );
+        // `prefix+ctrl+k` is the search field's (fork issue 547).
+        assert!(kb.copy_mode_line_up.bindings.is_empty());
         assert_eq!(
-            binding_triggers(&kb.copy_mode_line_up),
+            binding_triggers(&kb.sidebar_search),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('k'),
                 KeyModifiers::CONTROL

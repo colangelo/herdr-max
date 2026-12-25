@@ -645,6 +645,7 @@ impl ClientShellState {
             self.overlay.as_ref(),
             Some(ClientShellOverlay::Rename(_))
                 | Some(ClientShellOverlay::Palette(_))
+                | Some(ClientShellOverlay::SidebarSearch(_))
                 | Some(ClientShellOverlay::TodoEdit(_))
                 | Some(ClientShellOverlay::WorktreeCreate(
                     ClientWorktreeCreateOverlay {

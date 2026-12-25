@@ -1,7 +1,9 @@
 //! Endpoint-qualified rows shared by aggregate navigation surfaces.
 
+use super::search_rank::{quality, score, Field, FieldKind};
+use super::search_use::UseKey;
 use super::*;
-use crate::protocol::ClientShellAgent;
+use crate::protocol::{ClientShellAgent, ClientShellPane, ClientShellTab, ClientShellWorkspace};
 
 #[derive(Clone, Copy)]
 pub(super) struct CachedEndpointSnapshot<'a> {
@@ -322,12 +324,79 @@ pub(super) fn online_agent_targets(
         .collect()
 }
 
-/// How well a space matched the navigator's search, best first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum NavigatorMatch {
-    SpaceName,
-    PaneName,
-    Other,
+/// How well a space matches a search by its own name or branch.
+pub(super) fn space_quality(query: &str, workspace: &ClientShellWorkspace) -> Option<f64> {
+    quality(
+        query,
+        &[
+            Field {
+                text: &workspace.label,
+                kind: FieldKind::Name,
+            },
+            Field {
+                text: workspace.branch.as_deref().unwrap_or_default(),
+                kind: FieldKind::Title,
+            },
+        ],
+    )
+}
+
+/// How well a pane matches a search. `label` is the name its row shows.
+pub(super) fn pane_quality(
+    query: &str,
+    label: &str,
+    tab: &ClientShellTab,
+    pane: &ClientShellPane,
+    agent: Option<&ClientShellAgent>,
+) -> Option<f64> {
+    fn text(value: Option<&String>) -> &str {
+        value.map_or("", String::as_str)
+    }
+    let field = |text, kind| Field { text, kind };
+    let named_tab = tab_name(tab).is_some();
+    quality(
+        query,
+        &[
+            // A pane without an agent has a title, not a name.
+            field(
+                text(agent.and_then(|agent| pane.label.as_ref().or(agent.name.as_ref()))),
+                FieldKind::Name,
+            ),
+            field(label, FieldKind::Title),
+            field(text(agent.and_then(agent_title)), FieldKind::Title),
+            field(
+                text(agent.and_then(|agent| agent.agent.as_ref())),
+                FieldKind::Title,
+            ),
+            field(
+                text(agent.and_then(|agent| agent.display_agent.as_ref())),
+                FieldKind::Title,
+            ),
+            field(
+                &tab.label,
+                if named_tab {
+                    FieldKind::Title
+                } else {
+                    FieldKind::Detail
+                },
+            ),
+            field(text(pane.foreground_cwd.as_ref()), FieldKind::Detail),
+            field(text(pane.cwd.as_ref()), FieldKind::Detail),
+            field(&pane.pane_id, FieldKind::Detail),
+        ],
+    )
+}
+
+fn agent_title(agent: &ClientShellAgent) -> Option<&String> {
+    agent
+        .title
+        .as_ref()
+        .or(agent.terminal_title_stripped.as_ref())
+}
+
+/// The name a tab was given; `None` for its plain number.
+fn tab_name(tab: &ClientShellTab) -> Option<&str> {
+    (tab.custom_label || tab.label.parse::<usize>().is_err()).then_some(tab.label.as_str())
 }
 
 pub(super) fn navigator_rows(
@@ -335,7 +404,7 @@ pub(super) fn navigator_rows(
     active_endpoint_id: &ClientEndpointId,
     navigator: &ClientNavigatorOverlay,
 ) -> Vec<ClientNavigatorRow> {
-    let query = navigator.query.trim().to_lowercase();
+    let query = navigator.query.trim();
     let filter = |status| match navigator.filter {
         Some(ClientNavigatorFilter::Blocked) => status == crate::api::schema::AgentStatus::Blocked,
         Some(ClientNavigatorFilter::Working) => status == crate::api::schema::AgentStatus::Working,
@@ -343,15 +412,8 @@ pub(super) fn navigator_rows(
         Some(ClientNavigatorFilter::Done) => status == crate::api::schema::AgentStatus::Done,
         None => true,
     };
-    let words = query.split_whitespace().collect::<Vec<_>>();
-    let text = |value: &str| {
-        if words.is_empty() {
-            return true;
-        }
-        let value = value.to_lowercase();
-        words.iter().all(|word| value.contains(word))
-    };
-    let filtering = navigator.filter.is_some() || !query.is_empty();
+    let searching = !query.is_empty();
+    let filtering = navigator.filter.is_some() || searching;
     // The link picker offers only the active server's panes: a todo links
     // within the server it lives on.
     let linking = navigator.purpose == ClientNavigatorPurpose::TodoLink;
@@ -381,11 +443,18 @@ pub(super) fn navigator_rows(
         if linking && (stale || endpoint.endpoint_id != *active_endpoint_id) {
             continue;
         }
-        let endpoint_query_matches = !query.is_empty() && text(&endpoint.label);
-        // Each space's rows, with how well the space matched the search: by
-        // its name first, then by a pane's name, then by anything else (a
-        // folder path, an id). Spaces keep the sidebar order within a rank.
-        let mut workspace_groups: Vec<(NavigatorMatch, Vec<ClientNavigatorRow>)> = Vec::new();
+        let endpoint_query_matches = searching
+            && quality(
+                query,
+                &[Field {
+                    text: &endpoint.label,
+                    kind: FieldKind::Title,
+                }],
+            )
+            .is_some();
+        // Each space's rows, with the space's score in the search: the best
+        // of its own and its panes'. Equal scores keep the sidebar order.
+        let mut workspace_groups: Vec<(f64, Vec<ClientNavigatorRow>)> = Vec::new();
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             let agents = snapshot
                 .agents
@@ -410,14 +479,12 @@ pub(super) fn navigator_rows(
                     .push(pane);
             }
             for workspace in &snapshot.workspaces {
-                let workspace_matches = endpoint_query_matches
-                    || text(&workspace.label)
-                    || workspace.branch.as_deref().is_some_and(text);
-                let mut rank = if text(&workspace.label) {
-                    NavigatorMatch::SpaceName
-                } else {
-                    NavigatorMatch::Other
-                };
+                let own_quality = space_quality(query, workspace);
+                let workspace_matches = endpoint_query_matches || own_quality.is_some();
+                let mut best = own_quality.filter(|_| searching).map_or(0.0, |quality| {
+                    let key = UseKey::space(&endpoint.endpoint_id, &workspace.workspace_id);
+                    score(quality, navigator.search_use.boost(query, &key))
+                });
                 let mut children = Vec::new();
                 let workspace_tabs = tabs_by_workspace
                     .get(workspace.workspace_id.as_str())
@@ -425,7 +492,6 @@ pub(super) fn navigator_rows(
                     .unwrap_or_default();
                 let multiple_tabs = workspace_tabs.len() > 1;
                 for tab in workspace_tabs {
-                    let tab_matches = workspace_matches || text(&tab.label);
                     let tab_panes = panes_by_tab
                         .get(tab.tab_id.as_str())
                         .map(Vec::as_slice)
@@ -446,14 +512,8 @@ pub(super) fn navigator_rows(
                             .label
                             .as_deref()
                             .or_else(|| agent.and_then(|agent| agent.name.as_deref()));
-                        let title = agent.and_then(|agent| {
-                            agent
-                                .title
-                                .as_deref()
-                                .or(agent.terminal_title_stripped.as_deref())
-                        });
-                        let tab_name = (tab.custom_label || tab.label.parse::<usize>().is_err())
-                            .then_some(tab.label.as_str());
+                        let title = agent.and_then(agent_title).map(String::as_str);
+                        let tab_name = tab_name(tab);
                         let label = if tab_panes.len() == 1 {
                             match name.or(tab_name).or(title) {
                                 Some(label) => label.to_owned(),
@@ -476,20 +536,15 @@ pub(super) fn navigator_rows(
                             .as_deref()
                             .or(pane.cwd.as_deref())
                             .unwrap_or_default();
-                        if filter(status)
-                            && (tab_matches
-                                || text(&label)
-                                || text(meta)
-                                || pane.cwd.as_deref().is_some_and(text)
-                                || agent_kind.is_some_and(text)
-                                || title.is_some_and(text)
-                                || agent
-                                    .and_then(|agent| agent.display_agent.as_deref())
-                                    .is_some_and(text)
-                                || text(&pane.pane_id))
-                        {
-                            if text(&label) || title.is_some_and(text) {
-                                rank = rank.min(NavigatorMatch::PaneName);
+                        if !filter(status) {
+                            continue;
+                        }
+                        let pane_quality = pane_quality(query, &label, tab, pane, agent);
+                        if workspace_matches || pane_quality.is_some() {
+                            if let Some(quality) = pane_quality.filter(|_| searching) {
+                                let key = UseKey::pane(&endpoint.endpoint_id, &pane.pane_id);
+                                best = best
+                                    .max(score(quality, navigator.search_use.boost(query, &key)));
                             }
                             children.push(ClientNavigatorRow {
                                 depth: 1 + depth_offset,
@@ -519,7 +574,7 @@ pub(super) fn navigator_rows(
                 }
                 if !filtering
                     || !children.is_empty()
-                    || (navigator.filter.is_none() && !query.is_empty() && workspace_matches)
+                    || (navigator.filter.is_none() && searching && workspace_matches)
                 {
                     let mut group = vec![ClientNavigatorRow {
                         depth: depth_offset,
@@ -536,12 +591,12 @@ pub(super) fn navigator_rows(
                         },
                     }];
                     group.extend(children);
-                    workspace_groups.push((rank, group));
+                    workspace_groups.push((best, group));
                 }
             }
         }
-        if !query.is_empty() {
-            workspace_groups.sort_by_key(|(rank, _)| *rank);
+        if searching {
+            workspace_groups.sort_by(|(left, _), (right, _)| right.total_cmp(left));
         }
         let endpoint_rows = workspace_groups
             .into_iter()

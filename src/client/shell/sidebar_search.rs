@@ -1,0 +1,942 @@
+//! The search field on top of the sidebar (fork issue 547): its state, its
+//! results, its row, its keys and its mouse.
+//!
+//! The field is an overlay for the keyboard, paste and the one-at-a-time rule,
+//! but it draws nothing over the panes: the sidebar renderers read it and draw
+//! the results in place of their lists.
+
+use super::move_picker::{list_chord, Chord};
+use super::render::put_text;
+use super::search_rank::{quality, score, Field, FieldKind};
+use super::search_use::{SearchUseAt, UseKey};
+use super::*;
+use crate::protocol::{ClientShellAgent, ClientShellPane, ClientShellTab, CursorState};
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+const LEAD: &str = " ⌕ ";
+const LEAD_WIDTH: u16 = 3;
+const PLACEHOLDER: &str = "search";
+/// What a list without a result says.
+pub(super) const NO_MATCH: &str = " no match";
+
+/// What a result opens. The selection is one of these and not an index, so a
+/// list that changes under it does not move it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum SearchTarget {
+    Space {
+        endpoint_id: ClientEndpointId,
+        workspace_id: String,
+    },
+    Pane {
+        endpoint_id: ClientEndpointId,
+        pane_id: String,
+    },
+}
+
+impl SearchTarget {
+    fn use_key(&self) -> UseKey {
+        match self {
+            Self::Space {
+                endpoint_id,
+                workspace_id,
+            } => UseKey::space(endpoint_id, workspace_id),
+            Self::Pane {
+                endpoint_id,
+                pane_id,
+            } => UseKey::pane(endpoint_id, pane_id),
+        }
+    }
+}
+
+impl From<SearchTarget> for ClientNavigatorTarget {
+    fn from(target: SearchTarget) -> Self {
+        match target {
+            SearchTarget::Space {
+                endpoint_id,
+                workspace_id,
+            } => Self::Workspace {
+                endpoint_id,
+                workspace_id,
+            },
+            SearchTarget::Pane {
+                endpoint_id,
+                pane_id,
+            } => Self::Pane {
+                endpoint_id,
+                pane_id,
+            },
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct SpaceResult {
+    target: SearchTarget,
+    /// Its machine is online. A result of another machine cannot be opened.
+    online: bool,
+    pub(super) endpoint: usize,
+    /// The space's entry as its list has it, with the same jump number, but flat.
+    pub(super) entry: WorkspaceEntry,
+}
+
+#[derive(Debug)]
+struct AgentResult {
+    target: SearchTarget,
+    online: bool,
+}
+
+/// The matches of a query, best first, machines that are not online last.
+#[derive(Debug, Default)]
+struct SearchResults {
+    spaces: Vec<SpaceResult>,
+    agents: Vec<AgentResult>,
+}
+
+impl SearchResults {
+    /// What the selection moves through: the spaces, then the agents.
+    fn targets(&self) -> impl Iterator<Item = &SearchTarget> {
+        let spaces = self.spaces.iter().map(|row| (row.online, &row.target));
+        let agents = self.agents.iter().map(|row| (row.online, &row.target));
+        spaces
+            .chain(agents)
+            .filter_map(|(online, target)| online.then_some(target))
+    }
+}
+
+/// The scroll offsets of the two result lists, which are not those of the lists
+/// they stand in for, and whether this draw brings the selection into view.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct ResultScroll {
+    pub(super) spaces: usize,
+    pub(super) agents: usize,
+    pub(super) reveal: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct SidebarSearch {
+    query: TextEditor,
+    selected: Option<SearchTarget>,
+    results: SearchResults,
+    scroll: ResultScroll,
+    search_use: SearchUseAt,
+}
+
+impl SidebarSearch {
+    /// Whether a query filters the lists. An empty one leaves them alone.
+    pub(super) fn filtering(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    pub(super) fn spaces(&self) -> &[SpaceResult] {
+        &self.results.spaces
+    }
+
+    /// The space results of a client with one machine, `snapshot`.
+    pub(super) fn entries_in(&self, snapshot: &ClientShellSnapshot) -> Vec<WorkspaceEntry> {
+        self.results
+            .spaces
+            .iter()
+            .map(|row| row.entry)
+            .filter(|entry| entry.index < snapshot.workspaces.len())
+            .collect()
+    }
+
+    /// The agent results as (machine, pane id).
+    pub(super) fn agents(&self) -> impl Iterator<Item = (&ClientEndpointId, &str)> {
+        self.results
+            .agents
+            .iter()
+            .filter_map(|row| match &row.target {
+                SearchTarget::Pane {
+                    endpoint_id,
+                    pane_id,
+                } => Some((endpoint_id, pane_id.as_str())),
+                SearchTarget::Space { .. } => None,
+            })
+    }
+
+    pub(super) fn selects_space(&self, endpoint: &ClientEndpointId, id: &str) -> bool {
+        matches!(&self.selected, Some(SearchTarget::Space { endpoint_id, workspace_id })
+            if endpoint_id == endpoint && workspace_id == id)
+    }
+
+    pub(super) fn selects_pane(&self, endpoint: &ClientEndpointId, id: &str) -> bool {
+        matches!(&self.selected, Some(SearchTarget::Pane { endpoint_id, pane_id })
+            if endpoint_id == endpoint && pane_id == id)
+    }
+
+    /// Whether this draw brings the selection into view.
+    pub(super) fn reveals(&self) -> bool {
+        self.scroll.reveal
+    }
+
+    /// After a draw: where it left the results.
+    pub(super) fn finish_draw(&mut self, scroll: ResultScroll) {
+        self.scroll = ResultScroll {
+            reveal: false,
+            ..scroll
+        };
+    }
+
+    /// Selects the first result when the selected one is gone.
+    fn settle(&mut self) {
+        let gone = self
+            .selected
+            .as_ref()
+            .is_none_or(|selected| !self.results.targets().any(|target| target == selected));
+        if gone {
+            self.selected = self.results.targets().next().cloned();
+            self.scroll.reveal = true;
+        }
+    }
+
+    fn step(&mut self, forward: bool) {
+        let targets = self.results.targets().collect::<Vec<_>>();
+        if targets.is_empty() {
+            return;
+        }
+        let current = targets
+            .iter()
+            .position(|target| Some(*target) == self.selected.as_ref())
+            .unwrap_or(0);
+        let delta = if forward { 1 } else { targets.len() - 1 };
+        let next = targets[(current + delta) % targets.len()].clone();
+        self.selected = Some(next);
+        self.scroll.reveal = true;
+    }
+}
+
+/// The score of one result, `None` when it does not match: how well the query
+/// matches its texts, times what use makes of it.
+fn result_score(
+    query: &str,
+    names: &[&str],
+    titles: &[&str],
+    details: &[&str],
+    target: &SearchTarget,
+    search_use: &SearchUseAt,
+) -> Option<f64> {
+    let fields = [
+        (names, FieldKind::Name),
+        (titles, FieldKind::Title),
+        (details, FieldKind::Detail),
+    ]
+    .into_iter()
+    .flat_map(|(texts, kind)| texts.iter().map(move |text| Field { text, kind }))
+    .collect::<Vec<_>>();
+    let quality = quality(query, &fields)?;
+    Some(score(quality, search_use.boost(query, &target.use_key())))
+}
+
+fn space_score(
+    query: &str,
+    snapshot: &ClientShellSnapshot,
+    workspace: &ClientShellWorkspace,
+    machine: Option<&str>,
+    target: &SearchTarget,
+    search_use: &SearchUseAt,
+) -> Option<f64> {
+    let head = snapshot
+        .resource_facts
+        .as_ref()
+        .and_then(|facts| facts.workspace_heads.as_ref())
+        .and_then(|heads| heads.get(&workspace.workspace_id))
+        .map(|head| head.label.as_str())
+        .or(workspace.branch.as_deref());
+    // The list shows a linked worktree under its branch.
+    let branch_name = head.filter(|_| {
+        !workspace.custom_label
+            && workspace
+                .worktree
+                .as_ref()
+                .is_some_and(|worktree| worktree.is_linked_worktree)
+    });
+    let names = [Some(workspace.label.as_str()), branch_name];
+    let titles = [head];
+    let details = [
+        Some(workspace.new_workspace_cwd.as_str()),
+        Some(workspace.workspace_id.as_str()),
+        machine,
+    ];
+    result_score(
+        query,
+        &present(&names),
+        &present(&titles),
+        &present(&details),
+        target,
+        search_use,
+    )
+}
+
+/// The parts of one machine's snapshot by id, so that scoring its agents reads
+/// it once and not once per agent.
+struct Lookup<'a> {
+    workspaces: HashMap<&'a str, &'a ClientShellWorkspace>,
+    tabs: HashMap<&'a str, &'a ClientShellTab>,
+    panes: HashMap<&'a str, &'a ClientShellPane>,
+}
+
+impl<'a> Lookup<'a> {
+    fn new(snapshot: &'a ClientShellSnapshot) -> Self {
+        let workspaces = snapshot.workspaces.iter();
+        let tabs = snapshot.tabs.iter();
+        let panes = snapshot.panes.iter();
+        Self {
+            workspaces: workspaces
+                .map(|workspace| (workspace.workspace_id.as_str(), workspace))
+                .collect(),
+            tabs: tabs.map(|tab| (tab.tab_id.as_str(), tab)).collect(),
+            panes: panes.map(|pane| (pane.pane_id.as_str(), pane)).collect(),
+        }
+    }
+}
+
+fn agent_score(
+    query: &str,
+    lookup: &Lookup<'_>,
+    agent: &ClientShellAgent,
+    machine: Option<&str>,
+    target: &SearchTarget,
+    search_use: &SearchUseAt,
+) -> Option<f64> {
+    let workspace = lookup.workspaces.get(agent.workspace_id.as_str());
+    let tab = lookup.tabs.get(agent.tab_id.as_str());
+    let pane = lookup.panes.get(agent.pane_id.as_str());
+    let names = [
+        workspace.map(|workspace| workspace.label.as_str()),
+        agent.name.as_deref(),
+        pane.and_then(|pane| pane.label.as_deref()),
+    ];
+    let titles = [
+        agent.title.as_deref(),
+        agent
+            .terminal_title_stripped
+            .as_deref()
+            .or(agent.terminal_title.as_deref()),
+        tab.map(|tab| tab.label.as_str()),
+        workspace.and_then(|workspace| workspace.branch.as_deref()),
+        agent.agent.as_deref(),
+        agent.display_agent.as_deref(),
+    ];
+    let details = [
+        pane.and_then(|pane| pane.foreground_cwd.as_deref()),
+        pane.and_then(|pane| pane.cwd.as_deref()),
+        Some(agent.pane_id.as_str()),
+        machine,
+    ];
+    result_score(
+        query,
+        &present(&names),
+        &present(&titles),
+        &present(&details),
+        target,
+        search_use,
+    )
+}
+
+fn present<'a>(fields: &[Option<&'a str>]) -> Vec<&'a str> {
+    fields.iter().copied().flatten().collect()
+}
+
+/// Best first, machines that are not online last. Equal scores keep the order
+/// of the list.
+fn ranked<T>(mut scored: Vec<(f64, T)>, online: impl Fn(&T) -> bool) -> Vec<T> {
+    scored.sort_by(|(left, left_row), (right, right_row)| {
+        online(right_row)
+            .cmp(&online(left_row))
+            .then(right.total_cmp(left))
+    });
+    scored.into_iter().map(|(_, row)| row).collect()
+}
+
+/// The row of the field and what is left of the sidebar for its two lists.
+pub(super) fn split_sidebar(area: Rect, shown: bool) -> (Rect, Rect) {
+    if !shown || area.width < 2 || area.height < 2 {
+        return (Rect::default(), area);
+    }
+    (
+        Rect::new(area.x, area.y, area.width - 1, 1),
+        Rect::new(area.x, area.y + 1, area.width, area.height - 1),
+    )
+}
+
+fn text_area(row: Rect) -> Rect {
+    let lead = LEAD_WIDTH.min(row.width);
+    Rect::new(row.x + lead, row.y, row.width - lead, row.height)
+}
+
+/// Draws the field: dim when it is not in use, `search` is `None` then.
+pub(super) fn render_field(
+    buffer: &mut Buffer,
+    row: Rect,
+    search: Option<&SidebarSearch>,
+    palette: &Palette,
+) {
+    if row.is_empty() {
+        return;
+    }
+    let dim = Style::default().fg(palette.overlay0);
+    let lead = if search.is_some() {
+        Style::default()
+            .fg(palette.accent)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        dim
+    };
+    put_text(buffer, row.x, row.y, row.width, LEAD, lead);
+    let text = text_area(row);
+    match search.filter(|search| !search.query.is_empty()) {
+        Some(search) => {
+            text_editor::render(
+                buffer,
+                text,
+                &search.query,
+                Style::default().fg(palette.text),
+            );
+        }
+        None => put_text(buffer, text.x, text.y, text.width, PLACEHOLDER, dim),
+    }
+}
+
+pub(super) fn render_no_match(buffer: &mut Buffer, body: Rect, palette: &Palette) {
+    if !body.is_empty() {
+        put_text(
+            buffer,
+            body.x,
+            body.y,
+            body.width,
+            NO_MATCH,
+            Style::default()
+                .fg(palette.overlay0)
+                .add_modifier(Modifier::DIM),
+        );
+    }
+}
+
+/// The background of a drawn agent result: the cursor's, or the focused row's
+/// next to it.
+pub(super) fn mark_agent_result(
+    buffer: &mut Buffer,
+    rect: Rect,
+    selected: bool,
+    focused: bool,
+    palette: &Palette,
+) {
+    let background = if selected {
+        super::sidebar::workspace_selection_background(palette)
+    } else if focused {
+        super::sidebar::workspace_active_background(palette, true)
+    } else {
+        return;
+    };
+    buffer.set_style(rect, Style::default().bg(background));
+}
+
+impl ClientShellState {
+    pub(super) fn sidebar_search(&self) -> Option<&SidebarSearch> {
+        match self.overlay.as_ref() {
+            Some(ClientShellOverlay::SidebarSearch(search)) => Some(search),
+            _ => None,
+        }
+    }
+
+    fn sidebar_search_mut(&mut self) -> Option<&mut SidebarSearch> {
+        match self.overlay.as_mut() {
+            Some(ClientShellOverlay::SidebarSearch(search)) => Some(search),
+            _ => None,
+        }
+    }
+
+    /// Whether the open sidebar has the row of the field.
+    pub(super) fn sidebar_search_row_shown(&self, layout: ClientShellLayout) -> bool {
+        (self.config.sidebar_search || self.sidebar_search().is_some())
+            && self.sidebar_has_search_room(layout)
+    }
+
+    fn sidebar_has_search_room(&self, layout: ClientShellLayout) -> bool {
+        !self.sidebar_collapsed && layout.sidebar.width > 0
+    }
+
+    /// The scroll offsets a draw of the results starts from, `None` when the
+    /// lists show.
+    pub(super) fn search_result_scroll(&self) -> Option<ResultScroll> {
+        self.sidebar_search()
+            .filter(|search| search.filtering())
+            .map(|search| search.scroll)
+    }
+
+    /// Where the caret of the field is, while it is in use and drawn.
+    pub(super) fn sidebar_search_cursor(&self) -> Option<CursorState> {
+        let text = text_area(self.hits.sidebar_search);
+        let search = self.sidebar_search().filter(|_| !text.is_empty())?;
+        let (_, column) = search.query.viewport(text.width);
+        Some(CursorState {
+            x: text.x + column,
+            y: text.y,
+            visible: true,
+            shape: 0,
+        })
+    }
+
+    /// Focuses the field, or opens Go to where the sidebar has no room for it.
+    pub(super) fn open_sidebar_search(&mut self, outcome: &mut ClientShellInput) {
+        outcome.repaint = true;
+        if matches!(
+            self.mode,
+            ClientShellMode::Prefix | ClientShellMode::Navigate | ClientShellMode::Resize
+        ) {
+            self.close_pane_labels();
+            self.mode = self.copy_or_terminal_mode();
+            self.navigate_workspace_id = None;
+        }
+        let (cols, rows) = self.last_composed_size.unwrap_or_default();
+        if self.sidebar_has_search_room(self.layout(cols, rows)) {
+            self.overlay = Some(ClientShellOverlay::SidebarSearch(SidebarSearch {
+                search_use: self.search_use_now(),
+                ..SidebarSearch::default()
+            }));
+        } else {
+            self.open_navigator_overlay();
+        }
+    }
+
+    /// Before a draw of a `cols`x`rows` window: the results of what the machines
+    /// have now. Runs once per draw of the whole window while the field has a
+    /// query, one pass over the spaces and one over the agents, as the lists it
+    /// stands in for. Pane output does not draw the whole window (`surface_patch`). A window that lost the sidebar under the field goes on in Go to
+    /// with the same query, so that what is typed does not reach the pane.
+    pub(super) fn prepare_sidebar_search(&mut self, cols: u16, rows: u16) {
+        let Some(search) = self.sidebar_search() else {
+            return;
+        };
+        if self.sidebar_has_search_room(self.layout(cols, rows)) {
+            self.refresh_sidebar_search();
+            return;
+        }
+        let query = search.query.clone();
+        self.open_navigator_overlay();
+        if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+            navigator.search_focused = true;
+            if !query.is_empty() {
+                navigator.query = query;
+                navigator.selected = None;
+            }
+        }
+    }
+
+    fn refresh_sidebar_search(&mut self) {
+        let Some(search) = self.sidebar_search() else {
+            return;
+        };
+        let results = if search.filtering() {
+            self.search_results(search.query.trim(), &search.search_use)
+        } else {
+            SearchResults::default()
+        };
+        if let Some(search) = self.sidebar_search_mut() {
+            search.results = results;
+            search.settle();
+        }
+    }
+
+    fn search_results(&self, query: &str, search_use: &SearchUseAt) -> SearchResults {
+        let several = self.endpoints.len() > 1;
+        let machine = |endpoint: &'_ ClientShellEndpoint| several.then(|| endpoint.label.clone());
+        let online = |endpoint: &ClientShellEndpoint| {
+            endpoint.status == ClientEndpointStatus::Online && endpoint.snapshot.is_some()
+        };
+
+        let mut spaces = Vec::new();
+        for (index, entry) in self.search_space_entries() {
+            let endpoint = &self.endpoints[index];
+            let Some(snapshot) = endpoint.snapshot.as_deref() else {
+                continue;
+            };
+            let workspace = &snapshot.workspaces[entry.index];
+            let target = SearchTarget::Space {
+                endpoint_id: endpoint.endpoint_id.clone(),
+                workspace_id: workspace.workspace_id.clone(),
+            };
+            let machine = machine(endpoint);
+            if let Some(score) = space_score(
+                query,
+                snapshot,
+                workspace,
+                machine.as_deref(),
+                &target,
+                search_use,
+            ) {
+                spaces.push((
+                    score,
+                    SpaceResult {
+                        target,
+                        online: online(endpoint),
+                        endpoint: index,
+                        entry,
+                    },
+                ));
+            }
+        }
+
+        // The panel's own order first, then what an agent view leaves out.
+        let listed = super::aggregate_navigation::aggregate_agent_rows(
+            &self.endpoints,
+            &self.active_endpoint_id,
+            self.config.agent_sort(),
+            Some(&self.config.sort_motion),
+        )
+        .into_iter()
+        .map(|row| (row.endpoint.endpoint_index, row.agent));
+        let every = self
+            .endpoints
+            .iter()
+            .enumerate()
+            .flat_map(|(index, endpoint)| {
+                endpoint
+                    .snapshot
+                    .as_deref()
+                    .into_iter()
+                    .flat_map(move |snapshot| {
+                        snapshot.agents.iter().map(move |agent| (index, agent))
+                    })
+            });
+        let lookups = self
+            .endpoints
+            .iter()
+            .map(|endpoint| endpoint.snapshot.as_deref().map(Lookup::new))
+            .collect::<Vec<_>>();
+        let mut seen = HashSet::new();
+        let mut agents = Vec::new();
+        for (index, agent) in listed.chain(every) {
+            if !seen.insert((index, agent.pane_id.as_str())) {
+                continue;
+            }
+            let endpoint = &self.endpoints[index];
+            let Some(lookup) = &lookups[index] else {
+                continue;
+            };
+            let target = SearchTarget::Pane {
+                endpoint_id: endpoint.endpoint_id.clone(),
+                pane_id: agent.pane_id.clone(),
+            };
+            let machine = machine(endpoint);
+            if let Some(score) = agent_score(
+                query,
+                lookup,
+                agent,
+                machine.as_deref(),
+                &target,
+                search_use,
+            ) {
+                agents.push((
+                    score,
+                    AgentResult {
+                        target,
+                        online: online(endpoint),
+                    },
+                ));
+            }
+        }
+        SearchResults {
+            spaces: ranked(spaces, |row| row.online),
+            agents: ranked(agents, |row| row.online),
+        }
+    }
+
+    /// Every space of every machine with a snapshot as (machine, entry): the
+    /// drawn list first, then what a collapsed group hides. Flat, and numbered
+    /// only where a jump key reaches it.
+    fn search_space_entries(&self) -> Vec<(usize, WorkspaceEntry)> {
+        let no_groups = HashSet::new();
+        let mut entries = Vec::new();
+        if self.merged_spaces_active() {
+            let spaces = self.merged_spaces(false);
+            entries.extend(
+                spaces
+                    .rows
+                    .iter()
+                    .map(|row| (row.endpoint.endpoint_index, row.entry)),
+            );
+            for block in spaces.offline {
+                entries.extend(
+                    block
+                        .entries
+                        .into_iter()
+                        .map(|entry| (block.endpoint_index, entry)),
+                );
+            }
+        } else {
+            for (index, endpoint) in self.endpoints.iter().enumerate() {
+                let Some(snapshot) = endpoint.snapshot.as_deref() else {
+                    continue;
+                };
+                let groups = self
+                    .collapsed_groups_for_endpoint(&endpoint.endpoint_id)
+                    .unwrap_or(&no_groups);
+                let reached = endpoint.endpoint_id == self.active_endpoint_id
+                    && endpoint.status == ClientEndpointStatus::Online;
+                entries.extend(
+                    render::workspace_entries(snapshot, groups, Some(&self.config.sort_motion))
+                        .into_iter()
+                        .map(|mut entry| {
+                            if !reached {
+                                entry.visible_index = WorkspaceEntry::UNNUMBERED;
+                            }
+                            (index, entry)
+                        }),
+                );
+            }
+        }
+        let listed = entries
+            .iter()
+            .map(|(endpoint, entry)| (*endpoint, entry.index))
+            .collect::<HashSet<_>>();
+        for (endpoint_index, endpoint) in self.endpoints.iter().enumerate() {
+            let count = endpoint
+                .snapshot
+                .as_deref()
+                .map_or(0, |snapshot| snapshot.workspaces.len());
+            for index in (0..count).filter(|index| !listed.contains(&(endpoint_index, *index))) {
+                entries.push((
+                    endpoint_index,
+                    WorkspaceEntry {
+                        pin_rank: None,
+                        visible_index: WorkspaceEntry::UNNUMBERED,
+                        group_collapsed: None,
+                        index,
+                        indented: false,
+                        last_child: false,
+                    },
+                ));
+            }
+        }
+        for (_, entry) in &mut entries {
+            entry.group_collapsed = None;
+            entry.indented = false;
+            entry.last_child = false;
+        }
+        entries
+    }
+
+    /// The query changed: its first result is selected.
+    fn search_query_changed(&mut self) {
+        if let Some(search) = self.sidebar_search_mut() {
+            search.selected = None;
+            search.scroll = ResultScroll::default();
+        }
+        self.refresh_sidebar_search();
+    }
+
+    pub(super) fn insert_sidebar_search_text(&mut self, text: &str) -> bool {
+        let Some(search) = self.sidebar_search_mut() else {
+            return false;
+        };
+        if search.query.insert(text) {
+            self.search_query_changed();
+        }
+        true
+    }
+
+    fn close_sidebar_search(&mut self, outcome: &mut ClientShellInput) {
+        if self.sidebar_search().is_some() {
+            self.overlay = None;
+            outcome.repaint = true;
+        }
+    }
+
+    pub(super) fn route_sidebar_search_key(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        outcome: &mut ClientShellInput,
+    ) {
+        if self.config.keybinds.matches_prefix(key) {
+            self.close_sidebar_search(outcome);
+            self.mode = ClientShellMode::Prefix;
+            return;
+        }
+        // A key without the prefix that opened the field closes it too.
+        let toggle = &self.config.keybinds.keybinds.sidebar_search;
+        if toggle.matches_direct_key(key) {
+            self.close_sidebar_search(outcome);
+            return;
+        }
+        let Some(search) = self.sidebar_search_mut() else {
+            return;
+        };
+        let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
+        match (code, list_chord(code, modifiers, true)) {
+            (KeyCode::Esc, _) if search.query.is_empty() => self.close_sidebar_search(outcome),
+            (KeyCode::Esc, _) => {
+                search.query.clear();
+                self.search_query_changed();
+                outcome.repaint = true;
+            }
+            (KeyCode::Enter, _) => self.accept_sidebar_search(outcome),
+            (_, Some(chord @ (Chord::Prev | Chord::Next))) => {
+                self.refresh_sidebar_search();
+                if let Some(search) = self.sidebar_search_mut() {
+                    search.step(chord == Chord::Next);
+                }
+                outcome.repaint = true;
+            }
+            _ => match search.query.handle_key(key) {
+                Some(true) => {
+                    self.search_query_changed();
+                    outcome.repaint = true;
+                }
+                Some(false) => outcome.repaint = true,
+                None => {}
+            },
+        }
+    }
+
+    fn accept_sidebar_search(&mut self, outcome: &mut ClientShellInput) {
+        let Some(search) = self.sidebar_search() else {
+            return;
+        };
+        if !search.filtering() {
+            self.close_sidebar_search(outcome);
+            return;
+        }
+        let selected = search.selected.clone();
+        self.refresh_sidebar_search();
+        outcome.repaint = true;
+        // A result that went away since the last draw is not replaced by one
+        // the person has not seen.
+        let still = self
+            .sidebar_search()
+            .and_then(|search| search.selected.clone())
+            .filter(|target| Some(target) == selected.as_ref());
+        if let Some(target) = still {
+            self.open_search_result(target, outcome);
+        }
+    }
+
+    /// Goes to `target` and closes the field. A machine that is not online
+    /// cannot be gone to: that says so and the field stays.
+    fn open_search_result(&mut self, target: SearchTarget, outcome: &mut ClientShellInput) {
+        outcome.repaint = true;
+        let (endpoint_id, focus) = match target.clone() {
+            SearchTarget::Space {
+                endpoint_id,
+                workspace_id,
+            } => (
+                endpoint_id,
+                ClientEndpointFocusTarget::Workspace(workspace_id),
+            ),
+            SearchTarget::Pane {
+                endpoint_id,
+                pane_id,
+            } => (endpoint_id, ClientEndpointFocusTarget::Pane(pane_id)),
+        };
+        if !self.endpoint_is_online(&endpoint_id) {
+            self.select_unready_machine(&endpoint_id, outcome);
+            return;
+        }
+        if self.focus_or_activate(endpoint_id, focus, outcome) {
+            if let Some(query) = self.sidebar_search().map(|search| search.query.clone()) {
+                self.record_search_pick(&query, &target.into(), std::time::SystemTime::now());
+            }
+            self.close_sidebar_search(outcome);
+        }
+    }
+
+    fn search_result_at(&self, point: (u16, u16)) -> Option<SearchTarget> {
+        let pane = |endpoint_id: &ClientEndpointId, pane_id: &str| SearchTarget::Pane {
+            endpoint_id: endpoint_id.clone(),
+            pane_id: pane_id.to_owned(),
+        };
+        let hits = &self.hits;
+        hits.workspaces
+            .iter()
+            .find(|hit| contains(hit.rect, point))
+            .map(|hit| SearchTarget::Space {
+                endpoint_id: hit.endpoint_id.clone(),
+                workspace_id: hit.workspace_id.clone(),
+            })
+            .or_else(|| {
+                hits.endpoint_agents
+                    .iter()
+                    .find(|(rect, _, _)| contains(*rect, point))
+                    .map(|(_, endpoint_id, pane_id)| pane(endpoint_id, pane_id))
+            })
+            .or_else(|| {
+                hits.agents
+                    .iter()
+                    .find(|(rect, _)| contains(*rect, point))
+                    .map(|(_, pane_id)| pane(&self.active_endpoint_id, pane_id))
+            })
+    }
+
+    /// A click on the field keeps it, one on a result opens it, and any other
+    /// closes the field and does what it does without it. The wheel, and the
+    /// scrollbars and edge rows of the results, scroll and leave the field open.
+    pub(super) fn route_sidebar_search_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        outcome: &mut ClientShellInput,
+    ) {
+        if self.popup_pending {
+            return;
+        }
+        let point = (mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Moved => {}
+            MouseEventKind::Down(button) => {
+                if contains(self.hits.sidebar_search, point) {
+                    return;
+                }
+                let filtering = self.sidebar_search().is_some_and(SidebarSearch::filtering);
+                // The collapse button is drawn over the last cell of the lists.
+                if filtering
+                    && button == MouseButton::Left
+                    && !contains(self.hits.sidebar_toggle, point)
+                {
+                    let scrolls = contains(self.hits.workspace_scrollbar, point)
+                        || contains(self.hits.agent_scrollbar, point)
+                        || self
+                            .hits
+                            .overflow_edges
+                            .iter()
+                            .any(|(rect, ..)| contains(*rect, point));
+                    if scrolls {
+                        return self.mouse_behind_search(mouse, outcome);
+                    }
+                    if let Some(target) = self.search_result_at(point) {
+                        return self.open_search_result(target, outcome);
+                    }
+                }
+                self.close_sidebar_search(outcome);
+                self.handle_mouse(mouse, outcome);
+            }
+            _ => self.mouse_behind_search(mouse, outcome),
+        }
+    }
+
+    /// Handles `mouse` as if the field were closed, on the results' own scroll
+    /// offsets while a query filters the lists.
+    fn mouse_behind_search(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+        let mut search = match self.overlay.take() {
+            Some(ClientShellOverlay::SidebarSearch(search)) => search,
+            other => {
+                self.overlay = other;
+                return;
+            }
+        };
+        let filtering = search.filtering();
+        let follow = (self.config.follow_workspace, self.config.follow_agent);
+        if filtering {
+            std::mem::swap(&mut self.workspace_scroll, &mut search.scroll.spaces);
+            std::mem::swap(&mut self.agent_scroll, &mut search.scroll.agents);
+        }
+        self.handle_mouse(mouse, outcome);
+        if filtering {
+            std::mem::swap(&mut self.workspace_scroll, &mut search.scroll.spaces);
+            std::mem::swap(&mut self.agent_scroll, &mut search.scroll.agents);
+            (self.config.follow_workspace, self.config.follow_agent) = follow;
+        }
+        if self.overlay.is_none() {
+            self.overlay = Some(ClientShellOverlay::SidebarSearch(search));
+        }
+    }
+}

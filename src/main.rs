@@ -173,6 +173,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # open_todo_board = ""    # optional, unset by default; every pane's todos in one board
 # open_work_panel = ""    # optional, unset by default; forge issues, decisions, work in flight and agents' tasks
 # command_palette = "prefix+:"  # one bar for every command and its shortcut; also sends a message to a session
+# sidebar_search = "prefix+ctrl+k"  # search field on top of the sidebar; filters the spaces and the agents
 # info_mode = "alt+i"  # the same view without the prefix; r in it enters resize mode
 # display_panes = "prefix+i"  # every pane's number, address, name and size, like tmux's prefix+q
 # workspace_picker = "prefix+w"
@@ -215,12 +216,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # move_pane_next_tab = "prefix+>"
 # move_pane_prev_tab = "prefix+<"
 # edit_scrollback = "prefix+e"
-# clear_pane = ""                  # unbound; e.g. "prefix+ctrl+k"
+# clear_pane = ""                  # unbound; e.g. "super+k"
 # clear_scrollback = ""   # optional, unset by default; purge saved scrollback (tmux clear-history)
 # copy_mode = "prefix+["                    # enter keyboard copy mode for the focused pane
 # copy_mode_page_up = "prefix+pageup"       # enter copy mode + page up in one gesture (tmux copy-mode -u)
 # copy_mode_half_page_up = "prefix+ctrl+u"  # enter copy mode + half page up
-# copy_mode_line_up = "prefix+ctrl+k"       # enter copy mode + one line up; with a non-ctrl+b prefix
+# copy_mode_line_up = ""                    # unbound; enter copy mode + one line up; with a non-ctrl+b prefix
 #                                           # "prefix+ctrl+b" is also free (the default prefix shadows it via send-prefix)
 #                                           # On a fullscreen (alt-screen) app like vim, the scroll gestures
 #                                           # scroll the app itself instead: ctrl+u/d page, ctrl+k/j line,
@@ -615,6 +616,10 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # tabs, and the todo, work and notification counters. "plain", or "color": coloured text,
 # counts by state in the headers and edge rows, the active tab in its space's colour.
 # bar_style = "plain"
+
+# Keep the search field on top of the sidebar on screen. false: it shows only while it is in
+# use, after keys.sidebar_search. It filters the spaces and the agents of every machine.
+# sidebar_search = false
 
 # How far the fog lifts the two rows next to a hidden edge, in percent of the
 # way from the background to the text colour, nearest row first. 0 to 2

@@ -406,6 +406,19 @@ sidebar_overflow = "both"   # "both" (default), "rows", "fog", or "off"
 - `sidebar_fog_style = "lift"` picks how the fog shows: `lift` (the default) is the lighter background above, `dim` leaves the background and fades the text of those rows toward it instead (as a plain colour change, not the terminal's dim attribute; the strength is `sidebar_fade`), and `both` does both. An unknown value is reported and uses `lift`. `sidebar_fade = [85, 55]` sets how far the text moves toward the fog base for `dim` and `both`, nearest row first, in percent: 0 to 2 entries, each 0 to 95 (clamped and reported), 0 or a missing entry means no fade on that row. At 85 the nearest row is almost the background colour.
 - `both` does both and `off` neither. Both lists follow the one setting, and `herdr server reload-config` applies it live.
 
+### Sidebar search
+
+`prefix+ctrl+k` (`keys.sidebar_search`) focuses a field on top of the sidebar that filters the spaces and the agents, see [Sidebar search](/docs/keyboard/#sidebar-search) for its keys. `sidebar_search` keeps the field on screen:
+
+```toml
+[ui]
+sidebar_search = true   # false (default): only while it is in use
+```
+
+The field takes the first row of the sidebar, and the two lists share the rest. `herdr server reload-config` applies a change live.
+
+`prefix+ctrl+k` used to enter copy mode one line up. That action, `keys.copy_mode_line_up`, has no key by default now. To get it back, set it to `"prefix+ctrl+k"` and give `keys.sidebar_search` another key.
+
 ### Bar style
 
 `bar_style` sets how the bars around the lists look:

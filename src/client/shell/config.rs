@@ -176,6 +176,7 @@ impl ClientShellConfig {
             host_background: None,
             sidebar_overflow: config.ui.sidebar_overflow,
             bar_style: config.ui.bar_style,
+            sidebar_search: config.ui.sidebar_search,
             sidebar_fog: config.sidebar_fog().0,
             sidebar_fog_tint: config.sidebar_fog().1,
             sidebar_fade: config.sidebar_fade(),
@@ -469,6 +470,7 @@ impl ClientShellConfig {
                     .map(crate::config::parse_color);
                 self.sidebar_overflow = config.ui.sidebar_overflow;
                 self.bar_style = config.ui.bar_style;
+                self.sidebar_search = config.ui.sidebar_search;
                 self.sidebar_fog = config.sidebar_fog().0;
                 self.sidebar_fog_tint = config.sidebar_fog().1;
                 self.sidebar_fade = config.sidebar_fade();
@@ -663,6 +665,7 @@ mod tests {
         next.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
         next.ui.status_indicators = crate::config::StatusIndicatorStyle::Symbols;
         next.ui.show_agent_labels_on_pane_borders = true;
+        next.ui.sidebar_search = true;
         next.ui.sidebar.agents = toml::from_str("rows = [[{ token = 'machine', rules = [{ equals = 'Local', bold = true }] }]]\nrow_gap = 2").unwrap();
         next.keys.prefix = crate::config::BindingConfig::one("ctrl+a");
 
@@ -670,6 +673,7 @@ mod tests {
 
         assert!(diagnostics.is_empty());
         assert_eq!(shell.sidebar_width, 31);
+        assert!(shell.sidebar_search);
         assert_eq!(shell.tab_bar_position, TabBarPositionConfig::Bottom);
         assert_eq!(
             shell.agent_panel_sort,
