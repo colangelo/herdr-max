@@ -923,24 +923,15 @@ impl ClientShellState {
             return;
         }
 
-        if let Some(index) = ('1'..='9').position(|digit| {
+        let digit = ('0'..='9').position(|digit| {
             crate::config::terminal_key_matches_combo(
                 key,
                 (KeyCode::Char(digit), KeyModifiers::empty()),
             )
-        }) {
-            let valid = if self.merged_spaces_active() {
-                self.merged_space_targets(self.mobile_layout_active())
-                    .get(index)
-                    .is_some()
-            } else {
-                self.snapshot.as_deref().is_some_and(|snapshot| {
-                    self.navigation_workspace_entries(snapshot)
-                        .get(index)
-                        .is_some()
-                })
-            };
-            if valid {
+        });
+        if let Some(digit) = digit {
+            let index = digit.checked_sub(1).unwrap_or(WorkspaceEntry::ZERO);
+            if self.numbered_space_exists(index) {
                 self.mode = ClientShellMode::Terminal;
                 self.navigate_workspace_id = None;
                 self.record_binding(
@@ -1089,6 +1080,21 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
+    /// Whether a drawn space has the jump number of `index`.
+    fn numbered_space_exists(&self, index: usize) -> bool {
+        if self.merged_spaces_active() {
+            return self
+                .merged_space_targets(self.mobile_layout_active())
+                .iter()
+                .any(|target| target.number == index);
+        }
+        self.snapshot.as_deref().is_some_and(|snapshot| {
+            self.navigation_workspace_entries(snapshot)
+                .iter()
+                .any(|entry| entry.visible_index == index)
+        })
+    }
+
     pub(super) fn indexed_navigation_target_exists(
         &self,
         binding: &crate::input::KeybindMatch,
@@ -1096,19 +1102,8 @@ impl ClientShellState {
         use crate::input::{KeybindAction, KeybindMatch};
 
         match binding {
-            KeybindMatch::Action(KeybindAction::SwitchWorkspace(index))
-                if self.merged_spaces_active() =>
-            {
-                self.merged_space_targets(self.mobile_layout_active())
-                    .get(*index)
-                    .is_some()
-            }
             KeybindMatch::Action(KeybindAction::SwitchWorkspace(index)) => {
-                self.snapshot.as_deref().is_some_and(|snapshot| {
-                    self.navigation_workspace_entries(snapshot)
-                        .get(*index)
-                        .is_some()
-                })
+                self.numbered_space_exists(*index)
             }
             KeybindMatch::Action(KeybindAction::SwitchTab(index)) => self
                 .snapshot

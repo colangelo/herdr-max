@@ -209,6 +209,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # switch_workspace = ""   # optional indexed binding, e.g. "prefix+shift+1..9";
 #                          # letters reach spaces 10, 11, ... in list order, e.g.
 #                          # ["prefix+1..9", "prefix+a", "prefix+d", "prefix+f"]
+# switch_workspace_zero = "prefix+0"  # the pinned space that ui.sidebar.spaces.zero names
 # close_tab = "prefix+shift+x"
 # rename_pane = "prefix+shift+p"
 # break_pane = "prefix+!"
@@ -476,6 +477,9 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Blank rows between space entries. Set to 1 to restore the previous spacing.
 # row_gap = 0
 # rows = [["state_icon", "machine", "space_icon", "workspace"], ["branch", "git_status"]]
+# The name of one space. While it is pinned it goes first, with number 0 (keys.switch_workspace_zero),
+# and the others count from 1 without it.
+# zero = "monitor"
 
 # Workspace list ordering: "manual" (your drag order) or "priority"
 # (attention-needing workspaces bubble to the top, like agent_panel_sort).

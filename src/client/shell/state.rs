@@ -1299,6 +1299,8 @@ pub(super) struct WorkspaceEntry {
 impl WorkspaceEntry {
     /// The `visible_index` of a row that has no jump number.
     pub(super) const UNNUMBERED: usize = usize::MAX;
+    /// The `visible_index` of the space numbered 0 (fork issue 550).
+    pub(super) const ZERO: usize = crate::config::ZERO_SPACE_INDEX;
 }
 
 impl ClientShellState {

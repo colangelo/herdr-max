@@ -717,6 +717,13 @@ Rules work with text-valued built-ins and custom `$name` tokens in Agent rows, `
 
 `row_gap` controls the blank terminal rows between entries, independently for the Agent and Space panels. It defaults to `0`, which packs entries together; set it to `1` to restore the previous spacing. It does not add spacing between the content lines declared in `rows`. Consecutive indented worktree children remain packed as one Space group.
 
+`zero` names one space that keeps a fixed place. While a space of exactly that name is pinned, it is first in the list with number 0, and `prefix+0` (`keys.switch_workspace_zero`) goes to it. The other spaces count from 1 as if it was not there. Unpin or rename it, and the list is as before. In a merged list with that name pinned on two machines, the first one drawn gets the 0.
+
+```toml
+[ui.sidebar.spaces]
+zero = "monitor"
+```
+
 Override the complete Agent layout for a known agent under `rows_by_agent`:
 
 ```toml

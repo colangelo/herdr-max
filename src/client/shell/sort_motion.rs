@@ -34,6 +34,9 @@ pub(crate) struct SortMotion {
     /// `ui.workspace_order`. It rides here because every drawn-order reader of the
     /// space list already passes this value; the sorted target passes it explicitly.
     pub(super) workspace_order: crate::config::StatusOrder,
+    /// `ui.sidebar.spaces.zero`, here for the same reason. The sorted target
+    /// leaves it out: it is put first after the motion, so it never moves.
+    pub(super) zero_space: Option<String>,
 }
 
 fn timing_from_config(config: &Config) -> Option<ListMotionTiming> {
@@ -90,6 +93,7 @@ impl SortMotion {
         Self {
             timing: timing_from_config(config),
             workspace_order: config.ui.workspace_status_order(),
+            zero_space: config.ui.sidebar.spaces.zero.clone(),
             ..Self::default()
         }
     }
@@ -102,6 +106,7 @@ impl SortMotion {
             None => *self = Self::default(),
         }
         self.workspace_order = config.ui.workspace_status_order();
+        self.zero_space.clone_from(&config.ui.sidebar.spaces.zero);
     }
 
     /// Reorders the priority-sorted space list through its displayed order.

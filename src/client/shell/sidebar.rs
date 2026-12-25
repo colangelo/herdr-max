@@ -655,6 +655,9 @@ pub(crate) fn workspace_entries_in(
         motion.project_workspaces(snapshot, &grouped, &mut entries);
     }
     number_workspace_entries(snapshot, collapsed_groups, &mut entries);
+    if let Some(name) = motion.and_then(|motion| motion.zero_space.as_deref()) {
+        super::pins::lead_with_zero(snapshot, name, &mut entries);
+    }
     entries
 }
 

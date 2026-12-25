@@ -310,6 +310,67 @@ fn pins_come_first_by_machine_then_by_pin_order() {
     assert_eq!(ids(&state), ["P2", "P3", "P1", "U"]);
 }
 
+/// Fork issue 550. The zero space is on the second machine, whose pins come
+/// after those of the first.
+#[test]
+fn the_zero_space_of_any_machine_leads_and_its_key_goes_there() {
+    let mut cfg = config(true, WorkspaceSortConfig::Priority, true);
+    cfg.ui.sidebar.spaces.zero = Some("mon".into());
+    let here = [
+        ("A", "alpha", AgentStatus::Idle),
+        ("B", "bravo", AgentStatus::Idle),
+    ];
+    let there = [
+        ("P", "papa", AgentStatus::Idle),
+        ("M", "mon", AgentStatus::Idle),
+    ];
+    let (mut state, remote) = two_machines(&cfg, &here, &there);
+    let mut local = machine_snapshot("boot-1", &here);
+    pins(&mut local, &[("B", 1)]);
+    state.set_snapshot(Box::new(local));
+    let mut other = machine_snapshot("remote-boot", &there);
+    assert!(
+        reached(&state.handle_input_bytes(b"\x020")).is_none(),
+        "an unpinned one has no number"
+    );
+    pins(&mut other, &[("P", 1), ("M", 2)]);
+    state.set_endpoint_snapshot(&remote, Box::new(other));
+    assert_eq!(ids(&state), ["M", "B", "P", "A"]);
+
+    let to = |id: &str, endpoint: &ClientEndpointId| Some((endpoint.clone(), id.to_owned()));
+    let local_id = ClientEndpointId::Local;
+    assert_eq!(reached(&press_switch(&mut state, 0)), to("B", &local_id));
+    assert_eq!(reached(&press_switch(&mut state, 2)), to("A", &local_id));
+    assert_eq!(reached(&press_switch(&mut state, 3)), None);
+    assert_eq!(
+        reached(&state.handle_input_bytes(b"\x020")),
+        to("M", &remote)
+    );
+}
+
+#[test]
+fn the_zero_key_and_the_navigate_digit_work_with_one_machine() {
+    let mut cfg = Config::default();
+    cfg.ui.sidebar.spaces.zero = Some("mon".into());
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&cfg));
+    let mut local = machine_snapshot(
+        "boot-1",
+        &[
+            ("A", "alpha", AgentStatus::Idle),
+            ("M", "mon", AgentStatus::Idle),
+        ],
+    );
+    pins(&mut local, &[("A", 1), ("M", 2)]);
+    state.set_snapshot(Box::new(local));
+    state.set_pane_surface(surface());
+    let mon = Some((ClientEndpointId::Local, "M".to_owned()));
+    assert_eq!(reached(&state.handle_input_bytes(b"\x020")), mon);
+    state.mode = ClientShellMode::Navigate;
+    assert_eq!(reached(&state.handle_input_bytes(b"0")), mon);
+    let first = Some((ClientEndpointId::Local, "A".to_owned()));
+    assert_eq!(reached(&press_switch(&mut state, 0)), first);
+}
+
 #[test]
 fn manual_sort_keeps_each_machines_own_order_machine_after_machine() {
     let cfg = config(true, WorkspaceSortConfig::Manual, true);

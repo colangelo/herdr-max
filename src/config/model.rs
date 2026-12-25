@@ -797,6 +797,9 @@ pub struct KeysConfig {
     pub command_palette: BindingConfig,
     /// Focus the search field on top of the sidebar. Default: "prefix+ctrl+k".
     pub sidebar_search: BindingConfig,
+    /// Go to the space numbered 0, the pinned one `ui.sidebar.spaces.zero`
+    /// names. Default: "prefix+0".
+    pub switch_workspace_zero: BindingConfig,
     /// Show every pane's number, address, name and size in characters, and the
     /// window size, until the next key or for 3 seconds. Default: "prefix+i".
     pub display_panes: BindingConfig,
@@ -1003,6 +1006,8 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     sidebar_search: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    switch_workspace_zero: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     display_panes: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     info_mode: Option<BindingConfig>,
@@ -1200,6 +1205,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(open_work_panel);
         apply_field!(command_palette);
         apply_field!(sidebar_search);
+        apply_field!(switch_workspace_zero);
         apply_field!(display_panes);
         apply_field!(info_mode);
         apply_field!(previous_workspace);
@@ -1336,6 +1342,7 @@ impl KeysConfig {
         copy_effective_action_field!(open_work_panel, keybinds.open_work_panel);
         copy_effective_action_field!(command_palette, keybinds.command_palette);
         copy_effective_action_field!(sidebar_search, keybinds.sidebar_search);
+        copy_effective_action_field!(switch_workspace_zero, keybinds.switch_workspace_zero);
         copy_effective_action_field!(display_panes, keybinds.display_panes);
         copy_effective_action_field!(info_mode, keybinds.info_mode);
         copy_effective_action_field!(previous_workspace, keybinds.previous_workspace);
@@ -2122,6 +2129,7 @@ impl Default for KeysConfig {
             open_work_panel: BindingConfig::empty(),
             command_palette: BindingConfig::one("prefix+:"),
             sidebar_search: BindingConfig::one("prefix+ctrl+k"),
+            switch_workspace_zero: BindingConfig::one("prefix+0"),
             display_panes: BindingConfig::one("prefix+i"),
             info_mode: BindingConfig::one("alt+i"),
             previous_workspace: BindingConfig::empty(),
