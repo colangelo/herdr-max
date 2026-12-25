@@ -98,7 +98,7 @@ Raw socket method names use dot notation:
 | Area | Methods |
 | --- | --- |
 | Server | `ping`, `server.stop`, `server.reload_config`, `server.agent_manifests`, `server.reload_agent_manifests` |
-| Notification | `notification.show`, `notification.list`, `notification.mark_seen`, `notification.clear` |
+| Notification | `notification.show`, `notification.list`, `notification.mark_seen`, `notification.mark_seen_many`, `notification.clear` |
 | Todo | `todo.list`, `todo.add`, `todo.update`, `todo.remove`, `todo.clear` |
 | Task | `task.list`, `task.show`, `task.add`, `task.update`, `task.done`, `task.drop`, `task.reopen`, `task.bind`, `task.conflicts`, `task.resolve_conflict`, `task.write_status`, `task.migrate_todos` |
 | Work | `issue.list`, `ask.list` |
@@ -546,6 +546,22 @@ either way):
 {"id":"req_nseen","result":{"type":"notification_mark_seen","changed":true,"unread_count":0}}
 ```
 
+Mark several entries read at once, and no others:
+
+```json
+{"id":"req_nmany","method":"notification.mark_seen_many","params":{"ids":[3,5,8]}}
+```
+
+```json
+{"id":"req_nmany","result":{"type":"notification_mark_seen","changed":true,"unread_count":2}}
+```
+
+`ids` is required. An id that is not in the log is skipped, and an empty list
+changes nothing; to mark every entry read, use `notification.mark_seen` with no
+`id`. A list of more than 100 ids, which is more than the log keeps, fails with
+`invalid_params` and changes nothing. A client that also talks to older servers
+checks that the server advertises the method.
+
 Empty the log entirely (the notification center's "Clear all" action):
 
 ```json
@@ -559,8 +575,8 @@ Empty the log entirely (the notification center's "Clear all" action):
 `cleared` is how many entries were removed. Ids stay monotonic across a clear,
 so a later entry never reuses an id.
 
-Activating a notification in the Herdr TUI's notification center marks that
-same entry read, so external consumers and the built-in unread indicator
+Activating a row in the Herdr TUI's notification center marks the entries it
+stands for read, so external consumers and the built-in unread indicator
 always agree. Subscribe to `notification.posted` for a push feed of new
 entries.
 

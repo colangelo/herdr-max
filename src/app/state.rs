@@ -986,6 +986,19 @@ impl NotificationLog {
             .is_some()
     }
 
+    /// Mark the entries with these ids read. Unknown ids are skipped, and no
+    /// ids changes nothing. Idempotent; returns whether any entry changed.
+    pub fn mark_many_read(&mut self, ids: &[u64]) -> bool {
+        let mut changed = false;
+        for entry in self.entries.iter_mut() {
+            if !entry.read && ids.contains(&entry.id) {
+                entry.read = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Mark every entry read, keeping the log. Idempotent; returns whether
     /// any entry changed.
     pub fn mark_all_seen(&mut self) -> bool {

@@ -2052,6 +2052,62 @@ mod tests {
     }
 
     #[test]
+    fn mark_seen_many_marks_only_the_given_entries() {
+        let mut app = test_app();
+        for title in ["one", "two", "three", "four"] {
+            app.state
+                .post_notification(test_notification_toast(title, None));
+        }
+        let send = |app: &mut App, ids: &[u64]| -> serde_json::Value {
+            let request = serde_json::from_value(serde_json::json!({
+                "id": "many", "method": "notification.mark_seen_many", "params": {"ids": ids}
+            }))
+            .unwrap();
+            let response = app.handle_api_request_after_internal_events_drained(request);
+            serde_json::from_str(&response).unwrap()
+        };
+        let result = |changed: bool, unread: u64| {
+            serde_json::json!({
+                "type": "notification_mark_seen", "changed": changed, "unread_count": unread
+            })
+        };
+        let unread = |app: &App| -> Vec<u64> {
+            app.state
+                .notification_log
+                .entries_newest_first()
+                .filter(|entry| !entry.read)
+                .map(|entry| entry.id)
+                .collect()
+        };
+
+        // No ids is no entry, never every entry.
+        assert_eq!(send(&mut app, &[])["result"], result(false, 4));
+        // Unknown ids are skipped and the known ones still marked.
+        assert_eq!(send(&mut app, &[1, 99, 3])["result"], result(true, 2));
+        assert_eq!(unread(&app), [4, 2]);
+        assert_eq!(send(&mut app, &[3, 1])["result"], result(false, 2));
+        assert_eq!(send(&mut app, &[99])["result"], result(false, 2));
+
+        // One id more than the log can hold is refused and changes nothing.
+        let limit = crate::app::state::NOTIFICATION_LOG_CAPACITY as u64;
+        let too_many: Vec<u64> = (1..=limit + 1).collect();
+        assert_eq!(send(&mut app, &too_many)["error"]["code"], "invalid_params");
+        assert_eq!(unread(&app), [4, 2]);
+        assert_eq!(
+            send(&mut app, &too_many[..limit as usize])["result"],
+            result(true, 0)
+        );
+
+        // A request that names no list is refused too.
+        assert!(
+            serde_json::from_value::<crate::api::schema::Request>(serde_json::json!({
+                "id": "many", "method": "notification.mark_seen_many", "params": {}
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn notification_clear_empties_log_via_api() {
         let mut app = test_app();
         app.state

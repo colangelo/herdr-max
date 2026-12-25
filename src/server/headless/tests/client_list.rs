@@ -312,6 +312,11 @@ fn only_commands_the_user_issued_count_as_input() {
     assert!(super::super::client_list::endpoint_method_is_passive(
         &Method::NotificationList(EmptyParams::default())
     ));
+    assert!(super::super::client_list::endpoint_method_is_passive(
+        &Method::NotificationMarkSeenMany(crate::api::schema::NotificationMarkSeenManyParams {
+            ids: vec![1]
+        })
+    ));
     assert!(!super::super::client_list::endpoint_method_is_passive(
         &Method::NotificationClear(EmptyParams::default())
     ));

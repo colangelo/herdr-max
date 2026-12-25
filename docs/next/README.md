@@ -40,10 +40,10 @@ A durable list of next steps attached to each pane — the fork's largest additi
 ### notification center
 
 - The server keeps a bounded log (newest 100) of every in-app toast — needs-attention, finished, update, and `notification.show` injections — with a per-entry read flag.
-- A `◆` indicator with an unread pill sits at the right edge of the tab bar; `prefix+ctrl+n` or a click opens a newest-first dropdown. Unread entries carry a kind-colored dot and a bold title; visited ones dim. Opening the panel does not mark anything read.
-- `Enter` jumps to the notification's pane and marks it read, `r` marks all read, `c` clears the log.
+- A `◆` indicator with an unread pill sits at the right edge of the tab bar; `prefix+ctrl+n` or a click opens a dropdown with one row per space, what needs you apart from what finished. Visited rows dim. Opening the panel does not mark anything read.
+- `Enter` jumps to the pane of the row's newest notification and marks the row read, `r` marks all read, `c` clears the log.
 - `ui.notification_center_position = "bottom-right"` floats the indicator in the frame corner with the dropdown above it.
-- `notification.list` / `notification.mark_seen` / `notification.clear` socket methods, a `notification.posted` event, and `herdr notification list|clear [--json]`.
+- `notification.list` / `notification.mark_seen` / `notification.mark_seen_many` / `notification.clear` socket methods, a `notification.posted` event, and `herdr notification list|clear [--json]`.
 
 ### sidebar
 

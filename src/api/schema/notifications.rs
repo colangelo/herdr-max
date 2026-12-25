@@ -24,6 +24,14 @@ pub struct NotificationMarkSeenParams {
     pub id: Option<u64>,
 }
 
+/// Params for `notification.mark_seen_many`: marks the entries with these ids
+/// read and no others. An unknown id is skipped and an empty list changes
+/// nothing. A list longer than the log (100 entries) is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NotificationMarkSeenManyParams {
+    pub ids: Vec<u64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationKind {

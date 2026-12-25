@@ -39,6 +39,7 @@ pub(crate) fn classify(name: &str) -> Option<ViewMethod> {
         | "server.reload_config"
         | "notification.list"
         | "notification.mark_seen"
+        | "notification.mark_seen_many"
         | "notification.clear"
         | "workspace.focus"
         | "tab.focus"
@@ -215,6 +216,7 @@ mod tests {
                 "notification.clear",
                 "notification.list",
                 "notification.mark_seen",
+                "notification.mark_seen_many",
                 "pane.clear",
                 "pane.clear_scrollback",
                 "pane.copy_motion",
