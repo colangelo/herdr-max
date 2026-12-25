@@ -51,6 +51,7 @@ mod sidebar_chrome;
 mod sidebar_overflow;
 mod sort_motion;
 mod space_appearance;
+mod space_light;
 mod state;
 mod state_presentation;
 mod surface_patch;

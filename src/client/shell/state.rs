@@ -26,6 +26,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) follow_agent: bool,
     pub(super) host_background: Option<crate::terminal_theme::RgbColor>,
     pub(super) sidebar_overflow: crate::config::SidebarOverflowConfig,
+    pub(super) bar_style: crate::config::BarStyleConfig,
     pub(super) sidebar_fog: [u32; crate::config::SIDEBAR_FOG_ROWS],
     pub(super) sidebar_fog_tint: u32,
     pub(super) sidebar_fade: [u32; crate::config::SIDEBAR_FOG_ROWS],

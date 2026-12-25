@@ -435,8 +435,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Expanded agent rows. Built-ins are state_icon, space_icon, state_text, machine, workspace,
 # tab, pane, agent, terminal_title, and terminal_title_stripped. space_icon draws the
 # icon and colour of the agent's space (`herdr workspace appearance`).
-# Working icon in agent and space rows: "on" steps a spinner (agents) and turns a half
-# moon (spaces) on a slow shared tick while any agent is working (the tick is armed only
+# Working icon in agent and space rows: "on" steps a spinner in both and runs a
+# light over a busy space's name, on a slow shared tick while any agent is working (the tick is armed only
 # then; a space whose agents only wait for background work stands still); "off" keeps the static
 # working glyph. status_spinner_ms is the frame interval, clamped to 50..=2000.
 # status_spinner = "on"
@@ -610,6 +610,11 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # ● 1 blocked"); click it to scroll a page. "fog": the two rows next to the
 # edge get a lighter background. "both" does both, "off" neither.
 # sidebar_overflow = "both"
+
+# Look of the bars: the section headers, the edge rows and the buttons of the sidebar, the
+# tabs, and the todo, work and notification counters. "plain", or "color": coloured text,
+# counts by state in the headers and edge rows, the active tab in its space's colour.
+# bar_style = "plain"
 
 # How far the fog lifts the two rows next to a hidden edge, in percent of the
 # way from the background to the text colour, nearest row first. 0 to 2

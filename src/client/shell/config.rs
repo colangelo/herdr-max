@@ -175,6 +175,7 @@ impl ClientShellConfig {
             follow_agent: true,
             host_background: None,
             sidebar_overflow: config.ui.sidebar_overflow,
+            bar_style: config.ui.bar_style,
             sidebar_fog: config.sidebar_fog().0,
             sidebar_fog_tint: config.sidebar_fog().1,
             sidebar_fade: config.sidebar_fade(),
@@ -467,6 +468,7 @@ impl ClientShellConfig {
                     .as_deref()
                     .map(crate::config::parse_color);
                 self.sidebar_overflow = config.ui.sidebar_overflow;
+                self.bar_style = config.ui.bar_style;
                 self.sidebar_fog = config.sidebar_fog().0;
                 self.sidebar_fog_tint = config.sidebar_fog().1;
                 self.sidebar_fade = config.sidebar_fade();

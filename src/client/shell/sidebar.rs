@@ -847,7 +847,7 @@ fn row_shows_workspace(
 #[derive(Clone, Copy)]
 pub(in crate::client::shell) struct SpaceRowState {
     pub(in crate::client::shell) status: crate::api::schema::AgentStatus,
-    /// The half moon turns, see [`space_icon_turns`].
+    /// The icon and the light on the name move, see [`space_icon_turns`].
     pub(in crate::client::shell) turns: bool,
 }
 
@@ -1067,7 +1067,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
             0
         };
         let width = area.width.saturating_sub(indent + reserve);
-        let spans = crate::ui::resolved_token_spans(
+        let spans = crate::ui::resolved_token_spans_with(
             row,
             (
                 config.space_state_icon(status, turns),
@@ -1081,6 +1081,23 @@ pub(in crate::client::shell) fn render_workspace_rows(
             secondary,
             palette,
             usize::from(width),
+            |text, style| {
+                if config.moves(turns) {
+                    super::space_light::lit_name(
+                        &text,
+                        style,
+                        config.spinner_frame,
+                        // White does not show on a name in the text colour.
+                        if style.fg == name.fg {
+                            config.state_color(status)
+                        } else {
+                            ratatui::style::Color::Rgb(255, 255, 255)
+                        },
+                    )
+                } else {
+                    vec![ratatui::text::Span::styled(text, style)]
+                }
+            },
         );
         if width > 0 {
             Paragraph::new(Line::from(spans)).render(

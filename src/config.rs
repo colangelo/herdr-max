@@ -31,8 +31,8 @@ pub use self::{
     },
     model::{
         clamp_display_panes_ms, clamp_repeat_time_ms, validated_sidebar_bounds,
-        AgentPanelSortConfig, BackgroundMarkConfig, CodexAgentConfig, Config, ConfigReloadReport,
-        ConfigReloadStatus, HostCursorModeConfig, NewTerminalCwdConfig,
+        AgentPanelSortConfig, BackgroundMarkConfig, BarStyleConfig, CodexAgentConfig, Config,
+        ConfigReloadReport, ConfigReloadStatus, HostCursorModeConfig, NewTerminalCwdConfig,
         NotificationCenterPositionConfig, PaneBorderActiveStyleConfig, PaneBordersConfig,
         PaneRuntimeChoice, ShellModeConfig, SidebarActiveBorderConfig, SidebarCollapsedModeConfig,
         SidebarFogStyle, SidebarOverflowConfig, SidebarStyleConfig, SortMotionConfig,

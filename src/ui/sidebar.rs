@@ -116,6 +116,34 @@ pub(crate) fn resolved_token_spans(
     palette: &Palette,
     max_width: usize,
 ) -> Vec<Span<'static>> {
+    resolved_token_spans_with(
+        resolved,
+        state_icon,
+        state_text_style,
+        workspace_style,
+        secondary_style,
+        custom_style,
+        palette,
+        max_width,
+        |name, style| vec![Span::styled(name, style)],
+    )
+}
+
+/// [`resolved_token_spans`] with the space's name, already cut to its width,
+/// drawn by `name_spans`.
+// The row's styles, one per kind of token; a struct would only rename them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolved_token_spans_with(
+    resolved: &[ResolvedToken],
+    state_icon: (&str, Style),
+    state_text_style: Style,
+    workspace_style: Style,
+    secondary_style: Style,
+    custom_style: Style,
+    palette: &Palette,
+    max_width: usize,
+    name_spans: impl Fn(String, Style) -> Vec<Span<'static>>,
+) -> Vec<Span<'static>> {
     let fixed_widths = resolved
         .iter()
         .map(|token| match &token.kind {
@@ -311,7 +339,7 @@ pub(crate) fn resolved_token_spans(
                 cut(token, text, budgets[index]),
                 apply_token_style(state_text_style, token.style),
             )),
-            ResolvedTokenKind::Workspace(text) => spans.push(Span::styled(
+            ResolvedTokenKind::Workspace(text) => spans.extend(name_spans(
                 cut(token, text, budgets[index]),
                 apply_token_style(workspace_style, token.style),
             )),
