@@ -163,7 +163,10 @@ switch_workspace = ["prefix+a"]
         super::super::sidebar::render_workspace_rows(
             &mut buffer,
             area,
-            crate::api::schema::AgentStatus::Working,
+            super::super::sidebar::SpaceRowState {
+                status: crate::api::schema::AgentStatus::Working,
+                turns: false,
+            },
             &config,
             &entry,
             rows,

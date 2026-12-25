@@ -45,6 +45,7 @@ against an attacker.
 ## What you need not worry about
 
 These are the over-cautious moves that cost work and protect nothing here:
+
 - Authenticating sessions to each other, per-pane access lists, encrypting the local socket, isolating panes from one
   another (R5, R20).
 - Privacy of pane content between the user's own sessions (R14).
@@ -59,6 +60,7 @@ These are the over-cautious moves that cost work and protect nothing here:
 ## What is worth flagging in a review
 
 Tell `security`; only a P0 holds a ship.
+
 - The socket's permissions loosened, a listener on a network port, or a machine link without enrollment.
 - Typing without an instance check, control bytes reaching a PTY, or text from one pane typed into another.
 - Pane content or a secret leaving the machine.

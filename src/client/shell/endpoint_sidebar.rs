@@ -229,6 +229,14 @@ pub(super) fn render_collapsed(
                     );
                 }
                 let stale = endpoint.status != ClientEndpointStatus::Online;
+                let turns = !stale
+                    && super::sidebar::space_icon_turns(
+                        snapshot,
+                        workspace,
+                        workspace.agent_status,
+                        &std::collections::HashSet::new(),
+                    );
+                hits.space_icon_turns |= turns;
                 // Merged rows lead with the machine's initial where per-host
                 // rows have a space: {initial}{jump}{icon}.
                 let lead = if merged {
@@ -273,7 +281,7 @@ pub(super) fn render_collapsed(
                     rect.x.saturating_add(number_width),
                     rect.y,
                     rect.width.saturating_sub(number_width),
-                    config.state_icon(workspace.agent_status),
+                    config.space_state_icon(workspace.agent_status, turns),
                     Style::default()
                         .fg(if stale {
                             palette.overlay0
@@ -616,10 +624,19 @@ pub(super) fn render_expanded(
                     rect,
                     exempt: selected || (endpoint_active && workspace.focused),
                 });
+                // Cached spaces of a machine that is not online stand still.
+                let turns = endpoint.status == ClientEndpointStatus::Online
+                    && super::sidebar::space_icon_turns(
+                        snapshot,
+                        workspace,
+                        status,
+                        collapsed_groups,
+                    );
+                hits.space_icon_turns |= turns;
                 super::sidebar::render_workspace_rows(
                     buffer,
                     content,
-                    status,
+                    super::sidebar::SpaceRowState { status, turns },
                     config,
                     entry,
                     tokens,

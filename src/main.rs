@@ -435,8 +435,9 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Expanded agent rows. Built-ins are state_icon, space_icon, state_text, machine, workspace,
 # tab, pane, agent, terminal_title, and terminal_title_stripped. space_icon draws the
 # icon and colour of the agent's space (`herdr workspace appearance`).
-# Working icon in agent rows: "on" steps a spinner on a slow shared tick while
-# any agent is working (the tick is armed only then); "off" keeps the static
+# Working icon in agent and space rows: "on" steps a spinner (agents) and turns a half
+# moon (spaces) on a slow shared tick while any agent is working (the tick is armed only
+# then; a space whose agents only wait for background work stands still); "off" keeps the static
 # working glyph. status_spinner_ms is the frame interval, clamped to 50..=2000.
 # status_spinner = "on"
 # status_spinner_ms = 200

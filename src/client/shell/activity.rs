@@ -59,7 +59,12 @@ impl ClientShellState {
                     .and_then(|e| e.snapshot.as_deref())
                     .is_some_and(|snapshot| has_background(snapshot, id))
             });
-        if !(local_working || remote_working || local_background || remote_background) {
+        if !(local_working
+            || remote_working
+            || local_background
+            || remote_background
+            || self.hits.space_icon_turns)
+        {
             self.activity_deadline = None;
             return false;
         }
