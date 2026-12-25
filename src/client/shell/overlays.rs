@@ -118,7 +118,8 @@ pub(crate) fn render_client_overlay(
         | ClientShellOverlay::TodoBoard(_)
         | ClientShellOverlay::MovePicker(_)
         | ClientShellOverlay::WorkPanel(_)
-        | ClientShellOverlay::Palette(_) => None,
+        | ClientShellOverlay::Palette(_)
+        | ClientShellOverlay::SidebarSearch(_) => None,
     }
 }
 

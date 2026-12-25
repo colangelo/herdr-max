@@ -64,7 +64,7 @@ fn fast_path_blocker(
         Some("client_surface_patch.fallback.pane_labels")
     } else if state.mode != ClientShellMode::Terminal {
         Some("client_surface_patch.fallback.mode")
-    } else if state.overlay.is_some() {
+    } else if state.overlay.is_some() && state.sidebar_search_cursor().is_none() {
         Some("client_surface_patch.fallback.overlay")
     } else if state.endpoint_error.is_some() {
         Some("client_surface_patch.fallback.endpoint_error")
@@ -190,15 +190,18 @@ impl ClientShellState {
                     cells: row.cells.clone(),
                 })
                 .collect(),
-            cursor: patch
-                .cursor
-                .clone()
-                .map(|cursor| crate::protocol::CursorState {
-                    x: area.x.saturating_add(cursor.x),
-                    y: area.y.saturating_add(cursor.y),
-                    visible: cursor.visible,
-                    shape: cursor.shape,
-                }),
+            // The caret stays in the sidebar's search field while it is in use.
+            cursor: self.sidebar_search_cursor().or_else(|| {
+                patch
+                    .cursor
+                    .clone()
+                    .map(|cursor| crate::protocol::CursorState {
+                        x: area.x.saturating_add(cursor.x),
+                        y: area.y.saturating_add(cursor.y),
+                        visible: cursor.visible,
+                        shape: cursor.shape,
+                    })
+            }),
         });
         if let Some(area) = fast_path_area {
             let applied = self

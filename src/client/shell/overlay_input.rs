@@ -249,6 +249,7 @@ impl ClientShellState {
             suspended_todo_edit,
             content_width: 0,
             status_width: 0,
+            search_use: self.search_use_now(),
         };
         let rows =
             render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, &navigator);
@@ -346,7 +347,7 @@ impl ClientShellState {
     }
 
     pub(super) fn accept_navigator_selection(&mut self, outcome: &mut ClientShellInput) {
-        let target = self.overlay.as_ref().and_then(|overlay| match overlay {
+        let picked = self.overlay.as_ref().and_then(|overlay| match overlay {
             ClientShellOverlay::Navigator(navigator) => {
                 let rows = render::client_navigator_rows(
                     &self.endpoints,
@@ -354,10 +355,11 @@ impl ClientShellState {
                     navigator,
                 );
                 super::aggregate_navigation::selected_navigator_target(&rows, navigator)
+                    .map(|target| (target, navigator.query.as_str().to_owned()))
             }
             _ => None,
         });
-        let Some(target) = target else {
+        let Some((target, query)) = picked else {
             return;
         };
         if matches!(
@@ -371,7 +373,7 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         }
-        let activated = match target {
+        let activated = match target.clone() {
             ClientNavigatorTarget::ClearLink => false,
             ClientNavigatorTarget::Machine { endpoint_id } => {
                 self.activate_endpoint(endpoint_id, outcome)
@@ -395,6 +397,7 @@ impl ClientShellState {
         };
         if activated {
             self.overlay = None;
+            self.record_search_pick(&query, &target, std::time::SystemTime::now());
         }
         outcome.repaint = true;
     }
@@ -541,6 +544,9 @@ impl ClientShellState {
         if self.insert_palette_text(text) {
             return true;
         }
+        if self.insert_sidebar_search_text(text) {
+            return true;
+        }
         if self.insert_todo_board_text(text) {
             return true;
         }
@@ -591,6 +597,9 @@ impl ClientShellState {
                 return self.route_move_picker_key(key, outcome)
             }
             Some(ClientShellOverlay::Palette(_)) => return self.route_palette_key(key, outcome),
+            Some(ClientShellOverlay::SidebarSearch(_)) => {
+                return self.route_sidebar_search_key(key, outcome)
+            }
             Some(ClientShellOverlay::WorkPanel(_)) => {
                 return self.route_work_panel_key(key, outcome)
             }

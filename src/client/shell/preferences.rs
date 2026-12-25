@@ -1,4 +1,5 @@
 use std::{
+    io::Write as _,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -61,12 +62,18 @@ pub(super) fn load(path: &Path) -> Option<ClientChromePreferences> {
 }
 
 pub(super) fn store(path: &Path, preferences: ClientChromePreferences) -> Result<(), String> {
+    replace_state_file(path, &preferences)
+}
+
+/// Writes `state` as JSON to a file only the user can read, and puts it at
+/// `path` in one step.
+pub(super) fn replace_state_file(path: &Path, state: &impl Serialize) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("invalid client shell state path: {}", path.display()))?;
     std::fs::create_dir_all(parent)
         .map_err(|error| format!("failed to create client shell state directory: {error}"))?;
-    let content = serde_json::to_vec_pretty(&preferences)
+    let content = serde_json::to_vec_pretty(state)
         .map_err(|error| format!("failed to encode client shell state: {error}"))?;
     let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
     let mut temp_name = path
@@ -75,8 +82,12 @@ pub(super) fn store(path: &Path, preferences: ClientChromePreferences) -> Result
         .to_os_string();
     temp_name.push(format!(".tmp-{}-{sequence}", std::process::id()));
     let temp_path = parent.join(temp_name);
-    std::fs::write(&temp_path, content)
-        .map_err(|error| format!("failed to write client shell state: {error}"))?;
+    crate::platform::create_private_state_file(&temp_path)
+        .and_then(|mut file| file.write_all(&content))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&temp_path);
+            format!("failed to write client shell state: {error}")
+        })?;
     std::fs::rename(&temp_path, path).map_err(|error| {
         let _ = std::fs::remove_file(&temp_path);
         format!("failed to replace client shell state: {error}")

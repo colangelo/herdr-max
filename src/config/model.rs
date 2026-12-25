@@ -795,6 +795,8 @@ pub struct KeysConfig {
     /// Open the command bar: every herdr command with its shortcut, and send a message to a
     /// session. Default: "prefix+:".
     pub command_palette: BindingConfig,
+    /// Focus the search field on top of the sidebar. Default: "prefix+ctrl+k".
+    pub sidebar_search: BindingConfig,
     /// Show every pane's number, address, name and size in characters, and the
     /// window size, until the next key or for 3 seconds. Default: "prefix+i".
     pub display_panes: BindingConfig,
@@ -855,7 +857,7 @@ pub struct KeysConfig {
     pub copy_mode_page_up: BindingConfig,
     /// Enter copy mode and scroll up half a page. Default: "prefix+ctrl+u".
     pub copy_mode_half_page_up: BindingConfig,
-    /// Enter copy mode and scroll the viewport up one line. Default: "prefix+ctrl+k".
+    /// Enter copy mode and scroll the viewport up one line. Unset by default.
     pub copy_mode_line_up: BindingConfig,
     /// Scroll the focused pane down a page. Default: "prefix+pagedown"
     pub copy_mode_page_down: BindingConfig,
@@ -998,6 +1000,8 @@ pub(crate) struct KeysConfigOverlay {
     open_work_panel: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     command_palette: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sidebar_search: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     display_panes: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1195,6 +1199,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(open_todo_board);
         apply_field!(open_work_panel);
         apply_field!(command_palette);
+        apply_field!(sidebar_search);
         apply_field!(display_panes);
         apply_field!(info_mode);
         apply_field!(previous_workspace);
@@ -1330,6 +1335,7 @@ impl KeysConfig {
         copy_effective_action_field!(open_todo_board, keybinds.open_todo_board);
         copy_effective_action_field!(open_work_panel, keybinds.open_work_panel);
         copy_effective_action_field!(command_palette, keybinds.command_palette);
+        copy_effective_action_field!(sidebar_search, keybinds.sidebar_search);
         copy_effective_action_field!(display_panes, keybinds.display_panes);
         copy_effective_action_field!(info_mode, keybinds.info_mode);
         copy_effective_action_field!(previous_workspace, keybinds.previous_workspace);
@@ -1719,6 +1725,9 @@ pub struct UiConfig {
     /// Look of the headers, edge rows, tabs and counters: "plain" (default) or
     /// "color".
     pub bar_style: BarStyleConfig,
+    /// Keep the search field on top of the sidebar on screen. Off, it shows
+    /// only while it is in use.
+    pub sidebar_search: bool,
     /// How far the fog lifts the rows next to a hidden edge, in percent of the
     /// way from the background to the text colour, nearest row first. 0 to 2
     /// entries, each clamped to 0..=60; 0 (or no entry) means no fog on that
@@ -2112,6 +2121,7 @@ impl Default for KeysConfig {
             open_todo_board: BindingConfig::empty(),
             open_work_panel: BindingConfig::empty(),
             command_palette: BindingConfig::one("prefix+:"),
+            sidebar_search: BindingConfig::one("prefix+ctrl+k"),
             display_panes: BindingConfig::one("prefix+i"),
             info_mode: BindingConfig::one("alt+i"),
             previous_workspace: BindingConfig::empty(),
@@ -2140,7 +2150,7 @@ impl Default for KeysConfig {
             copy_mode: BindingConfig::one("prefix+["),
             copy_mode_page_up: BindingConfig::one("prefix+pageup"),
             copy_mode_half_page_up: BindingConfig::one("prefix+ctrl+u"),
-            copy_mode_line_up: BindingConfig::one("prefix+ctrl+k"),
+            copy_mode_line_up: BindingConfig::empty(),
             copy_mode_page_down: BindingConfig::one("prefix+pagedown"),
             copy_mode_half_page_down: BindingConfig::one("prefix+ctrl+d"),
             copy_mode_line_down: BindingConfig::one("prefix+ctrl+j"),
@@ -2255,6 +2265,7 @@ impl Default for UiConfig {
             sidebar_active_border: SidebarActiveBorderConfig::Off,
             sidebar_overflow: SidebarOverflowConfig::default(),
             bar_style: BarStyleConfig::default(),
+            sidebar_search: false,
             sidebar_fog: vec![17, 7],
             sidebar_fog_tint: 70,
             sidebar_fog_style: "lift".to_string(),
@@ -2809,6 +2820,13 @@ idle = "#4ade80"
                 toml::from_str(&format!("[ui]\nbar_style = \"{value}\"\n")).unwrap();
             assert_eq!(config.ui.bar_style, style);
         }
+    }
+
+    #[test]
+    fn sidebar_search_parses_and_defaults_to_off() {
+        assert!(!Config::default().ui.sidebar_search);
+        let config: Config = toml::from_str("[ui]\nsidebar_search = true\n").unwrap();
+        assert!(config.ui.sidebar_search);
     }
 
     #[test]

@@ -209,6 +209,11 @@ pub(crate) fn command_table(
                     "session navigator",
                 ),
                 act(
+                    KeybindAction::SidebarSearch,
+                    binding_label(&keybinds.sidebar_search),
+                    "search spaces and agents",
+                ),
+                act(
                     KeybindAction::NewWorkspace,
                     binding_label(&keybinds.new_workspace),
                     "new workspace",
@@ -608,6 +613,18 @@ pub(crate) fn command_table(
         ],
     ));
     groups.push((
+        "sidebar search",
+        vec![
+            entry("type", "filter the spaces and the agents"),
+            entry(
+                "up / down / ctrl+k / ctrl+j / ctrl+p / ctrl+n",
+                "previous / next result",
+            ),
+            entry("enter / click", "go to the result"),
+            entry("esc", "clear the query / close"),
+        ],
+    ));
+    groups.push((
         "move pane picker",
         vec![
             entry("enter / click", "move pane there"),
@@ -881,6 +898,7 @@ mod tests {
                 "panes",
                 "pane todos",
                 "notification center",
+                "sidebar search",
                 "move pane picker",
                 "space icon picker",
                 "command palette",
@@ -911,6 +929,13 @@ mod tests {
             Some(CommandAction::Run(KeybindAction::CommandPalette))
         ));
         assert_eq!(row(&table, "command palette").key, "prefix+:");
+        let search = row(&table, "search spaces and agents");
+        assert!(matches!(
+            search.action,
+            Some(CommandAction::Run(KeybindAction::SidebarSearch))
+        ));
+        assert_eq!(search.key, "prefix+ctrl+k");
+        assert_eq!(row(&table, "scroll line up").key, "unset");
         assert!(matches!(
             row(&table, "switch workspace 1-9").action,
             Some(CommandAction::Indexed(make)) if matches!(make(2), KeybindAction::SwitchWorkspace(2))

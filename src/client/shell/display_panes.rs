@@ -416,8 +416,12 @@ pub(super) fn paint(
             .render(bar, buffer);
     }
     if !state.sidebar_collapsed {
+        let (_, lists) = super::sidebar_search::split_sidebar(
+            layout.sidebar,
+            state.sidebar_search_row_shown(layout),
+        );
         let (spaces, agents) =
-            crate::ui::expanded_sidebar_sections(layout.sidebar, state.sidebar_section_split);
+            crate::ui::expanded_sidebar_sections(lists, state.sidebar_section_split);
         for section in [spaces, agents] {
             let text = format!(" {}x{} ", section.width, section.height);
             let width = super::render::display_width(&text);

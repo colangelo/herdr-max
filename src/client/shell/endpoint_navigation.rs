@@ -260,7 +260,7 @@ impl ClientShellState {
     }
 
     /// Selecting a machine that is waiting to reconnect asks for an attempt now.
-    fn select_unready_machine(
+    pub(super) fn select_unready_machine(
         &mut self,
         endpoint_id: &ClientEndpointId,
         outcome: &mut ClientShellInput,
