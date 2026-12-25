@@ -1,7 +1,7 @@
-use super::render::display_width;
 use super::*;
-use crate::config::NotificationCenterPositionConfig;
+use crate::config::{BarStyleConfig, NotificationCenterPositionConfig};
 use crate::ui::{todo_priority_color, TodoDisplaySummary};
+use ratatui::text::Line;
 
 fn label(glyph: char, count: usize) -> String {
     match count {
@@ -10,15 +10,10 @@ fn label(glyph: char, count: usize) -> String {
         _ => format!(" {glyph} 99+ "),
     }
 }
-fn notification(snapshot: &ClientShellSnapshot) -> Option<usize> {
-    Some(
-        snapshot
-            .resource_facts
-            .as_ref()?
-            .notifications
-            .as_ref()?
-            .unread,
-    )
+fn notification(
+    snapshot: &ClientShellSnapshot,
+) -> Option<&crate::protocol::ClientNotificationSummary> {
+    snapshot.resource_facts.as_ref()?.notifications.as_ref()
 }
 fn todos(snapshot: &ClientShellSnapshot) -> Option<TodoDisplaySummary> {
     let mut summary = TodoDisplaySummary::default();
@@ -64,19 +59,77 @@ fn work(snapshot: &ClientShellSnapshot) -> Option<WorkSummary> {
     Some(summary)
 }
 
-fn paint_notification(buffer: &mut Buffer, rect: Rect, unread: usize, p: &Palette, floating: bool) {
-    let style = if unread > 0 {
+/// The notification indicator as it is drawn; its width is its hit area.
+fn notification_label(
+    summary: &crate::protocol::ClientNotificationSummary,
+    config: &ClientShellConfig,
+    floating: bool,
+) -> Line<'static> {
+    let p = &config.palette;
+    let quiet = if floating { p.overlay0 } else { p.overlay1 };
+    if config.bar_style == BarStyleConfig::Color {
+        return color_top_bar::bell(summary, p, quiet);
+    }
+    let style = if summary.unread > 0 {
         Style::default().fg(p.accent).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(if floating { p.overlay0 } else { p.overlay1 })
+        Style::default().fg(quiet)
     };
-    buffer.set_stringn(
-        rect.x,
-        rect.y,
-        label('и', unread),
-        usize::from(rect.width),
-        style,
-    );
+    Line::styled(label('и', summary.unread), style)
+}
+
+/// The todo count as it is drawn.
+fn todo_label(summary: &TodoDisplaySummary, config: &ClientShellConfig) -> Line<'static> {
+    let style = if summary.open > 0 {
+        Style::default()
+            .fg(todo_priority_color(
+                summary.priority,
+                &config.palette,
+                config.todo_color,
+            ))
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(config.palette.overlay1)
+    };
+    let text = match config.bar_style {
+        BarStyleConfig::Plain => label('τ', summary.open),
+        BarStyleConfig::Color => color_top_bar::count(color_top_bar::TODO_ICON, summary.open),
+    };
+    Line::styled(text, style)
+}
+
+/// The work count as it is drawn: yellow while a write is held for a decision
+/// (it needs a look), accent while writes wait for the store.
+fn work_label(summary: &WorkSummary, config: &ClientShellConfig) -> Line<'static> {
+    let color = config.bar_style == BarStyleConfig::Color;
+    let style = if summary.conflicts > 0 {
+        Style::default()
+            .fg(config.palette.yellow)
+            .add_modifier(Modifier::BOLD)
+    } else if summary.pending > 0 {
+        Style::default().fg(config.palette.accent)
+    } else if color && summary.open > 0 {
+        Style::default().fg(config.palette.teal)
+    } else {
+        Style::default().fg(config.palette.overlay1)
+    };
+    let text = if color {
+        color_top_bar::count(color_top_bar::WORK_ICON, summary.open)
+    } else {
+        label('ω', summary.open)
+    };
+    Line::styled(text, style)
+}
+
+/// Draw `line` at the right end of `area`, which shrinks by its width.
+fn paint_trailing(buffer: &mut Buffer, area: &mut Rect, line: &Line<'_>) -> Rect {
+    let width = u16::try_from(line.width())
+        .unwrap_or(u16::MAX)
+        .min(area.width);
+    let rect = Rect::new(area.right() - width, area.y, width, 1);
+    buffer.set_line(rect.x, rect.y, line, rect.width);
+    area.width -= width;
+    rect
 }
 
 /// Reserve independent trailing hit areas before tabs and plugin status badges.
@@ -93,59 +146,22 @@ pub(super) fn paint_bar(
         return remaining;
     }
     if config.notification_center_position == NotificationCenterPositionConfig::TopRight {
-        if let Some(unread) = notification(snapshot) {
-            let width = display_width(&label('и', unread)).min(remaining.width);
-            let rect = Rect::new(remaining.right() - width, remaining.y, width, 1);
-            paint_notification(buffer, rect, unread, &config.palette, false);
-            hits.notification_indicator = rect;
-            remaining.width -= width;
+        if let Some(summary) = notification(snapshot) {
+            let line = notification_label(summary, config, false);
+            hits.notification_indicator = paint_trailing(buffer, &mut remaining, &line);
         }
     }
     if let Some(summary) = todos(snapshot) {
-        let width = display_width(&label('τ', summary.open)).min(remaining.width);
-        let rect = Rect::new(remaining.right() - width, remaining.y, width, 1);
-        if width > 0 {
-            let style = if summary.open > 0 {
-                Style::default()
-                    .fg(todo_priority_color(
-                        summary.priority,
-                        &config.palette,
-                        config.todo_color,
-                    ))
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(config.palette.overlay1)
-            };
-            buffer.set_stringn(
-                rect.x,
-                rect.y,
-                label('τ', summary.open),
-                usize::from(rect.width),
-                style,
-            );
+        let rect = paint_trailing(buffer, &mut remaining, &todo_label(&summary, config));
+        if !rect.is_empty() {
             hits.todo_board = rect;
-            remaining.width -= width;
         }
     }
-    // The work count sits left of the todo count: yellow while a write is held
-    // for a decision (it needs a look), accent while writes wait for the store.
+    // The work count sits left of the todo count.
     if let Some(summary) = work(snapshot) {
-        let text = label('ω', summary.open);
-        let width = display_width(&text).min(remaining.width);
-        let rect = Rect::new(remaining.right() - width, remaining.y, width, 1);
-        if width > 0 {
-            let style = if summary.conflicts > 0 {
-                Style::default()
-                    .fg(config.palette.yellow)
-                    .add_modifier(Modifier::BOLD)
-            } else if summary.pending > 0 {
-                Style::default().fg(config.palette.accent)
-            } else {
-                Style::default().fg(config.palette.overlay1)
-            };
-            buffer.set_stringn(rect.x, rect.y, text, usize::from(rect.width), style);
+        let rect = paint_trailing(buffer, &mut remaining, &work_label(&summary, config));
+        if !rect.is_empty() {
             hits.work_count = rect;
-            remaining.width -= width;
         }
     }
     remaining
@@ -161,15 +177,14 @@ pub(super) fn paint_floating(
     {
         return None;
     }
-    let unread = notification(snapshot)?;
-    let width = display_width(&label('и', unread)).min(buffer.area.width);
-    let rect = Rect::new(
-        buffer.area.right() - width,
+    let line = notification_label(notification(snapshot)?, config, true);
+    let mut last_row = Rect::new(
+        buffer.area.x,
         buffer.area.bottom() - 1,
-        width,
+        buffer.area.width,
         1,
     );
-    paint_notification(buffer, rect, unread, &config.palette, true);
+    let rect = paint_trailing(buffer, &mut last_row, &line);
     hits.notification_indicator = rect;
     Some(rect)
 }

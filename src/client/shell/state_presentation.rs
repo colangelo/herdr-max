@@ -56,18 +56,22 @@ pub(super) fn row_rank(
     status: AgentStatus,
     background: Background,
 ) -> u8 {
-    let in_background = if status == AgentStatus::Working {
-        background.work
-    } else {
-        background.active()
-    };
-    order.rank(status, in_background)
+    order.rank(status, background.takes_slot(status))
 }
 
 impl Background {
     /// Whether the row has any background activity.
     pub(super) fn active(self) -> bool {
         self.work || self.count > 0
+    }
+
+    /// Whether a row in `status` belongs in the `background` slot.
+    pub(super) fn takes_slot(self, status: AgentStatus) -> bool {
+        if status == AgentStatus::Working {
+            self.work
+        } else {
+            self.active()
+        }
     }
 
     pub(super) fn from_snapshot(snapshot: &ClientShellSnapshot, pane_id: &str) -> Self {
@@ -144,6 +148,17 @@ impl StatePresentation {
         self.background_mark
     }
 
+    /// The still glyph of background work, for a count of such rows.
+    pub(super) fn background_icon(&self) -> &str {
+        self.symbols
+            .background
+            .as_deref()
+            .unwrap_or(match self.background_mark {
+                BackgroundMarkConfig::Braille => "·",
+                _ => "■",
+            })
+    }
+
     pub(super) fn icon(&self, status: AgentStatus, style: StatusIndicatorStyle) -> &str {
         let glyph = match status {
             AgentStatus::Working => &self.symbols.working,
@@ -173,7 +188,7 @@ impl StatePresentation {
         if self.braille(status, background) {
             // A still spinner keeps the small dot; a running one blinks the count.
             return match frame {
-                None => self.symbols.background.as_deref().unwrap_or("·"),
+                None => self.background_icon(),
                 Some(frame)
                     if frame % BRAILLE_CYCLE_TICKS < BRAILLE_CYCLE_TICKS - BRAILLE_OFF_TICKS =>
                 {

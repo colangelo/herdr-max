@@ -14,7 +14,10 @@ pub(super) use overlays::navigator_columns;
 pub(super) use overlays::navigator_status_measure;
 pub(super) use overlays::{render_client_overlay, render_context_menu, render_global_menu};
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
-pub(super) use tabs::{render_tab_bar, tab_bar_status_width};
+pub(super) use tabs::{
+    notification_text, render_tab_bar, tab_bar_status_width, TabBarNotification,
+    NOTIFICATION_CHIP_MAX_WIDTH,
+};
 
 pub(in crate::client::shell) fn render_sidebar_background(
     buffer: &mut Buffer,
@@ -352,7 +355,20 @@ pub(super) fn render_shell(
             state.tab_scroll,
             state.reveal_focused_tab,
             state.tab_drag_insert_index,
-            state.tab_bar_notification,
+            state
+                .tab_bar_notification
+                .map(|notification| TabBarNotification {
+                    notification,
+                    snapshot: if &notification.endpoint_id == state.active_endpoint_id {
+                        Some(snapshot)
+                    } else {
+                        state
+                            .endpoints
+                            .iter()
+                            .find(|endpoint| endpoint.endpoint_id == notification.endpoint_id)
+                            .and_then(|endpoint| endpoint.snapshot.as_deref())
+                    },
+                }),
             &mut hits,
         );
     }

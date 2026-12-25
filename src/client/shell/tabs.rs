@@ -1,9 +1,17 @@
+use super::color_top_bar::SpaceLook;
 use super::*;
 use ratatui::style::Color;
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
 const MIN_TAB_STRIP_WIDTH: u16 =
     MIN_TAB_WIDTH + NEW_TAB_WIDTH + TAB_SCROLL_BUTTON_WIDTH.saturating_mul(2);
+
+/// The notification the tab bar shows and the spaces of the machine that sent
+/// it, which need not be the one the bar belongs to.
+pub(in crate::client::shell) struct TabBarNotification<'a> {
+    pub(in crate::client::shell) notification: &'a ClientVisibleNotification,
+    pub(in crate::client::shell) snapshot: Option<&'a ClientShellSnapshot>,
+}
 
 pub(crate) fn render_tab_bar(
     buffer: &mut Buffer,
@@ -13,12 +21,30 @@ pub(crate) fn render_tab_bar(
     tab_scroll: &mut usize,
     reveal_focused_tab: &mut bool,
     tab_drag_insert_index: Option<usize>,
-    notification: Option<&ClientVisibleNotification>,
+    notification: Option<TabBarNotification<'_>>,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
-    let chip = notification.map(|notification| NotificationChip::new(notification, palette));
-    let block = StatusBlock::new(snapshot, chip.as_ref());
+    // `ui.bar_style = "color"`: coloured text on the bar instead of fills.
+    let color = config.bar_style == crate::config::BarStyleConfig::Color;
+    let chip = notification.map(|shown| {
+        if color {
+            NotificationChip::Coloured(super::color_top_bar::notification_chip(
+                &shown.notification.event,
+                shown.snapshot,
+                palette,
+            ))
+        } else {
+            NotificationChip::filled(shown.notification, palette)
+        }
+    });
+    let space = color
+        .then(|| {
+            let workspace_id = snapshot.focused_workspace_id.as_deref()?;
+            SpaceLook::find(snapshot, workspace_id)
+        })
+        .flatten();
+    let block = StatusBlock::new(snapshot, chip);
     buffer.set_style(area, Style::default().bg(palette.panel_bg));
     let area = super::tab_indicators::paint_bar(buffer, area, snapshot, config, hits);
     let tabs = snapshot
@@ -29,8 +55,12 @@ pub(crate) fn render_tab_bar(
     let desired_widths = tabs
         .iter()
         .map(|tab| {
-            let label = tab_label(tab);
-            display_width(&label).saturating_add(4).max(MIN_TAB_WIDTH)
+            let width = display_width(&tab_label(tab, space.as_ref()));
+            if color {
+                width.saturating_add(2)
+            } else {
+                width.saturating_add(4).max(MIN_TAB_WIDTH)
+            }
         })
         .collect::<Vec<_>>();
     let content = tab_bar_content_area(&block, area);
@@ -97,7 +127,7 @@ pub(crate) fn render_tab_bar(
     let mut first_visible = None;
     let mut last_visible = None;
     for (index, tab) in tabs.iter().enumerate().skip(*tab_scroll) {
-        let name = tab_label(tab);
+        let name = tab_label(tab, space.as_ref());
         let desired = desired_widths[index];
         let remaining = tab_right.saturating_sub(x);
         let width = desired.min(remaining);
@@ -105,7 +135,16 @@ pub(crate) fn render_tab_bar(
             break;
         }
         let rect = Rect::new(x, area.y, width, 1);
-        let style = if tab.focused {
+        let style = if color {
+            let base = Style::default().bg(palette.panel_bg);
+            if tab.focused {
+                let own = space.as_ref().and_then(|space| space.colour);
+                base.fg(own.unwrap_or(palette.accent))
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                base.fg(palette.overlay0)
+            }
+        } else if tab.focused {
             let base = Style::default()
                 .fg(palette.accent_foreground())
                 .bg(palette.accent);
@@ -120,7 +159,9 @@ pub(crate) fn render_tab_bar(
             Style::default().fg(palette.overlay0).bg(palette.surface0)
         };
         let padding = width.saturating_sub(display_width(&name));
-        let left = padding / 2;
+        // A coloured tab keeps its first blank when it is cut, so the `…` of a
+        // scrolled strip never covers its icon.
+        let left = if color { 1 } else { padding / 2 };
         let text = format!(
             "{empty:left$}{name}{empty:right_padding$}",
             empty = "",
@@ -178,7 +219,14 @@ pub(crate) fn render_tab_bar(
             area.y,
             hits.new_tab.width,
             " + ",
-            Style::default().fg(palette.overlay1).bg(palette.panel_bg),
+            if color {
+                Style::default()
+                    .fg(palette.green)
+                    .bg(palette.panel_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(palette.overlay1).bg(palette.panel_bg)
+            },
         );
     }
 
@@ -261,6 +309,10 @@ enum StatusPart {
         index: usize,
         text: String,
     },
+    /// The notification as coloured text (`ui.bar_style = "color"`).
+    Notification {
+        index: usize,
+    },
 }
 
 /// The glyph of the chip look's arrow and notch: a left-pointing wedge, as
@@ -295,29 +347,25 @@ fn arrow_direction(separator: &str) -> Option<ArrowDirection> {
 }
 
 /// The visible notification as the tab bar's `notification` entry draws it
-/// (fork issue 509): the one-line text and the colour of its dot.
-pub(super) struct NotificationChip {
-    pub(super) value: String,
-    pub(super) colour: Color,
+/// (fork issue 509).
+enum NotificationChip {
+    /// The one-line text and the colour of its dot, which is also its fill.
+    Filled { value: String, colour: Color },
+    /// Coloured text on the bar (`ui.bar_style = "color"`).
+    Coloured(super::color_top_bar::ColourChip),
 }
 
 /// The longest value the notification chip shows, in cells.
-const NOTIFICATION_CHIP_MAX_WIDTH: usize = 40;
+pub(in crate::client::shell) const NOTIFICATION_CHIP_MAX_WIDTH: usize = 40;
 
 impl NotificationChip {
-    pub(super) fn new(notification: &ClientVisibleNotification, palette: &Palette) -> Self {
+    fn filled(notification: &ClientVisibleNotification, palette: &Palette) -> Self {
         let event = &notification.event;
-        let mut value = event.title.lines().next().unwrap_or_default().to_owned();
-        if let Some(body) = event
-            .body
-            .as_deref()
-            .and_then(|body| body.lines().find(|line| !line.trim().is_empty()))
-        {
-            value.push_str(" · ");
-            value.push_str(body.trim());
-        }
-        Self {
-            value: crate::ui::text::truncate_end(&value, NOTIFICATION_CHIP_MAX_WIDTH),
+        Self::Filled {
+            value: crate::ui::text::truncate_end(
+                &notification_text(event),
+                NOTIFICATION_CHIP_MAX_WIDTH,
+            ),
             colour: match event.kind {
                 SemanticNotificationKind::NeedsAttention => palette.red,
                 SemanticNotificationKind::Finished => palette.blue,
@@ -325,6 +373,28 @@ impl NotificationChip {
             },
         }
     }
+}
+
+/// A notification on one line: its title and the first line of its body.
+pub(in crate::client::shell) fn notification_text(event: &SemanticNotification) -> String {
+    let mut text = event.title.lines().next().unwrap_or_default().to_owned();
+    if let Some(body) = event
+        .body
+        .as_deref()
+        .and_then(|body| body.lines().find(|line| !line.trim().is_empty()))
+    {
+        text.push_str(" · ");
+        text.push_str(body.trim());
+    }
+    text
+}
+
+/// How the merged notification is drawn.
+enum NotificationLook {
+    /// An entry like the others, filled with this colour.
+    Filled(Color),
+    /// This text, on the bar.
+    Coloured(ratatui::text::Line<'static>),
 }
 
 /// The status block's data: the snapshot's segments with the visible
@@ -338,12 +408,12 @@ struct StatusBlock {
     /// The `chip` look and its value area colours (fork issue 508); the
     /// colours are `None` when the client cannot read them.
     chip: Option<(Option<Color>, Option<Color>)>,
-    /// The notification segment and the colour of its dot.
-    notification: Option<(usize, Color)>,
+    /// The notification segment and how it is drawn.
+    notification: Option<(usize, NotificationLook)>,
 }
 
 impl StatusBlock {
-    fn new(snapshot: &ClientShellSnapshot, notification: Option<&NotificationChip>) -> Self {
+    fn new(snapshot: &ClientShellSnapshot, notification: Option<NotificationChip>) -> Self {
         let facts = snapshot.resource_facts.as_ref();
         let parse =
             |value: &Option<String>| value.as_deref().and_then(crate::config::try_parse_color);
@@ -356,23 +426,35 @@ impl StatusBlock {
             .and_then(|facts| facts.tab_bar_styles.clone())
             .filter(|styles| styles.len() == segments.len());
         let mut merged = None;
-        if let (Some(chip_value), Some(slot)) = (
+        if let (Some(notification), Some(slot)) = (
             notification,
             facts.and_then(|facts| facts.tab_bar_notification.as_ref()),
         ) {
             let position = slot.position.min(segments.len());
             let mut style = slot.style.clone();
-            // The chip look holds the icon on the colour: a dot unless the entry has its own.
-            let icon = style
-                .icon
-                .clone()
-                .or_else(|| chip.is_some().then(|| "●".to_owned()));
-            let text = match icon.as_deref() {
-                Some(icon) => format!("{icon}  {}", chip_value.value),
-                None => chip_value.value.clone(),
+            let (text, look) = match notification {
+                NotificationChip::Filled { value, colour } => {
+                    // The chip look holds the icon on the colour: a dot unless the entry has
+                    // its own.
+                    let icon = style
+                        .icon
+                        .clone()
+                        .or_else(|| chip.is_some().then(|| "●".to_owned()));
+                    let text = match icon.as_deref() {
+                        Some(icon) => format!("{icon}  {value}"),
+                        None => value,
+                    };
+                    style.icon = icon.filter(|_| chip.is_some());
+                    style.value_fg = style.value_fg.filter(|_| chip.is_some());
+                    (text, NotificationLook::Filled(colour))
+                }
+                // No fill and no colours of the entry's: only its icon replaces the bell.
+                NotificationChip::Coloured(value) => {
+                    let line = value.line(style.icon.as_deref());
+                    style = Default::default();
+                    (String::new(), NotificationLook::Coloured(line))
+                }
             };
-            style.icon = icon.filter(|_| chip.is_some());
-            style.value_fg = style.value_fg.filter(|_| chip.is_some());
             let mut all = styles.unwrap_or_else(|| vec![Default::default(); segments.len()]);
             all.insert(position, style);
             styles = Some(all);
@@ -383,7 +465,7 @@ impl StatusBlock {
                     accent: false,
                 },
             );
-            merged = Some((position, chip_value.colour));
+            merged = Some((position, look));
         }
         Self {
             segments,
@@ -404,12 +486,23 @@ fn segment_colours(block: &StatusBlock, index: usize) -> (Option<Color>, Option<
     };
     let parse = |value: &Option<String>| value.as_deref().and_then(crate::config::try_parse_color);
     let (fg, mut bg) = (parse(&style.fg), parse(&style.bg));
-    if let Some((slot, colour)) = block.notification {
-        if slot == index {
-            bg = bg.or(Some(colour));
+    if let Some((slot, NotificationLook::Filled(colour))) = &block.notification {
+        if *slot == index {
+            bg = bg.or(Some(*colour));
         }
     }
     (fg, bg)
+}
+
+/// The notification's coloured text, when segment `index` is one.
+fn coloured_notification(
+    block: &StatusBlock,
+    index: usize,
+) -> Option<&ratatui::text::Line<'static>> {
+    match &block.notification {
+        Some((slot, NotificationLook::Coloured(line))) if *slot == index => Some(line),
+        _ => None,
+    }
 }
 
 /// The `chip` look and its value area colours, when the endpoint asked for it
@@ -470,6 +563,10 @@ fn status_parts(block: &StatusBlock, first: usize) -> Vec<StatusPart> {
                 next: Some(index),
             });
         }
+        if coloured_notification(block, index).is_some() {
+            parts.push(StatusPart::Notification { index });
+            continue;
+        }
         let text = &block.segments[index].text;
         parts.push(StatusPart::Segment {
             index,
@@ -497,6 +594,10 @@ fn status_parts(block: &StatusBlock, first: usize) -> Vec<StatusPart> {
 fn chip_status_parts(block: &StatusBlock, first: usize) -> Vec<StatusPart> {
     let mut parts = Vec::new();
     for index in first..block.segments.len() {
+        if coloured_notification(block, index).is_some() {
+            parts.push(StatusPart::Notification { index });
+            continue;
+        }
         let (icon, value) = if block.segments[index].accent {
             (None, block.segments[index].text.as_str())
         } else {
@@ -518,6 +619,10 @@ fn chip_status_parts(block: &StatusBlock, first: usize) -> Vec<StatusPart> {
     parts
 }
 
+fn line_width(line: &ratatui::text::Line<'_>) -> u16 {
+    u16::try_from(line.width()).unwrap_or(u16::MAX)
+}
+
 fn status_parts_width(block: &StatusBlock, parts: &[StatusPart]) -> u16 {
     let separator_width = display_width(&block.separator);
     let arrow_width = display_width(CHIP_ARROW);
@@ -528,6 +633,9 @@ fn status_parts_width(block: &StatusBlock, parts: &[StatusPart]) -> u16 {
             | StatusPart::ChipValue { text, .. } => display_width(text),
             StatusPart::Separator { .. } => separator_width,
             StatusPart::ChipOpen { .. } | StatusPart::ChipNotch { .. } => arrow_width,
+            StatusPart::Notification { index } => {
+                coloured_notification(block, *index).map_or(0, line_width)
+            }
         })
     })
 }
@@ -593,7 +701,7 @@ fn render_tab_bar_status(
         return Rect::default();
     };
     // Where the notification chip ended up: the click target of the toast it replaces.
-    let slot = block.notification.map(|(index, _)| index);
+    let slot = block.notification.as_ref().map(|(index, _)| *index);
     let mut chip_span: Option<(u16, u16)> = None;
     let separator = &block.separator;
     let separator_width = display_width(separator);
@@ -674,6 +782,14 @@ fn render_tab_bar_status(
                 put_text(buffer, x, area.y, width, text, style);
                 x = x.saturating_add(width);
             }
+            StatusPart::Notification { index } => {
+                if let Some(line) = coloured_notification(block, *index) {
+                    let width = line_width(line);
+                    buffer.set_line(x, area.y, line, width);
+                    x = x.saturating_add(width);
+                }
+                last_bg = palette.panel_bg;
+            }
             StatusPart::Separator { prev, next } => {
                 let (left, right) = (fill(*prev), fill(*next));
                 let style = match direction {
@@ -720,7 +836,8 @@ fn render_tab_bar_status(
             | StatusPart::ChipOpen { index }
             | StatusPart::ChipIcon { index, .. }
             | StatusPart::ChipNotch { index }
-            | StatusPart::ChipValue { index, .. } => Some(*index),
+            | StatusPart::ChipValue { index, .. }
+            | StatusPart::Notification { index } => Some(*index),
             StatusPart::Separator { .. } => None,
         };
         if own.is_some() && own == slot {
@@ -813,12 +930,27 @@ fn max_tab_scroll(widths: &[u16], available: u16) -> usize {
     start
 }
 
-fn tab_label(tab: &ClientShellTab) -> String {
-    if tab.zoomed {
-        format!("{} Z", tab.label)
+/// What a tab reads, which also sets its width. `space` is the space of the
+/// tabs with `ui.bar_style = "color"`: a tab without a name of its own then
+/// says the space after its number, and the active one starts with its icon.
+fn tab_label(tab: &ClientShellTab, space: Option<&SpaceLook<'_>>) -> String {
+    let mut label = String::new();
+    if let Some(space) = space {
+        if tab.focused {
+            label.push_str(&space.icon_slot());
+        }
+        label.push_str(&tab.label);
+        if !tab.custom_label {
+            label.push(' ');
+            label.push_str(space.name);
+        }
     } else {
-        tab.label.clone()
+        label.push_str(&tab.label);
     }
+    if tab.zoomed {
+        label.push_str(" Z");
+    }
+    label
 }
 
 #[cfg(test)]

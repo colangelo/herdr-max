@@ -66,7 +66,7 @@ pub(super) fn render_expanded(
         buffer,
         area,
         agent_view_label,
-        rows.len(),
+        rows.iter().map(|row| row.agent.bar_state()),
         config,
         hits,
     ) {

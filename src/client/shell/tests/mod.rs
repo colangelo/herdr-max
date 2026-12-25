@@ -278,6 +278,8 @@ mod background_order;
 mod chrome_context;
 mod close_pane;
 mod close_tab;
+mod color_bars;
+mod color_top_bar;
 mod copy;
 #[cfg(unix)]
 mod core_machine_split;
