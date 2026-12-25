@@ -23,6 +23,8 @@ pub(super) enum ClientLoopEvent {
     /// A remote viewer: this machine installed another build (fork issue 486).
     #[cfg(unix)]
     InstalledBuildChanged,
+    /// A remote viewer: this machine's config file changed (fork issue 552).
+    OwnConfigChanged,
     Resize(u16, u16, u32, u32, bool),
     TerminalUnavailable(io::Error),
     ServerMessage {
