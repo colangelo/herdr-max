@@ -219,6 +219,11 @@ pub(crate) fn command_table(
                     "pin / unpin space",
                 ),
                 act(
+                    KeybindAction::WorkspaceAppearance,
+                    binding_label(&keybinds.workspace_appearance),
+                    "space icon & colour",
+                ),
+                act(
                     KeybindAction::TogglePinAgent,
                     binding_label(&keybinds.toggle_pin_agent),
                     "pin / unpin agent",
@@ -614,6 +619,21 @@ pub(crate) fn command_table(
         ],
     ));
     groups.push((
+        "space icon picker",
+        vec![
+            entry(
+                "type",
+                "filter icons by name; one icon is offered as custom",
+            ),
+            entry("tab", "colours / icons"),
+            entry("arrows", "move the cursor"),
+            entry("space / click", "pick the colour or icon"),
+            entry("enter", "pick and apply"),
+            entry("delete", "clear the icon and colour"),
+            entry("esc", "cancel"),
+        ],
+    ));
+    groups.push((
         "command palette",
         vec![
             entry("enter", "run the selected command"),
@@ -861,6 +881,7 @@ mod tests {
                 "pane todos",
                 "notification center",
                 "move pane picker",
+                "space icon picker",
                 "command palette",
                 "todo board",
                 "work panel",

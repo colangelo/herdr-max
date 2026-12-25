@@ -572,7 +572,7 @@ rows = [
 [ui.sidebar.spaces]
 row_gap = 0
 rows = [
-  ["state_icon", "machine", "workspace"],
+  ["state_icon", "machine", "space_icon", "workspace"],
   ["branch", "git_status"],
 ]
 ```
@@ -580,6 +580,7 @@ rows = [
 Agent rows accept these built-in tokens:
 
 - `state_icon` — colored icon for the agent's semantic state.
+- `space_icon` — the icon and colour of the agent's space (see [Space icons and colours](#space-icons-and-colours)).
 - `state_text` — `idle`, `working`, `blocked`, `done`, or `unknown`, including a reported display label when present.
 - `machine` — machine label when the client has multiple machines; omitted for a single local machine.
 - `workspace` — workspace name.
@@ -593,6 +594,7 @@ Agent rows accept these built-in tokens:
 Space rows accept these built-in tokens:
 
 - `state_icon` — colored icon for the space's rolled-up agent state.
+- `space_icon` — the space's icon in its colour (see [Space icons and colours](#space-icons-and-colours)).
 - `state_text` — text for the rolled-up agent state.
 - `machine` — machine label, only when `spaces_grouping = "merged"` (see [Spaces across machines](#spaces-across-machines)); omitted otherwise.
 - `workspace` — workspace name.
@@ -600,7 +602,31 @@ Space rows accept these built-in tokens:
 - `git_status` — Git ahead and behind counts when nonzero.
 - `$name` — custom workspace metadata named `name`.
 
-Tokens render in their configured order. Herdr normally separates adjacent values with ` · ` and uses a single space after `state_icon`. Missing values and their separators disappear; a row disappears when none of its tokens have a value. Existing custom rows remain unchanged, so add `machine` explicitly if you want machine identity in a custom multi-machine layout. Each layout may contain at most 16 rows, with at most 16 tokens in each row.
+Tokens render in their configured order. Herdr normally separates adjacent values with ` · ` and uses a single space after `state_icon` and on both sides of `space_icon`. Missing values and their separators disappear; a row disappears when none of its tokens have a value. Existing custom rows remain unchanged, so add `machine` explicitly if you want machine identity in a custom multi-machine layout. Each layout may contain at most 16 rows, with at most 16 tokens in each row.
+
+#### Space icons and colours
+
+A space can have an icon and a colour, so you can tell spaces apart before you read their names. Set them from the space's right-click menu (**Icon & colour...**), with the `workspace_appearance` key, or with `herdr workspace appearance` (see [CLI reference](/docs/cli-reference/#workspaces)). The server keeps them with the session, so they survive a restart and an upgrade.
+
+The icon is one character, 1 or 2 cells wide: a Nerd Font icon or an emoji. The colour is one of these names, matched in any case, or `#rrggbb`:
+
+| Name | Colour | Name | Colour |
+| --- | --- | --- | --- |
+| `rosewater` | `#f5e0dc` | `teal` | `#94e2d5` |
+| `flamingo` | `#f2cdcd` | `sky` | `#89dceb` |
+| `pink` | `#f5c2e7` | `sapphire` | `#74c7ec` |
+| `mauve` | `#cba6f7` | `blue` | `#89b4fa` |
+| `red` | `#f38ba8` | `lavender` | `#b4befe` |
+| `maroon` | `#eba0ac` | `grey` (or `gray`, `overlay`) | `#9399b2` |
+| `peach` | `#fab387` | | |
+| `yellow` | `#f9e2af` | | |
+| `green` | `#a6e3a1` | | |
+
+The names are the Catppuccin Mocha accents and always draw in these colours, whatever the theme, so a space looks the same on every client.
+
+The `space_icon` token draws the icon in its colour in a 2-cell slot. Only the icon takes the colour; the name keeps its own. A colour without an icon draws `●`, and an icon without a colour draws in the name's colour. While no space in a list has an icon or a colour, the token takes no room and the rows look as they did before. Once one space has one, the spaces without one get a blank slot, so the names stay in one column. In the merged list each space shows what its own server holds. The collapsed sidebar and the mobile switcher do not show the icons yet.
+
+`space_icon` is part of the default space rows. If you set your own `[ui.sidebar.spaces] rows`, add it where you want it, for example before `workspace`. An older herdr does not know the token and refuses a config that names it, so add it to a config shared between machines only after every herdr that reads that config has been updated.
 
 A token entry can also be an inline style table:
 
@@ -631,7 +657,7 @@ The first matching rule wins. Its specified style fields override the occurrence
 
 `gt` and `lt` take finite numeric thresholds and compare strictly greater or less, not equal. Values must parse completely as finite numbers; decimal and exponent forms work, but whitespace, units, `NaN`, and infinity do not match. `ignore_case` is not accepted on numeric rules. Comparisons use floating-point numbers, not exact large-integer arithmetic.
 
-Rules work with text-valued built-ins and custom `$name` tokens in Agent rows, `rows_by_agent` overrides, and Space rows. Custom tokens match their reported value: `$load` reporting `"90"` selects red and bold above, `"60"` selects yellow, and `"90%"` keeps white. Unreported tokens still disappear. `state_icon` and composite `git_status` accept fixed styles only, not rules. Unknown conditions and malformed rules are rejected when loading config; regex, fuzzy matching, and scripts are not supported.
+Rules work with text-valued built-ins and custom `$name` tokens in Agent rows, `rows_by_agent` overrides, and Space rows. Custom tokens match their reported value: `$load` reporting `"90"` selects red and bold above, `"60"` selects yellow, and `"90%"` keeps white. Unreported tokens still disappear. `state_icon`, `space_icon` and composite `git_status` accept fixed styles only, not rules. On `space_icon`, `fg` applies only to an icon whose space has no colour. Unknown conditions and malformed rules are rejected when loading config; regex, fuzzy matching, and scripts are not supported.
 
 `row_gap` controls the blank terminal rows between entries, independently for the Agent and Space panels. It defaults to `0`, which packs entries together; set it to `1` to restore the previous spacing. It does not add spacing between the content lines declared in `rows`. Consecutive indented worktree children remain packed as one Space group.
 

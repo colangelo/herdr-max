@@ -99,6 +99,15 @@ impl ClientContextMenuOverlay {
                 items
             }
         };
+        // Fork issue 528: after Rename, only where the server can set it.
+        if let ClientContextMenuTarget::Workspace {
+            appearance: true, ..
+        } = &self.target
+        {
+            if let Some(rename) = items.iter().position(|item| item.action == Action::Rename) {
+                items.insert(rename + 1, item("Icon & colour...", Action::Appearance));
+            }
+        }
         // Fork issue 276: bulk "mark read" entries, last in the menu.
         match &self.target {
             ClientContextMenuTarget::Workspace {
@@ -165,6 +174,7 @@ impl ClientShellState {
         };
         let space_unread = unread(true);
         let any_unread = unread(false);
+        let appearance = self.endpoint_advertises_additive_method("workspace.set_appearance");
         let collapsed = worktree.is_some_and(|worktree| {
             self.group_is_collapsed(&self.active_endpoint_id, &worktree.key)
         });
@@ -183,6 +193,7 @@ impl ClientShellState {
                 collapsed,
                 space_unread,
                 any_unread,
+                appearance,
             },
             x,
             y,
@@ -331,11 +342,7 @@ impl ClientShellState {
     /// A missing method list cannot promise an additive method, so it hides the items.
     fn endpoint_advertises_mark_seen(&self) -> bool {
         let method = crate::api::schema::Method::PaneMarkSeen(Default::default());
-        self.endpoints
-            .iter()
-            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
-            .is_some_and(|endpoint| endpoint.methods.is_some())
-            && self.supports_endpoint_method(&method)
+        self.endpoint_advertises_additive_method(crate::api::api_method_name(&method))
     }
 
     /// Acknowledge locally, then ask the server, so the JSON API agrees.
@@ -463,6 +470,7 @@ impl ClientShellState {
 
         match action {
             ClientContextMenuAction::TogglePin => self.toggle_workspace_pin(workspace_id, outcome),
+            ClientContextMenuAction::Appearance => self.open_space_appearance(&workspace_id),
             ClientContextMenuAction::Rename => {
                 let label = self
                     .snapshot

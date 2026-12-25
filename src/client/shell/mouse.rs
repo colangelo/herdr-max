@@ -1787,6 +1787,10 @@ impl ClientShellState {
             if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
                 return;
             }
+            if matches!(self.overlay, Some(ClientShellOverlay::SpaceAppearance(_))) {
+                self.click_space_appearance(point, outcome);
+                return;
+            }
             if super::contains(self.hits.overlay_primary, point) {
                 match self.overlay.as_ref() {
                     Some(ClientShellOverlay::Rename(_)) => self.save_rename_overlay(outcome),

@@ -247,6 +247,9 @@ operations::define_operations! {
     // size, for a screen left drawn at a small client's size. Advertised for
     // the `redraw_panes` key (fork issue 522).
     PaneRedraw(PaneRedrawParams) => "pane.redraw", false, true;
+    // Fork: a space's icon and colour, advertised for the picker
+    // (fork issue 528).
+    WorkspaceSetAppearance(WorkspaceSetAppearanceParams) => "workspace.set_appearance", true, true;
 }
 
 #[cfg(test)]

@@ -12,6 +12,13 @@ pub(crate) struct ResolvedToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResolvedTokenKind {
     StateIcon,
+    /// A space's icon in its 2-cell slot (fork issue 528). An empty glyph is
+    /// the blank slot of a space without one; `color` is `None` for the
+    /// row's name colour.
+    SpaceIcon {
+        glyph: String,
+        color: Option<(u8, u8, u8)>,
+    },
     StateText(String),
     Machine(String),
     Workspace(String),
@@ -20,7 +27,10 @@ pub(crate) enum ResolvedTokenKind {
     Agent(String),
     TerminalTitle(String),
     Branch(String),
-    GitStatus { ahead: usize, behind: usize },
+    GitStatus {
+        ahead: usize,
+        behind: usize,
+    },
     Custom(String),
 }
 
@@ -36,7 +46,7 @@ impl ResolvedTokenKind {
             | Self::TerminalTitle(value)
             | Self::Branch(value)
             | Self::Custom(value) => Some(value),
-            Self::StateIcon | Self::GitStatus { .. } => None,
+            Self::StateIcon | Self::SpaceIcon { .. } | Self::GitStatus { .. } => None,
         }
     }
 }
@@ -52,8 +62,56 @@ impl ResolvedToken {
     }
 }
 
+/// The cell size of the `space_icon` slot.
+pub(crate) const SPACE_ICON_SLOT: usize = 2;
+
+/// A space's icon as a row draws it (fork issue 528).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SpaceIconValue<'a> {
+    /// The glyph, or `""` for the blank slot of a space without one.
+    pub(crate) glyph: &'a str,
+    pub(crate) color: Option<(u8, u8, u8)>,
+}
+
+impl<'a> SpaceIconValue<'a> {
+    /// The icon of a space with this glyph and colour. `reserve` is true when
+    /// some space in the same list has an appearance: a space without one
+    /// then gets a blank slot so the names align, and when no space has one
+    /// the token resolves to nothing. A colour without a glyph draws `●`; a
+    /// glyph that is not 1 or 2 cells wide is not drawn; a colour name this
+    /// build does not know draws in the name colour.
+    pub(crate) fn resolve(
+        glyph: Option<&'a str>,
+        color: Option<&str>,
+        reserve: bool,
+    ) -> Option<Self> {
+        let glyph = glyph.filter(|glyph| {
+            (1..=SPACE_ICON_SLOT).contains(&super::super::text::display_width(glyph))
+        });
+        match (glyph, color) {
+            (None, None) => reserve.then_some(Self {
+                glyph: "",
+                color: None,
+            }),
+            (glyph, color) => Some(Self {
+                glyph: glyph.unwrap_or("●"),
+                color: color.and_then(crate::workspace::appearance::color_rgb),
+            }),
+        }
+    }
+
+    fn kind(self) -> ResolvedTokenKind {
+        ResolvedTokenKind::SpaceIcon {
+            glyph: self.glyph.to_string(),
+            color: self.color,
+        }
+    }
+}
+
 pub(crate) struct AgentTokenContext<'a> {
     pub(crate) machine: Option<&'a str>,
+    /// The icon of the agent's space; `None` resolves `space_icon` to nothing.
+    pub(crate) space_icon: Option<SpaceIconValue<'a>>,
     pub(crate) workspace: &'a str,
     pub(crate) tab: Option<&'a str>,
     pub(crate) pane: Option<&'a str>,
@@ -79,6 +137,9 @@ pub(crate) fn agent_rows(
                     let (token, style) = configured.parts();
                     let kind = match token {
                         AgentSidebarToken::StateIcon => Some(ResolvedTokenKind::StateIcon),
+                        AgentSidebarToken::SpaceIcon => {
+                            context.space_icon.map(SpaceIconValue::kind)
+                        }
                         AgentSidebarToken::StateText => {
                             Some(ResolvedTokenKind::StateText(state_text.to_string()))
                         }
@@ -124,6 +185,8 @@ pub(crate) fn agent_rows(
 pub(crate) struct SpaceTokenContext<'a> {
     /// The machine's label; set only for rows of the merged spaces list.
     pub(crate) machine: Option<&'a str>,
+    /// The space's icon; `None` resolves `space_icon` to nothing.
+    pub(crate) space_icon: Option<SpaceIconValue<'a>>,
     pub(crate) workspace: &'a str,
     pub(crate) branch: Option<&'a str>,
     pub(crate) state_text: &'a str,
@@ -146,6 +209,9 @@ pub(crate) fn space_rows(
                     let (token, style) = configured.parts();
                     let kind = match token {
                         SpaceSidebarToken::StateIcon => Some(ResolvedTokenKind::StateIcon),
+                        SpaceSidebarToken::SpaceIcon => {
+                            context.space_icon.map(SpaceIconValue::kind)
+                        }
                         SpaceSidebarToken::StateText => {
                             Some(ResolvedTokenKind::StateText(context.state_text.to_string()))
                         }
@@ -183,9 +249,13 @@ pub(crate) fn space_rows(
 }
 
 pub(crate) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'static str {
-    if matches!(previous.kind, ResolvedTokenKind::StateIcon)
-        || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
-    {
+    if matches!(
+        previous.kind,
+        ResolvedTokenKind::StateIcon | ResolvedTokenKind::SpaceIcon { .. }
+    ) || matches!(
+        current.kind,
+        ResolvedTokenKind::GitStatus { .. } | ResolvedTokenKind::SpaceIcon { .. }
+    ) {
         " "
     } else {
         " · "
@@ -224,6 +294,7 @@ mod tests {
     fn context(entry: &Entry) -> AgentTokenContext<'_> {
         AgentTokenContext {
             machine: None,
+            space_icon: None,
             workspace: &entry.workspace,
             tab: entry.tab.as_deref(),
             pane: entry.pane.as_deref(),
@@ -331,6 +402,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, dim = true }] }]]
             let spaces = space_rows(
                 &config.spaces,
                 SpaceTokenContext {
+                    space_icon: None,
                     machine: None,
                     workspace: "repo",
                     branch: None,
@@ -381,6 +453,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             let rows = space_rows(
                 &config.spaces,
                 SpaceTokenContext {
+                    space_icon: None,
                     machine: None,
                     workspace: "repo",
                     branch: None,
@@ -551,6 +624,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             space_rows(
                 &config,
                 SpaceTokenContext {
+                    space_icon: None,
                     machine: None,
                     workspace: "feature",
                     branch: Some("worktree/feature"),
@@ -579,6 +653,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             space_rows(
                 &config,
                 SpaceTokenContext {
+                    space_icon: None,
                     machine: None,
                     workspace: "repo",
                     branch: None,
@@ -591,6 +666,81 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             vec![vec![ResolvedToken::unstyled(ResolvedTokenKind::Custom(
                 "2 changes".into()
             ))]]
+        );
+    }
+
+    #[test]
+    fn space_icon_resolves_only_when_a_list_has_one() {
+        let config = SpacesSidebarConfig::default();
+        let rows = |space_icon| {
+            space_rows(
+                &config,
+                SpaceTokenContext {
+                    space_icon,
+                    machine: None,
+                    workspace: "api",
+                    branch: None,
+                    state_text: "idle",
+                    ahead_behind: None,
+                    tokens: &std::collections::HashMap::new(),
+                    suppress_git_details: false,
+                },
+            )[0]
+            .iter()
+            .map(|token| token.kind.clone())
+            .collect::<Vec<_>>()
+        };
+
+        // No space in the list has one: the row is today's.
+        assert_eq!(SpaceIconValue::resolve(None, None, false), None);
+        assert_eq!(
+            rows(SpaceIconValue::resolve(None, None, false)),
+            [
+                ResolvedTokenKind::StateIcon,
+                ResolvedTokenKind::Workspace("api".into())
+            ]
+        );
+        // Another space has one: a blank slot keeps the names aligned.
+        assert_eq!(
+            rows(SpaceIconValue::resolve(None, None, true))[1],
+            ResolvedTokenKind::SpaceIcon {
+                glyph: String::new(),
+                color: None
+            }
+        );
+        assert_eq!(
+            rows(SpaceIconValue::resolve(
+                Some("\u{f489}"),
+                Some("Mauve"),
+                true
+            ))[1],
+            ResolvedTokenKind::SpaceIcon {
+                glyph: "\u{f489}".into(),
+                color: Some((0xcb, 0xa6, 0xf7))
+            }
+        );
+        // A colour alone draws a dot; a name this build does not know draws
+        // in the name colour; a glyph too wide for the slot is not drawn.
+        assert_eq!(
+            SpaceIconValue::resolve(None, Some("teal"), true),
+            Some(SpaceIconValue {
+                glyph: "●",
+                color: Some((0x94, 0xe2, 0xd5))
+            })
+        );
+        assert_eq!(
+            SpaceIconValue::resolve(None, Some("ultraviolet"), true),
+            Some(SpaceIconValue {
+                glyph: "●",
+                color: None
+            })
+        );
+        assert_eq!(
+            SpaceIconValue::resolve(Some("wide"), None, true),
+            Some(SpaceIconValue {
+                glyph: "",
+                color: None
+            })
         );
     }
 
@@ -608,6 +758,7 @@ rows = [["state_icon", { token = "machine", rules = [{ equals = "Local", hide = 
             space_rows(
                 &spaces,
                 SpaceTokenContext {
+                    space_icon: None,
                     machine,
                     workspace: "api",
                     branch: None,

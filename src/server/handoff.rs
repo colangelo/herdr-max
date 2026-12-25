@@ -2017,6 +2017,76 @@ mod tests {
         assert!(older.client_size.is_none());
     }
 
+    /// Fork issue 528: a live handoff keeps each space's icon and colour, and
+    /// a server from before the field still loads the manifest.
+    #[test]
+    fn handoff_manifest_carries_space_appearance() {
+        let mut snapshot: crate::persist::SessionSnapshot = serde_json::from_str(include_str!(
+            "../../tests/fixtures/session/current-herdr-session.json"
+        ))
+        .expect("fixture should load");
+        // Every pane's directory is missing, so the import starts no shell.
+        let cwd = std::env::current_dir().expect("cwd");
+        let missing = cwd.join("__herdr_missing_handoff_directory__");
+        assert!(!missing.exists());
+        for workspace in &mut snapshot.workspaces {
+            workspace.identity_cwd = cwd.clone();
+            for tab in &mut workspace.tabs {
+                for pane in tab.panes.values_mut() {
+                    pane.cwd = missing.clone();
+                }
+            }
+        }
+        let appearance = crate::workspace::SpaceAppearance {
+            glyph: Some("🚀".into()),
+            color: Some("#cba6f7".into()),
+        };
+        snapshot.workspaces[0].appearance = Some(appearance.clone());
+        let manifest = manifest_for(snapshot, Vec::new(), None, None, None, None, None);
+        let encoded = serde_json::to_vec(&manifest).expect("manifest should serialize");
+
+        let decoded: HandoffManifest =
+            serde_json::from_slice(&encoded).expect("manifest should deserialize");
+        assert_eq!(
+            decoded.snapshot.workspaces[0].appearance,
+            Some(appearance.clone())
+        );
+
+        let (events, _rx) = tokio::sync::mpsc::channel(32);
+        let (workspaces, _terminals, _runtimes) = crate::persist::restore_handoff(
+            &decoded.snapshot,
+            0,
+            "/bin/sh",
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            &mut std::collections::HashMap::new(),
+            events,
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            std::sync::Arc::new(crate::render_signal::RenderSignal::new()),
+        )
+        .expect("the import should restore");
+        assert_eq!(workspaces[0].appearance, Some(appearance));
+
+        /// The space as servers before `appearance` decode it.
+        #[derive(Deserialize)]
+        #[allow(dead_code)] // Only decoding is under test.
+        struct OlderWorkspace {
+            id: Option<String>,
+            pin_order: Option<u64>,
+        }
+        #[derive(Deserialize)]
+        struct OlderSession {
+            workspaces: Vec<OlderWorkspace>,
+        }
+        #[derive(Deserialize)]
+        struct OlderManifest {
+            snapshot: OlderSession,
+        }
+        let older: OlderManifest =
+            serde_json::from_slice(&encoded).expect("an older server should still load it");
+        assert_eq!(older.snapshot.workspaces.len(), workspaces.len());
+    }
+
     #[test]
     fn a_handoff_carries_the_client_size() {
         let manifest = manifest_for(

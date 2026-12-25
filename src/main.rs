@@ -188,6 +188,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # redraw_panes = "prefix+ctrl+l"         # every pane repaints at herdr's size, e.g. after a small client left them small
 # toggle_pane_sync = "ctrl+space"        # while syncing: focused pane out of the group or back in; else sent to the pane
 # toggle_pin_workspace = ""  # optional, unset by default; pin or unpin the selected space to the top of the list
+# workspace_appearance = ""  # optional, unset by default; pick the selected space's sidebar icon and colour
 # close_workspace = "prefix+shift+d"
 # previous_workspace = "" # optional, unset by default
 # next_workspace = ""     # optional, unset by default
@@ -428,8 +429,9 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Accepts: hex (#89b4fa), named colors (cyan, blue, magenta), or rgb(r,g,b)
 # accent = "cyan"
 
-# Expanded agent rows. Built-ins are state_icon, state_text, machine, workspace, tab,
-# pane, agent, terminal_title, and terminal_title_stripped.
+# Expanded agent rows. Built-ins are state_icon, space_icon, state_text, machine, workspace,
+# tab, pane, agent, terminal_title, and terminal_title_stripped. space_icon draws the
+# icon and colour of the agent's space (`herdr workspace appearance`).
 # Working icon in agent rows: "on" steps a spinner on a slow shared tick while
 # any agent is working (the tick is armed only then); "off" keeps the static
 # working glyph. status_spinner_ms is the frame interval, clamped to 50..=2000.
@@ -459,13 +461,15 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # [ui.sidebar.agents.rows_by_agent]
 # claude = [["state_icon", "machine", "workspace", "tab"], ["terminal_title_stripped"], ["agent"]]
 
-# Expanded space rows. Built-ins are state_icon, state_text, workspace, branch, and git_status.
+# Expanded space rows. Built-ins are state_icon, space_icon, state_text, machine, workspace,
+# branch, and git_status. space_icon draws the space's icon and colour in a 2-cell slot;
+# it takes no room until some space has one. An older herdr refuses a row naming it.
 # Custom values reported through workspace metadata use a $name token, for example $jj_status.
 # Inline token styles accept strict #RGB/#RRGGBB foregrounds plus bold, dim and italic booleans, keep, and truncate = "start" or "end".
 # [ui.sidebar.spaces]
 # Blank rows between space entries. Set to 1 to restore the previous spacing.
 # row_gap = 0
-# rows = [["state_icon", "workspace"], ["branch", "git_status"]]
+# rows = [["state_icon", "machine", "space_icon", "workspace"], ["branch", "git_status"]]
 
 # Workspace list ordering: "manual" (your drag order) or "priority"
 # (attention-needing workspaces bubble to the top, like agent_panel_sort).

@@ -544,6 +544,9 @@ impl ClientShellState {
         if self.insert_todo_board_text(text) {
             return true;
         }
+        if self.insert_space_appearance_text(text) {
+            return true;
+        }
         match self.overlay.as_mut() {
             Some(ClientShellOverlay::Rename(rename)) => {
                 rename.input.insert(text);
@@ -590,6 +593,9 @@ impl ClientShellState {
             Some(ClientShellOverlay::Palette(_)) => return self.route_palette_key(key, outcome),
             Some(ClientShellOverlay::WorkPanel(_)) => {
                 return self.route_work_panel_key(key, outcome)
+            }
+            Some(ClientShellOverlay::SpaceAppearance(_)) => {
+                return self.route_space_appearance_key(key, outcome)
             }
             _ => {}
         }

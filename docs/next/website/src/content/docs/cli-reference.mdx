@@ -225,6 +225,7 @@ herdr workspace focus <workspace_id>
 herdr workspace pin <workspace_id>
 herdr workspace unpin <workspace_id>
 herdr workspace rename <workspace_id> <label>
+herdr workspace appearance <workspace_id> [--glyph GLYPH] [--color COLOR] [--clear]
 herdr workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]
 herdr workspace close <workspace_id> [--group] [--force]
 ```
@@ -236,6 +237,16 @@ herdr workspace create --cwd ~/project --label api --no-focus
 ```
 
 Pin with the mouse too: right-click a space for Pin or Unpin (first in its menu), right-click an agent row in the agent panel for Pin or Unpin, and click the `↑` marker of a pinned row to unpin it. With bubble motion, pinning bubbles the row up into the pinned block and unpinning bubbles it back down.
+
+Give a space a sidebar icon and colour:
+
+```bash
+herdr workspace appearance w1 --glyph 🚀 --color peach
+herdr workspace appearance w1 --color ""   # clear the colour, keep the icon
+herdr workspace appearance w1 --clear      # remove both
+```
+
+`--glyph` takes one character, 1 or 2 cells wide (a Nerd Font icon or an emoji). `--color` takes a Catppuccin accent name (`rosewater`, `flamingo`, `pink`, `mauve`, `red`, `maroon`, `peach`, `yellow`, `green`, `teal`, `sky`, `sapphire`, `blue`, `lavender`, `grey`) or `#rrggbb`. A flag you leave out keeps that part, and `""` clears it. With no flag the command is a usage error; `herdr workspace get` shows the current appearance as `.result.workspace.appearance`. See [Space icons and colours](/docs/configuration/#space-icons-and-colours).
 
 Pinned workspaces sit at the top of the list in pin order, under every sort. `pin` is idempotent, `unpin` returns the row to where the sort puts it, and `.result.workspace.pinned` reports the state. The pin is saved with the session.
 

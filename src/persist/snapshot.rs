@@ -74,6 +74,10 @@ pub struct WorkspaceSnapshot {
     /// The space's pin (fork issue 148); absent in older files: not pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_order: Option<u64>,
+    /// The space's icon and colour (fork issue 528); absent in older files
+    /// and for a space without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<crate::workspace::SpaceAppearance>,
     #[serde(default)]
     pub public_pane_numbers: HashMap<u32, usize>,
     #[serde(default)]
@@ -464,6 +468,7 @@ impl From<LegacyWorkspaceSnapshot> for WorkspaceSnapshot {
             identity_cwd,
             worktree_space: None,
             pin_order: None,
+            appearance: None,
             public_pane_numbers: HashMap::new(),
             next_public_pane_number: 0,
             public_tab_numbers: Vec::new(),
@@ -687,6 +692,7 @@ fn capture_workspace(
         identity_cwd,
         worktree_space: ws.worktree_space.clone(),
         pin_order: ws.pin_order,
+        appearance: ws.appearance.clone(),
         public_pane_numbers: ws
             .public_pane_numbers
             .iter()
@@ -871,9 +877,9 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     Some(format!("{:x}", Sha256::digest(bytes)))
 }
 
-/// Fingerprint of what a restore rebuilds: workspace ids, names and pins, tab
-/// names and layouts, and each pane's name, pin and agent (identity, session,
-/// resume and launch). Fields that change while the user works (cwd, last
+/// Fingerprint of what a restore rebuilds: workspace ids, names, pins and
+/// appearances, tab names and layouts, and each pane's name, pin and agent
+/// (identity, session, resume and launch). Fields that change while the user works (cwd, last
 /// input time, todos, selection, client size) are left out so the recovery
 /// ring only takes a new entry when one of those changed.
 pub(super) fn structure_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
@@ -912,12 +918,20 @@ pub(super) fn structure_fingerprint(snapshot: &SessionSnapshot) -> Option<String
                     })
                 })
                 .collect();
-            serde_json::json!({
+            let mut fingerprint = serde_json::json!({
                 "id": workspace.id,
                 "name": workspace.custom_name,
                 "pin": workspace.pin_order,
                 "tabs": tabs,
-            })
+            });
+            // Only a set appearance joins, so a session without one keeps the
+            // fingerprint it had before the field existed.
+            if let (Some(appearance), Some(object)) =
+                (&workspace.appearance, fingerprint.as_object_mut())
+            {
+                object.insert("appearance".into(), serde_json::json!(appearance));
+            }
+            fingerprint
         })
         .collect();
     let bytes = serde_json::to_vec(&workspaces).ok()?;
@@ -1425,6 +1439,7 @@ mod tests {
                 identity_cwd: PathBuf::from("/home/can/Projects/herdr"),
                 worktree_space: None,
                 pin_order: None,
+                appearance: None,
                 public_pane_numbers: HashMap::from([(0, 1), (1, 2)]),
                 next_public_pane_number: 3,
                 public_tab_numbers: vec![1],
@@ -1545,6 +1560,97 @@ mod tests {
         unpinned.pin_order = None;
         let saved = serde_json::to_value(&unpinned).unwrap();
         assert!(saved.get("pin_order").is_none());
+    }
+
+    #[test]
+    fn workspace_appearance_is_saved_and_an_old_file_without_it_has_none() {
+        let old = serde_json::json!({
+            "identity_cwd": "/tmp/a",
+            "tabs": [],
+            "active_tab": 0
+        });
+        let restored: WorkspaceSnapshot = serde_json::from_value(old).unwrap();
+        assert_eq!(restored.appearance, None);
+        let saved = serde_json::to_value(&restored).unwrap();
+        assert!(saved.get("appearance").is_none(), "unset writes nothing");
+
+        let with = serde_json::json!({
+            "identity_cwd": "/tmp/a",
+            "tabs": [],
+            "active_tab": 0,
+            "appearance": { "glyph": "\u{f489}", "color": "Mauve" }
+        });
+        let restored: WorkspaceSnapshot = serde_json::from_value(with).unwrap();
+        assert_eq!(
+            restored.appearance,
+            Some(crate::workspace::SpaceAppearance {
+                glyph: Some("\u{f489}".into()),
+                color: Some("Mauve".into()),
+            })
+        );
+        let saved = serde_json::to_value(&restored).unwrap();
+        assert_eq!(
+            saved["appearance"],
+            serde_json::json!({ "glyph": "\u{f489}", "color": "Mauve" })
+        );
+
+        let colour_only: WorkspaceSnapshot = serde_json::from_value(serde_json::json!({
+            "identity_cwd": "/tmp/a",
+            "tabs": [],
+            "appearance": { "color": "teal" }
+        }))
+        .unwrap();
+        let saved = serde_json::to_value(&colour_only).unwrap();
+        assert_eq!(saved["appearance"], serde_json::json!({ "color": "teal" }));
+    }
+
+    #[test]
+    fn captured_workspace_appearance_round_trips_and_unset_writes_no_key() {
+        let mut state = state_with_workspaces(&["one", "two"]);
+        state.workspaces[0].set_appearance(Some(crate::workspace::SpaceAppearance {
+            glyph: Some("\u{f489}".into()),
+            color: Some("mauve".into()),
+        }));
+
+        let json = serde_json::to_string(&capture_from_state(&state)).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value["workspaces"][1].get("appearance").is_none());
+        let restored = parse_snapshot(&json).unwrap();
+        assert_eq!(
+            restored.workspaces[0].appearance,
+            state.workspaces[0].appearance
+        );
+        assert_eq!(restored.workspaces[1].appearance, None);
+    }
+
+    #[test]
+    fn structure_fingerprint_changes_with_appearance() {
+        let base = parse_snapshot(include_str!(
+            "../../tests/fixtures/session/current-herdr-session.json"
+        ))
+        .unwrap();
+        let expected = structure_fingerprint(&base).unwrap();
+
+        let mut styled = parse_snapshot(&serde_json::to_string(&base).unwrap()).unwrap();
+        styled.workspaces[0].appearance = Some(crate::workspace::SpaceAppearance {
+            glyph: None,
+            color: Some("red".into()),
+        });
+        let red = structure_fingerprint(&styled).unwrap();
+        assert_ne!(red, expected);
+
+        styled.workspaces[0].appearance = Some(crate::workspace::SpaceAppearance {
+            glyph: None,
+            color: Some("blue".into()),
+        });
+        assert_ne!(structure_fingerprint(&styled).unwrap(), red);
+
+        styled.workspaces[0].appearance = None;
+        assert_eq!(
+            structure_fingerprint(&styled).unwrap(),
+            expected,
+            "an unset appearance keeps the fingerprint it had before the field"
+        );
     }
 
     #[test]
@@ -2747,6 +2853,7 @@ mod tests {
                 identity_cwd: PathBuf::from("/tmp"),
                 worktree_space: None,
                 pin_order: None,
+                appearance: None,
                 public_pane_numbers: HashMap::new(),
                 next_public_pane_number: 0,
                 public_tab_numbers: Vec::new(),

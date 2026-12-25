@@ -16,6 +16,9 @@ __pycache__/
 !/docs/preview/**
 !/docs/versions/
 !/docs/versions/**
+# The review ledger (fork issue 529).
+!/docs/reviews/
+!/docs/reviews/**
 /.local/
 /backlog
 

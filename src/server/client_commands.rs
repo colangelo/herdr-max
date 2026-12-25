@@ -542,6 +542,12 @@ mod tests {
             actual.remove("pane.redraw").as_deref(),
             Some("3aa4435a45fd246a4d260ebe72bb5b27ed60f8bed3e4f6aebf2a16ce8a0d9cb0")
         );
+        // Fork issue 528: `workspace.set_appearance` is additive, advertised
+        // for the space icon and colour picker.
+        assert_eq!(
+            actual.remove("workspace.set_appearance").as_deref(),
+            Some("2eaabbd7026af22d4368532a35fc888f4cad07f76d9f1e620bb6aa4c21a27616")
+        );
         let mut expected = expected;
         for method in [
             "pane.close",

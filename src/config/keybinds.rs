@@ -478,6 +478,7 @@ pub struct Keybinds {
     pub remove_worktree: ActionKeybinds,
     pub rename_workspace: ActionKeybinds,
     pub toggle_pin_workspace: ActionKeybinds,
+    pub workspace_appearance: ActionKeybinds,
     pub toggle_sync_panes: ActionKeybinds,
     pub redraw_panes: ActionKeybinds,
     pub toggle_pane_sync: ActionKeybinds,
@@ -728,6 +729,7 @@ impl Config {
             remove_worktree: empty_action!(),
             rename_workspace: empty_action!(),
             toggle_pin_workspace: empty_action!(),
+            workspace_appearance: empty_action!(),
             toggle_sync_panes: empty_action!(),
             redraw_panes: empty_action!(),
             toggle_pane_sync: empty_action!(),
@@ -888,6 +890,7 @@ impl Config {
             apply_action!(keybinds.remove_worktree, remove_worktree, source);
             apply_action!(keybinds.rename_workspace, rename_workspace, source);
             apply_action!(keybinds.toggle_pin_workspace, toggle_pin_workspace, source);
+            apply_action!(keybinds.workspace_appearance, workspace_appearance, source);
             apply_action!(keybinds.toggle_sync_panes, toggle_sync_panes, source);
             apply_action!(keybinds.redraw_panes, redraw_panes, source);
             apply_action!(keybinds.toggle_pane_sync, toggle_pane_sync, source);

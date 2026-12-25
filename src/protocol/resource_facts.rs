@@ -64,6 +64,22 @@ pub struct ClientShellResourceFacts {
     /// notification chip and the segments are the same as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_bar_notification: Option<ClientTabBarNotification>,
+    /// Each space's icon and colour, by workspace id (fork issue 528). A
+    /// space without one is absent. A client that does not know the fact
+    /// ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_appearance: Option<BTreeMap<String, ClientWorkspaceAppearance>>,
+}
+
+/// A space's icon and colour as the server holds them: the glyph, and the
+/// colour as given (a palette name or `#rrggbb`). The client resolves the
+/// colour; a name it does not know draws in its default colour.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientWorkspaceAppearance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// The slot of the `notification` entry: the client draws its visible
@@ -219,6 +235,7 @@ impl ClientShellResourceFacts {
             tab_bar_look: get("tab_bar_look").and_then(|v| serde_json::from_value(v).ok()),
             tab_bar_notification: get("tab_bar_notification")
                 .and_then(|v| serde_json::from_value(v).ok()),
+            workspace_appearance: map(get("workspace_appearance")),
         })
     }
 }

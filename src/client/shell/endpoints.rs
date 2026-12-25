@@ -608,6 +608,18 @@ impl ClientShellState {
             .is_none_or(|methods| methods.iter().any(|method| method == name))
     }
 
+    /// Whether the active endpoint advertises the additive method `name`.
+    /// Unlike [`Self::supports_endpoint_method_name`], an endpoint that sent
+    /// no method list (an older server) is not taken to have it: an additive
+    /// method is offered only when the server says so.
+    pub(super) fn endpoint_advertises_additive_method(&self, name: &str) -> bool {
+        self.endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .is_some_and(|endpoint| endpoint.methods.is_some())
+            && self.supports_endpoint_method_name(name)
+    }
+
     pub(super) fn focused_tab_count(&self) -> usize {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return 0;

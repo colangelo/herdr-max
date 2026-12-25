@@ -303,6 +303,7 @@ mod palette;
 mod popup_focus_projection;
 #[cfg(unix)]
 mod quiet_reconnect;
+mod space_appearance;
 mod startup_overlays;
 mod tab_bar_stats;
 mod todo_board;

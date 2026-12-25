@@ -1923,6 +1923,24 @@
           ],
           "type": "string"
         },
+        "WorkspaceAppearanceInfo": {
+          "description": "A workspace's icon and colour; each part is absent when unset.",
+          "properties": {
+            "color": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "glyph": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "WorkspaceInfo": {
           "properties": {
             "active_tab_id": {
@@ -1931,6 +1949,17 @@
             "agent_status": {
               "$ref": "#/schemas/event/$defs/AgentStatus",
               "description": "Aggregated over every pane in the workspace by display ranking, so a\nworkspace containing a working agent reports `working` even when a\nsibling pane has finished unseen. Blocked still outranks working. This\nis the state the workspace *is*, not the one that most wants attention."
+            },
+            "appearance": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/WorkspaceAppearanceInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace's icon and colour, when it has one."
             },
             "focused": {
               "type": "boolean"
@@ -6680,6 +6709,35 @@
           ],
           "type": "object"
         },
+        "WorkspaceSetAppearanceParams": {
+          "description": "Set a workspace's icon and colour (fork issue 528). With `clear`, the\ncurrent appearance is removed first. An absent field keeps its part, `\"\"`\nclears it, and any other value sets it.",
+          "properties": {
+            "clear": {
+              "type": "boolean"
+            },
+            "color": {
+              "description": "A Catppuccin accent name (`mauve`, `blue`, ..., `grey`) or `#rrggbb`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "glyph": {
+              "description": "One grapheme, 1 or 2 cells wide (a Nerd Font icon or an emoji).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace_id"
+          ],
+          "type": "object"
+        },
         "WorkspaceTarget": {
           "properties": {
             "workspace_id": {
@@ -9305,6 +9363,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PaneRedrawParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.set_appearance",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorkspaceSetAppearanceParams"
             }
           },
           "required": [
@@ -16060,6 +16134,24 @@
           ],
           "type": "string"
         },
+        "WorkspaceAppearanceInfo": {
+          "description": "A workspace's icon and colour; each part is absent when unset.",
+          "properties": {
+            "color": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "glyph": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "WorkspaceInfo": {
           "properties": {
             "active_tab_id": {
@@ -16068,6 +16160,17 @@
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus",
               "description": "Aggregated over every pane in the workspace by display ranking, so a\nworkspace containing a working agent reports `working` even when a\nsibling pane has finished unseen. Blocked still outranks working. This\nis the state the workspace *is*, not the one that most wants attention."
+            },
+            "appearance": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/WorkspaceAppearanceInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace's icon and colour, when it has one."
             },
             "focused": {
               "type": "boolean"

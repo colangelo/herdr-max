@@ -1499,6 +1499,46 @@
     "argv": [
       "herdr",
       "workspace",
+      "appearance",
+      "w1",
+      "--glyph",
+      "🚀",
+      "--color",
+      "peach"
+    ],
+    "requests": [
+      {
+        "method": "workspace.set_appearance",
+        "params": {
+          "workspace_id": "w1",
+          "glyph": "🚀",
+          "color": "peach"
+        }
+      }
+    ]
+  },
+  {
+    "argv": [
+      "herdr",
+      "workspace",
+      "appearance",
+      "w1",
+      "--clear"
+    ],
+    "requests": [
+      {
+        "method": "workspace.set_appearance",
+        "params": {
+          "workspace_id": "w1",
+          "clear": true
+        }
+      }
+    ]
+  },
+  {
+    "argv": [
+      "herdr",
+      "workspace",
       "close",
       "w1"
     ],

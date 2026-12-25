@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::api::schema::{
     EventData, EventEnvelope, EventKind, ResponseResult, WorkspaceCloseParams,
     WorkspaceCreateParams, WorkspaceMoveBlockParams, WorkspaceMoveParams, WorkspaceRenameParams,
-    WorkspaceReportMetadataParams, WorkspaceTarget,
+    WorkspaceReportMetadataParams, WorkspaceSetAppearanceParams, WorkspaceTarget,
 };
 use crate::app::App;
 
@@ -127,6 +127,56 @@ impl App {
             self.state.pin_workspace(index);
         } else {
             self.state.unpin_workspace(index);
+        }
+
+        encode_success(
+            id,
+            ResponseResult::WorkspaceInfo {
+                workspace: self.workspace_info(index),
+            },
+        )
+    }
+
+    /// `workspace.set_appearance` (fork issue 528): `clear` first, then each
+    /// given part (`""` clears it). A bad value refuses the whole call.
+    pub(super) fn handle_workspace_set_appearance(
+        &mut self,
+        id: String,
+        params: WorkspaceSetAppearanceParams,
+    ) -> String {
+        let Some(index) = self.parse_workspace_id(&params.workspace_id) else {
+            return workspace_not_found(id, &params.workspace_id);
+        };
+        let Some(ws) = self.state.workspaces.get(index) else {
+            return workspace_not_found(id, &params.workspace_id);
+        };
+        let mut next = if params.clear {
+            crate::workspace::SpaceAppearance::default()
+        } else {
+            ws.appearance.clone().unwrap_or_default()
+        };
+        if let Some(glyph) = params.glyph {
+            next.glyph = match appearance_part(&glyph, crate::workspace::appearance::validate_glyph)
+            {
+                Ok(part) => part,
+                Err(error) => return invalid_appearance(id, error),
+            };
+        }
+        if let Some(color) = params.color {
+            next.color = match appearance_part(&color, crate::workspace::appearance::validate_color)
+            {
+                Ok(part) => part,
+                Err(error) => return invalid_appearance(id, error),
+            };
+        }
+        let changed = self
+            .state
+            .workspaces
+            .get_mut(index)
+            .is_some_and(|ws| ws.set_appearance(Some(next)));
+        if changed {
+            self.state.mark_session_dirty();
+            self.emit_workspace_updated(index);
         }
 
         encode_success(
@@ -422,6 +472,23 @@ fn workspace_not_found(id: String, workspace_id: &str) -> String {
     )
 }
 
+/// One part of an appearance from the API: `""` clears it, anything else is
+/// validated and stored trimmed.
+fn appearance_part(
+    value: &str,
+    validate: fn(&str) -> Result<(), crate::workspace::appearance::AppearanceError>,
+) -> Result<Option<String>, crate::workspace::appearance::AppearanceError> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    validate(value)?;
+    Ok(Some(value.trim().to_string()))
+}
+
+fn invalid_appearance(id: String, error: crate::workspace::appearance::AppearanceError) -> String {
+    encode_error(id, "invalid_appearance", error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,6 +585,139 @@ mod tests {
 
         let after: Vec<_> = app.state.workspaces.iter().map(|ws| ws.pin_order).collect();
         assert_eq!(before, after);
+    }
+
+    fn set_appearance(
+        app: &mut App,
+        workspace_id: &str,
+        glyph: Option<&str>,
+        color: Option<&str>,
+        clear: bool,
+    ) -> String {
+        app.handle_workspace_set_appearance(
+            "req".into(),
+            WorkspaceSetAppearanceParams {
+                workspace_id: workspace_id.into(),
+                glyph: glyph.map(str::to_string),
+                color: color.map(str::to_string),
+                clear,
+            },
+        )
+    }
+
+    fn appearance_in(response: &str) -> Option<crate::api::schema::WorkspaceAppearanceInfo> {
+        let response: SuccessResponse =
+            serde_json::from_str(response).expect("set_appearance answers with a success");
+        match response.result {
+            ResponseResult::WorkspaceInfo { workspace } => workspace.appearance,
+            other => panic!("expected workspace info, got {other:?}"),
+        }
+    }
+
+    fn updated_events(app: &App) -> usize {
+        app.event_hub
+            .events_after(0)
+            .iter()
+            .filter(|(_, event)| matches!(event.data, EventData::WorkspaceUpdated { .. }))
+            .count()
+    }
+
+    fn info(
+        glyph: Option<&str>,
+        color: Option<&str>,
+    ) -> crate::api::schema::WorkspaceAppearanceInfo {
+        crate::api::schema::WorkspaceAppearanceInfo {
+            glyph: glyph.map(str::to_string),
+            color: color.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn set_appearance_sets_updates_and_clears() {
+        let mut app = app_with_workspaces(&["first", "second"]);
+        let ws = app.public_workspace_id(1);
+        let terminal = "\u{f489}";
+
+        let response = set_appearance(&mut app, &ws, Some(terminal), Some("blue"), false);
+        assert_eq!(
+            appearance_in(&response),
+            Some(info(Some(terminal), Some("blue")))
+        );
+        assert!(app.state.session_dirty);
+        assert_eq!(updated_events(&app), 1);
+
+        let response = set_appearance(&mut app, &ws, None, Some("red"), false);
+        assert_eq!(
+            appearance_in(&response),
+            Some(info(Some(terminal), Some("red")))
+        );
+
+        let response = set_appearance(&mut app, &ws, None, Some(""), false);
+        assert_eq!(appearance_in(&response), Some(info(Some(terminal), None)));
+
+        let response = set_appearance(&mut app, &ws, None, None, true);
+        assert_eq!(appearance_in(&response), None);
+        assert_eq!(app.state.workspaces[1].appearance, None);
+        assert_eq!(app.state.workspaces[0].appearance, None);
+        assert_eq!(updated_events(&app), 4);
+
+        // The same value twice: one event, and the second call leaves the
+        // session clean.
+        set_appearance(&mut app, &ws, Some("🚀"), Some("Mauve"), false);
+        assert_eq!(updated_events(&app), 5);
+        app.state.session_dirty = false;
+        let response = set_appearance(&mut app, &ws, Some("🚀"), Some("Mauve"), false);
+        assert_eq!(
+            appearance_in(&response),
+            Some(info(Some("🚀"), Some("Mauve")))
+        );
+        assert_eq!(updated_events(&app), 5);
+        assert!(!app.state.session_dirty);
+
+        // workspace.get and workspace.list report it.
+        let listed: SuccessResponse =
+            serde_json::from_str(&app.handle_workspace_list("list".into())).unwrap();
+        let ResponseResult::WorkspaceList { workspaces } = listed.result else {
+            panic!("expected a workspace list");
+        };
+        assert_eq!(workspaces[0].appearance, None);
+        assert_eq!(
+            workspaces[1].appearance,
+            Some(info(Some("🚀"), Some("Mauve")))
+        );
+    }
+
+    #[test]
+    fn set_appearance_rejects_invalid_values_and_unknown_workspace() {
+        let mut app = app_with_workspaces(&["first", "second"]);
+        let ws = app.public_workspace_id(0);
+        set_appearance(&mut app, &ws, Some("🚀"), Some("peach"), false);
+        app.state.session_dirty = false;
+        let events = updated_events(&app);
+        let before = app.state.workspaces[0].appearance.clone();
+
+        for (glyph, color, field) in [
+            (Some("ab"), Some("blue"), "glyph"),
+            (Some("\u{f489}"), Some("purple"), "color"),
+            (None, Some("#12345"), "color"),
+        ] {
+            let response = set_appearance(&mut app, &ws, glyph, color, false);
+            let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+            assert_eq!(error.error.code, "invalid_appearance");
+            assert!(
+                error.error.message.starts_with(field),
+                "{}",
+                error.error.message
+            );
+        }
+        let response = set_appearance(&mut app, "w_999", Some("🚀"), None, false);
+        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "workspace_not_found");
+
+        assert_eq!(app.state.workspaces[0].appearance, before);
+        assert_eq!(app.state.workspaces[1].appearance, None);
+        assert!(!app.state.session_dirty);
+        assert_eq!(updated_events(&app), events);
     }
 
     // `new_cwd = follow` must anchor on the focused pane for every creation

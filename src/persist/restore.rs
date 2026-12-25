@@ -649,6 +649,7 @@ fn restore_workspace(
             cached_git_space: None,
             worktree_space: snap.worktree_space.clone(),
             pin_order: snap.pin_order,
+            appearance: snap.appearance.clone(),
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
@@ -1906,6 +1907,7 @@ pub(crate) fn one_pane_snapshot_for_test(
             identity_cwd: cwd,
             worktree_space: None,
             pin_order: None,
+            appearance: None,
             public_pane_numbers: HashMap::new(),
             next_public_pane_number: 0,
             public_tab_numbers: Vec::new(),
@@ -2137,6 +2139,7 @@ mod tests {
                 identity_cwd: cwd.clone(),
                 worktree_space: None,
                 pin_order: None,
+                appearance: None,
                 public_pane_numbers: HashMap::from([(10, 1), (20, 2)]),
                 next_public_pane_number: 3,
                 public_tab_numbers: vec![1, 2],
@@ -2994,6 +2997,52 @@ mod tests {
         }
     }
 
+    /// Fork issue 528: a restart keeps each space's icon and colour, and a
+    /// space without one stays without. Every pane's directory is missing, so
+    /// no shell starts.
+    #[tokio::test]
+    async fn restore_keeps_space_appearance() {
+        let mut snapshot: SessionSnapshot = serde_json::from_str(include_str!(
+            "../../tests/fixtures/session/current-herdr-session.json"
+        ))
+        .unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let missing = cwd.join("__herdr_missing_restore_directory__");
+        assert!(!missing.exists());
+        for workspace in &mut snapshot.workspaces {
+            workspace.identity_cwd = cwd.clone();
+            for tab in &mut workspace.tabs {
+                for pane in tab.panes.values_mut() {
+                    pane.cwd = missing.clone();
+                }
+            }
+        }
+        let appearance = crate::workspace::SpaceAppearance {
+            glyph: Some("\u{f489}".into()),
+            color: Some("mauve".into()),
+        };
+        snapshot.workspaces[0].appearance = Some(appearance.clone());
+        assert!(snapshot.workspaces.len() > 1);
+
+        let (events, _rx) = mpsc::channel(32);
+        let (workspaces, _terminals, _runtimes) = restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+
+        assert_eq!(workspaces[0].appearance, Some(appearance));
+        assert!(workspaces[1..].iter().all(|ws| ws.appearance.is_none()));
+    }
+
     /// Fork issue 189: a pane restored without its directory, or without a
     /// shell, still owns its todos (with links both ways), its agent's launch
     /// flags, its pin and its last input, so the next snapshot saves them
@@ -3152,6 +3201,7 @@ mod tests {
                 identity_cwd: cwd.clone(),
                 worktree_space: None,
                 pin_order: None,
+                appearance: None,
                 public_pane_numbers: HashMap::new(),
                 next_public_pane_number: 0,
                 public_tab_numbers: Vec::new(),
@@ -3247,6 +3297,7 @@ mod tests {
                 identity_cwd: cwd.clone(),
                 worktree_space: None,
                 pin_order: None,
+                appearance: None,
                 public_pane_numbers: HashMap::new(),
                 next_public_pane_number: 0,
                 public_tab_numbers: Vec::new(),
@@ -3332,6 +3383,7 @@ mod tests {
                 identity_cwd: cwd.clone(),
                 worktree_space: None,
                 pin_order: None,
+                appearance: None,
                 public_pane_numbers: HashMap::from([(10, 1), (20, 3)]),
                 next_public_pane_number: 4,
                 public_tab_numbers: vec![5],
@@ -3443,6 +3495,7 @@ mod tests {
                 identity_cwd: cwd.clone(),
                 worktree_space: None,
                 pin_order: None,
+                appearance: None,
                 public_pane_numbers: HashMap::from([(10, 1), (20, 3)]),
                 next_public_pane_number: 4,
                 public_tab_numbers: vec![5],
@@ -3608,6 +3661,7 @@ mod tests {
                 identity_cwd: cwd.clone(),
                 worktree_space: None,
                 pin_order: None,
+                appearance: None,
                 public_pane_numbers: HashMap::from([(10, 1), (11, 2), (12, 3), (13, 4)]),
                 next_public_pane_number: 5,
                 public_tab_numbers: vec![1, 3, 4, 5],
@@ -3693,6 +3747,7 @@ mod tests {
             identity_cwd: cwd,
             worktree_space: None,
             pin_order: None,
+            appearance: None,
             public_pane_numbers: HashMap::new(),
             next_public_pane_number: 0,
             public_tab_numbers: Vec::new(),
@@ -3733,6 +3788,7 @@ mod tests {
                 identity_cwd: cwd.clone(),
                 worktree_space: None,
                 pin_order: None,
+                appearance: None,
                 public_pane_numbers: HashMap::new(),
                 next_public_pane_number: 0,
                 public_tab_numbers: Vec::new(),

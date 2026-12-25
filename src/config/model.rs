@@ -731,6 +731,8 @@ pub struct KeysConfig {
     pub rename_workspace: BindingConfig,
     /// Pin or unpin the selected workspace to the top of the list. Default: unset
     pub toggle_pin_workspace: BindingConfig,
+    /// Open the icon and colour picker for the selected workspace. Default: unset
+    pub workspace_appearance: BindingConfig,
     /// Type into every pane of the current tab at once. Default: "prefix+shift+s"
     pub toggle_sync_panes: BindingConfig,
     /// Make every pane's program repaint at herdr's size, as after a small
@@ -937,6 +939,8 @@ pub(crate) struct KeysConfigOverlay {
     rename_workspace: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     toggle_pin_workspace: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_appearance: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     toggle_sync_panes: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1156,6 +1160,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(remove_worktree);
         apply_field!(rename_workspace);
         apply_field!(toggle_pin_workspace);
+        apply_field!(workspace_appearance);
         apply_field!(toggle_sync_panes);
         apply_field!(redraw_panes);
         apply_field!(toggle_pane_sync);
@@ -1290,6 +1295,7 @@ impl KeysConfig {
         copy_effective_action_field!(remove_worktree, keybinds.remove_worktree);
         copy_effective_action_field!(rename_workspace, keybinds.rename_workspace);
         copy_effective_action_field!(toggle_pin_workspace, keybinds.toggle_pin_workspace);
+        copy_effective_action_field!(workspace_appearance, keybinds.workspace_appearance);
         copy_effective_action_field!(toggle_sync_panes, keybinds.toggle_sync_panes);
         copy_effective_action_field!(redraw_panes, keybinds.redraw_panes);
         copy_effective_action_field!(toggle_pane_sync, keybinds.toggle_pane_sync);
@@ -2066,6 +2072,7 @@ impl Default for KeysConfig {
             remove_worktree: BindingConfig::empty(),
             rename_workspace: BindingConfig::one("prefix+shift+w"),
             toggle_pin_workspace: BindingConfig::empty(),
+            workspace_appearance: BindingConfig::empty(),
             toggle_sync_panes: BindingConfig::one("prefix+shift+s"),
             redraw_panes: BindingConfig::one("prefix+ctrl+l"),
             toggle_pane_sync: BindingConfig::one("ctrl+space"),

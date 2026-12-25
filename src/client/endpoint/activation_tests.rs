@@ -151,6 +151,7 @@ fn workspace_focus_success(id: &str, workspace_id: &str) -> Vec<u8> {
                 pinned: false,
                 tokens: Default::default(),
                 worktree: None,
+                appearance: None,
             },
         },
     })

@@ -87,6 +87,10 @@ fn fork_help_preserves_command_summaries() {
             "Pin a workspace to the top of the list",
         ),
         (
+            &["workspace", "appearance"][..],
+            "Set a workspace's sidebar icon and colour",
+        ),
+        (
             &["client", "list"][..],
             "List attached clients: foreground, focused tab, input idle time, window focus",
         ),

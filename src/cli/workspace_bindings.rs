@@ -4,7 +4,7 @@ use clap::{Arg, ArgMatches, Command};
 
 use crate::api::schema::workspaces::{
     WorkspaceCloseProjection, WorkspaceCreateProjection, WorkspaceMetadataProjection,
-    WorkspaceRenameProjection,
+    WorkspaceRenameProjection, WorkspaceSetAppearanceParams, WorkspaceSetAppearanceProjection,
 };
 use crate::api::schema::{EmptyParams, Method, Request, WorkspaceTarget};
 
@@ -87,6 +87,18 @@ pub(crate) fn ttl_ms() -> Input<Option<u64>> {
     })
 }
 
+/// `herdr workspace appearance` with no flag would send a call that changes
+/// nothing; reading the appearance is `herdr workspace get`.
+fn require_an_appearance_flag(params: &WorkspaceSetAppearanceParams) -> Result<(), ParseError> {
+    if params.glyph.is_none() && params.color.is_none() && !params.clear {
+        return Err(ParseError::Usage(
+            "nothing to set; pass --glyph, --color or --clear (use `herdr workspace get` to read it)"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 cli_projection! {
     pub(crate) WorkspaceTargetProjection for WorkspaceTarget {
         workspace_id => Field::new(String::new()).input(workspace_id()),
@@ -125,7 +137,7 @@ impl Leaf {
     }
 }
 
-pub(crate) const LEAVES: [Leaf; 9] = [
+pub(crate) const LEAVES: [Leaf; 10] = [
     Leaf {
         name: "pin",
         about: "Pin a workspace to the top of the list",
@@ -195,6 +207,18 @@ pub(crate) const LEAVES: [Leaf; 9] = [
         },
     },
     Leaf {
+        name: "appearance",
+        about: "Set a workspace's sidebar icon and colour",
+        id: "cli:workspace:appearance",
+        quiet: false,
+        arguments: WorkspaceSetAppearanceProjection::arguments,
+        method: |matches| {
+            let params = WorkspaceSetAppearanceProjection::from_matches(matches)?;
+            require_an_appearance_flag(&params)?;
+            Ok(Method::WorkspaceSetAppearance(params))
+        },
+    },
+    Leaf {
         name: "report-metadata",
         about: "Report display-only workspace metadata",
         id: "cli:request",
@@ -221,7 +245,11 @@ pub(crate) fn command() -> Command {
         .about("Manage workspaces over the socket API")
         .subcommands(crate::cli::fork_help::ordered(
             LEAVES.iter().map(Leaf::command),
-            &[("pin", "focus", true), ("unpin", "pin", true)],
+            &[
+                ("pin", "focus", true),
+                ("unpin", "pin", true),
+                ("appearance", "rename", true),
+            ],
         ))
 }
 
@@ -334,6 +362,30 @@ mod tests {
         );
         assert!(
             matches!(request("report-metadata", &["id", "--source", "valid"]), Err(ParseError::Usage(message)) if message == "missing token to set or clear")
+        );
+    }
+
+    #[test]
+    fn workspace_appearance_maps_flags_to_fields_and_needs_one() {
+        assert_eq!(
+            serde_json::to_value(
+                request("appearance", &["2", "--glyph", "🚀", "--color", "peach"]).unwrap()
+            )
+            .unwrap(),
+            serde_json::json!({
+                "id": "cli:workspace:appearance", "method": "workspace.set_appearance",
+                "params": {"workspace_id": "2", "glyph": "🚀", "color": "peach"}
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(request("appearance", &["2", "--color", ""]).unwrap()).unwrap(),
+            serde_json::json!({
+                "id": "cli:workspace:appearance", "method": "workspace.set_appearance",
+                "params": {"workspace_id": "2", "color": ""}
+            })
+        );
+        assert!(
+            matches!(request("appearance", &["2"]), Err(ParseError::Usage(message)) if message.starts_with("nothing to set"))
         );
     }
 

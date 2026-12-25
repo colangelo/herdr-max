@@ -158,6 +158,14 @@ fn agent_rows(
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
 ) -> Vec<EndpointAgentRow> {
+    // One list across machines: a blank `space_icon` slot whenever any of
+    // them has a space with an appearance, so the names stay in one column.
+    let reserve_space_icon = endpoints.iter().any(|endpoint| {
+        endpoint
+            .snapshot
+            .as_deref()
+            .is_some_and(super::sidebar::has_space_appearance)
+    });
     let mut rendered_rows = endpoints
         .iter()
         .filter_map(|endpoint| {
@@ -171,6 +179,7 @@ fn agent_rows(
                             &agent.pane_id,
                             config,
                             Some(&endpoint.label),
+                            reserve_space_icon,
                         )
                     })
                     .map(|agent| ((endpoint.endpoint_id.clone(), agent.pane_id.clone()), agent))

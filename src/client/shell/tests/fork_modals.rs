@@ -752,6 +752,7 @@ fn context_menu() -> ClientShellOverlay {
             collapsed: false,
             space_unread: false,
             any_unread: false,
+            appearance: false,
         },
         x: 10,
         y: 5,

@@ -11,6 +11,11 @@ pub(crate) struct OverlayRender {
     pub(crate) primary: Rect,
     pub(crate) clear: Rect,
     pub(crate) cancel: Rect,
+    /// The space icon picker's popup, swatches (0 is `none`) and glyph
+    /// cells (an index into its grid) (fork issue 528).
+    pub(crate) appearance_popup: Rect,
+    pub(crate) appearance_swatches: Vec<(Rect, usize)>,
+    pub(crate) appearance_glyphs: Vec<(Rect, usize)>,
     pub(crate) navigator_popup: Rect,
     pub(crate) navigator_search: Rect,
     pub(crate) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
@@ -101,6 +106,7 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::WorktreeRemove(v) => {
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
+        ClientShellOverlay::SpaceAppearance(v) => render_space_appearance_overlay(b, v, config, p),
         // Drawn by their own branches in composition: they need the pane
         // geometry this function does not have.
         ClientShellOverlay::ContextMenu(_)
@@ -835,6 +841,246 @@ fn render_rename_overlay(
         clear: *clear,
         cancel: *cancel,
         cursor,
+        ..OverlayRender::default()
+    })
+}
+
+/// The space icon and colour picker (fork issue 528): title, filter line,
+/// a preview row drawn as the sidebar draws it, the swatches, the glyph grid,
+/// the cursor's name and the buttons.
+fn render_space_appearance_overlay(
+    b: &mut Buffer,
+    v: &super::super::space_appearance::ClientSpaceAppearanceOverlay,
+    config: &ClientShellConfig,
+    p: &Palette,
+) -> Option<OverlayRender> {
+    use super::super::space_appearance::{
+        AppearanceFocus, CELL_WIDTH, GRID_COLUMNS, MIN_SIZE, NONE_WIDTH, SWATCH_WIDTH,
+    };
+    use crate::workspace::appearance::PALETTE;
+
+    let q = popup(b.area, 52, MIN_SIZE.1)?;
+    let i = panel(b, q, p.accent, p.panel_bg)?;
+    let base = Style::default().bg(p.panel_bg);
+    let dim = base.fg(p.overlay0);
+    if q.width < MIN_SIZE.0 || q.height < MIN_SIZE.1 {
+        put_text(
+            b,
+            i.x + 1,
+            i.y,
+            i.width.saturating_sub(2),
+            &format!(
+                "widen the popup — icon & colour needs {}×{}, this is {}×{}",
+                MIN_SIZE.0, MIN_SIZE.1, q.width, q.height
+            ),
+            base.fg(p.yellow),
+        );
+        return Some(OverlayRender {
+            area: q,
+            appearance_popup: q,
+            ..OverlayRender::default()
+        });
+    }
+    let x = i.x + 1;
+    let width = i.width.saturating_sub(2);
+
+    // Title, with the space's name right-aligned in dim.
+    render_modal_header(b, Rect::new(i.x, i.y, i.width, 1), "icon & colour", p);
+    let name_width = display_width(&v.label).min(width.saturating_sub(16));
+    if name_width > 0 {
+        let name = crate::ui::truncate_end(&v.label, usize::from(name_width));
+        put_text(
+            b,
+            x + width - display_width(&name),
+            i.y,
+            display_width(&name),
+            &name,
+            dim,
+        );
+    }
+    // The filter, or the hint.
+    let filter = v.filter_text();
+    if filter.is_empty() {
+        put_text(b, x, i.y + 1, width, "type to filter icons", dim);
+    } else {
+        put_text(b, x, i.y + 1, width, filter, base.fg(p.accent));
+    }
+
+    // The preview: the space's row as the sidebar draws it, with the draft.
+    let fallback;
+    let spaces = if config
+        .spaces
+        .rows
+        .iter()
+        .flatten()
+        .any(|token| matches!(token.parts().0, crate::config::SpaceSidebarToken::SpaceIcon))
+    {
+        &config.spaces
+    } else {
+        fallback = crate::config::SpacesSidebarConfig::default();
+        &fallback
+    };
+    let rows: Vec<_> = crate::ui::sidebar_space_rows(
+        spaces,
+        crate::ui::SpaceTokenContext {
+            machine: None,
+            space_icon: crate::ui::SpaceIconValue::resolve(
+                v.glyph.as_deref(),
+                v.color.as_deref(),
+                true,
+            ),
+            workspace: &v.label,
+            branch: None,
+            state_text: "",
+            ahead_behind: None,
+            tokens: &std::collections::HashMap::new(),
+            suppress_git_details: true,
+        },
+    )
+    .into_iter()
+    .filter(|row| {
+        row.iter()
+            .any(|token| matches!(token.kind, crate::ui::ResolvedTokenKind::SpaceIcon { .. }))
+    })
+    .take(1)
+    .collect();
+    super::super::sidebar::render_workspace_rows(
+        b,
+        Rect::new(x, i.y + 2, width.min(32), 1),
+        v.status,
+        config,
+        &WorkspaceEntry {
+            pin_rank: None,
+            visible_index: WorkspaceEntry::UNNUMBERED,
+            group_collapsed: None,
+            index: 0,
+            indented: false,
+            last_child: false,
+        },
+        rows,
+        false,
+        false,
+        false,
+        false,
+        p,
+    );
+
+    let rule = |b: &mut Buffer, y: u16| {
+        put_text(
+            b,
+            x,
+            y,
+            width,
+            &"─".repeat(usize::from(width)),
+            base.fg(p.surface1),
+        );
+    };
+    rule(b, i.y + 3);
+
+    // The swatches: `none`, then the palette in order.
+    let swatch_y = i.y + 4;
+    let current = v.swatch_of_draft();
+    let mut swatches = Vec::with_capacity(PALETTE.len() + 1);
+    let mut sx = x;
+    for index in 0..=PALETTE.len() {
+        let cell_width = if index == 0 { NONE_WIDTH } else { SWATCH_WIDTH };
+        let rect = Rect::new(sx, swatch_y, cell_width, 1);
+        let mut style = match index.checked_sub(1).and_then(|at| PALETTE.get(at)) {
+            Some((_, (red, green, blue))) => {
+                base.fg(ratatui::style::Color::Rgb(*red, *green, *blue))
+            }
+            None => base.fg(p.text),
+        };
+        if v.focus == AppearanceFocus::Colors && v.swatch == Some(index) {
+            style = style.bg(p.surface0);
+            b.set_style(rect, Style::default().bg(p.surface0));
+        }
+        if current == Some(index) {
+            style = style
+                .add_modifier(Modifier::UNDERLINED)
+                .underline_color(p.accent);
+        }
+        let text = if index == 0 { "none" } else { "●" };
+        put_text(b, sx, swatch_y, display_width(text), text, style);
+        swatches.push((rect, index));
+        sx += cell_width;
+    }
+    rule(b, i.y + 5);
+
+    // The glyph grid.
+    let cells = v.cells();
+    let grid_y = i.y + 6;
+    let glyph_color = v
+        .color
+        .as_deref()
+        .and_then(crate::workspace::appearance::color_rgb)
+        .map_or(p.text, |(red, green, blue)| {
+            ratatui::style::Color::Rgb(red, green, blue)
+        });
+    let mut glyphs = Vec::with_capacity(cells.len());
+    for (index, cell) in cells.iter().enumerate().take(GRID_COLUMNS * 6) {
+        let column = (index % GRID_COLUMNS) as u16;
+        let row = (index / GRID_COLUMNS) as u16;
+        let rect = Rect::new(x + column * CELL_WIDTH, grid_y + row, CELL_WIDTH, 1);
+        let style = if v.focus == AppearanceFocus::Glyphs && v.cell == Some(index) {
+            b.set_style(rect, Style::default().bg(p.accent));
+            Style::default()
+                .fg(p.accent_foreground())
+                .bg(p.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            base.fg(glyph_color)
+        };
+        put_text(b, rect.x + 1, rect.y, 2, &cell.glyph, style);
+        glyphs.push((rect, index));
+    }
+    // The name of what the cursor is on.
+    let cursor_name = match (v.focus, v.swatch, v.cell) {
+        (AppearanceFocus::Colors, Some(swatch), _) => swatch
+            .checked_sub(1)
+            .and_then(|at| PALETTE.get(at))
+            .map_or("none", |(name, _)| name)
+            .to_owned(),
+        (AppearanceFocus::Colors, None, _) => {
+            format!("current colour {}", v.color.as_deref().unwrap_or("none"))
+        }
+        (AppearanceFocus::Glyphs, _, Some(cell)) => cells
+            .get(cell)
+            .map(|cell| cell.name.clone())
+            .unwrap_or_default(),
+        (AppearanceFocus::Glyphs, _, None) if cells.is_empty() => {
+            "no icon matches the filter".to_owned()
+        }
+        (AppearanceFocus::Glyphs, _, None) => match v.glyph.as_deref() {
+            Some(glyph) => format!("current icon {glyph}"),
+            None => "no icon".to_owned(),
+        },
+    };
+    put_text(b, x, grid_y + 6, width, &cursor_name, dim);
+
+    let rects = render_button_row(
+        b,
+        i,
+        &[
+            ModalButton::primary("↵", "apply", p.accent),
+            ModalButton::secondary("del", "clear"),
+            ModalButton::secondary("esc", "cancel"),
+        ],
+        BUTTON_GAP,
+        i.height.saturating_sub(1),
+        p,
+    );
+    let [apply, clear, cancel] = rects.as_slice() else {
+        return None;
+    };
+    Some(OverlayRender {
+        area: q,
+        primary: *apply,
+        clear: *clear,
+        cancel: *cancel,
+        appearance_popup: q,
+        appearance_swatches: swatches,
+        appearance_glyphs: glyphs,
         ..OverlayRender::default()
     })
 }

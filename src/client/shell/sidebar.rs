@@ -258,6 +258,7 @@ pub(crate) fn render_sidebar(
             .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
     hits.workspace_body = body;
+    let reserve_space_icon = has_space_appearance(snapshot);
     let row_heights = entries
         .iter()
         .map(|entry| {
@@ -271,6 +272,7 @@ pub(crate) fn render_sidebar(
                         displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
                         entry.indented,
                         None,
+                        reserve_space_icon,
                         &config.spaces,
                     )
                     .len()
@@ -357,6 +359,7 @@ pub(crate) fn render_sidebar(
             status,
             entry.indented,
             None,
+            reserve_space_icon,
             &config.spaces,
         );
         let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16)
@@ -859,12 +862,44 @@ pub(super) fn render_host_label(
     );
 }
 
+/// Whether any space of this endpoint has an icon or a colour (fork issue
+/// 528). A list where none has one draws no `space_icon` slot at all.
+pub(in crate::client::shell) fn has_space_appearance(snapshot: &ClientShellSnapshot) -> bool {
+    snapshot
+        .resource_facts
+        .as_ref()
+        .and_then(|facts| facts.workspace_appearance.as_ref())
+        .is_some_and(|appearance| !appearance.is_empty())
+}
+
+/// The `space_icon` value of a space in `snapshot`, whose server holds its
+/// appearance. `reserve` says some space in the same list has one.
+pub(in crate::client::shell) fn space_icon<'a>(
+    snapshot: &'a ClientShellSnapshot,
+    workspace_id: &str,
+    reserve: bool,
+) -> Option<crate::ui::SpaceIconValue<'a>> {
+    let appearance = snapshot
+        .resource_facts
+        .as_ref()
+        .and_then(|facts| facts.workspace_appearance.as_ref())
+        .and_then(|appearance| appearance.get(workspace_id));
+    crate::ui::SpaceIconValue::resolve(
+        appearance.and_then(|appearance| appearance.glyph.as_deref()),
+        appearance.and_then(|appearance| appearance.color.as_deref()),
+        reserve,
+    )
+}
+
+// One argument per fact a space row shows; a struct would only rename them.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::client::shell) fn workspace_rows(
     snapshot: &ClientShellSnapshot,
     workspace: &ClientShellWorkspace,
     status: crate::api::schema::AgentStatus,
     indented: bool,
     machine: Option<&str>,
+    reserve_space_icon: bool,
     config: &SpacesSidebarConfig,
 ) -> Vec<Vec<crate::ui::ResolvedToken>> {
     let head = snapshot
@@ -885,6 +920,7 @@ pub(in crate::client::shell) fn workspace_rows(
         config,
         crate::ui::SpaceTokenContext {
             machine,
+            space_icon: space_icon(snapshot, &workspace.workspace_id, reserve_space_icon),
             workspace: label,
             branch: head,
             state_text: status_text(status),
@@ -1054,6 +1090,7 @@ mod head_host_tests {
             crate::api::schema::AgentStatus::Idle,
             false,
             None,
+            false,
             &config.spaces,
         );
         assert_eq!(rows.len(), 2);
@@ -1066,6 +1103,7 @@ mod head_host_tests {
             crate::api::schema::AgentStatus::Idle,
             false,
             None,
+            false,
             &config.spaces,
         );
         assert_eq!(rows.len(), 1, "older endpoints retain the no-branch layout");

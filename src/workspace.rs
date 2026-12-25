@@ -16,6 +16,7 @@ use crate::render_signal::RenderSignal;
 use crate::terminal::{TerminalId, TerminalRuntime, TerminalRuntimeRegistry, TerminalState};
 
 mod aggregate;
+pub mod appearance;
 mod git;
 mod tab;
 
@@ -23,6 +24,7 @@ use self::git::git_status_cache_key_for_space;
 #[cfg(test)]
 pub(crate) use self::tab::SYNC_GRACE;
 pub use self::{
+    appearance::SpaceAppearance,
     git::{
         derive_label_from_cwd, fallback_label_from_cwd, git_branch, git_detached_head,
         git_space_metadata, git_status_cache_key, DetachedHead, GitSpaceMetadata,
@@ -210,6 +212,9 @@ pub struct Workspace {
     /// Where this space sits among the pinned ones (fork issue 148): pinned
     /// spaces are listed first by ascending value. `None` is not pinned.
     pub pin_order: Option<u64>,
+    /// The space's icon and colour (fork issue 528). Never `Some` with both
+    /// parts `None`; set it through [`Workspace::set_appearance`].
+    pub appearance: Option<SpaceAppearance>,
     pub(crate) metadata_tokens: crate::metadata_tokens::MetadataTokens,
     pub(crate) metadata_token_sequences: HashMap<String, u64>,
     /// Public pane numbers within this workspace. Closed pane numbers are not reused.
@@ -278,6 +283,7 @@ impl Workspace {
             cached_git_space,
             worktree_space: None,
             pin_order: None,
+            appearance: None,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
@@ -319,6 +325,7 @@ impl Workspace {
             cached_git_space: None,
             worktree_space: None,
             pin_order: None,
+            appearance: None,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
@@ -474,6 +481,7 @@ impl Workspace {
                 cached_git_space,
                 worktree_space: None,
                 pin_order: None,
+                appearance: None,
                 metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
                 metadata_token_sequences: HashMap::new(),
                 public_pane_numbers,
@@ -1065,6 +1073,17 @@ impl Workspace {
         self.custom_name = Some(name);
     }
 
+    /// Store the space's appearance, an empty one as none. `true` when the
+    /// stored value changed; the caller then marks the session dirty.
+    pub fn set_appearance(&mut self, appearance: Option<SpaceAppearance>) -> bool {
+        let appearance = appearance.and_then(SpaceAppearance::normalized);
+        if self.appearance == appearance {
+            return false;
+        }
+        self.appearance = appearance;
+        true
+    }
+
     #[cfg(test)]
     pub fn resolved_identity_cwd(&self) -> Option<PathBuf> {
         Some(self.identity_cwd.clone())
@@ -1282,6 +1301,7 @@ impl Workspace {
             cached_git_space: None,
             worktree_space: None,
             pin_order: None,
+            appearance: None,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,

@@ -352,9 +352,19 @@ fn resource_facts(
     use std::collections::BTreeMap;
     let mut workspace_pins = BTreeMap::new();
     let mut workspace_heads = BTreeMap::new();
+    let mut workspace_appearance = BTreeMap::new();
     for (public, state) in snapshot.workspaces.iter().zip(&app.state.workspaces) {
         if let Some(order) = state.pin_order {
             workspace_pins.insert(public.workspace_id.clone(), order);
+        }
+        if let Some(appearance) = state.appearance.as_ref() {
+            workspace_appearance.insert(
+                public.workspace_id.clone(),
+                protocol::ClientWorkspaceAppearance {
+                    glyph: appearance.glyph.clone(),
+                    color: appearance.color.clone(),
+                },
+            );
         }
         if let Some(head) = state.cached_git_detached_head.as_ref() {
             workspace_heads.insert(
@@ -491,6 +501,7 @@ fn resource_facts(
         tab_bar_styles: None,
         tab_bar_look: None,
         tab_bar_notification: None,
+        workspace_appearance: Some(workspace_appearance),
     }
 }
 
@@ -867,6 +878,49 @@ mod tests {
         let (shell, _) = snapshot_with_completions(&app, "boot", 1, None, None);
         let facts = shell.resource_facts.expect("optional facts");
         assert_eq!(facts.macos_services_lost, Some(true));
+    }
+
+    /// V12 (fork issue 528): the server sends each space's appearance by
+    /// public workspace id, and only for spaces that have one.
+    #[tokio::test(flavor = "current_thread")]
+    async fn resource_facts_carry_workspace_appearance() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![
+            crate::workspace::Workspace::test_new("one"),
+            crate::workspace::Workspace::test_new("two"),
+        ];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+
+        let (shell, _) = snapshot_with_completions(&app, "boot", 1, None, None);
+        assert_eq!(
+            shell.resource_facts.unwrap().workspace_appearance,
+            Some(std::collections::BTreeMap::new()),
+            "always sent, empty when no space has one"
+        );
+
+        app.state.workspaces[1].set_appearance(Some(crate::workspace::SpaceAppearance {
+            glyph: Some("\u{f489}".into()),
+            color: Some("mauve".into()),
+        }));
+        let (shell, _) = snapshot_with_completions(&app, "boot", 2, None, None);
+        assert_eq!(
+            shell.resource_facts.unwrap().workspace_appearance,
+            Some(std::collections::BTreeMap::from([(
+                app.public_workspace_id(1),
+                protocol::ClientWorkspaceAppearance {
+                    glyph: Some("\u{f489}".into()),
+                    color: Some("mauve".into()),
+                },
+            )]))
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
