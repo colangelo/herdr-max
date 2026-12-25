@@ -67,7 +67,8 @@ impl StartRule {
 
     /// A connect failed with `down` (`None`: the core runs but did not
     /// answer). `first_start` lets the server's own connector start a core
-    /// before its first connection, as phase 2 did.
+    /// before its first connection, as phase 2 did. Any other caller starts
+    /// only a core that ran for this server and went down (D10, D3).
     pub(crate) fn should_start(
         &mut self,
         now: Instant,
@@ -89,8 +90,11 @@ impl StartRule {
         {
             return false;
         }
-        let start = (first_start && !self.ever_connected)
-            || now.saturating_duration_since(since) >= DOWN_BEFORE_START;
+        let start = if self.ever_connected {
+            now.saturating_duration_since(since) >= DOWN_BEFORE_START
+        } else {
+            first_start
+        };
         if start {
             self.last_start = Some(now);
         }
@@ -178,6 +182,27 @@ mod tests {
         assert!(!first.after_loss());
         assert!(!first.should_start(at(start, 1_000), Some(SocketDown::Missing), true, false));
         assert!(first.should_start(at(start, 3_000), Some(SocketDown::Missing), true, false));
+    }
+
+    // Fork issue 371 (D10): a caller that is not the server's own connector
+    // never starts a core that never ran, however long its socket is missing,
+    // and still starts one that ran and went down (D3).
+    #[test]
+    fn only_the_first_start_starts_a_core_that_never_ran() {
+        let start = Instant::now();
+        let mut rule = StartRule::default();
+        for millis in [0, 3_000, 5_000, 60_000] {
+            assert!(
+                !rule.should_start(at(start, millis), Some(SocketDown::Missing), false, false),
+                "{millis} ms"
+            );
+        }
+
+        rule.connected();
+        let lost = at(start, 70_000);
+        assert!(!rule.should_start(lost, Some(SocketDown::Missing), false, false));
+        assert!(rule.should_start(at(lost, 3_000), Some(SocketDown::Missing), false, false));
+        assert!(rule.after_loss());
     }
 
     // V37 (D3b): a core a person stopped is not started until it answers.
