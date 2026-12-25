@@ -6716,7 +6716,7 @@
               "type": "boolean"
             },
             "color": {
-              "description": "A Catppuccin accent name (`mauve`, `blue`, ..., `grey`) or `#rrggbb`.",
+              "description": "A Catppuccin accent name (`mauve`, `blue`, ..., `grey`), a saturated name (`vivid-red`, ..., `vivid-grey`) or `#rrggbb`.",
               "type": [
                 "string",
                 "null"

@@ -58,7 +58,11 @@ pub(super) fn agent_edge_item(
     let mut item = super::sidebar_overflow::item(row.status, row.pin_rank);
     let order = &config.agent_panel_order;
     if order.is_set() && config.agent_panel_sort == crate::config::AgentPanelSortConfig::Priority {
-        item.slot = Some(order.rank(row.status, row.background.active()));
+        item.slot = Some(super::state_presentation::row_rank(
+            order,
+            row.status,
+            row.background,
+        ));
     }
     item
 }
@@ -382,8 +386,8 @@ pub(super) fn agent_rows(
 }
 
 /// `reserve_space_icon`: some space of the list this row is in has an icon
-/// or a colour, so a `space_icon` without one keeps a blank slot (fork issue
-/// 528). A list across machines decides it across all of them.
+/// or a colour, so a `space_icon` without one draws a dim `·` (fork issues 528
+/// and 536). A list across machines decides it across all of them.
 pub(super) fn agent_row(
     snapshot: &ClientShellSnapshot,
     pane_id: &str,

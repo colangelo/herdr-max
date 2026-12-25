@@ -158,7 +158,7 @@ fn agent_rows(
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
 ) -> Vec<EndpointAgentRow> {
-    // One list across machines: a blank `space_icon` slot whenever any of
+    // One list across machines: every `space_icon` slot is kept when any of
     // them has a space with an appearance, so the names stay in one column.
     let reserve_space_icon = endpoints.iter().any(|endpoint| {
         endpoint

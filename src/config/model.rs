@@ -1585,7 +1585,9 @@ pub struct UiConfig {
     /// Agent sidebar ordering. Saved values are "spaces" or "priority". Default: "spaces".
     pub agent_panel_sort: AgentPanelSortConfig,
     /// Slot order of the agent panel under `agent_panel_sort = "priority"`: a comma
-    /// list of blocked, working, background, done, idle. Unset keeps the built-in order.
+    /// list of blocked, working, background, done, idle. An agent working only because of
+    /// its own background work takes the background slot when the list names it. Unset
+    /// keeps the built-in order.
     pub agent_panel_order: Option<String>,
     /// Retired setting that Herdr wrote before the workspace filter was removed.
     #[serde(rename = "agent_panel_scope")]

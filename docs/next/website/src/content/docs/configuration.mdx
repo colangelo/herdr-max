@@ -606,7 +606,7 @@ Tokens render in their configured order. Herdr normally separates adjacent value
 
 #### Space icons and colours
 
-A space can have an icon and a colour, so you can tell spaces apart before you read their names. Set them from the space's right-click menu (**Icon & colour...**), with the `workspace_appearance` key, or with `herdr workspace appearance` (see [CLI reference](/docs/cli-reference/#workspaces)). The server keeps them with the session, so they survive a restart and an upgrade.
+A space can have an icon and a colour, so you can tell spaces apart before you read their names. Set them from the space's right-click menu (**Icon & colour...**), with the `workspace_appearance` key, or with `herdr workspace appearance` (see [CLI reference](/docs/cli-reference/#workspaces)). The server keeps them with the session, so they survive a restart and an upgrade. The picker offers 200 icons in six groups (devices, work, code, nature, objects, symbols), filters them by name as you type, and shows every colour below as a swatch; its keys are in [Keyboard](/docs/keyboard/).
 
 The icon is one character, 1 or 2 cells wide: a Nerd Font icon or an emoji. The colour is one of these names, matched in any case, or `#rrggbb`:
 
@@ -622,9 +622,33 @@ The icon is one character, 1 or 2 cells wide: a Nerd Font icon or an emoji. The 
 | `yellow` | `#f9e2af` | | |
 | `green` | `#a6e3a1` | | |
 
-The names are the Catppuccin Mocha accents and always draw in these colours, whatever the theme, so a space looks the same on every client.
+These are the Catppuccin Mocha accents. For a stronger colour there are 13 saturated names, Apple's system colours for dark mode:
 
-The `space_icon` token draws the icon in its colour in a 2-cell slot. Only the icon takes the colour; the name keeps its own. A colour without an icon draws `●`, and an icon without a colour draws in the name's colour. While no space in a list has an icon or a colour, the token takes no room and the rows look as they did before. Once one space has one, the spaces without one get a blank slot, so the names stay in one column. In the merged list each space shows what its own server holds. The collapsed sidebar and the mobile switcher do not show the icons yet.
+| Name | Colour | Name | Colour |
+| --- | --- | --- | --- |
+| `vivid-red` | `#ff4245` | `vivid-blue` | `#0091ff` |
+| `vivid-orange` | `#ff9230` | `vivid-indigo` | `#6d7cff` |
+| `vivid-yellow` | `#ffd600` | `vivid-purple` | `#db34f2` |
+| `vivid-green` | `#30d158` | `vivid-pink` | `#ff375f` |
+| `vivid-mint` | `#00dac3` | `vivid-brown` | `#b78a66` |
+| `vivid-teal` | `#00d2e0` | `vivid-grey` (or `vivid-gray`) | `#8e8e93` |
+| `vivid-cyan` | `#3cd3fe` | | |
+
+All names always draw in these colours, whatever the theme, so a space looks the same on every client. An older server refuses a `vivid-*` name, and an older client draws it in the name's colour.
+
+The `space_icon` token draws the icon in its colour in a 2-cell slot. Only the icon takes the colour; the name keeps its own unless you style it with `fg = "space"` (below). A colour without an icon draws `●`, and an icon without a colour draws in the name's colour. While no space in a list has an icon or a colour, the token takes no room and the rows look as they did before. Once one space has one, each space without one shows a dim `·` in the slot, so the names stay in one column; `fg` and the text styles do not apply to that `·`. In the merged list each space shows what its own server holds. The collapsed sidebar and the mobile switcher do not show the icons yet.
+
+To draw another token in the space's colour, set its `fg` to `"space"`. It works on every token of space rows and agent rows, in a rule too, and together with the text styles. A space without a colour keeps the token's usual colour:
+
+```toml
+[ui.sidebar.spaces]
+rows = [
+  ["state_icon", "space_icon", { token = "workspace", fg = "space", italic = true }],
+  ["branch", "git_status"],
+]
+```
+
+An older herdr ignores `fg = "space"` on a token with a config warning, but refuses a config that has it inside a rule.
 
 `space_icon` is part of the default space rows. If you set your own `[ui.sidebar.spaces] rows`, add it where you want it, for example before `workspace`. An older herdr does not know the token and refuses a config that names it, so add it to a config shared between machines only after every herdr that reads that config has been updated.
 
@@ -716,9 +740,9 @@ workspace_sort = "priority"
 
 The setting applies on `reload config` and needs no restart. It has an effect only when the client knows more than one machine.
 
-- **Order.** Pinned spaces come first, by machine order and then by pin order. The rest follow the client's own `workspace_sort`. Under `"priority"` a space ranks by its best agent in `workspace_order`, then by how recently its agents changed. Under `"manual"` each machine's spaces keep that machine's own order, one machine after the other; there is no order across machines. A worktree group always moves as one unit. The client's `workspace_sort` decides, not each server's.
+- **Order.** Pinned spaces come first, by machine order and then by pin order. The rest follow the client's own `workspace_sort`. Under `"priority"` a space ranks by its best agent in `workspace_order` (when that line names `background`, an agent working only because of its own background work ranks there), then by how recently its agents changed. Under `"manual"` each machine's spaces keep that machine's own order, one machine after the other; there is no order across machines. A worktree group always moves as one unit. The client's `workspace_sort` decides, not each server's.
 - **Machine tag.** The `machine` token in `[ui.sidebar.spaces] rows` shows the machine's label, in the same dim style as in agent rows. It is in the default rows and has no value outside merged mode. A custom `rows` setting is not rewritten: add `machine` to it. A rule such as `{ token = "machine", rules = [{ equals = "Local", hide = true }] }` tags only the other machines.
-- **Machines that are not online.** A machine that is disconnected, connecting, reconnecting, needs attention or has not sent a snapshot yet keeps its status row at the end of the list, with its cached spaces dim and unnumbered under it. A machine that is online has no row of its own. When it is back, its spaces rejoin the list.
+- **Machines that are not online.** A machine that is disconnected, connecting, reconnecting, needs attention or has not sent a snapshot yet keeps its status row at the end of the list, with its cached spaces dim and unnumbered under it. A machine that is online has no row of its own, and its spaces start at the left edge, as in the list of a single machine; only the spaces under a status row are indented. When a machine is back, its spaces rejoin the list.
 - **Numbers and keys.** One sequence numbers the online rows in the order they are drawn. `switch_workspace`, the digits in navigate mode, `previous_workspace`, `next_workspace` and navigate up and down all follow it, across machines.
 - **Unchanged.** A new space is created on the active machine. A space can be dragged only within its own machine. Each machine keeps its own worktree-group collapse.
 

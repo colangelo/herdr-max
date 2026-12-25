@@ -3,10 +3,11 @@
 //! `"blocked, working, background, done, idle"` (fork issue 419).
 //!
 //! One parser and one ranking serve both lists. An agent takes the slot of the
-//! first token it matches. Tokens left out follow the listed ones in the order
-//! the priority sorts always had (blocked, done, working, idle); a left-out
-//! `background` matches nothing. With no line set the order is exactly that
-//! built-in one.
+//! first token it matches; when the line names `background`, an agent held
+//! Working by its own background work matches that and not `working` (fork issue
+//! 535). Tokens left out follow the listed ones in the order the priority sorts
+//! always had (blocked, done, working, idle); a left-out `background` matches
+//! nothing. With no line set the order is exactly that built-in one.
 
 use crate::api::schema::AgentStatus;
 
@@ -17,7 +18,7 @@ use super::model::UiConfig;
 pub enum OrderToken {
     Blocked,
     Working,
-    /// Any agent with background activity, whatever its state.
+    /// An agent with background activity that is not working in a foreground turn.
     Background,
     /// Finished and not seen yet.
     Done,
@@ -126,13 +127,16 @@ impl StatusOrder {
     }
 
     /// The slot of an agent: the index of the first token it matches, lower
-    /// first. An agent no token matches ranks after every slot.
+    /// first. An agent no token matches ranks after every slot. `background`
+    /// says the agent belongs in the `background` slot; a Working one then
+    /// leaves the `working` slot, provided the line names `background`.
     pub fn rank(&self, status: AgentStatus, background: bool) -> u8 {
+        let background = background && self.wants_background();
         self.tokens[..self.len]
             .iter()
             .position(|token| match token {
                 OrderToken::Blocked => status == AgentStatus::Blocked,
-                OrderToken::Working => status == AgentStatus::Working,
+                OrderToken::Working => status == AgentStatus::Working && !background,
                 OrderToken::Background => background,
                 OrderToken::Done => status == AgentStatus::Done,
                 OrderToken::Idle => {

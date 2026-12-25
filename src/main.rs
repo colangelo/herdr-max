@@ -416,9 +416,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 
 # Slot order of the agent panel under agent_panel_sort = "priority": a comma list of
 # blocked, working, background, done, idle. An agent takes the slot of the first token
-# it matches; "background" matches any agent with background activity. Tokens left out
-# follow in the built-in order (blocked, done, working, idle); unknown and repeated
-# tokens are skipped with a warning. Unset keeps the built-in order. Reloads live.
+# it matches. "background" is an agent with work it left running (shells, monitors,
+# agents, MCP tasks), also while only that work keeps it working; an agent working in a
+# turn of its own stays "working". Tokens left out follow in the built-in order
+# (blocked, done, working, idle), except "background", which then matches nothing;
+# unknown and repeated tokens are skipped with a warning. Unset keeps the built-in
+# order. Reloads live.
 # agent_panel_order = "blocked, working, background, done, idle"
 
 # Agent status indicators: "dots" preserves the compact color marks; "symbols" uses
@@ -450,6 +453,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 
 # Custom values reported through pane metadata use a $name token.
 # A token occurrence may be styled with { token = "workspace", fg = "#89b4fa", bold = true, dim = false, italic = true }.
+# fg = "space" takes the colour of the row's space, and changes nothing while it has none.
 # keep = true gives a token its full width before the row's other tokens shrink or drop;
 # truncate = "start" cuts a long token from its beginning ("…text") instead of its end.
 # Omitted style fields preserve the contextual default.
@@ -465,7 +469,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # branch, and git_status. space_icon draws the space's icon and colour in a 2-cell slot;
 # it takes no room until some space has one. An older herdr refuses a row naming it.
 # Custom values reported through workspace metadata use a $name token, for example $jj_status.
-# Inline token styles accept strict #RGB/#RRGGBB foregrounds plus bold, dim and italic booleans, keep, and truncate = "start" or "end".
+# Inline token styles accept strict #RGB/#RRGGBB foregrounds or fg = "space" (the space's colour) plus bold, dim and italic booleans, keep, and truncate = "start" or "end".
 # [ui.sidebar.spaces]
 # Blank rows between space entries. Set to 1 to restore the previous spacing.
 # row_gap = 0
@@ -476,7 +480,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # workspace_sort = "manual"
 
 # Slot order for workspace_sort = "priority", same tokens as agent_panel_order. A space
-# takes the slot of its best agent. Unset keeps the built-in order. Reloads live.
+# takes the slot of its best agent, so one held only by background work ranks as
+# "background". Unset keeps the built-in order. Reloads live.
 # workspace_order = "blocked, working, background, done, idle"
 
 # With more than one machine connected: "per-host" draws one group of spaces

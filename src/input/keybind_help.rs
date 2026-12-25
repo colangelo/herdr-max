@@ -627,6 +627,7 @@ pub(crate) fn command_table(
             ),
             entry("tab", "colours / icons"),
             entry("arrows", "move the cursor"),
+            entry("wheel", "scroll the icons"),
             entry("space / click", "pick the colour or icon"),
             entry("enter", "pick and apply"),
             entry("delete", "clear the icon and colour"),

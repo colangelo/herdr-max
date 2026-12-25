@@ -54,8 +54,8 @@ impl fmt::Display for AppearanceError {
 
 impl std::error::Error for AppearanceError {}
 
-/// The colour names, in palette order (the picker shows them in this order),
-/// each with its fixed Catppuccin Mocha value. `grey` is overlay2: overlay0 is
+/// The pastel colour names, in palette order (the picker shows them in this
+/// order), each with its fixed Catppuccin Mocha value. `grey` is overlay2: overlay0 is
 /// the "dim" role and would make an icon read as disabled.
 pub const PALETTE: &[(&str, (u8, u8, u8))] = &[
     ("rosewater", (0xf5, 0xe0, 0xdc)),
@@ -75,8 +75,38 @@ pub const PALETTE: &[(&str, (u8, u8, u8))] = &[
     ("grey", (0x93, 0x99, 0xb2)),
 ];
 
-/// Other names for `grey`.
-const GREY_ALIASES: &[&str] = &["gray", "overlay"];
+/// The saturated colour names (fork issue 536), in picker order: Apple's
+/// published system colours, "Default (dark)", from the Human Interface
+/// Guidelines (<https://developer.apple.com/design/human-interface-guidelines/color>).
+/// They are a second table because the short names already mean the pastels
+/// above and are stored in sessions.
+pub const VIVID_PALETTE: &[(&str, (u8, u8, u8))] = &[
+    ("vivid-red", (0xff, 0x42, 0x45)),
+    ("vivid-orange", (0xff, 0x92, 0x30)),
+    ("vivid-yellow", (0xff, 0xd6, 0x00)),
+    ("vivid-green", (0x30, 0xd1, 0x58)),
+    ("vivid-mint", (0x00, 0xda, 0xc3)),
+    ("vivid-teal", (0x00, 0xd2, 0xe0)),
+    ("vivid-cyan", (0x3c, 0xd3, 0xfe)),
+    ("vivid-blue", (0x00, 0x91, 0xff)),
+    ("vivid-indigo", (0x6d, 0x7c, 0xff)),
+    ("vivid-purple", (0xdb, 0x34, 0xf2)),
+    ("vivid-pink", (0xff, 0x37, 0x5f)),
+    ("vivid-brown", (0xb7, 0x8a, 0x66)),
+    ("vivid-grey", (0x8e, 0x8e, 0x93)),
+];
+
+/// Other names for a colour, each with the name it stands for.
+const ALIASES: &[(&str, &str)] = &[
+    ("gray", "grey"),
+    ("overlay", "grey"),
+    ("vivid-gray", "vivid-grey"),
+];
+
+/// Every named colour: the pastels, then the saturated ones.
+pub fn named_colors() -> impl Iterator<Item = &'static (&'static str, (u8, u8, u8))> {
+    PALETTE.iter().chain(VIVID_PALETTE)
+}
 
 /// Check a glyph: after trimming, exactly one grapheme cluster, 1 or 2 cells
 /// wide, with no control or whitespace character, at most 32 bytes.
@@ -112,7 +142,9 @@ pub fn validate_color(color: &str) -> Result<(), AppearanceError> {
     } else {
         Err(AppearanceError::Color(
             "must be a palette name (rosewater, flamingo, pink, mauve, red, maroon, peach, yellow, \
-             green, teal, sky, sapphire, blue, lavender, grey) or #rrggbb",
+             green, teal, sky, sapphire, blue, lavender, grey, vivid-red, vivid-orange, \
+             vivid-yellow, vivid-green, vivid-mint, vivid-teal, vivid-cyan, vivid-blue, \
+             vivid-indigo, vivid-purple, vivid-pink, vivid-brown, vivid-grey) or #rrggbb",
         ))
     }
 }
@@ -124,18 +156,11 @@ pub fn color_rgb(color: &str) -> Option<(u8, u8, u8)> {
     if let Some(hex) = color.strip_prefix('#') {
         return parse_hex(hex);
     }
-    if GREY_ALIASES
+    let name = ALIASES
         .iter()
-        .any(|alias| alias.eq_ignore_ascii_case(color))
-    {
-        return palette_rgb("grey");
-    }
-    palette_rgb(color)
-}
-
-fn palette_rgb(name: &str) -> Option<(u8, u8, u8)> {
-    PALETTE
-        .iter()
+        .find(|(alias, _)| alias.eq_ignore_ascii_case(color))
+        .map_or(color, |(_, name)| name);
+    named_colors()
         .find(|(known, _)| known.eq_ignore_ascii_case(name))
         .map(|(_, rgb)| *rgb)
 }
@@ -185,6 +210,39 @@ mod tests {
         let back: SpaceAppearance = serde_json::from_value(json).unwrap();
         assert_eq!(back, appearance);
         assert_eq!(SpaceAppearance::default().normalized(), None);
+    }
+
+    #[test]
+    fn vivid_names_are_accepted_and_pastels_keep_their_values() {
+        assert_eq!(VIVID_PALETTE.len(), 13);
+        for name in ["vivid-red", "Vivid-Gray", "VIVID-GREY", "vivid-mint"] {
+            assert!(validate_color(name).is_ok(), "{name}");
+        }
+        assert_eq!(color_rgb("Vivid-Red"), Some((0xff, 0x42, 0x45)));
+        assert_eq!(color_rgb("vivid-gray"), Some((0x8e, 0x8e, 0x93)));
+
+        // The short names are stored in sessions: they stay the pastels.
+        for (name, rgb) in [
+            ("red", (0xf3, 0x8b, 0xa8)),
+            ("yellow", (0xf9, 0xe2, 0xaf)),
+            ("green", (0xa6, 0xe3, 0xa1)),
+            ("teal", (0x94, 0xe2, 0xd5)),
+            ("blue", (0x89, 0xb4, 0xfa)),
+            ("pink", (0xf5, 0xc2, 0xe7)),
+            ("grey", (0x93, 0x99, 0xb2)),
+        ] {
+            assert_eq!(color_rgb(name), Some(rgb), "{name}");
+        }
+
+        // A name and a value are each one swatch, and a refusal lists them all.
+        let refusal = validate_color("vivid-plum").unwrap_err().to_string();
+        let mut names = std::collections::HashSet::new();
+        let mut values = std::collections::HashSet::new();
+        for (name, rgb) in named_colors() {
+            assert!(names.insert(*name), "{name} is listed twice");
+            assert!(values.insert(*rgb), "{name}'s value is listed twice");
+            assert!(refusal.contains(name), "{name} is not in {refusal:?}");
+        }
     }
 
     #[test]

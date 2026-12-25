@@ -1157,6 +1157,11 @@ impl ClientShellState {
                     }
                     return;
                 }
+                Some(ClientChromeDrag::AppearanceScrollbar { grab_row_offset }) => {
+                    let grab_row_offset = *grab_row_offset;
+                    self.drag_space_appearance_scrollbar(mouse.row, grab_row_offset, outcome);
+                    return;
+                }
                 Some(
                     ClientChromeDrag::ProductAnnouncementScrollbar { .. }
                     | ClientChromeDrag::ReleaseNotesScrollbar { .. },
@@ -1432,6 +1437,7 @@ impl ClientShellState {
                     | ClientChromeDrag::AgentScrollbar { .. }
                     | ClientChromeDrag::HelpScrollbar { .. }
                     | ClientChromeDrag::NavigatorScrollbar { .. }
+                    | ClientChromeDrag::AppearanceScrollbar { .. }
                     | ClientChromeDrag::ProductAnnouncementScrollbar { .. }
                     | ClientChromeDrag::ReleaseNotesScrollbar { .. } => {}
                 }
@@ -1783,12 +1789,12 @@ impl ClientShellState {
             }
             return;
         }
+        if matches!(self.overlay, Some(ClientShellOverlay::SpaceAppearance(_))) {
+            self.route_space_appearance_mouse(mouse, outcome);
+            return;
+        }
         if self.overlay.is_some() {
             if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
-                return;
-            }
-            if matches!(self.overlay, Some(ClientShellOverlay::SpaceAppearance(_))) {
-                self.click_space_appearance(point, outcome);
                 return;
             }
             if super::contains(self.hits.overlay_primary, point) {

@@ -52,7 +52,7 @@ pub struct WorkspaceSetAppearanceParams {
     /// One grapheme, 1 or 2 cells wide (a Nerd Font icon or an emoji).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glyph: Option<String>,
-    /// A Catppuccin accent name (`mauve`, `blue`, ..., `grey`) or `#rrggbb`.
+    /// A Catppuccin accent name (`mauve`, `blue`, ..., `grey`), a saturated name (`vivid-red`, ..., `vivid-grey`) or `#rrggbb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "super::is_false")]
@@ -175,7 +175,7 @@ cli_projection! {
                 .order(0)),
         color => Field::new(None)
             .input(bindings::optional_text("color", "COLOR")
-                .help("Colour: mauve, blue, peach, ... grey, or #rrggbb; \"\" clears it")
+                .help("Colour: mauve, blue, peach, ... grey, vivid-red, ... vivid-grey, or #rrggbb; \"\" clears it")
                 .order(1)),
         clear => Field::new(false)
             .input(bindings::boolean("clear", true)

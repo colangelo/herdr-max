@@ -1769,7 +1769,7 @@ rows = [
             diagnostics,
             vec![
                 "ui.sidebar.agents.rows[0][1] has an invalid `bold` (expected true or false); ignoring it",
-                "ui.sidebar.spaces.rows[1][0] has an invalid `fg` (expected a #RGB or #RRGGBB colour); ignoring it",
+                "ui.sidebar.spaces.rows[1][0] has an invalid `fg` (expected a #RGB or #RRGGBB colour, or \"space\"); ignoring it",
                 "ui.sidebar.spaces.rows[1][0] has an invalid `bold` (expected true or false); ignoring it",
                 "ui.sidebar.spaces.rows[1][0] has an invalid `dim` (expected true or false); ignoring it",
                 "ui.sidebar.spaces.rows[1][0] has an invalid `keep` (expected true or false); ignoring it",

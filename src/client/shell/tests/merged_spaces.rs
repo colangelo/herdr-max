@@ -747,6 +747,149 @@ fn the_mobile_switcher_lists_spaces_in_the_merged_order() {
     );
 }
 
+// ---- fork issue 536: only rows under a machine header are nested
+
+/// `P` pinned, a worktree group `G` with one child, and a plain space.
+fn pinned_and_grouped(boot: &str) -> ClientShellSnapshot {
+    let mut snapshot = machine_snapshot(
+        boot,
+        &[
+            ("P", "pinned", AgentStatus::Idle),
+            ("G", "grouped", AgentStatus::Working),
+            ("g1", "child", AgentStatus::Idle),
+        ],
+    );
+    // A linked worktree without a custom label shows its branch instead.
+    for workspace in &mut snapshot.workspaces {
+        workspace.custom_label = true;
+    }
+    pins(&mut snapshot, &[("P", 1)]);
+    group(&mut snapshot, "G", &["g1"]);
+    snapshot
+}
+
+fn spaces_rows(config: &mut Config, border: crate::config::SidebarActiveBorderConfig) {
+    config.ui.sidebar_active_border = border;
+    config.ui.sidebar.spaces.rows = vec![vec![
+        SpaceSidebarToken::StateIcon,
+        SpaceSidebarToken::Workspace,
+    ]];
+}
+
+#[test]
+fn merged_rows_start_where_the_plain_list_starts() {
+    use super::space_appearance::compose;
+    use crate::config::SidebarActiveBorderConfig;
+    for border in [
+        SidebarActiveBorderConfig::Off,
+        SidebarActiveBorderConfig::Left,
+    ] {
+        let mut cfg = config(true, WorkspaceSortConfig::Manual, true);
+        spaces_rows(&mut cfg, border);
+        let mut plain = ClientShellState::new(ClientShellConfig::from_config(&cfg));
+        plain.set_snapshot(Box::new(pinned_and_grouped("boot-1")));
+        plain.set_pane_surface(surface());
+        let plain_frame = compose(&mut plain);
+
+        let (mut state, remote) =
+            two_machines(&cfg, &LOCAL_SPACES, &[("C", "charlie", AgentStatus::Idle)]);
+        state.set_snapshot(Box::new(pinned_and_grouped("boot-1")));
+        let frame = compose(&mut state);
+
+        // From the row's first cell to the end of the name, both lists draw
+        // the same cells: active bar, pin marker, worktree toggle, state
+        // icon and name.
+        for name in ["pinned", "grouped", "child"] {
+            let (plain_x, plain_y) = plain_frame.find(name);
+            let (x, y) = frame.find(name);
+            assert_eq!(x, plain_x, "{border:?}: {name} starts in the same column");
+            for column in 0..x + name.len() as u16 {
+                assert_eq!(
+                    frame.cell(column, y).symbol,
+                    plain_frame.cell(column, plain_y).symbol,
+                    "{border:?}: {name}, column {column}"
+                );
+            }
+        }
+        let (charlie_x, _) = frame.find("charlie");
+        assert_eq!(
+            charlie_x,
+            frame.find("pinned").0,
+            "{border:?}: the other machine's rows line up too"
+        );
+
+        // The pin marker's click cell is the cell that shows it.
+        let plain_marker = plain.hits.pin_markers[0].0;
+        let marker = state.hits.pin_markers[0].0;
+        assert_eq!(marker.x, plain_marker.x, "{border:?}");
+        assert_eq!(frame.cell(marker.x, marker.y).symbol, "↑", "{border:?}");
+        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: marker.x,
+            row: marker.y,
+            modifiers: KeyModifiers::empty(),
+        })]);
+        assert!(
+            outcome.actions.iter().any(|action| matches!(
+                action,
+                ClientShellAction::Endpoint { request, .. }
+                    if matches!(
+                        &request.method,
+                        crate::api::schema::Method::WorkspaceUnpin(target)
+                            if target.workspace_id == "P"
+                    )
+            )),
+            "{border:?}: a click on the marker unpins"
+        );
+
+        // A machine that is not online keeps its header, with its rows
+        // nested 2 cells under it.
+        state.set_endpoint_status(&remote, ClientEndpointStatus::Reconnecting);
+        let frame = compose(&mut state);
+        assert_eq!(state.hits.machines.len(), 1);
+        assert_eq!(
+            frame.find("charlie").0,
+            frame.find("pinned").0 + 2,
+            "{border:?}: the offline row is nested"
+        );
+        assert_eq!(frame.find("pinned").0, plain_frame.find("pinned").0);
+
+        // Per machine, every row sits under a header.
+        cfg.ui.spaces_grouping = SpacesGroupingConfig::PerHost;
+        state.config.apply_live_config(&cfg, &[], &[]);
+        let frame = compose(&mut state);
+        for name in ["pinned", "grouped", "child"] {
+            assert_eq!(
+                frame.find(name).0,
+                plain_frame.find(name).0 + 2,
+                "{border:?}: {name} is nested per machine"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_offline_row_stays_nested_when_its_header_is_scrolled_away() {
+    use super::space_appearance::compose;
+    let mut cfg = config(true, WorkspaceSortConfig::Manual, true);
+    spaces_rows(&mut cfg, crate::config::SidebarActiveBorderConfig::Off);
+    let ids: Vec<&'static str> = (0..30)
+        .map(|index| &*Box::leak(format!("off{index:02}").into_boxed_str()))
+        .collect();
+    let offline: Vec<Spec> = ids.iter().map(|id| (*id, *id, AgentStatus::Idle)).collect();
+    let (mut state, remote) = two_machines(&cfg, &LOCAL_SPACES, &offline);
+    state.set_endpoint_status(&remote, ClientEndpointStatus::Reconnecting);
+    // Otherwise each frame scrolls back to the focused space.
+    state.config.follow_workspace = false;
+    let online_x = compose(&mut state).find("alpha").0;
+
+    state.workspace_scroll = state.hits.workspace_max_scroll;
+    let frame = compose(&mut state);
+    assert!(state.workspace_scroll > 0, "the list scrolls");
+    assert!(state.hits.machines.is_empty(), "the header is out of view");
+    assert_eq!(frame.find("off29").0, online_x + 2);
+}
+
 // ---- unchanged paths
 
 #[test]
@@ -812,7 +955,7 @@ fn an_older_server_shows_no_icon_and_no_menu_entry() {
     let (lx, _) = frame.find("alpha");
     let (rx, ry) = frame.find("charlie");
     assert_eq!(lx, rx, "the older server's row keeps the names' column");
-    assert_eq!(frame.cell(rx - 3, ry).symbol, " ", "and draws no icon");
+    assert_eq!(frame.cell(rx - 3, ry).symbol, "·", "and draws no icon");
     assert_eq!(frame.cell(rx - 2, ry).symbol, " ");
 
     // Right-click each row through the real hit test. Local advertises the
@@ -891,6 +1034,10 @@ fn agent_names_align_across_machines_when_one_has_an_appearance() {
     let (rx, ry) = frame.find("agent-remote");
     assert_eq!(lx, rx, "the agent names start in one column");
     assert_eq!(frame.cell(lx - 3, ly).symbol, "\u{f489}");
-    assert_eq!(frame.cell(rx - 3, ry).symbol, " ", "a blank slot");
+    assert_eq!(frame.cell(rx - 3, ry).symbol, "·", "a dim dot");
+    assert_eq!(
+        frame.cell(rx - 3, ry).fg,
+        crate::protocol::color_to_u32(state.config.palette.overlay0)
+    );
     assert_eq!(frame.cell(rx - 2, ry).symbol, " ");
 }

@@ -2,8 +2,9 @@
 //! `space_icon` token in space and agent rows.
 
 use super::*;
+use crate::client::shell::space_appearance::{AppearanceFocus, ClientSpaceAppearanceOverlay};
 use crate::protocol::{CellData, ClientWorkspaceAppearance};
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::style::Color;
 
 /// A 1-cell Nerd Font icon (nf-oct-terminal).
@@ -127,7 +128,8 @@ fn space_icon_draws_in_its_colour_and_names_align() {
             ("ws_b", Some("🚀"), None),
         ],
     );
-    let frame = compose(&mut state_with(styled, &Config::default()));
+    let mut state = state_with(styled, &Config::default());
+    let frame = compose(&mut state);
 
     let names = ["alpha", "bravo", "charlie"].map(|name| (name, frame.find(name)));
     let column = names[0].1 .0;
@@ -146,9 +148,16 @@ fn space_icon_draws_in_its_colour_and_names_align() {
     // B: the 2-cell emoji fills the slot, in the name's colour.
     assert_eq!(frame.cell(slot, yb).symbol, "🚀");
     assert_eq!(frame.cell(slot, yb).fg, frame.cell(column, yb).fg);
-    // C: a blank slot.
-    assert_eq!(frame.cell(slot, yc).symbol, " ");
+    // C: a dim dot, not bold as an icon would be, then the padding space.
+    assert_eq!(frame.cell(slot, yc).symbol, "·");
+    assert_eq!(frame.cell(slot, yc).fg, fg(state.config.palette.overlay0));
+    assert_eq!(frame.cell(slot, yc).modifier, 0);
     assert_eq!(frame.cell(slot + 1, yc).symbol, " ");
+    // No space has an appearance: no dot anywhere in the sidebar.
+    assert!(!plain
+        .cells
+        .chunks(usize::from(plain.width))
+        .any(|row| row[..26].iter().any(|cell| cell.symbol == "·")));
 
     // Every name keeps the style it has without icons.
     for (name, (x, y)) in names {
@@ -160,6 +169,42 @@ fn space_icon_draws_in_its_colour_and_names_align() {
             "{name}"
         );
         assert_eq!(plain_x + 3, x, "{name} moves right by the slot and a space");
+    }
+}
+
+/// Fork issue 536: `fg = "space"` draws a name in its space's colour, in both
+/// lists, and leaves the name of a space without a colour as it was.
+#[test]
+fn a_name_styled_with_the_space_colour_takes_it() {
+    let config = |style: &str| -> Config {
+        toml::from_str(&format!(
+            r#"
+[ui.sidebar.spaces]
+rows = [["state_icon", "space_icon", {{ token = "workspace"{style} }}]]
+"#
+        ))
+        .expect("config")
+    };
+    let mut styled = three_spaces();
+    appearance(
+        &mut styled,
+        &[
+            ("ws_a", Some(TERMINAL), Some("mauve")),
+            ("ws_b", Some("🚀"), None),
+        ],
+    );
+    let usual = compose(&mut state_with(styled.clone(), &config("")));
+    let frame = compose(&mut state_with(
+        styled,
+        &config(r#", fg = "space", italic = true"#),
+    ));
+    let (x, y) = frame.find("alpha");
+    assert_eq!(frame.cell(x, y).fg, fg(MAUVE));
+    assert_ne!(usual.cell(x, y).fg, fg(MAUVE));
+    for name in ["bravo", "charlie"] {
+        let (x, y) = frame.find(name);
+        assert_eq!(frame.cell(x, y).fg, usual.cell(x, y).fg, "{name}");
+        assert_ne!(frame.cell(x, y).modifier, usual.cell(x, y).modifier);
     }
 }
 
@@ -186,6 +231,29 @@ fn colour_only_and_unknown_names_draw_a_dot() {
         frame.cell(bx, by).fg,
         "an unknown name draws in the name colour"
     );
+}
+
+/// `fg` and the text styles on the token are for an icon without a colour.
+#[test]
+fn a_styled_space_icon_token_leaves_the_empty_slot_dim() {
+    let mut styled = three_spaces();
+    appearance(&mut styled, &[("ws_b", Some(TERMINAL), None)]);
+    let config: Config = toml::from_str(
+        r##"
+[ui.sidebar.spaces]
+rows = [["state_icon", { token = "space_icon", fg = "#010203", italic = true }, "workspace"]]
+"##,
+    )
+    .expect("config");
+    let mut state = state_with(styled, &config);
+    let frame = compose(&mut state);
+
+    let (bx, by) = frame.find("bravo");
+    assert_eq!(frame.cell(bx - 3, by).fg, fg(Color::Rgb(1, 2, 3)));
+    let (cx, cy) = frame.find("charlie");
+    assert_eq!(frame.cell(cx - 3, cy).symbol, "·");
+    assert_eq!(frame.cell(cx - 3, cy).fg, fg(state.config.palette.overlay0));
+    assert_eq!(frame.cell(cx - 3, cy).modifier, 0);
 }
 
 #[test]
@@ -277,6 +345,280 @@ fn rows_of(frame: &Frame) -> Vec<String> {
         .collect()
 }
 
+fn picker(state: &ClientShellState) -> &ClientSpaceAppearanceOverlay {
+    match state.overlay.as_ref() {
+        Some(ClientShellOverlay::SpaceAppearance(picker)) => picker,
+        _ => panic!("the picker is not open"),
+    }
+}
+
+/// Where the cell under the icon cursor is drawn, when it is in view.
+fn cursor_rect(state: &ClientShellState) -> Option<Rect> {
+    let cell = picker(state).cell?;
+    state
+        .hits
+        .appearance_glyphs
+        .iter()
+        .find(|(_, index)| *index == cell)
+        .map(|(rect, _)| *rect)
+}
+
+fn compose_at(state: &mut ClientShellState, width: u16, height: u16) -> Frame {
+    let composed = state.compose(width, height).expect("frame");
+    Frame {
+        cells: composed.cells.clone(),
+        width: composed.width,
+    }
+}
+
+fn mouse_at(state: &mut ClientShellState, kind: MouseEventKind, column: u16, row: u16) {
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::empty(),
+    })]);
+}
+
+/// Every cell in view is drawn where it is clickable, inside the popup's
+/// grid area.
+fn assert_cells_match_the_hits(state: &ClientShellState, frame: &Frame) {
+    let cells = picker(state).cells();
+    let popup = state.hits.appearance_popup;
+    assert!(!state.hits.appearance_glyphs.is_empty());
+    for (rect, index) in &state.hits.appearance_glyphs {
+        assert_eq!(
+            frame.cell(rect.x + 1, rect.y).symbol,
+            cells[*index].glyph,
+            "{}",
+            cells[*index].name
+        );
+        assert!((popup.y + 8..popup.bottom() - 4).contains(&rect.y));
+    }
+}
+
+#[test]
+fn the_glyph_grid_scrolls_and_follows_the_cursor() {
+    // Down through every row, then up into the swatches: the cursor's cell
+    // is always drawn under the accent.
+    let mut state = picker_state(None, None);
+    compose_at(&mut state, 60, 20);
+    assert_eq!(state.hits.appearance_popup.height, 18);
+    let last = picker(&state).cells().len() - 1;
+    let accent = fg(state.config.palette.accent);
+    let step = |state: &mut ClientShellState, code: KeyCode| {
+        press(state, code);
+        let frame = compose_at(state, 60, 20);
+        assert_cells_match_the_hits(state, &frame);
+        let rect = cursor_rect(state).expect("the cursor stays in view");
+        if picker(state).focus == AppearanceFocus::Glyphs {
+            assert_eq!(frame.cell(rect.x, rect.y).bg, accent);
+        }
+    };
+    let mut downs = 0;
+    loop {
+        let before = picker(&state).cell;
+        step(&mut state, KeyCode::Down);
+        if picker(&state).cell == before {
+            break;
+        }
+        downs += 1;
+    }
+    let bottom = picker(&state).cell.expect("cell");
+    assert!(downs > 6 && last - bottom < 12, "{downs} rows, {bottom}");
+    for _ in 1..downs {
+        step(&mut state, KeyCode::Up);
+    }
+    assert_eq!(picker(&state).cell, Some(0));
+    assert_eq!(state.hits.appearance_grid.scroll, 0, "with the first name");
+    step(&mut state, KeyCode::Up);
+    assert_eq!(picker(&state).focus, AppearanceFocus::Colors);
+    assert_eq!(picker(&state).swatch, Some(0));
+
+    // The wheel brings later rows into view and a click picks what is drawn.
+    let mut state = picker_state(None, None);
+    compose_at(&mut state, 60, 20);
+    let (over, _) = state.hits.appearance_glyphs[0];
+    mouse_at(&mut state, MouseEventKind::ScrollUp, over.x, over.y);
+    for _ in 0..2 {
+        mouse_at(&mut state, MouseEventKind::ScrollDown, over.x, over.y);
+        compose_at(&mut state, 60, 20);
+    }
+    assert_eq!(state.hits.appearance_grid.scroll, 6);
+    let frame = compose_at(&mut state, 60, 20);
+    assert_cells_match_the_hits(&state, &frame);
+    let (rect, _) = state.hits.appearance_glyphs[5];
+    let drawn = frame.cell(rect.x + 1, rect.y).symbol.clone();
+    click_at(&mut state, rect);
+    assert_eq!(picker(&state).glyph.as_deref(), Some(drawn.as_str()));
+    compose_at(&mut state, 60, 20);
+    assert_eq!(cursor_rect(&state), Some(rect), "the click moves nothing");
+
+    // Wheel events that arrive before the next draw add up.
+    let mut state = picker_state(None, None);
+    compose_at(&mut state, 60, 20);
+    for _ in 0..2 {
+        mouse_at(&mut state, MouseEventKind::ScrollDown, over.x, over.y);
+    }
+    compose_at(&mut state, 60, 20);
+    assert_eq!(state.hits.appearance_grid.scroll, 6);
+
+    // The wheel leaves the cursor behind; the next move brings it back.
+    for _ in 0..20 {
+        mouse_at(&mut state, MouseEventKind::ScrollDown, over.x, over.y);
+        compose_at(&mut state, 60, 20);
+    }
+    let metrics = state.hits.appearance_grid.metrics.expect("metrics");
+    assert_eq!(
+        state.hits.appearance_grid.scroll,
+        metrics.max_offset_from_bottom
+    );
+    assert_eq!(cursor_rect(&state), None);
+    press(&mut state, KeyCode::Right);
+    compose_at(&mut state, 60, 20);
+    assert!(cursor_rect(&state).is_some());
+
+    // A filter typed while scrolled starts at the top as one flat list.
+    for _ in 0..20 {
+        mouse_at(&mut state, MouseEventKind::ScrollDown, over.x, over.y);
+        compose_at(&mut state, 60, 20);
+    }
+    press(&mut state, KeyCode::Char('r'));
+    let frame = compose_at(&mut state, 60, 20);
+    assert_cells_match_the_hits(&state, &frame);
+    assert_eq!(state.hits.appearance_grid.scroll, 0);
+    let rect = cursor_rect(&state).expect("the first match");
+    assert_eq!(rect.y, state.hits.appearance_popup.y + 8);
+    assert!(!rows_of(&frame).join("\n").contains("devices"));
+
+    // A resize keeps the cursor in view and changes the columns.
+    let mut state = picker_state(Some("\u{f004}"), None);
+    for (width, height, columns) in [(60, 20, 12), (48, 20, 9), (100, 60, 12), (60, 20, 12)] {
+        let frame = compose_at(&mut state, width, height);
+        assert_eq!(state.hits.appearance_grid.columns, columns);
+        assert_cells_match_the_hits(&state, &frame);
+        let rect = cursor_rect(&state).expect("heart, in the last group");
+        assert_eq!(frame.cell(rect.x + 1, rect.y).symbol, "\u{f004}");
+        assert_eq!(frame.cell(rect.x, rect.y).bg, accent);
+        if height == 60 {
+            assert_eq!(state.hits.appearance_popup.height, 37);
+            let shown = state.hits.appearance_glyphs.len();
+            assert_eq!(shown, last + 1, "the largest popup shows every glyph");
+            assert_eq!(state.hits.appearance_grid.scrollbar, Rect::default());
+        }
+    }
+}
+
+#[test]
+fn the_glyph_grid_scrollbar_jumps_and_drags() {
+    let mut state = picker_state(None, None);
+    compose_at(&mut state, 60, 20);
+    let track = state.hits.appearance_grid.scrollbar;
+    let max = state.hits.appearance_grid.metrics.expect("metrics");
+    let max = max.max_offset_from_bottom;
+    let left = MouseButton::Left;
+
+    mouse_at(
+        &mut state,
+        MouseEventKind::Down(left),
+        track.x,
+        track.bottom() - 1,
+    );
+    compose_at(&mut state, 60, 20);
+    assert_eq!(state.hits.appearance_grid.scroll, max);
+
+    mouse_at(
+        &mut state,
+        MouseEventKind::Down(left),
+        track.x,
+        track.bottom() - 1,
+    );
+    mouse_at(&mut state, MouseEventKind::Drag(left), track.x, track.y);
+    mouse_at(&mut state, MouseEventKind::Up(left), track.x, track.y);
+    compose_at(&mut state, 60, 20);
+    assert_eq!(state.hits.appearance_grid.scroll, 0);
+    assert!(state.chrome_drag.is_none());
+    assert_eq!(picker(&state).glyph, None, "nothing was picked");
+}
+
+#[test]
+fn the_cursor_keeps_its_column_across_short_rows() {
+    let mut state = picker_state(None, None);
+    compose_at(&mut state, 100, 30);
+    // The first cell, then 10 to the right.
+    for _ in 0..11 {
+        press(&mut state, KeyCode::Right);
+    }
+    let rect = |state: &mut ClientShellState| {
+        compose_at(state, 100, 30);
+        cursor_rect(state).expect("in view")
+    };
+    let start = rect(&mut state);
+    // Devices end in a row of 5 cells: the cursor stops on its last one,
+    // skips the next group's name and returns to its column.
+    press(&mut state, KeyCode::Down);
+    assert_eq!(rect(&mut state).x, start.x);
+    press(&mut state, KeyCode::Down);
+    let short = rect(&mut state);
+    assert_eq!(short.x, start.x - 6 * 4);
+    press(&mut state, KeyCode::Down);
+    let next = rect(&mut state);
+    assert_eq!((next.x, next.y), (start.x, short.y + 2));
+    // Right from a group's last cell is the next group's first.
+    press(&mut state, KeyCode::Up);
+    let first = rect(&mut state);
+    press(&mut state, KeyCode::Right);
+    let second = rect(&mut state);
+    assert_eq!(second.y, first.y + 2);
+    assert_eq!(second.x, state.hits.appearance_glyphs[0].0.x);
+}
+
+#[test]
+fn the_colour_cursor_walks_both_swatch_rows() {
+    let mut state = picker_state(None, Some("peach"));
+    press(&mut state, KeyCode::Tab);
+    let swatch = |state: &ClientShellState| picker(state).swatch;
+    assert_eq!(swatch(&state), Some(7));
+    // Down to the saturated colour under it, and back up.
+    press(&mut state, KeyCode::Down);
+    assert_eq!(swatch(&state), Some(22));
+    press(&mut state, KeyCode::Up);
+    assert_eq!(swatch(&state), Some(7));
+    // Right from the last pastel is the first saturated colour.
+    for _ in 0..9 {
+        press(&mut state, KeyCode::Right);
+    }
+    assert_eq!(swatch(&state), Some(16));
+    let mut picked = picker_state(None, Some("peach"));
+    press(&mut picked, KeyCode::Tab);
+    press(&mut picked, KeyCode::Down);
+    assert_eq!(
+        sent(&press(&mut picked, KeyCode::Enter))[0]
+            .color
+            .as_deref(),
+        Some("vivid-cyan")
+    );
+    // Down again is the grid. Coming back starts on the draft's colour, so
+    // passing through a swatch does not choose it.
+    press(&mut state, KeyCode::Down);
+    assert_eq!(picker(&state).focus, AppearanceFocus::Glyphs);
+    press(&mut state, KeyCode::Up);
+    assert_eq!(picker(&state).focus, AppearanceFocus::Colors);
+    assert_eq!(
+        sent(&press(&mut state, KeyCode::Enter))[0].color.as_deref(),
+        Some("peach")
+    );
+    // A saturated swatch is clickable, and its hex keeps its text.
+    let mut state = picker_state(None, Some("#FF4245"));
+    compose_at(&mut state, 100, 30);
+    let (vivid_red, _) = state.hits.appearance_swatches[16];
+    click_at(&mut state, vivid_red);
+    assert_eq!(picker(&state).color.as_deref(), Some("#FF4245"));
+    let (vivid_grey, _) = state.hits.appearance_swatches[28];
+    click_at(&mut state, vivid_grey);
+    assert_eq!(picker(&state).color.as_deref(), Some("vivid-grey"));
+}
+
 #[test]
 fn space_appearance_picker_layout() {
     let mut state = picker_state(Some(TERMINAL), Some("blue"));
@@ -296,7 +638,7 @@ fn space_appearance_picker_layout() {
             .take(usize::from(popup.width))
             .collect()
     };
-    let (x, y) = (popup.x + 1, popup.y + 1);
+    let y = popup.y + 1;
     assert!(inside(y).contains("icon & colour"), "{}", inside(y));
     assert!(inside(y)
         .trim_end_matches('│')
@@ -318,37 +660,55 @@ fn space_appearance_picker_layout() {
         frame.cell(icon_x, y + 2).fg,
         fg(Color::Rgb(0x89, 0xb4, 0xfa))
     );
-    // The swatch row: none and 15 dots, blue (the 13th) underlined.
+    // The swatch rows: none and the 15 pastels, blue (the 13th) underlined,
+    // then the 13 saturated colours, each under a pastel.
     assert!(inside(y + 4).contains("none"));
     assert_eq!(inside(y + 4).matches('●').count(), 15);
-    assert_eq!(state.hits.appearance_swatches.len(), 16);
+    assert_eq!(inside(y + 5).matches('●').count(), 13);
+    assert_eq!(state.hits.appearance_swatches.len(), 29);
+    let (rosewater, _) = state.hits.appearance_swatches[1];
+    let (vivid_red, _) = state.hits.appearance_swatches[16];
+    assert_eq!((vivid_red.x, vivid_red.y), (rosewater.x, y + 5));
+    assert_eq!(
+        frame.cell(vivid_red.x, vivid_red.y).fg,
+        fg(Color::Rgb(0xff, 0x42, 0x45))
+    );
     let (blue, _) = state.hits.appearance_swatches[13];
     assert_ne!(
         frame.cell(blue.x, blue.y).modifier & ratatui::style::Modifier::UNDERLINED.bits(),
         0
     );
-    // The grid: 8 columns of 6 rows, `terminal` under the cursor.
-    assert_eq!(state.hits.appearance_glyphs.len(), 48);
+    // The grid: 12 columns under the group names, `terminal` under the cursor.
     let columns: std::collections::BTreeSet<u16> = state
         .hits
         .appearance_glyphs
         .iter()
         .map(|(rect, _)| rect.x)
         .collect();
-    assert_eq!(columns.len(), 8);
-    let (first, _) = state.hits.appearance_glyphs[0];
-    assert_eq!(frame.cell(first.x + 1, first.y).symbol, TERMINAL);
+    assert_eq!(columns.len(), 12);
+    for (name, y) in [("devices", y + 7), ("work", y + 11), ("code", y + 15)] {
+        assert_eq!(
+            inside(y).trim_matches('│').split_whitespace().next(),
+            Some(name)
+        );
+        assert_eq!(
+            frame.cell(popup.x + 2, y).fg,
+            fg(state.config.palette.overlay0)
+        );
+    }
+    let cursor = cursor_rect(&state).expect("the cursor's cell is in view");
+    assert_eq!(cursor.y, y + 16);
+    assert_eq!(frame.cell(cursor.x + 1, cursor.y).symbol, TERMINAL);
     assert_eq!(
-        frame.cell(first.x, first.y).bg,
+        frame.cell(cursor.x, cursor.y).bg,
         fg(state.config.palette.accent)
     );
-    assert!(inside(first.y + 6).contains("terminal"));
+    assert!(inside(popup.bottom() - 4).contains("terminal"));
     // The buttons.
     let buttons = inside(popup.bottom() - 2);
     for label in ["↵ apply", "del clear", "esc cancel"] {
         assert!(buttons.contains(label), "{buttons}");
     }
-    let _ = x;
 }
 
 #[test]
@@ -435,7 +795,7 @@ fn space_appearance_picker_filter_pick_apply_cancel_clear() {
         sent(&click_at(&mut state, apply)),
         [crate::api::schema::WorkspaceSetAppearanceParams {
             workspace_id: "ws_a".into(),
-            glyph: Some("\u{f0169}".into()),
+            glyph: Some("\u{f01c4}".into()),
             color: Some(String::new()),
             clear: false,
         }]
@@ -475,8 +835,26 @@ fn enter_keeps_a_glyph_the_grid_does_not_hold() {
     press(&mut state, KeyCode::Right);
     assert_eq!(
         sent(&press(&mut state, KeyCode::Enter))[0].glyph.as_deref(),
-        Some("\u{f489}")
+        Some("\u{f0322}")
     );
+
+    // A filter that was typed and emptied again chose nothing.
+    let mut state = picker_state(Some("🦀"), None);
+    press(&mut state, KeyCode::Char('x'));
+    press(&mut state, KeyCode::Backspace);
+    assert_eq!(
+        sent(&press(&mut state, KeyCode::Enter))[0].glyph.as_deref(),
+        Some("🦀")
+    );
+
+    // A key that changes no text keeps the cursor on the cell it reached.
+    let mut state = picker_state(None, None);
+    press(&mut state, KeyCode::Right);
+    let cell = picker(&state).cell;
+    assert!(cell.is_some());
+    press(&mut state, KeyCode::Backspace);
+    press(&mut state, KeyCode::Home);
+    assert_eq!(picker(&state).cell, cell);
 }
 
 /// CI review on PR 530: Enter on the colour row keeps a hex colour that is
@@ -505,6 +883,15 @@ fn enter_keeps_a_colour_the_palette_does_not_hold() {
         sent(&press(&mut state, KeyCode::Enter))[0].color.as_deref(),
         Some(""),
         "the first move lands on none"
+    );
+    // Going through the swatches with up and down does not.
+    let mut state = picker_state(Some(TERMINAL), Some("#123456"));
+    for code in [KeyCode::Tab, KeyCode::Up, KeyCode::Down, KeyCode::Tab] {
+        press(&mut state, code);
+    }
+    assert_eq!(
+        sent(&press(&mut state, KeyCode::Enter))[0].color.as_deref(),
+        Some("#123456")
     );
 }
 
