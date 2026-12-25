@@ -26,7 +26,11 @@ fn config(line: &str) -> Config {
 
 /// One space per agent, each named after its agent: (name, status, change counter).
 /// `held` is the agent the server reports as held by background work.
-fn machine(boot: &str, agents: &[(&str, AgentStatus, u64)], held: &str) -> ClientShellSnapshot {
+pub(super) fn machine(
+    boot: &str,
+    agents: &[(&str, AgentStatus, u64)],
+    held: &str,
+) -> ClientShellSnapshot {
     let mut snapshot = snapshot();
     snapshot.boot_id = boot.into();
     let template = snapshot.workspaces[0].clone();
@@ -102,7 +106,7 @@ fn spaces_of_one_machine(line: &str) -> Vec<String> {
 
 /// `turn` and `done` run on this machine; `held` runs on another one, which
 /// this client heard from last.
-fn two_machines(line: &str) -> ClientShellState {
+pub(super) fn two_machines(line: &str) -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config(line)));
     let profile = SavedSshEndpoint {
         id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),

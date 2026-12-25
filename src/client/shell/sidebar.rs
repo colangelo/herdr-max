@@ -107,12 +107,14 @@ pub(crate) fn render_collapsed_sidebar(
                 .unwrap_or(number_style.fg.unwrap_or(palette.overlay0))),
         );
         let status = workspace.agent_status;
+        let turns = space_icon_turns(snapshot, workspace, status, &HashSet::new());
+        hits.space_icon_turns |= turns;
         put_text(
             buffer,
             rect.x.saturating_add(bar + 2),
             rect.y,
             rect.width.saturating_sub(bar + 2),
-            config.state_icon(status),
+            config.space_state_icon(status, turns),
             Style::default().fg(config.state_color(status)),
         );
         super::sidebar_chrome::draw_active_border(buffer, rect, workspace.focused, config, 0);
@@ -384,10 +386,12 @@ pub(crate) fn render_sidebar(
         } else if workspace.focused {
             buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
         }
+        let turns = space_icon_turns(snapshot, workspace, status, state.collapsed_groups);
+        hits.space_icon_turns |= turns;
         render_workspace_rows(
             buffer,
             rect,
-            status,
+            SpaceRowState { status, turns },
             config,
             entry,
             rows,
@@ -802,29 +806,77 @@ pub(in crate::client::shell) fn displayed_workspace_status(
     workspace: &ClientShellWorkspace,
     collapsed_groups: &HashSet<String>,
 ) -> crate::api::schema::AgentStatus {
-    let Some(worktree) = workspace
-        .worktree
-        .as_ref()
-        .filter(|worktree| !worktree.is_linked_worktree)
-    else {
-        return workspace.agent_status;
-    };
-    if !collapsed_groups.contains(&worktree.key) {
+    if collapsed_group(workspace, collapsed_groups).is_none() {
         return workspace.agent_status;
     }
     snapshot
         .workspaces
         .iter()
-        .filter(|candidate| {
-            candidate.worktree.as_ref().is_some_and(|member| {
-                member.key == worktree.key
-                    && (member.is_linked_worktree
-                        || candidate.workspace_id == workspace.workspace_id)
-            })
-        })
+        .filter(|candidate| row_shows_workspace(workspace, candidate, collapsed_groups))
         .map(|candidate| candidate.agent_status)
         .max_by_key(|status| display_status_priority(*status))
         .unwrap_or(workspace.agent_status)
+}
+
+/// The key of the group `workspace` heads, while that group is collapsed.
+fn collapsed_group<'a>(
+    workspace: &'a ClientShellWorkspace,
+    collapsed_groups: &HashSet<String>,
+) -> Option<&'a str> {
+    workspace
+        .worktree
+        .as_ref()
+        .filter(|group| !group.is_linked_worktree && collapsed_groups.contains(&group.key))
+        .map(|group| group.key.as_str())
+}
+
+/// Whether the row of `workspace` stands for `candidate`: for itself, and for
+/// the linked worktrees of its group while that group is collapsed.
+fn row_shows_workspace(
+    workspace: &ClientShellWorkspace,
+    candidate: &ClientShellWorkspace,
+    collapsed_groups: &HashSet<String>,
+) -> bool {
+    candidate.workspace_id == workspace.workspace_id
+        || collapsed_group(workspace, collapsed_groups)
+            .zip(candidate.worktree.as_ref())
+            .is_some_and(|(key, member)| member.is_linked_worktree && member.key == key)
+}
+
+/// What the state icon of a space row shows.
+#[derive(Clone, Copy)]
+pub(in crate::client::shell) struct SpaceRowState {
+    pub(in crate::client::shell) status: crate::api::schema::AgentStatus,
+    /// The half moon turns, see [`space_icon_turns`].
+    pub(in crate::client::shell) turns: bool,
+}
+
+/// Whether the icon of a space row turns (fork issue 540): the row shows
+/// `Working` because of an agent in a turn of its own. An agent that only
+/// waits for its background work leaves the icon still.
+pub(in crate::client::shell) fn space_icon_turns(
+    snapshot: &ClientShellSnapshot,
+    workspace: &ClientShellWorkspace,
+    status: crate::api::schema::AgentStatus,
+    collapsed_groups: &HashSet<String>,
+) -> bool {
+    use crate::api::schema::AgentStatus::Working;
+    if status != Working {
+        return false;
+    }
+    // Runs per drawn space and render: only the row of a collapsed group, and
+    // only for an agent outside its own space, looks through the other spaces.
+    let group = collapsed_group(workspace, collapsed_groups).is_some();
+    snapshot.agents.iter().any(|agent| {
+        agent.agent_status == Working
+            && (agent.workspace_id == workspace.workspace_id
+                || group
+                    && snapshot.workspaces.iter().any(|candidate| {
+                        candidate.workspace_id == agent.workspace_id
+                            && row_shows_workspace(workspace, candidate, collapsed_groups)
+                    }))
+            && !Background::from_snapshot(snapshot, &agent.pane_id).work
+    })
 }
 
 pub(super) fn render_host_label(
@@ -934,7 +986,7 @@ pub(in crate::client::shell) fn workspace_rows(
 pub(in crate::client::shell) fn render_workspace_rows(
     buffer: &mut Buffer,
     area: Rect,
-    status: crate::api::schema::AgentStatus,
+    SpaceRowState { status, turns }: SpaceRowState,
     config: &ClientShellConfig,
     entry: &WorkspaceEntry,
     rows: Vec<Vec<crate::ui::ResolvedToken>>,
@@ -1018,7 +1070,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
         let spans = crate::ui::resolved_token_spans(
             row,
             (
-                config.state_icon(status),
+                config.space_state_icon(status, turns),
                 Style::default().fg(config.state_color(status)),
             ),
             Style::default()

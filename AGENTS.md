@@ -2,6 +2,9 @@
 
 Terminal based agent runtime for coding agents.
 
+Security: read docs/SECURITY.md before you build or review a change, this repo's slice of the threat model, written by
+security, kept here; it says what we protect, what we accept and what needs no security read.
+
 ## Scope and Audience
 
 These instructions are layered.

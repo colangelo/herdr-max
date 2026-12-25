@@ -310,6 +310,7 @@ mod tab_bar_stats;
 mod todo_board;
 mod todo_overlays;
 mod tui_look;
+mod turning_moon;
 mod wheel_glide;
 mod work_panel;
 

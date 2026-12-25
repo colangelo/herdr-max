@@ -222,6 +222,18 @@ impl StatePresentation {
 }
 
 impl ClientShellConfig {
+    /// The icon of a space row. `turning`: an agent of the space is in a turn
+    /// of its own, so the half moon turns a quarter per shared tick (fork
+    /// issue 540). Otherwise, and with the spinner off, the glyph is static.
+    pub(super) fn space_state_icon(&self, status: AgentStatus, turning: bool) -> &str {
+        const FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
+        if turning && self.status_spinner == crate::config::StatusSpinnerConfig::On {
+            FRAMES[usize::from(self.spinner_frame) % FRAMES.len()]
+        } else {
+            self.state_icon(status)
+        }
+    }
+
     pub(super) fn state_icon(&self, status: AgentStatus) -> &str {
         self.state_presentation.icon(status, self.status_indicators)
     }

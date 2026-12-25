@@ -151,6 +151,7 @@ pub(super) const GLYPH_GROUPS: &[GlyphGroup] = &[
             ("cloud", "\u{f0c2}"),      // nf-fa-cloud
             ("bolt", "\u{f140b}"),      // nf-md-lightning_bolt
             ("rain", "\u{f0596}"),      // nf-md-weather_pouring
+            ("umbrella", "\u{f054a}"),  // nf-md-umbrella
             ("snowflake", "\u{f0717}"), // nf-md-snowflake
             ("thaw", "\u{f12cb}"),      // nf-md-snowflake_melt
             ("fire", "\u{f0238}"),      // nf-md-fire
@@ -161,6 +162,8 @@ pub(super) const GLYPH_GROUPS: &[GlyphGroup] = &[
             ("paw", "\u{f03e9}"),       // nf-md-paw
             ("cat", "\u{f011b}"),       // nf-md-cat
             ("dog", "\u{f0a43}"),       // nf-md-dog
+            ("rabbit", "\u{f0907}"),    // nf-md-rabbit
+            ("sheep", "\u{f0cc6}"),     // nf-md-sheep
             ("bird", "\u{f15c6}"),      // nf-md-bird
             ("fish", "\u{f023a}"),      // nf-md-fish
             ("bee", "\u{f0fa1}"),       // nf-md-bee
@@ -202,6 +205,7 @@ pub(super) const GLYPH_GROUPS: &[GlyphGroup] = &[
             ("home", "\u{f015}"),       // nf-fa-home
             ("factory", "\u{f020f}"),   // nf-md-factory
             ("coffee", "\u{f0f4}"),     // nf-fa-coffee
+            ("cup", "\u{f01aa}"),       // nf-md-cup
             ("beer", "\u{f0098}"),      // nf-md-beer
             ("pizza", "\u{f0409}"),     // nf-md-pizza
             ("jar", "\u{f112e}"),       // nf-md-bottle_tonic (there is no md-jar)
@@ -217,38 +221,39 @@ pub(super) const GLYPH_GROUPS: &[GlyphGroup] = &[
             ("puzzle", "\u{f0431}"),    // nf-md-puzzle
             ("dice", "\u{f01ce}"),      // nf-md-dice_5
             ("glasses", "\u{f02aa}"),   // nf-md-glasses
-            ("umbrella", "\u{f054a}"),  // nf-md-umbrella
         ],
     },
     GlyphGroup {
         name: "symbols",
         glyphs: &[
-            ("heart", "\u{f004}"),      // nf-fa-heart
-            ("star", "\u{f005}"),       // nf-fa-star
-            ("eye", "\u{f06e}"),        // nf-fa-eye
-            ("brain", "\u{f09d1}"),     // nf-md-brain
-            ("flag", "\u{f024}"),       // nf-fa-flag
-            ("check", "\u{f0e1e}"),     // nf-md-check_bold
-            ("question", "\u{f02d7}"),  // nf-md-help_circle
-            ("info", "\u{f02fc}"),      // nf-md-information
-            ("warning", "\u{f0026}"),   // nf-md-alert
-            ("hash", "\u{f0423}"),      // nf-md-pound
-            ("link", "\u{f0337}"),      // nf-md-link
-            ("percent", "\u{f03f0}"),   // nf-md-percent
-            ("infinity", "\u{f06e4}"),  // nf-md-infinity
-            ("hand", "\u{f0e47}"),      // nf-md-hand_back_right
-            ("gesture", "\u{f0741}"),   // nf-md-gesture_tap
-            ("thumbsup", "\u{f0513}"),  // nf-md-thumb_up
-            ("smile", "\u{f0c71}"),     // nf-md-emoticon_happy
-            ("devil", "\u{f0c6f}"),     // nf-md-emoticon_devil
-            ("ghost", "\u{f02a0}"),     // nf-md-ghost
-            ("skull", "\u{f068c}"),     // nf-md-skull
-            ("recycle", "\u{f044c}"),   // nf-md-recycle
-            ("sync", "\u{f04e6}"),      // nf-md-sync
-            ("power", "\u{f0425}"),     // nf-md-power
-            ("at", "\u{f0065}"),        // nf-md-at
-            ("asterisk", "\u{f06c4}"),  // nf-md-asterisk
-            ("crosshair", "\u{f01a3}"), // nf-md-crosshairs
+            ("heart", "\u{f004}"),       // nf-fa-heart
+            ("star", "\u{f005}"),        // nf-fa-star
+            ("eye", "\u{f06e}"),         // nf-fa-eye
+            ("brain", "\u{f09d1}"),      // nf-md-brain
+            ("flag", "\u{f024}"),        // nf-fa-flag
+            ("check", "\u{f0e1e}"),      // nf-md-check_bold
+            ("question", "\u{f02d7}"),   // nf-md-help_circle
+            ("info", "\u{f02fc}"),       // nf-md-information
+            ("warning", "\u{f0026}"),    // nf-md-alert
+            ("alert", "\u{f0028}"),      // nf-md-alert_circle
+            ("hash", "\u{f0423}"),       // nf-md-pound
+            ("link", "\u{f0337}"),       // nf-md-link
+            ("percent", "\u{f03f0}"),    // nf-md-percent
+            ("infinity", "\u{f06e4}"),   // nf-md-infinity
+            ("hand", "\u{f0e47}"),       // nf-md-hand_back_right
+            ("gesture", "\u{f0741}"),    // nf-md-gesture_tap
+            ("thumbsup", "\u{f0513}"),   // nf-md-thumb_up
+            ("smile", "\u{f0c71}"),      // nf-md-emoticon_happy
+            ("devil", "\u{f0c6f}"),      // nf-md-emoticon_devil
+            ("ghost", "\u{f02a0}"),      // nf-md-ghost
+            ("skull", "\u{f068c}"),      // nf-md-skull
+            ("recycle", "\u{f044c}"),    // nf-md-recycle
+            ("sync", "\u{f04e6}"),       // nf-md-sync
+            ("power", "\u{f0425}"),      // nf-md-power
+            ("at", "\u{f0065}"),         // nf-md-at
+            ("asterisk", "\u{f06c4}"),   // nf-md-asterisk
+            ("crosshair", "\u{f01a3}"),  // nf-md-crosshairs
+            ("navigation", "\u{f0390}"), // nf-md-navigation
         ],
     },
 ];

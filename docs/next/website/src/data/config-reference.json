@@ -1360,7 +1360,7 @@
           "key": "ui.status_spinner",
           "type": "enum",
           "default": "\"on\"",
-          "description": "Working icon motion in sidebar agent rows: `on` steps a spinner on a slow shared tick while any agent is working; `off` keeps the static working glyph.",
+          "description": "Working icon motion in the sidebar: `on` steps a spinner in agent rows and turns a half moon in space rows on a slow shared tick while any agent is working (a space whose agents only wait for background work stands still); `off` keeps the static working glyph.",
           "values": [
             "on",
             "off"
