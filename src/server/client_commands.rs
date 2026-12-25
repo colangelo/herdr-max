@@ -548,6 +548,12 @@ mod tests {
             actual.remove("workspace.set_appearance").as_deref(),
             Some("2eaabbd7026af22d4368532a35fc888f4cad07f76d9f1e620bb6aa4c21a27616")
         );
+        // Fork issue 543: `notification.mark_seen_many` is additive, advertised
+        // for the notification center's rows.
+        assert_eq!(
+            actual.remove("notification.mark_seen_many").as_deref(),
+            Some("e1f50de2cd93915685a9eae7b095d3386698c5e22143396801f7e218bccd2d05")
+        );
         let mut expected = expected;
         for method in [
             "pane.close",

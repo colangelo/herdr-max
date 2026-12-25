@@ -3563,6 +3563,23 @@
           ],
           "type": "object"
         },
+        "NotificationMarkSeenManyParams": {
+          "description": "Params for `notification.mark_seen_many`: marks the entries with these ids\nread and no others. An unknown id is skipped and an empty list changes\nnothing. A list longer than the log (100 entries) is refused.",
+          "properties": {
+            "ids": {
+              "items": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "ids"
+          ],
+          "type": "object"
+        },
         "NotificationMarkSeenParams": {
           "description": "Params for `notification.mark_seen`: an `id` marks that one entry read,\nno `id` marks every entry read.",
           "properties": {
@@ -9379,6 +9396,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/WorkspaceSetAppearanceParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "notification.mark_seen_many",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/NotificationMarkSeenManyParams"
             }
           },
           "required": [

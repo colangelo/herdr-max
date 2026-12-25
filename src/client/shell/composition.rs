@@ -850,6 +850,7 @@ impl ClientShellState {
                 let rendered = super::notification_center::render_notification_center(
                     &mut composed,
                     center,
+                    self.snapshot.as_deref(),
                     layout.tab_bar,
                     self.hits.notification_indicator,
                     self.config.notification_center_position,

@@ -250,6 +250,9 @@ operations::define_operations! {
     // Fork: a space's icon and colour, advertised for the picker
     // (fork issue 528).
     WorkspaceSetAppearance(WorkspaceSetAppearanceParams) => "workspace.set_appearance", true, true;
+    // Fork: marks several log entries read at once, advertised for the
+    // notification center (fork issue 543).
+    NotificationMarkSeenMany(NotificationMarkSeenManyParams) => "notification.mark_seen_many", true, true;
 }
 
 #[cfg(test)]

@@ -1,44 +1,346 @@
 //! The notification center (fork 1b621bb3, cb44a453, 80bd43fd, bc7f367e,
 //! e80de3f8, 397e8f23, e37c637d, b61c92cc): the server's retained
 //! notification log as a panel under the tab bar (or above a bottom-right
-//! indicator), newest first, with per-entry read state.
+//! indicator), with per-entry read state. The entries are drawn as one row per
+//! space in the sections "needs you", "finished" and "updates" (fork issue
+//! 543).
 //!
 //! The log is the server's: the panel lists it with `notification.list`,
-//! marks entries read with `notification.mark_seen` and empties it with
+//! marks entries read with `notification.mark_seen_many` (or, on a server
+//! without it, one entry with `notification.mark_seen`) and empties it with
 //! `notification.clear`, and fetches it again when the log summary in the
-//! snapshot facts moves. Opening the panel reads nothing; only activating an
-//! entry or `r` does.
+//! snapshot facts moves. Opening the panel reads nothing; only activating a
+//! row or `r` does.
 
 use super::render::{display_width, put_text};
 use super::todo_panel::render_panel_shell;
 use super::*;
 use crate::api::schema::{
-    EmptyParams, Method, NotificationInfo, NotificationKind, NotificationMarkSeenParams, PaneTarget,
+    EmptyParams, Method, NotificationInfo, NotificationKind, NotificationMarkSeenManyParams,
+    NotificationMarkSeenParams, PaneTarget,
 };
 use crate::config::NotificationCenterPositionConfig;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::style::Color;
 
-/// Rows the list shows before it scrolls; also how many entries size its width.
+/// Lines the list shows, headings included, before it scrolls.
 const MAX_ROWS: usize = 12;
 const MIN_WIDTH: u16 = 30;
 const MAX_WIDTH: u16 = 60;
 const EMPTY_CONTENT_WIDTH: usize = 16;
 const FOOTER_ROWS: u16 = 2;
 const BUTTON_GAP: u16 = 2;
+/// The blank cells before a row's icon.
+const ROW_INDENT: u16 = 2;
+/// The two cells of a space's icon and the blank one after them.
+const ICON_SLOT: u16 = 3;
+/// The blank cells between the texts of a row.
+const TEXT_GAP: u16 = 2;
+
+const MARK_SEEN_MANY: &str = "notification.mark_seen_many";
+
+/// In the order they are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Section {
+    NeedsYou,
+    Finished,
+    Updates,
+}
+
+impl Section {
+    fn of(kind: NotificationKind) -> Self {
+        match kind {
+            NotificationKind::NeedsAttention => Self::NeedsYou,
+            NotificationKind::Finished => Self::Finished,
+            NotificationKind::UpdateInstalled => Self::Updates,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "NEEDS YOU",
+            Self::Finished => "FINISHED",
+            Self::Updates => "UPDATES",
+        }
+    }
+
+    fn color(self, p: &Palette) -> Color {
+        match self {
+            Self::NeedsYou => p.red,
+            Self::Finished => p.green,
+            Self::Updates => p.accent,
+        }
+    }
+}
+
+/// What a row stands for within its section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Subject {
+    Space(String),
+    /// An entry about no space: the same text again is the same row.
+    Note {
+        title: String,
+        context: String,
+    },
+}
+
+/// One drawn row: the entries of one subject in one section.
+#[derive(Clone, Debug)]
+struct CenterRow {
+    section: Section,
+    subject: Subject,
+    newest: NotificationInfo,
+    total: usize,
+    /// Newest first.
+    unread_ids: Vec<u64>,
+}
+
+impl CenterRow {
+    fn is_read(&self) -> bool {
+        self.unread_ids.is_empty()
+    }
+}
+
+/// `entries`, newest first, as the rows the panel draws: section by section,
+/// what has something unread first, then the newest first.
+fn group_entries(entries: Vec<NotificationInfo>) -> Vec<CenterRow> {
+    let mut rows: Vec<CenterRow> = Vec::new();
+    for entry in entries {
+        let section = Section::of(entry.kind);
+        let subject = match &entry.workspace_id {
+            Some(workspace_id) => Subject::Space(workspace_id.clone()),
+            None => Subject::Note {
+                title: entry.title.clone(),
+                context: entry.context.clone(),
+            },
+        };
+        let unread_id = (!entry.read).then_some(entry.id);
+        match rows
+            .iter_mut()
+            .find(|row| row.section == section && row.subject == subject)
+        {
+            Some(row) => {
+                row.total += 1;
+                row.unread_ids.extend(unread_id);
+            }
+            None => rows.push(CenterRow {
+                section,
+                subject,
+                newest: entry,
+                total: 1,
+                unread_ids: unread_id.into_iter().collect(),
+            }),
+        }
+    }
+    rows.sort_by_key(|row| (row.section, row.is_read()));
+    rows
+}
+
+/// One line of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CenterLine {
+    Heading(Section),
+    /// An index into the center's rows.
+    Row(usize),
+}
 
 #[derive(Debug)]
 pub(super) struct ClientNotificationCenterOverlay {
     pub(super) boot_id: String,
-    /// Newest first, as `notification.list` answers.
-    pub(super) entries: Vec<NotificationInfo>,
+    rows: Vec<CenterRow>,
     /// The log summary the list was fetched at; `None` until it lands.
-    pub(super) loaded: Option<(usize, usize, u64)>,
-    pub(super) list_in_flight: bool,
-    /// An index, not an entry: a post while the panel is open moves what it
-    /// points at, as in the fork.
+    loaded: Option<(usize, usize, u64)>,
+    list_in_flight: bool,
+    /// An index into `rows`.
     pub(super) selected: usize,
-    pub(super) scroll: usize,
-    pub(super) hovered_button: Option<NotificationButton>,
+    /// The first line shown; headings count.
+    scroll: usize,
+    hovered_button: Option<NotificationButton>,
+}
+
+impl ClientNotificationCenterOverlay {
+    pub(super) fn new(boot_id: String) -> Self {
+        Self {
+            boot_id,
+            rows: Vec::new(),
+            loaded: None,
+            list_in_flight: false,
+            selected: 0,
+            scroll: 0,
+            hovered_button: None,
+        }
+    }
+
+    /// Take a fetched log. The selection stays on its section and space when
+    /// that row is still there, else at its place in the list.
+    pub(super) fn set_entries(&mut self, entries: Vec<NotificationInfo>, visible: usize) {
+        let rows = group_entries(entries);
+        let kept = self.rows.get(self.selected).and_then(|selected| {
+            rows.iter()
+                .position(|row| row.section == selected.section && row.subject == selected.subject)
+        });
+        self.selected = kept
+            .unwrap_or(self.selected)
+            .min(rows.len().saturating_sub(1));
+        self.rows = rows;
+        self.scroll = self.window_start(&self.lines(), visible);
+    }
+
+    fn lines(&self) -> Vec<CenterLine> {
+        let mut lines = Vec::with_capacity(self.rows.len() + 3);
+        let mut section = None;
+        for (index, row) in self.rows.iter().enumerate() {
+            if section != Some(row.section) {
+                section = Some(row.section);
+                lines.push(CenterLine::Heading(row.section));
+            }
+            lines.push(CenterLine::Row(index));
+        }
+        lines
+    }
+
+    fn selected_line(&self, lines: &[CenterLine]) -> usize {
+        lines
+            .iter()
+            .position(|line| *line == CenterLine::Row(self.selected))
+            .unwrap_or(0)
+    }
+
+    /// The first line to show: the scroll, moved only as far as the end of the
+    /// list and the selected row need.
+    fn window_start(&self, lines: &[CenterLine], visible: usize) -> usize {
+        let start = self.scroll.min(lines.len().saturating_sub(visible));
+        let selected = self.selected_line(lines);
+        if visible > 0 && selected >= start + visible {
+            selected + 1 - visible
+        } else {
+            start.min(selected)
+        }
+    }
+
+    /// Select a row and scroll to it. The first row of a section brings its
+    /// heading along.
+    fn select(&mut self, index: usize, visible: usize) {
+        self.selected = index;
+        let lines = self.lines();
+        self.scroll = self.window_start(&lines, visible);
+        let selected = self.selected_line(&lines);
+        if visible > 1
+            && selected == self.scroll
+            && selected > 0
+            && matches!(lines[selected - 1], CenterLine::Heading(_))
+        {
+            self.scroll -= 1;
+        }
+    }
+
+    /// The count after a section's name: its rows, called spaces where that is
+    /// what they all are.
+    fn section_count(&self, section: Section) -> String {
+        let rows = || self.rows.iter().filter(|row| row.section == section);
+        let count = rows().count();
+        let spaces = section == Section::Finished
+            && rows().all(|row| matches!(row.subject, Subject::Space(_)));
+        match (spaces, count) {
+            (true, 1) => "1 space".to_string(),
+            (true, _) => format!("{count} spaces"),
+            (false, _) => count.to_string(),
+        }
+    }
+}
+
+/// What a row says, with the names and looks of the spaces as they are now.
+struct RowText<'a> {
+    /// `None` when no space of the server has an icon or a colour.
+    icon: Option<&'a str>,
+    /// The space's own colour.
+    tint: Option<Color>,
+    /// The space has an icon or a colour; without one the slot stays dim.
+    has_look: bool,
+    name: &'a str,
+    detail: &'a str,
+    count: String,
+}
+
+impl<'a> RowText<'a> {
+    fn new(row: &'a CenterRow, snapshot: Option<&'a ClientShellSnapshot>) -> Self {
+        let newest = &row.newest;
+        let space = match &row.subject {
+            Subject::Space(workspace_id) => snapshot.and_then(|snapshot| {
+                snapshot
+                    .workspaces
+                    .iter()
+                    .find(|workspace| workspace.workspace_id == *workspace_id)
+            }),
+            Subject::Note { .. } => None,
+        };
+        let (name, detail) = match (&row.subject, space) {
+            (Subject::Note { .. }, _) => (newest.title.as_str(), newest.context.as_str()),
+            (Subject::Space(_), Some(space)) => (space.label.as_str(), newest.title.as_str()),
+            (Subject::Space(_), None) if newest.context.is_empty() => (newest.title.as_str(), ""),
+            (Subject::Space(_), None) => (newest.context.as_str(), newest.title.as_str()),
+        };
+        // "Finished" is what the heading says already.
+        let detail = match row.section {
+            Section::Finished => "",
+            Section::NeedsYou | Section::Updates => detail,
+        };
+        let entries = if row.is_read() {
+            row.total
+        } else {
+            row.unread_ids.len()
+        };
+        let look = space.and_then(|space| {
+            snapshot?
+                .resource_facts
+                .as_ref()?
+                .workspace_appearance
+                .as_ref()?
+                .get(&space.workspace_id)
+        });
+        let icon = snapshot
+            .filter(|snapshot| super::sidebar::has_space_appearance(snapshot))
+            .and_then(|snapshot| {
+                let workspace_id = space.map_or("", |space| space.workspace_id.as_str());
+                super::sidebar::space_icon(snapshot, workspace_id, true)
+            })
+            .map(|icon| icon.glyph);
+        Self {
+            icon,
+            tint: look
+                .and_then(|look| look.color.as_deref())
+                .and_then(crate::workspace::appearance::color_rgb)
+                .map(|(red, green, blue)| Color::Rgb(red, green, blue)),
+            has_look: look.is_some(),
+            name,
+            detail,
+            count: if entries > 1 {
+                format!("×{entries}")
+            } else {
+                String::new()
+            },
+        }
+    }
+
+    /// The cells before the name.
+    fn lead(&self) -> u16 {
+        if self.icon.is_some() {
+            ROW_INDENT + ICON_SLOT
+        } else {
+            ROW_INDENT
+        }
+    }
+
+    fn width(&self) -> usize {
+        let after = |text: &str| match usize::from(display_width(text)) {
+            0 => 0,
+            width => usize::from(TEXT_GAP) + width,
+        };
+        usize::from(self.lead())
+            + usize::from(display_width(self.name))
+            + after(self.detail)
+            + after(&self.count)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,18 +355,20 @@ pub(super) struct NotificationCenterLayout {
     pub(super) outer: Rect,
     pub(super) inner: Rect,
     pub(super) list: Rect,
-    pub(super) start: usize,
+    /// The first line shown.
+    start: usize,
+    /// Each row drawn, with its index; the headings are not among them.
+    rows: Vec<(Rect, usize)>,
     pub(super) footer_row: Option<Rect>,
     pub(super) buttons: Vec<(Rect, NotificationButton)>,
 }
 
 impl NotificationCenterLayout {
-    fn row_at(&self, x: u16, y: u16, len: usize) -> Option<usize> {
-        if !super::contains(self.list, (x, y)) {
-            return None;
-        }
-        let index = self.start + usize::from(y - self.list.y);
-        (index < len).then_some(index)
+    fn row_at(&self, x: u16, y: u16) -> Option<usize> {
+        self.rows
+            .iter()
+            .find(|(rect, _)| super::contains(*rect, (x, y)))
+            .map(|(_, index)| *index)
     }
 }
 
@@ -124,6 +428,7 @@ fn footer_buttons(row: Rect) -> Vec<(Rect, NotificationButton)> {
 /// the top-right, or above the floating `indicator` at the bottom-right.
 pub(super) fn notification_center_layout(
     center: &ClientNotificationCenterOverlay,
+    snapshot: Option<&ClientShellSnapshot>,
     anchor: Rect,
     indicator: Rect,
     position: NotificationCenterPositionConfig,
@@ -137,22 +442,17 @@ pub(super) fn notification_center_layout(
     } else {
         Rect::new(screen.x, screen.y, screen.width, 0)
     };
-    let content = center
-        .entries
+    let lines = center.lines();
+    let rows_width = center
+        .rows
         .iter()
-        .take(MAX_ROWS)
-        .map(|entry| {
-            let context = if entry.context.is_empty() {
-                0
-            } else {
-                usize::from(display_width(&entry.context)) + 3
-            };
-            usize::from(display_width(&entry.title)) + context
-        })
+        .map(|row| RowText::new(row, snapshot).width())
         .max()
-        .unwrap_or(EMPTY_CONTENT_WIDTH);
-    let rows_width = content + 2 + 3 + 5;
-    let footer_rows = if center.entries.is_empty() {
+        .unwrap_or(EMPTY_CONTENT_WIDTH + usize::from(ROW_INDENT))
+        // The frame, and the age with a blank cell on both sides.
+        + 2
+        + 5;
+    let footer_rows = if center.rows.is_empty() {
         0
     } else {
         FOOTER_ROWS
@@ -164,7 +464,7 @@ pub(super) fn notification_center_layout(
     };
     let width = (wanted.clamp(usize::from(MIN_WIDTH), usize::from(MAX_WIDTH)) as u16)
         .min(screen.width.max(1));
-    let rows = center.entries.len().clamp(1, MAX_ROWS) as u16;
+    let rows = lines.len().clamp(1, MAX_ROWS) as u16;
     let height = (rows + 2 + footer_rows).min(screen.height.max(1));
     let x = anchor.right().saturating_sub(width).max(screen.x);
     let bottom = screen.bottom().saturating_sub(height);
@@ -191,84 +491,130 @@ pub(super) fn notification_center_layout(
     } else {
         (inner, None)
     };
-    let visible = usize::from(list.height);
-    let start = center
-        .scroll
-        .min(center.entries.len().saturating_sub(visible));
+    let start = center.window_start(&lines, usize::from(list.height));
+    let rows = (list.y..list.bottom())
+        .zip(&lines[start..])
+        .filter_map(|(y, line)| match line {
+            CenterLine::Heading(_) => None,
+            CenterLine::Row(index) => Some((Rect::new(list.x, y, list.width, 1), *index)),
+        })
+        .collect();
     Some(NotificationCenterLayout {
         outer,
         inner,
         list,
         start,
+        rows,
         footer_row,
         buttons: footer_row.map(footer_buttons).unwrap_or_default(),
     })
 }
 
-fn render_entry(
+fn render_heading(b: &mut Buffer, line: Rect, section: Section, count: &str, p: &Palette) {
+    let right = line.right().saturating_sub(1);
+    let mut x = line.x + 1;
+    let mut put = |b: &mut Buffer, text: &str, style: Style| {
+        put_text(b, x, line.y, right.saturating_sub(x), text, style);
+        x = x.saturating_add(display_width(text) + 1).min(right);
+        x
+    };
+    let color = section.color(p);
+    put(
+        b,
+        section.name(),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    );
+    let rule_x = put(b, count, Style::default().fg(p.text));
+    // A colour the terminal names cannot be thinned.
+    let rule = super::sidebar_overflow::lift(p.panel_bg, color, 45).unwrap_or(color);
+    let rule_width = right.saturating_sub(rule_x);
+    put(
+        b,
+        &"─".repeat(usize::from(rule_width)),
+        Style::default().fg(rule),
+    );
+}
+
+fn render_row(
     b: &mut Buffer,
-    row: Rect,
-    entry: &NotificationInfo,
+    line: Rect,
+    row: &CenterRow,
+    text: &RowText<'_>,
     selected: bool,
     now_unix: u64,
     p: &Palette,
 ) {
-    let age = crate::ui::text::relative_time_label(now_unix, entry.posted_at_unix);
-    let age_width = usize::from(display_width(&age));
-    let text_budget = usize::from(row.width).saturating_sub(3 + age_width + 1);
-    let title = crate::ui::text::truncate_end(&entry.title, text_budget);
-    let context_budget = text_budget.saturating_sub(usize::from(display_width(&title)));
-    let context = if entry.context.is_empty() || context_budget < 6 {
+    let read = row.is_read();
+    let dim = Style::default().fg(p.overlay0);
+    let named = Style::default().fg(text.tint.unwrap_or(p.text));
+    let (icon_style, name_style, detail_style, age_style) = if selected {
+        let band = Style::default().fg(p.accent_foreground()).bg(p.accent);
+        b.set_style(line, band);
+        (band, band, band, band)
+    } else if read {
+        (dim, dim, dim, dim)
+    } else {
+        let icon = if text.has_look { named } else { dim };
+        (icon, named, Style::default().fg(p.subtext0), dim)
+    };
+    let name_style = if read {
+        name_style
+    } else {
+        name_style.add_modifier(Modifier::BOLD)
+    };
+
+    let age = crate::ui::text::relative_time_label(now_unix, row.newest.posted_at_unix);
+    let age_width = display_width(&age);
+    let age_x = line.right().saturating_sub(age_width + 1).max(line.x);
+    if let Some(icon) = text.icon {
+        put_text(
+            b,
+            line.x + ROW_INDENT,
+            line.y,
+            line.width.saturating_sub(ROW_INDENT).min(ICON_SLOT - 1),
+            icon,
+            icon_style,
+        );
+    }
+
+    // Too narrow, a row loses its detail first, then its count, and only then
+    // is the name cut.
+    let mut x = line.x + text.lead();
+    let budget = usize::from(age_x.saturating_sub(1).saturating_sub(x));
+    let name = crate::ui::text::truncate_end(text.name, budget);
+    let gap = usize::from(TEXT_GAP);
+    let left = budget - usize::from(display_width(&name));
+    let count_width = usize::from(display_width(&text.count)) + gap;
+    let count = if count_width <= left { &text.count } else { "" };
+    let left = if count.is_empty() {
+        left
+    } else {
+        left - count_width
+    };
+    let detail = if left < gap + 4 {
         String::new()
     } else {
-        crate::ui::text::truncate_end(&format!(" · {}", entry.context), context_budget)
+        crate::ui::text::truncate_end(text.detail, left - gap)
     };
-    let band = Style::default().fg(p.accent_foreground()).bg(p.accent);
-    let bold_if_unread = |style: Style| {
-        if entry.read {
-            style
-        } else {
-            style.add_modifier(Modifier::BOLD)
+    for (text, style) in [
+        (name.as_str(), name_style),
+        (detail.as_str(), detail_style),
+        (count, detail_style),
+    ] {
+        if text.is_empty() {
+            continue;
         }
-    };
-    let (dot_style, title_style, dim_style) = if selected {
-        b.set_style(row, band);
-        (band, bold_if_unread(band), band)
-    } else if entry.read {
-        (
-            Style::default(),
-            Style::default().fg(p.overlay0),
-            Style::default().fg(p.overlay0),
-        )
-    } else {
-        let dot = match entry.kind {
-            NotificationKind::NeedsAttention => p.red,
-            NotificationKind::Finished => p.blue,
-            NotificationKind::UpdateInstalled => p.accent,
-        };
-        (
-            Style::default().fg(dot),
-            Style::default().fg(p.text).add_modifier(Modifier::BOLD),
-            Style::default().fg(p.overlay0),
-        )
-    };
-    let dot = if entry.read { "   " } else { " ● " };
-    let mut x = row.x;
-    let mut put = |b: &mut Buffer, text: &str, style: Style| {
-        let width = display_width(text).min(row.right().saturating_sub(x));
-        put_text(b, x, row.y, width, text, style);
-        x = x.saturating_add(width);
-    };
-    put(b, dot, dot_style);
-    put(b, &title, title_style);
-    put(b, &context, dim_style);
-    let age_x = row.right().saturating_sub(age_width as u16 + 1).max(row.x);
-    put_text(b, age_x, row.y, age_width as u16, &age, dim_style);
+        let width = display_width(text);
+        put_text(b, x, line.y, width, text, style);
+        x += width + TEXT_GAP;
+    }
+    put_text(b, age_x, line.y, age_width, &age, age_style);
 }
 
 pub(super) fn render_notification_center(
     b: &mut Buffer,
     center: &ClientNotificationCenterOverlay,
+    snapshot: Option<&ClientShellSnapshot>,
     anchor: Rect,
     indicator: Rect,
     position: NotificationCenterPositionConfig,
@@ -277,9 +623,9 @@ pub(super) fn render_notification_center(
 ) -> Option<NotificationCenterLayout> {
     // Nothing until the first list lands.
     center.loaded?;
-    let layout = notification_center_layout(center, anchor, indicator, position, b.area)?;
+    let layout = notification_center_layout(center, snapshot, anchor, indicator, position, b.area)?;
     render_panel_shell(b, layout.outer, p.accent, p.panel_bg)?;
-    if center.entries.is_empty() {
+    if center.rows.is_empty() {
         put_text(
             b,
             layout.inner.x,
@@ -290,20 +636,19 @@ pub(super) fn render_notification_center(
         );
         return Some(layout);
     }
-    for (offset, entry) in center
-        .entries
-        .iter()
-        .enumerate()
-        .skip(layout.start)
-        .take(usize::from(layout.list.height))
-    {
-        let row = Rect::new(
-            layout.list.x,
-            layout.list.y + (offset - layout.start) as u16,
-            layout.list.width,
-            1,
-        );
-        render_entry(b, row, entry, offset == center.selected, now_unix, p);
+    let lines = center.lines();
+    for (y, line) in (layout.list.y..layout.list.bottom()).zip(&lines[layout.start..]) {
+        let rect = Rect::new(layout.list.x, y, layout.list.width, 1);
+        match *line {
+            CenterLine::Heading(section) => {
+                render_heading(b, rect, section, &center.section_count(section), p);
+            }
+            CenterLine::Row(index) => {
+                let row = &center.rows[index];
+                let text = RowText::new(row, snapshot);
+                render_row(b, rect, row, &text, index == center.selected, now_unix, p);
+            }
+        }
     }
     for (rect, button) in &layout.buttons {
         let style = if center.hovered_button == Some(*button) {
@@ -376,15 +721,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::NotificationCenter(
-            ClientNotificationCenterOverlay {
-                boot_id,
-                entries: Vec::new(),
-                loaded: None,
-                list_in_flight: false,
-                selected: 0,
-                scroll: 0,
-                hovered_button: None,
-            },
+            ClientNotificationCenterOverlay::new(boot_id),
         ));
         self.request_notification_list(outcome);
         outcome.repaint = true;
@@ -441,6 +778,7 @@ impl ClientShellState {
         summary: (usize, usize, u64),
         result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
     ) -> bool {
+        let visible = self.visible_notification_rows();
         let Some(center) = self.notification_center_mut() else {
             return false;
         };
@@ -450,7 +788,7 @@ impl ClientShellState {
         else {
             return false;
         };
-        center.entries = notifications;
+        center.set_entries(notifications, visible);
         true
     }
 
@@ -478,18 +816,11 @@ impl ClientShellState {
         let Some(center) = self.notification_center_mut() else {
             return;
         };
-        let len = center.entries.len();
-        if len == 0 {
-            center.selected = 0;
-            center.scroll = 0;
+        let Some(last) = center.rows.len().checked_sub(1) else {
             return;
-        }
-        center.selected = target(center.selected, len - 1, visible).min(len - 1);
-        if center.selected < center.scroll {
-            center.scroll = center.selected;
-        } else if visible > 0 && center.selected >= center.scroll + visible {
-            center.scroll = center.selected + 1 - visible;
-        }
+        };
+        let index = target(center.selected, last, visible).min(last);
+        center.select(index, visible);
     }
 
     fn apply_notification_action(&mut self, action: CenterAction, outcome: &mut ClientShellInput) {
@@ -519,36 +850,50 @@ impl ClientShellState {
         }
     }
 
-    /// The fork's activate: an entry with no target, or whose workspace is
-    /// gone, does nothing. Otherwise it is marked read, the panel closes, and
-    /// the pane is focused when it still exists.
+    /// Open the selected row: its unread entries are marked read, the panel
+    /// closes, and the newest entry's pane is focused when it still exists. A
+    /// row about no space, or about one that is gone, does nothing.
     fn activate_notification(&mut self, outcome: &mut ClientShellInput) {
-        let Some(entry) = self
+        let Some(row) = self
             .notification_center_mut()
-            .and_then(|center| center.entries.get(center.selected).cloned())
+            .and_then(|center| center.rows.get(center.selected).cloned())
         else {
             return;
         };
-        let Some(workspace_id) = entry.workspace_id.as_deref() else {
+        let Subject::Space(workspace_id) = &row.subject else {
             return;
         };
         let workspace_alive = self.snapshot.as_deref().is_some_and(|snapshot| {
             snapshot
                 .workspaces
                 .iter()
-                .any(|workspace| workspace.workspace_id == workspace_id)
+                .any(|workspace| workspace.workspace_id == *workspace_id)
         });
         if !workspace_alive {
             return;
         }
-        self.push_endpoint_method_with_kind(
-            Method::NotificationMarkSeen(NotificationMarkSeenParams { id: Some(entry.id) }),
-            PendingEndpointKind::NotificationMutation,
-            outcome,
-        );
+        // An older server marks one entry at a time: the newest unread one.
+        let mark = match row.unread_ids.as_slice() {
+            [] => None,
+            [_, _, ..] if self.endpoint_advertises_additive_method(MARK_SEEN_MANY) => Some(
+                Method::NotificationMarkSeenMany(NotificationMarkSeenManyParams {
+                    ids: row.unread_ids,
+                }),
+            ),
+            [newest, ..] => Some(Method::NotificationMarkSeen(NotificationMarkSeenParams {
+                id: Some(*newest),
+            })),
+        };
+        if let Some(mark) = mark {
+            self.push_endpoint_method_with_kind(
+                mark,
+                PendingEndpointKind::NotificationMutation,
+                outcome,
+            );
+        }
         self.overlay = None;
         self.mode = ClientShellMode::Terminal;
-        if let Some(pane_id) = entry.pane_id {
+        if let Some(pane_id) = row.newest.pane_id {
             self.push_endpoint_method(Method::PaneFocus(PaneTarget { pane_id }), outcome);
         }
     }
@@ -621,7 +966,8 @@ impl ClientShellState {
     }
 
     /// Mouse while the center is open. Every event stops here; unlike the
-    /// todo panel, a press inside the panel on no row or button closes it.
+    /// todo panel, a press inside the panel on no row, heading or button
+    /// closes it.
     pub(super) fn route_notification_center_mouse(
         &mut self,
         mouse: MouseEvent,
@@ -635,12 +981,9 @@ impl ClientShellState {
             }
             return;
         };
-        let len = self
-            .notification_center_mut()
-            .map_or(0, |center| center.entries.len());
         match mouse.kind {
             MouseEventKind::Moved => {
-                let row = layout.row_at(mouse.column, mouse.row, len);
+                let row = layout.row_at(mouse.column, mouse.row);
                 let hovered = layout
                     .buttons
                     .iter()
@@ -650,6 +993,8 @@ impl ClientShellState {
                     if let Some(row) = row {
                         outcome.repaint |= center.selected != row;
                         center.selected = row;
+                        // What is drawn stays put under the pointer.
+                        center.scroll = layout.start;
                     }
                     outcome.repaint |= center.hovered_button != hovered;
                     center.hovered_button = hovered;
@@ -664,7 +1009,7 @@ impl ClientShellState {
                 outcome.repaint = true;
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(index) = layout.row_at(mouse.column, mouse.row, len) {
+                if let Some(index) = layout.row_at(mouse.column, mouse.row) {
                     if let Some(center) = self.notification_center_mut() {
                         center.selected = index;
                     }
@@ -684,7 +1029,8 @@ impl ClientShellState {
                     self.apply_notification_action(action, outcome);
                     return;
                 }
-                if layout.footer_row.is_some_and(|row| mouse.row == row.y) {
+                let on_heading = !layout.rows.is_empty() && super::contains(layout.list, point);
+                if on_heading || layout.footer_row.is_some_and(|row| mouse.row == row.y) {
                     return;
                 }
                 self.overlay = None;

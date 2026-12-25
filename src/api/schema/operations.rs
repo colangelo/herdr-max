@@ -67,6 +67,7 @@ mod tests {
         "layout.set_preset",
         "notification.clear",
         "notification.mark_seen",
+        "notification.mark_seen_many",
         "pane.clear_scrollback",
         "pane.close_if_terminal",
         "pane.mark_seen",

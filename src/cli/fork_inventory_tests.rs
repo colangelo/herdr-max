@@ -125,6 +125,7 @@ fn fork_methods_are_in_the_operations_table() {
         "notification.clear",
         "notification.list",
         "notification.mark_seen",
+        "notification.mark_seen_many",
         "pane.clear_scrollback",
         "pane.mark_seen",
         "pane.orphan.adopt",

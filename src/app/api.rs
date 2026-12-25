@@ -1323,6 +1323,30 @@ impl App {
         )
     }
 
+    fn handle_notification_mark_seen_many(
+        &mut self,
+        id: String,
+        params: crate::api::schema::NotificationMarkSeenManyParams,
+    ) -> String {
+        // More ids than the log keeps cannot all be entries.
+        let limit = crate::app::state::NOTIFICATION_LOG_CAPACITY;
+        if params.ids.len() > limit {
+            return responses::encode_error(
+                id,
+                "invalid_params",
+                format!("ids must name at most {limit} entries"),
+            );
+        }
+        let changed = self.state.notification_log.mark_many_read(&params.ids);
+        responses::encode_success(
+            id,
+            crate::api::schema::ResponseResult::NotificationMarkSeen {
+                changed,
+                unread_count: self.state.notification_log.unread_count() as u64,
+            },
+        )
+    }
+
     fn handle_notification_clear(&mut self, id: String) -> String {
         let cleared = self.state.notification_log.clear() as u64;
         responses::encode_success(
@@ -1651,6 +1675,9 @@ impl App {
             }
             Method::NotificationMarkSeen(params) => {
                 return self.handle_notification_mark_seen(request.id, params);
+            }
+            Method::NotificationMarkSeenMany(params) => {
+                return self.handle_notification_mark_seen_many(request.id, params);
             }
             Method::NotificationClear(_) => {
                 return self.handle_notification_clear(request.id);

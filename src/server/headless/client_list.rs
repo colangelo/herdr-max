@@ -71,6 +71,7 @@ pub(super) fn endpoint_method_is_passive(method: &api::schema::Method) -> bool {
             "pane.selection.read"
                 | "pane.link.resolve"
                 | "notification.mark_seen"
+                | "notification.mark_seen_many"
                 | "client_shell.surface.set"
         )
 }
