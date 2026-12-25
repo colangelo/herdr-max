@@ -12,12 +12,10 @@ pub(crate) struct ResolvedToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResolvedTokenKind {
     StateIcon,
-    /// A space's icon in its 2-cell slot (fork issue 528). An empty glyph is
-    /// the blank slot of a space without one; `color` is `None` for the
-    /// row's name colour.
+    /// A space's icon in its 2-cell slot (fork issue 528).
     SpaceIcon {
         glyph: String,
-        color: Option<(u8, u8, u8)>,
+        color: SpaceIconColor,
     },
     StateText(String),
     Machine(String),
@@ -65,19 +63,33 @@ impl ResolvedToken {
 /// The cell size of the `space_icon` slot.
 pub(crate) const SPACE_ICON_SLOT: usize = 2;
 
+/// What a space without an icon or a colour draws in a list that keeps the
+/// slot (fork issue 536).
+const SPACE_ICON_PLACEHOLDER: &str = "·";
+
+/// The colour a `space_icon` slot is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpaceIconColor {
+    /// The space's own colour.
+    Rgb(u8, u8, u8),
+    /// An icon without a colour: the row's name colour.
+    Name,
+    /// The placeholder of a space without an icon or a colour: always dim.
+    Placeholder,
+}
+
 /// A space's icon as a row draws it (fork issue 528).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SpaceIconValue<'a> {
-    /// The glyph, or `""` for the blank slot of a space without one.
     pub(crate) glyph: &'a str,
-    pub(crate) color: Option<(u8, u8, u8)>,
+    pub(crate) color: SpaceIconColor,
 }
 
 impl<'a> SpaceIconValue<'a> {
     /// The icon of a space with this glyph and colour. `reserve` is true when
     /// some space in the same list has an appearance: a space without one
-    /// then gets a blank slot so the names align, and when no space has one
-    /// the token resolves to nothing. A colour without a glyph draws `●`; a
+    /// then gets a dim `·` so the names align, and when no space has one the
+    /// token resolves to nothing. A colour without a glyph draws `●`; a
     /// glyph that is not 1 or 2 cells wide is not drawn; a colour name this
     /// build does not know draws in the name colour.
     pub(crate) fn resolve(
@@ -90,13 +102,25 @@ impl<'a> SpaceIconValue<'a> {
         });
         match (glyph, color) {
             (None, None) => reserve.then_some(Self {
-                glyph: "",
-                color: None,
+                glyph: SPACE_ICON_PLACEHOLDER,
+                color: SpaceIconColor::Placeholder,
             }),
             (glyph, color) => Some(Self {
                 glyph: glyph.unwrap_or("●"),
-                color: color.and_then(crate::workspace::appearance::color_rgb),
+                color: color
+                    .and_then(crate::workspace::appearance::color_rgb)
+                    .map_or(SpaceIconColor::Name, |(red, green, blue)| {
+                        SpaceIconColor::Rgb(red, green, blue)
+                    }),
             }),
+        }
+    }
+
+    /// The space's own colour, for a token styled `fg = "space"`.
+    fn rgb(self) -> Option<(u8, u8, u8)> {
+        match self.color {
+            SpaceIconColor::Rgb(red, green, blue) => Some((red, green, blue)),
+            SpaceIconColor::Name | SpaceIconColor::Placeholder => None,
         }
     }
 
@@ -127,6 +151,7 @@ pub(crate) fn agent_rows(
     context: AgentTokenContext<'_>,
     state_text: &str,
 ) -> Vec<Vec<ResolvedToken>> {
+    let space_color = context.space_icon.and_then(SpaceIconValue::rgb);
     config
         .rows_for_agent(context.canonical_agent)
         .iter()
@@ -174,7 +199,7 @@ pub(crate) fn agent_rows(
                     let style = kind
                         .text_value()
                         .map_or(Some(style), |value| configured.style_for_value(value))?;
-                    Some(ResolvedToken::new(kind, style))
+                    Some(ResolvedToken::new(kind, style.in_space(space_color)))
                 })
                 .collect::<Vec<_>>();
             (!resolved.is_empty()).then_some(resolved)
@@ -199,6 +224,7 @@ pub(crate) fn space_rows(
     config: &SpacesSidebarConfig,
     context: SpaceTokenContext<'_>,
 ) -> Vec<Vec<ResolvedToken>> {
+    let space_color = context.space_icon.and_then(SpaceIconValue::rgb);
     config
         .rows
         .iter()
@@ -240,7 +266,7 @@ pub(crate) fn space_rows(
                     let style = kind
                         .text_value()
                         .map_or(Some(style), |value| configured.style_for_value(value))?;
-                    Some(ResolvedToken::new(kind, style))
+                    Some(ResolvedToken::new(kind, style.in_space(space_color)))
                 })
                 .collect::<Vec<_>>();
             (!resolved.is_empty()).then_some(resolved)
@@ -328,7 +354,7 @@ rows = [["state_icon", { token = "machine", fg = "#fff", bold = true, dim = true
             let token = &rows[0][1];
             assert_eq!(token.kind, ResolvedTokenKind::Machine(machine.into()));
             assert_eq!(
-                token.style.fg.unwrap().ratatui(),
+                token.style.fg.unwrap().ratatui().unwrap(),
                 ratatui::style::Color::Rgb(color.0, color.1, color.2)
             );
             assert_eq!(token.style.bold, Some(bold));
@@ -700,12 +726,12 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                 ResolvedTokenKind::Workspace("api".into())
             ]
         );
-        // Another space has one: a blank slot keeps the names aligned.
+        // Another space has one: a dim dot keeps the names aligned.
         assert_eq!(
             rows(SpaceIconValue::resolve(None, None, true))[1],
             ResolvedTokenKind::SpaceIcon {
-                glyph: String::new(),
-                color: None
+                glyph: "·".into(),
+                color: SpaceIconColor::Placeholder
             }
         );
         assert_eq!(
@@ -716,7 +742,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             ))[1],
             ResolvedTokenKind::SpaceIcon {
                 glyph: "\u{f489}".into(),
-                color: Some((0xcb, 0xa6, 0xf7))
+                color: SpaceIconColor::Rgb(0xcb, 0xa6, 0xf7)
             }
         );
         // A colour alone draws a dot; a name this build does not know draws
@@ -725,21 +751,21 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             SpaceIconValue::resolve(None, Some("teal"), true),
             Some(SpaceIconValue {
                 glyph: "●",
-                color: Some((0x94, 0xe2, 0xd5))
+                color: SpaceIconColor::Rgb(0x94, 0xe2, 0xd5)
             })
         );
         assert_eq!(
             SpaceIconValue::resolve(None, Some("ultraviolet"), true),
             Some(SpaceIconValue {
                 glyph: "●",
-                color: None
+                color: SpaceIconColor::Name
             })
         );
         assert_eq!(
             SpaceIconValue::resolve(Some("wide"), None, true),
             Some(SpaceIconValue {
-                glyph: "",
-                color: None
+                glyph: "·",
+                color: SpaceIconColor::Placeholder
             })
         );
     }

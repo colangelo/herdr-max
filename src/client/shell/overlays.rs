@@ -16,6 +16,7 @@ pub(crate) struct OverlayRender {
     pub(crate) appearance_popup: Rect,
     pub(crate) appearance_swatches: Vec<(Rect, usize)>,
     pub(crate) appearance_glyphs: Vec<(Rect, usize)>,
+    pub(crate) appearance_grid: super::super::space_appearance::AppearanceGridView,
     pub(crate) navigator_popup: Rect,
     pub(crate) navigator_search: Rect,
     pub(crate) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
@@ -855,11 +856,12 @@ fn render_space_appearance_overlay(
     p: &Palette,
 ) -> Option<OverlayRender> {
     use super::super::space_appearance::{
-        AppearanceFocus, CELL_WIDTH, GRID_COLUMNS, MIN_SIZE, NONE_WIDTH, SWATCH_WIDTH,
+        grid_columns, AppearanceFocus, AppearanceGridView, GridLine, CELL_WIDTH, MAX_SIZE,
+        MIN_SIZE, NONE_WIDTH, SWATCH_WIDTH,
     };
-    use crate::workspace::appearance::PALETTE;
+    use crate::workspace::appearance::{named_colors, PALETTE, VIVID_PALETTE};
 
-    let q = popup(b.area, 52, MIN_SIZE.1)?;
+    let q = popup(b.area, MAX_SIZE.0, MAX_SIZE.1)?;
     let i = panel(b, q, p.accent, p.panel_bg)?;
     let base = Style::default().bg(p.panel_bg);
     let dim = base.fg(p.overlay0);
@@ -977,20 +979,13 @@ fn render_space_appearance_overlay(
     };
     rule(b, i.y + 3);
 
-    // The swatches: `none`, then the palette in order.
+    // The swatches: `none` and the pastels, then the saturated colours, each
+    // under a pastel.
     let swatch_y = i.y + 4;
     let current = v.swatch_of_draft();
-    let mut swatches = Vec::with_capacity(PALETTE.len() + 1);
-    let mut sx = x;
-    for index in 0..=PALETTE.len() {
-        let cell_width = if index == 0 { NONE_WIDTH } else { SWATCH_WIDTH };
-        let rect = Rect::new(sx, swatch_y, cell_width, 1);
-        let mut style = match index.checked_sub(1).and_then(|at| PALETTE.get(at)) {
-            Some((_, (red, green, blue))) => {
-                base.fg(ratatui::style::Color::Rgb(*red, *green, *blue))
-            }
-            None => base.fg(p.text),
-        };
+    let mut swatches = Vec::with_capacity(1 + PALETTE.len() + VIVID_PALETTE.len());
+    let mut draw_swatch = |b: &mut Buffer, index: usize, rect: Rect, text: &str, color| {
+        let mut style = base.fg(color);
         if v.focus == AppearanceFocus::Colors && v.swatch == Some(index) {
             style = style.bg(p.surface0);
             b.set_style(rect, Style::default().bg(p.surface0));
@@ -1000,16 +995,34 @@ fn render_space_appearance_overlay(
                 .add_modifier(Modifier::UNDERLINED)
                 .underline_color(p.accent);
         }
-        let text = if index == 0 { "none" } else { "●" };
-        put_text(b, sx, swatch_y, display_width(text), text, style);
+        put_text(b, rect.x, rect.y, display_width(text), text, style);
         swatches.push((rect, index));
-        sx += cell_width;
+    };
+    draw_swatch(b, 0, Rect::new(x, swatch_y, NONE_WIDTH, 1), "none", p.text);
+    for (at, (_, (red, green, blue))) in named_colors().enumerate() {
+        let (row, column) = match at.checked_sub(PALETTE.len()) {
+            Some(column) => (1, column),
+            None => (0, at),
+        };
+        let rect = Rect::new(
+            x + NONE_WIDTH + column as u16 * SWATCH_WIDTH,
+            swatch_y + row,
+            SWATCH_WIDTH,
+            1,
+        );
+        let color = ratatui::style::Color::Rgb(*red, *green, *blue);
+        draw_swatch(b, at + 1, rect, "●", color);
     }
-    rule(b, i.y + 5);
+    rule(b, i.y + 6);
 
-    // The glyph grid.
+    // The glyph grid: the lines in view, with a scrollbar when there are more.
     let cells = v.cells();
-    let grid_y = i.y + 6;
+    let grid = Rect::new(x, i.y + 7, width, i.height.saturating_sub(10));
+    let columns = grid_columns(width);
+    let lines = v.grid_lines(&cells, columns);
+    let rows = usize::from(grid.height);
+    let scroll = v.grid_scroll(&lines, rows);
+    let max_scroll = lines.len().saturating_sub(rows);
     let glyph_color = v
         .color
         .as_deref()
@@ -1017,28 +1030,50 @@ fn render_space_appearance_overlay(
         .map_or(p.text, |(red, green, blue)| {
             ratatui::style::Color::Rgb(red, green, blue)
         });
-    let mut glyphs = Vec::with_capacity(cells.len());
-    for (index, cell) in cells.iter().enumerate().take(GRID_COLUMNS * 6) {
-        let column = (index % GRID_COLUMNS) as u16;
-        let row = (index / GRID_COLUMNS) as u16;
-        let rect = Rect::new(x + column * CELL_WIDTH, grid_y + row, CELL_WIDTH, 1);
-        let style = if v.focus == AppearanceFocus::Glyphs && v.cell == Some(index) {
-            b.set_style(rect, Style::default().bg(p.accent));
-            Style::default()
-                .fg(p.accent_foreground())
-                .bg(p.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            base.fg(glyph_color)
+    let mut glyphs = Vec::new();
+    for (y, line) in (grid.y..grid.bottom()).zip(lines.iter().skip(scroll)) {
+        let range = match line {
+            GridLine::Heading(name) => {
+                put_text(b, grid.x, y, grid.width, name, dim);
+                continue;
+            }
+            GridLine::Cells(range) => range.clone(),
         };
-        put_text(b, rect.x + 1, rect.y, 2, &cell.glyph, style);
-        glyphs.push((rect, index));
+        for (column, index) in range.enumerate() {
+            let Some(cell) = cells.get(index) else {
+                break;
+            };
+            let rect = Rect::new(grid.x + column as u16 * CELL_WIDTH, y, CELL_WIDTH, 1);
+            let style = if v.focus == AppearanceFocus::Glyphs && v.cell == Some(index) {
+                b.set_style(rect, Style::default().bg(p.accent));
+                Style::default()
+                    .fg(p.accent_foreground())
+                    .bg(p.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                base.fg(glyph_color)
+            };
+            put_text(b, rect.x + 1, rect.y, 2, &cell.glyph, style);
+            glyphs.push((rect, index));
+        }
     }
+    let metrics = crate::pane::ScrollMetrics {
+        offset_from_bottom: max_scroll.saturating_sub(scroll),
+        max_offset_from_bottom: max_scroll,
+        viewport_rows: rows,
+    };
+    let scrollbar = if max_scroll > 0 {
+        let track = Rect::new(grid.right() - 1, grid.y, 1, grid.height);
+        crate::ui::render_scrollbar_buffer(b, metrics, track, p.overlay0, p.overlay1, "▐");
+        track
+    } else {
+        Rect::default()
+    };
     // The name of what the cursor is on.
     let cursor_name = match (v.focus, v.swatch, v.cell) {
         (AppearanceFocus::Colors, Some(swatch), _) => swatch
             .checked_sub(1)
-            .and_then(|at| PALETTE.get(at))
+            .and_then(|at| named_colors().nth(at))
             .map_or("none", |(name, _)| name)
             .to_owned(),
         (AppearanceFocus::Colors, None, _) => {
@@ -1056,7 +1091,7 @@ fn render_space_appearance_overlay(
             None => "no icon".to_owned(),
         },
     };
-    put_text(b, x, grid_y + 6, width, &cursor_name, dim);
+    put_text(b, x, grid.bottom(), width, &cursor_name, dim);
 
     let rects = render_button_row(
         b,
@@ -1081,6 +1116,12 @@ fn render_space_appearance_overlay(
         appearance_popup: q,
         appearance_swatches: swatches,
         appearance_glyphs: glyphs,
+        appearance_grid: AppearanceGridView {
+            columns,
+            scroll,
+            scrollbar,
+            metrics: Some(metrics),
+        },
         ..OverlayRender::default()
     })
 }

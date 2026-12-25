@@ -187,6 +187,7 @@ pub(super) struct ShellHitMap {
     pub(super) appearance_popup: Rect,
     pub(super) appearance_swatches: Vec<(Rect, usize)>,
     pub(super) appearance_glyphs: Vec<(Rect, usize)>,
+    pub(super) appearance_grid: super::space_appearance::AppearanceGridView,
     pub(super) navigator_popup: Rect,
     pub(super) navigator_search: Rect,
     pub(super) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
@@ -271,6 +272,9 @@ pub(super) enum ClientChromeDrag {
         grab_row_offset: u16,
     },
     NavigatorScrollbar {
+        grab_row_offset: u16,
+    },
+    AppearanceScrollbar {
         grab_row_offset: u16,
     },
     ProductAnnouncementScrollbar {

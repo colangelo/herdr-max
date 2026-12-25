@@ -369,8 +369,8 @@ pub(super) fn render_expanded(
 
     let empty_collapsed_groups = HashSet::new();
     let merged = spaces_merged(state, config);
-    // The merged list is one list: a space without an icon keeps a blank
-    // slot when any machine's space has one. Per machine, each list decides
+    // The merged list is one list: a space without an icon draws a dim
+    // `·` when any machine's space has one. Per machine, each list decides
     // for itself (fork issue 528).
     let any_space_appearance = merged
         && state.endpoints.iter().any(|endpoint| {
@@ -515,6 +515,10 @@ pub(super) fn render_expanded(
                 }),
         })
         .collect::<Vec<_>>();
+    // A space row is nested only under a machine's row. In the merged list the
+    // online spaces come before the first one, so they start at the list edge
+    // (fork issue 536). Read from every row: that one may be scrolled away.
+    let first_machine_row = rows.iter().position(|row| matches!(row, Row::Endpoint(_)));
     let mut visible = Vec::new();
     let mut y = body.y + reserve.top;
     let bottom = body.bottom().saturating_sub(reserve.bottom);
@@ -592,10 +596,15 @@ pub(super) fn render_expanded(
                     break;
                 }
                 let rect = Rect::new(body.x, y, content_width, height);
-                let nested = Rect::new(
-                    rect.x.saturating_add(2),
+                let nesting = if first_machine_row.is_some_and(|first| first < row_index) {
+                    2
+                } else {
+                    0
+                };
+                let content = Rect::new(
+                    rect.x.saturating_add(nesting),
                     rect.y,
-                    rect.width.saturating_sub(2),
+                    rect.width.saturating_sub(nesting),
                     rect.height,
                 );
                 let endpoint_active = &endpoint.endpoint_id == state.active_endpoint_id;
@@ -609,7 +618,7 @@ pub(super) fn render_expanded(
                 });
                 super::sidebar::render_workspace_rows(
                     buffer,
-                    nested,
+                    content,
                     status,
                     config,
                     entry,
@@ -630,13 +639,13 @@ pub(super) fn render_expanded(
                 }
                 let group_toggle = super::sidebar::render_parent_group_toggle(
                     buffer,
-                    nested,
+                    content,
                     snapshot,
                     entry.index,
                     collapsed_groups,
                     config,
                 );
-                if let Some(marker) = super::pins::workspace_marker(nested, entry, config) {
+                if let Some(marker) = super::pins::workspace_marker(content, entry, config) {
                     hits.pin_markers.push((
                         marker,
                         endpoint.endpoint_id.clone(),

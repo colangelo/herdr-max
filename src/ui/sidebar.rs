@@ -293,12 +293,17 @@ pub(crate) fn resolved_token_spans(
             )),
             // The icon fills its slot; a 1-cell glyph gets a padding space,
             // which a Nerd Font icon drawn 2 cells wide covers. Only the
-            // icon takes the space's colour; `fg` applies to one without.
+            // icon takes the space's colour; `fg` applies to one without. The
+            // placeholder is not an icon: it stays dim and takes no style.
             ResolvedTokenKind::SpaceIcon { glyph, color } => {
-                let mut style = apply_token_style(workspace_style, token.style);
-                if let Some((red, green, blue)) = *color {
-                    style = style.fg(ratatui::style::Color::Rgb(red, green, blue));
-                }
+                let icon_style = apply_token_style(workspace_style, token.style);
+                let style = match *color {
+                    tokens::SpaceIconColor::Rgb(red, green, blue) => {
+                        icon_style.fg(ratatui::style::Color::Rgb(red, green, blue))
+                    }
+                    tokens::SpaceIconColor::Name => icon_style,
+                    tokens::SpaceIconColor::Placeholder => Style::default().fg(palette.overlay0),
+                };
                 let pad = tokens::SPACE_ICON_SLOT.saturating_sub(display_width(glyph));
                 spans.push(Span::styled(format!("{glyph}{:pad$}", ""), style));
             }
@@ -350,8 +355,8 @@ pub(crate) fn resolved_token_spans(
 }
 
 fn apply_token_style(mut style: Style, patch: crate::config::SidebarTokenStyle) -> Style {
-    if let Some(foreground) = patch.fg {
-        style = style.fg(foreground.ratatui());
+    if let Some(foreground) = patch.fg.and_then(|color| color.ratatui()) {
+        style = style.fg(foreground);
     }
     if let Some(bold) = patch.bold {
         style = if bold {

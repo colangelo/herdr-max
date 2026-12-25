@@ -39,16 +39,24 @@ fn validate_sidebar_rows<T>(rows: &[Vec<T>]) -> Result<(), String> {
     Ok(())
 }
 
+/// The `fg` value that stands for the colour of the row's space.
+const SPACE_COLOR: &str = "space";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SidebarTokenColor {
-    r: u8,
-    g: u8,
-    b: u8,
+pub enum SidebarTokenColor {
+    Rgb(u8, u8, u8),
+    /// The colour of the row's space (fork issue 536).
+    Space,
 }
 
 impl SidebarTokenColor {
-    pub(crate) fn ratatui(self) -> ratatui::style::Color {
-        ratatui::style::Color::Rgb(self.r, self.g, self.b)
+    /// `None` for [`Self::Space`]: the row resolver replaces it with the
+    /// space's colour, or drops it when the space has none.
+    pub(crate) fn ratatui(self) -> Option<ratatui::style::Color> {
+        match self {
+            Self::Rgb(r, g, b) => Some(ratatui::style::Color::Rgb(r, g, b)),
+            Self::Space => None,
+        }
     }
 }
 
@@ -57,7 +65,10 @@ impl Serialize for SidebarTokenColor {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b))
+        match self {
+            Self::Rgb(r, g, b) => serializer.serialize_str(&format!("#{r:02x}{g:02x}{b:02x}")),
+            Self::Space => serializer.serialize_str(SPACE_COLOR),
+        }
     }
 }
 
@@ -67,6 +78,9 @@ impl<'de> Deserialize<'de> for SidebarTokenColor {
         D: serde::Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
+        if value == SPACE_COLOR {
+            return Ok(Self::Space);
+        }
         let hex = value.strip_prefix('#').filter(|hex| {
             hex.is_ascii()
                 && matches!(hex.len(), 3 | 6)
@@ -74,7 +88,7 @@ impl<'de> Deserialize<'de> for SidebarTokenColor {
         });
         let Some(hex) = hex else {
             return Err(serde::de::Error::custom(
-                "sidebar token fg must be #RGB or #RRGGBB",
+                "sidebar token fg must be #RGB, #RRGGBB or \"space\"",
             ));
         };
         let (r, g, b) = if hex.len() == 3 {
@@ -93,7 +107,7 @@ impl<'de> Deserialize<'de> for SidebarTokenColor {
                 u8::from_str_radix(&hex[4..6], 16).expect("validated hex digits"),
             )
         };
-        Ok(Self { r, g, b })
+        Ok(Self::Rgb(r, g, b))
     }
 }
 
@@ -137,7 +151,7 @@ impl SidebarTokenStyle {
     /// what each expects.
     pub(crate) fn invalid_keys(&self) -> Vec<(&'static str, &'static str)> {
         [
-            (STYLE_KEY_FG, "fg", "a #RGB or #RRGGBB colour"),
+            (STYLE_KEY_FG, "fg", "a #RGB or #RRGGBB colour, or \"space\""),
             (STYLE_KEY_BOLD, "bold", "true or false"),
             (STYLE_KEY_DIM, "dim", "true or false"),
             (STYLE_KEY_ITALIC, "italic", "true or false"),
@@ -148,6 +162,15 @@ impl SidebarTokenStyle {
         .filter(|(bit, ..)| self.invalid & bit != 0)
         .map(|(_, key, expected)| (key, expected))
         .collect()
+    }
+
+    /// This style in a row whose space has the colour `space`: `fg = "space"`
+    /// becomes that colour, or unset when the space has none.
+    pub(crate) fn in_space(mut self, space: Option<(u8, u8, u8)>) -> Self {
+        if self.fg == Some(SidebarTokenColor::Space) {
+            self.fg = space.map(|(r, g, b)| SidebarTokenColor::Rgb(r, g, b));
+        }
+        self
     }
 
     pub(crate) fn keeps_width(&self) -> bool {
@@ -830,7 +853,7 @@ rows = [[{ token = "git_status", fg = "#ff00aa" }], [{ token = "$jj", bold = tru
         assert_eq!(token, &AgentSidebarToken::Workspace);
         assert_eq!(style.bold, Some(false));
         assert_eq!(
-            style.fg.unwrap().ratatui(),
+            style.fg.unwrap().ratatui().unwrap(),
             ratatui::style::Color::Rgb(0xaa, 0xbb, 0xcc)
         );
         assert_eq!(
@@ -849,7 +872,7 @@ rows = [[{ token = "git_status", fg = "#ff00aa" }], [{ token = "$jj", bold = tru
         let (token, style) = config.ui.sidebar.spaces.rows[0][0].parts();
         assert_eq!(token, &SpaceSidebarToken::GitStatus);
         assert_eq!(
-            style.fg.unwrap().ratatui(),
+            style.fg.unwrap().ratatui().unwrap(),
             ratatui::style::Color::Rgb(0xff, 0x00, 0xaa)
         );
         let (token, style) = config.ui.sidebar.spaces.rows[1][0].parts();

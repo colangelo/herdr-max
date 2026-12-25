@@ -33,16 +33,35 @@ impl From<bool> for Background {
     }
 }
 
-/// An agent's slot in a priority order: its state and, when the order names
-/// `background`, whether it has background activity.
+/// An agent's slot in a priority order. Every list that sorts by an order line
+/// ranks through here or through `row_rank`.
 pub(super) fn agent_rank(
     order: &crate::config::StatusOrder,
     snapshot: &ClientShellSnapshot,
     agent: &crate::protocol::ClientShellAgent,
 ) -> u8 {
-    let background =
-        order.wants_background() && Background::from_snapshot(snapshot, &agent.pane_id).active();
-    order.rank(agent.agent_status, background)
+    let background = if order.wants_background() {
+        Background::from_snapshot(snapshot, &agent.pane_id)
+    } else {
+        Background::default()
+    };
+    row_rank(order, agent.agent_status, background)
+}
+
+/// `agent_rank` for a row whose background facts are already read. A Working
+/// agent takes the `background` slot only when that work is all that holds it;
+/// a foreground turn that also lists background items stays `working`.
+pub(super) fn row_rank(
+    order: &crate::config::StatusOrder,
+    status: AgentStatus,
+    background: Background,
+) -> u8 {
+    let in_background = if status == AgentStatus::Working {
+        background.work
+    } else {
+        background.active()
+    };
+    order.rank(status, in_background)
 }
 
 impl Background {
@@ -409,5 +428,66 @@ mod tests {
             ),
             config.state_color(AgentStatus::Idle)
         );
+    }
+
+    /// The slot of one agent in `line`, by its state and its background facts.
+    fn slot(line: &str, status: AgentStatus, background: Background) -> u8 {
+        let mut snapshot = super::super::tests::snapshot();
+        snapshot.agents = vec![crate::protocol::ClientShellAgent {
+            pane_id: "p".into(),
+            workspace_id: "ws_1".into(),
+            tab_id: "tab_1".into(),
+            name: None,
+            display_agent: None,
+            agent: Some("pi".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: status,
+            state_change_seq: 1,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: false,
+        }];
+        snapshot.resource_facts = Some(crate::protocol::ClientShellResourceFacts {
+            background_activity: Some([("p".to_owned(), background.work)].into_iter().collect()),
+            background_count: Some([("p".to_owned(), background.count)].into_iter().collect()),
+            ..Default::default()
+        });
+        let order = crate::config::StatusOrder::parse("agent_panel_order", line).0;
+        agent_rank(&order, &snapshot, &snapshot.agents[0])
+    }
+
+    #[test]
+    fn held_agents_rank_after_working_ones_when_background_is_named() {
+        let held = Background {
+            work: true,
+            count: 2,
+        };
+        let turn_with_items = Background {
+            work: false,
+            count: 2,
+        };
+        let turn = Background::default();
+
+        let line = "blocked, working, background, done, idle";
+        assert_eq!(slot(line, AgentStatus::Working, turn), 1);
+        assert_eq!(slot(line, AgentStatus::Working, turn_with_items), 1);
+        assert_eq!(slot(line, AgentStatus::Working, held), 2);
+        // An agent at its prompt keeps the slot its background items gave it.
+        assert_eq!(slot(line, AgentStatus::Idle, turn_with_items), 2);
+        assert_eq!(slot(line, AgentStatus::Idle, turn), 4);
+
+        // The place of the token does not change who takes its slot.
+        let first = "background, working, blocked, done, idle";
+        assert_eq!(slot(first, AgentStatus::Working, held), 0);
+        assert_eq!(slot(first, AgentStatus::Working, turn_with_items), 1);
+
+        // A line without the token, or no line, ranks every Working agent alike.
+        for (line, working) in [("blocked, working, done, idle", 1), ("", 2)] {
+            for background in [turn, turn_with_items, held] {
+                assert_eq!(slot(line, AgentStatus::Working, background), working);
+            }
+        }
     }
 }

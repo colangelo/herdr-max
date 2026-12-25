@@ -965,6 +965,7 @@ impl ClientShellState {
                 self.hits.appearance_popup = rendered.appearance_popup;
                 self.hits.appearance_swatches = rendered.appearance_swatches;
                 self.hits.appearance_glyphs = rendered.appearance_glyphs;
+                self.hits.appearance_grid = rendered.appearance_grid;
                 self.hits.navigator_popup = rendered.navigator_popup;
                 self.hits.navigator_search = rendered.navigator_search;
                 self.hits.navigator_rows = rendered.navigator_rows;
@@ -993,6 +994,9 @@ impl ClientShellState {
         }
         if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
             help.scroll = help.scroll.min(self.hits.help_max_scroll);
+        }
+        if let Some(ClientShellOverlay::SpaceAppearance(picker)) = self.overlay.as_mut() {
+            picker.sync_grid_view(&self.hits.appearance_grid);
         }
         if let Some(ClientShellOverlay::ProductAnnouncement(announcement)) = self.overlay.as_mut() {
             announcement.scroll = announcement
