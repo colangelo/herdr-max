@@ -480,6 +480,7 @@ fn resource_facts(
         notifications: Some(protocol::ClientNotificationSummary {
             total: app.state.notification_log.len(),
             unread: app.state.notification_log.unread_count(),
+            unread_attention: Some(app.state.notification_log.unread_attention_count()),
             latest_id: app.state.notification_log.latest_id(),
         }),
         workspace_sort: Some(
@@ -1219,6 +1220,46 @@ mod tests {
             )),
             Some(("0.8.3", "### Changed\n- Client shell", true))
         );
+    }
+
+    #[test]
+    fn snapshot_counts_unread_entries_that_need_the_person_apart() {
+        use crate::app::state::{ToastKind, ToastNotification};
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let mut post = |kind| {
+            app.state.notification_log.post(
+                &ToastNotification {
+                    kind,
+                    title: "note".into(),
+                    context: "space · 1".into(),
+                    position: None,
+                    target: None,
+                    anchor_pane: None,
+                },
+                1,
+            )
+        };
+        let read = post(ToastKind::NeedsAttention);
+        post(ToastKind::NeedsAttention);
+        post(ToastKind::Finished);
+        post(ToastKind::UpdateInstalled);
+        app.state.notification_log.mark_read(read);
+        let counts = |app: &crate::app::App| {
+            snapshot(app, "boot", 1, None, None)
+                .resource_facts
+                .and_then(|facts| facts.notifications)
+                .map(|summary| (summary.unread, summary.unread_attention))
+        };
+        assert_eq!(counts(&app), Some((3, Some(1))));
+        app.state.notification_log.mark_all_seen();
+        assert_eq!(counts(&app), Some((0, Some(0))), "none is not unknown");
     }
 
     #[test]

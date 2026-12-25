@@ -406,6 +406,23 @@ sidebar_overflow = "both"   # "both" (default), "rows", "fog", or "off"
 - `sidebar_fog_style = "lift"` picks how the fog shows: `lift` (the default) is the lighter background above, `dim` leaves the background and fades the text of those rows toward it instead (as a plain colour change, not the terminal's dim attribute; the strength is `sidebar_fade`), and `both` does both. An unknown value is reported and uses `lift`. `sidebar_fade = [85, 55]` sets how far the text moves toward the fog base for `dim` and `both`, nearest row first, in percent: 0 to 2 entries, each 0 to 95 (clamped and reported), 0 or a missing entry means no fade on that row. At 85 the nearest row is almost the background colour.
 - `both` does both and `off` neither. Both lists follow the one setting, and `herdr server reload-config` applies it live.
 
+### Bar style
+
+`bar_style` sets how the bars around the lists look:
+
+```toml
+[ui]
+bar_style = "color"   # "plain" (default) or "color"
+```
+
+- With `color`, a section header counts its rows by state: `SPACES 33 ─── × 1 ◐ 2 ■ 4 □ 19 ✓ 7`. The counts are, in this order, blocked, working, held by background work, done, and idle, each with its glyph and colour from `[ui.state_symbols]`, `[ui.state_colors]` and `status_indicators`. A state without rows is left out, and so is a row without a known state, for example a space with no agent. When the header is too narrow, idle goes first, then done, then background. Click the sort label at the right end of the Agents header to change the sort.
+- An edge row of `sidebar_overflow` counts every hidden state in the same way, `↓ 15 more  ◐ 1 □ 4`, instead of only the most urgent one.
+- The row under the Spaces list reads `+ new` and `menu`, with a menu icon that needs a [Nerd Font](https://www.nerdfonts.com). With more than one machine, `+ new on build` names the machine that gets the space.
+- The active tab takes the icon and the colour of its space.
+- The work, todo and notification counters use icons instead of letters.
+
+`herdr server reload-config` applies a change live.
+
 Configure an ordered tmux-style status area at the right edge of the tab row:
 
 ```toml
@@ -441,6 +458,8 @@ One sampler reads the OS every `interval_seconds` (default 2, 1–31,536,000; th
 #### Notification chip
 
 `{ type = "notification" }` shows the notification that is on screen (the one the floating card would draw) as its own entry at the place it is listed, for example just left of `load`: a dot coloured by kind (red when an agent needs attention, blue when it finished, the accent otherwise) and the title and body on one line, such as `lead-a finished · g-lab`, cut at 40 cells. The client fills it, so it takes no space while there is no notification, and it takes the same `icon`, `fg`, `bg`, `value_fg` and `italic` keys as any entry; an entry `bg` or `icon` replaces the colour or dot. It works in both looks and drops like any entry on a narrow bar. A click on the chip does what a click on the card does. An older client shows nothing for it.
+
+With `ui.bar_style = "color"` the chip is coloured text without a fill, in both looks: a bell, `needs you` in red or `finished` in green, then the space with its icon and colour, the agent, and the tab when the space has more than one, such as `needs you  infra · codex`. Of the entry's style keys only `icon` applies, in place of the bell; a notification that is not about an agent's space keeps its title and body.
 
 Set `ui.toast.herdr.in_tab_bar = true` to stop the floating card while the chip is drawn; without the chip (no such entry, or dropped on a narrow bar) the card is drawn as usual. A card that stays floating never covers the tab row.
 

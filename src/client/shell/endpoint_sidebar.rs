@@ -358,25 +358,27 @@ pub(super) fn render_expanded(
         crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
     hits.sidebar_section_divider =
         crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
-    put_text(
-        buffer,
-        workspace_area.x,
-        workspace_area.y,
-        workspace_area.width,
-        &if spaces_merged(state, config) {
-            super::sidebar_chrome::header_label(
-                config,
-                "spaces",
-                super::merged_spaces::MergedSpaces::total(state.endpoints),
-            )
-        } else {
-            super::sidebar_chrome::header_label(config, "machines", state.endpoints.len())
-        },
-        super::sidebar_chrome::header_style(config),
-    );
+    let merged = spaces_merged(state, config);
+    let (header, header_count) = if merged {
+        (
+            "spaces",
+            super::merged_spaces::MergedSpaces::total(state.endpoints),
+        )
+    } else {
+        ("machines", state.endpoints.len())
+    };
+    if !config.color_bars() {
+        put_text(
+            buffer,
+            workspace_area.x,
+            workspace_area.y,
+            workspace_area.width,
+            &super::sidebar_chrome::header_label(config, header, header_count),
+            super::sidebar_chrome::header_style(config),
+        );
+    }
 
     let empty_collapsed_groups = HashSet::new();
-    let merged = spaces_merged(state, config);
     // The merged list is one list: a space without an icon draws a dim
     // `·` when any machine's space has one. Per machine, each list decides
     // for itself (fork issue 528).
@@ -503,6 +505,21 @@ pub(super) fn render_expanded(
         .saturating_sub(metrics.offset_from_bottom);
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
+    // By endpoint index; empty for a plain sidebar.
+    let bar_states = state
+        .endpoints
+        .iter()
+        .filter(|_| config.color_bars())
+        .map(|endpoint| {
+            endpoint.snapshot.as_deref().map(|snapshot| {
+                super::sidebar_bars::SpaceBarStates::new(
+                    snapshot,
+                    collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
+                        .unwrap_or(&empty_collapsed_groups),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
     let items = rows
         .iter()
         .map(|row| match row {
@@ -513,16 +530,31 @@ pub(super) fn render_expanded(
                 .snapshot
                 .as_deref()
                 .map(|snapshot| {
-                    super::sidebar_overflow::item(
-                        snapshot.workspaces[entry.index].agent_status,
-                        entry.pin_rank,
-                    )
+                    let workspace = &snapshot.workspaces[entry.index];
+                    let mut item =
+                        super::sidebar_overflow::item(workspace.agent_status, entry.pin_rank);
+                    item.bar = bar_states
+                        .get(*endpoint)
+                        .and_then(Option::as_ref)
+                        .and_then(|states| states.of(workspace));
+                    item
                 })
                 .unwrap_or_else(|| {
                     super::sidebar_overflow::item(crate::api::schema::AgentStatus::Unknown, None)
                 }),
         })
         .collect::<Vec<_>>();
+    if config.color_bars() {
+        super::sidebar_bars::draw_header(
+            buffer,
+            workspace_area,
+            (header, palette.accent),
+            header_count,
+            &items.iter().map(|item| item.bar).collect(),
+            None,
+            config,
+        );
+    }
     // A space row is nested only under a machine's row. In the merged list the
     // online spaces come before the first one, so they start at the list edge
     // (fork issue 536). Read from every row: that one may be scrolled away.
@@ -702,7 +734,16 @@ pub(super) fn render_expanded(
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);
-    if config.mouse_capture {
+    if config.mouse_capture && config.color_bars() {
+        super::sidebar_bars::draw_footer(
+            buffer,
+            workspace_area,
+            Some(active_endpoint_label(state)),
+            active_snapshot.is_some_and(super::global_menu::global_menu_attention),
+            config,
+            hits,
+        );
+    } else if config.mouse_capture {
         let label = format!(" new · {}", active_endpoint_label(state));
         hits.new_workspace = Rect::new(
             workspace_area.x,
@@ -760,7 +801,7 @@ pub(super) fn render_expanded(
         hits.sidebar_toggle.y,
         hits.sidebar_toggle.width,
         "«",
-        Style::default().fg(palette.overlay0),
+        super::sidebar_bars::collapse_style(config),
     );
 }
 

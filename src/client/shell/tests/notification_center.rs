@@ -334,6 +334,7 @@ fn a_moved_log_summary_fetches_the_log_again() {
             total: 100,
             unread: 3,
             latest_id: 141,
+            ..Default::default()
         }),
         ..Default::default()
     });

@@ -13,6 +13,7 @@ use ratatui::{
 };
 
 use super::pins::marker_color as pin_marker_color;
+use super::sidebar_bars::{BarState, StateCounts};
 fn state_label(state: crate::detect::AgentState, seen: bool) -> &'static str {
     match (state, seen) {
         (crate::detect::AgentState::Blocked, _) => "blocked",
@@ -96,6 +97,9 @@ pub(crate) struct EdgeItem {
     /// The slot of `ui.agent_panel_order` when a line is set (lower is first); it
     /// picks which urgent state an edge row names. `None` follows the built-in order.
     pub slot: Option<u8>,
+    /// What the row counts as under `ui.bar_style = "color"`. Unset for a row
+    /// that is no space or agent, and for the spaces of a plain sidebar.
+    pub bar: Option<BarState>,
 }
 
 /// What the entries hidden past one edge add up to.
@@ -107,6 +111,8 @@ pub(crate) struct EdgeSummary {
     /// The most urgent hidden state that is waiting on the user, and how many
     /// hidden entries are in it.
     pub urgent: Option<(AgentState, bool, usize)>,
+    /// Every hidden state, for `ui.bar_style = "color"`.
+    pub states: StateCounts,
 }
 
 impl EdgeSummary {
@@ -131,6 +137,7 @@ impl EdgeSummary {
             hidden: items.len(),
             pin_ranks: items.iter().filter_map(|item| item.pin_rank).collect(),
             urgent,
+            states: items.iter().map(|item| item.bar).collect(),
         }
     }
 }
@@ -270,15 +277,9 @@ pub(crate) fn fog_color(
     lift(base, target, percent)
 }
 
-/// The text of an edge row, clipped to `width`. Arrows come first, in the
-/// colours of the hidden pins above; a dot in the colour of the most urgent
-/// hidden state closes the row.
-pub(crate) fn edge_row_line(
-    row: &EdgeRow,
-    width: u16,
-    dim: Style,
-    urgent_color: Option<Color>,
-) -> Line<'static> {
+/// The start of an edge row: arrows, in the colours of the hidden pins above,
+/// and how many rows are hidden.
+fn edge_row_lead(row: &EdgeRow, dim: Style) -> Vec<Span<'static>> {
     let summary = &row.summary;
     let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
     let mut text = String::new();
@@ -307,7 +308,19 @@ pub(crate) fn edge_row_line(
         }
     }
     spans.push(Span::styled(text, dim));
-    if let Some((state, seen, count)) = summary.urgent {
+    spans
+}
+
+/// The text of an edge row, clipped to `width`. A dot in the colour of the
+/// most urgent hidden state closes the row.
+pub(crate) fn edge_row_line(
+    row: &EdgeRow,
+    width: u16,
+    dim: Style,
+    urgent_color: Option<Color>,
+) -> Line<'static> {
+    let mut spans = edge_row_lead(row, dim);
+    if let Some((state, seen, count)) = row.summary.urgent {
         spans.push(Span::styled(" · ", dim));
         spans.push(Span::styled(
             "●",
@@ -319,6 +332,27 @@ pub(crate) fn edge_row_line(
         ));
     }
     clip(spans, width as usize)
+}
+
+/// The text of an edge row under `ui.bar_style = "color"`: `↓ 15 more  ◐ 1 □ 4`,
+/// every hidden state with its count.
+fn color_edge_row_line(
+    row: &EdgeRow,
+    width: u16,
+    config: &super::ClientShellConfig,
+) -> Line<'static> {
+    let mut spans = edge_row_lead(row, edge_text_style(config.palette.overlay0));
+    let lead: usize = spans.iter().map(Span::width).sum();
+    let room = usize::from(width).saturating_sub(lead + 2);
+    let (states, _) = row
+        .summary
+        .states
+        .spans(room.min(usize::from(u16::MAX)) as u16, config);
+    if !states.is_empty() {
+        spans.push(Span::raw("  "));
+        spans.extend(states);
+    }
+    clip(spans, usize::from(width))
 }
 
 /// `spans` cut to `width` cells, the last span truncated with an ellipsis.
@@ -359,6 +393,7 @@ mod tests {
             state,
             seen,
             slot: None,
+            bar: None,
         }
     }
 
@@ -514,6 +549,7 @@ mod tests {
                 hidden: 5,
                 pin_ranks: vec![0, 1],
                 urgent: None,
+                ..Default::default()
             },
         };
         let text: String = edge_row_line(&above, 30, dim, None)
@@ -529,6 +565,7 @@ mod tests {
                 hidden: 5,
                 pin_ranks: Vec::new(),
                 urgent: Some((AgentState::Blocked, true, 1)),
+                ..Default::default()
             },
         };
         let text: String = edge_row_line(&below, 30, dim, Some(Color::Red))
@@ -549,6 +586,7 @@ mod tests {
                 hidden: 12,
                 pin_ranks: Vec::new(),
                 urgent: Some((AgentState::Blocked, true, 3)),
+                ..Default::default()
             },
         };
         let text: String = edge_row_line(&below, 12, dim, None)
@@ -646,6 +684,7 @@ pub(super) fn item(status: crate::api::schema::AgentStatus, pin_rank: Option<usi
         seen,
         pin_rank,
         slot: None,
+        bar: None,
     }
 }
 fn status(state: AgentState, seen: bool) -> crate::api::schema::AgentStatus {
@@ -667,14 +706,7 @@ pub(super) fn paint(
 ) {
     use ratatui::widgets::{Paragraph, Widget};
     let p = &config.palette;
-    let base = if matches!(p.sidebar_bg, Color::Rgb(..)) {
-        p.sidebar_bg
-    } else {
-        config
-            .host_background
-            .map(|c| Color::Rgb(c.r, c.g, c.b))
-            .unwrap_or(p.panel_bg)
-    };
+    let base = super::sidebar_bars::sidebar_base(config);
     for band in &plan.fog {
         let tint = band
             .tint
@@ -729,13 +761,12 @@ pub(super) fn paint(
                     .set_style(Style::reset().bg(p.sidebar_bg));
             }
         }
-        Paragraph::new(edge_row_line(
-            row,
-            row.rect.width,
-            edge_text_style(p.overlay0),
-            color,
-        ))
-        .render(row.rect, buffer);
+        let line = if config.color_bars() {
+            color_edge_row_line(row, row.rect.width, config)
+        } else {
+            edge_row_line(row, row.rect.width, edge_text_style(p.overlay0), color)
+        };
+        Paragraph::new(line).render(row.rect, buffer);
         hits.overflow_edges
             .push((row.rect, agents, row.edge == Edge::Above, page.max(1)));
     }

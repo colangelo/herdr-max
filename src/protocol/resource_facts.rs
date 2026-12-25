@@ -184,6 +184,11 @@ pub struct ClientTabSync {
 pub struct ClientNotificationSummary {
     pub total: usize,
     pub unread: usize,
+    /// How many of the unread entries need the person (fork issue 543).
+    /// `None` from an endpoint that does not count them apart: a client then
+    /// shows `unread` as one number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_attention: Option<usize>,
     /// The newest entry's id: a client holding the history fetches it again
     /// when it moves, which a full log's counts alone would miss. Older
     /// endpoints send none (0).
@@ -331,6 +336,41 @@ mod tests {
         .unwrap();
         assert!(damaged.tab_bar_look.is_none());
         assert_eq!(damaged.pane_names.unwrap()["p"], "name");
+    }
+
+    #[test]
+    fn unread_attention_is_optional_in_both_directions() {
+        let decode = |notifications: serde_json::Value| {
+            ClientShellResourceFacts::decode(&serde_json::json!({
+                "notifications": notifications,
+            }))
+            .unwrap()
+            .notifications
+            .unwrap()
+        };
+        let new = decode(serde_json::json!({
+            "total": 9, "unread": 5, "latest_id": 12, "unread_attention": 2,
+        }));
+        assert_eq!(new.unread_attention, Some(2));
+
+        // A server from before the count: the rest stays, the count is unknown.
+        let old = decode(serde_json::json!({"total": 9, "unread": 5, "latest_id": 12}));
+        assert_eq!((old.total, old.unread, old.latest_id), (9, 5, 12));
+        assert_eq!(old.unread_attention, None);
+
+        // Unknown is not written at all, so it never reads as zero.
+        let json = serde_json::to_value(old).unwrap();
+        assert!(json.get("unread_attention").is_none());
+
+        // A client from before the count reads what the new server sends.
+        #[derive(Deserialize)]
+        struct BeforeAttention {
+            total: usize,
+            unread: usize,
+        }
+        let old: BeforeAttention =
+            serde_json::from_value(serde_json::to_value(new).unwrap()).unwrap();
+        assert_eq!((old.total, old.unread), (9, 5));
     }
 
     #[test]

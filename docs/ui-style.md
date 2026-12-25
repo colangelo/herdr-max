@@ -72,6 +72,29 @@ page and Claude Code's question tool use the same ones. Done items may be struck
 (todos). Priority bullets (`▲ ● ▼`) keep their colours: shape and colour both carry the priority.
 A scroll hint (`more lines`, `↓ 5 more`) is dim, not yellow.
 
+## Colour bars
+
+The look of the bars under `ui.bar_style = "color"`: coloured text and thin rules, no filled chips.
+`"plain"` keeps the dim bars. Origin: `openspec/changes/color-bars` and fork issue 543.
+
+- **Section header:** `SPACES 33 ─── × 1 ◐ 2 · 4 □ 19 ✓ 7`. The name is bold, `accent` for spaces and
+  machines and `mauve` for agents. The count is `text`. The rule is the name's colour mixed 45 percent
+  into the background, or `surface1` when either colour is not RGB. The header's rule is the only one:
+  no second rule above it.
+- **Counts by state:** always in the order blocked, working, background, done, idle. Each is a bold
+  glyph and number in the state's colour; idle is dim and not bold. Leave a zero out.
+- **Narrow:** the rule shrinks to one cell, then the counts go from the right, idle first. The name
+  and the sort label go last. An optional label (the host name) goes before any count.
+- **Edge row:** `↓ 15 more  ◐ 1 □ 4`, the text dim, then the same counts. Pin arrows keep their colours.
+- **Buttons:** what adds something is bold `green` (`+ new`, the `+` of the tabs), what opens or
+  collapses something is `accent` (`menu`, `«`), and the detail next to it (`on build`) is dim.
+- **Tabs:** the active tab has the icon and the colour of its space, in bold and without a fill, or
+  `accent` when the space has no colour. The other tabs are dim.
+- **Counters:** an icon, then the number, in the counter's colour. The bell counts what needs the
+  person in bold `red` and the rest dim.
+- **Icons:** a Nerd Font icon counts as one cell but is drawn wider, so leave a space after it.
+- A click area is exactly the text that is drawn.
+
 ## Mode colour
 
 A mode that has its own colour keeps it. Its chip and its keys use that colour so modes tell apart

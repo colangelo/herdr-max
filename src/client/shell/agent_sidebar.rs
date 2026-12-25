@@ -23,6 +23,12 @@ pub(super) struct AgentRow {
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
 
+impl AgentRow {
+    pub(super) fn bar_state(&self) -> Option<super::sidebar_bars::BarState> {
+        super::sidebar_bars::BarState::of(self.status, self.background)
+    }
+}
+
 /// How the agent panel sorts: the mode, and under `priority` the slot order of
 /// `ui.agent_panel_order`.
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +62,7 @@ pub(super) fn agent_edge_item(
     config: &ClientShellConfig,
 ) -> super::sidebar_overflow::EdgeItem {
     let mut item = super::sidebar_overflow::item(row.status, row.pin_rank);
+    item.bar = row.bar_state();
     let order = &config.agent_panel_order;
     if order.is_set() && config.agent_panel_sort == crate::config::AgentPanelSortConfig::Priority {
         item.slot = Some(super::state_presentation::row_rank(
@@ -130,7 +137,7 @@ pub(super) fn render_agent_panel(
         buffer,
         area,
         snapshot.agent_view_label.as_deref(),
-        rows.len(),
+        rows.iter().map(AgentRow::bar_state),
         config,
         hits,
     ) {
@@ -169,17 +176,55 @@ pub(super) fn render_agent_panel(
     );
 }
 
+/// `states` is the state of each row of the panel.
 pub(super) fn render_agent_panel_header(
     buffer: &mut Buffer,
     area: Rect,
     agent_view_label: Option<&str>,
-    count: usize,
+    states: impl ExactSizeIterator<Item = Option<super::sidebar_bars::BarState>>,
     config: &ClientShellConfig,
     hits: &mut ShellHitMap,
 ) -> bool {
     hits.agent_header = Rect::default();
     if area.height == 0 {
         return false;
+    }
+    let sort_label = agent_view_label.unwrap_or(match config.agent_panel_sort {
+        crate::config::AgentPanelSortConfig::Spaces => "grouped",
+        crate::config::AgentPanelSortConfig::Priority => "priority",
+    });
+    // A coloured header draws its own rule, so the row above it stays empty.
+    if config.color_bars() {
+        if area.height < 2 {
+            return false;
+        }
+        let count = states.len();
+        let rects = super::sidebar_bars::draw_header(
+            buffer,
+            Rect::new(area.x, area.y + 1, area.width, 1),
+            ("agents", config.palette.mauve),
+            count,
+            &states.collect(),
+            Some(super::sidebar_bars::HeaderEnd {
+                text: sort_label,
+                style: Style::default().fg(if agent_view_label.is_some() {
+                    config.palette.accent
+                } else {
+                    config.palette.mauve
+                }),
+                keep: true,
+            }),
+            config,
+        );
+        if config.mouse_capture {
+            hits.agent_header = rects.name;
+        }
+        hits.agent_sort_toggle = if config.mouse_capture && agent_view_label.is_none() {
+            rects.end
+        } else {
+            Rect::default()
+        };
+        return true;
     }
     put_text(
         buffer,
@@ -192,7 +237,7 @@ pub(super) fn render_agent_panel_header(
     if area.height < 2 {
         return false;
     }
-    let label = super::sidebar_chrome::header_label(config, "agents", count);
+    let label = super::sidebar_chrome::header_label(config, "agents", states.len());
     put_text(
         buffer,
         area.x,
@@ -210,10 +255,6 @@ pub(super) fn render_agent_panel_header(
             1,
         );
     }
-    let sort_label = agent_view_label.unwrap_or(match config.agent_panel_sort {
-        crate::config::AgentPanelSortConfig::Spaces => "grouped",
-        crate::config::AgentPanelSortConfig::Priority => "priority",
-    });
     let sort_width = display_width(sort_label).min(area.width as usize) as u16;
     let sort_rect = Rect::new(
         area.right().saturating_sub(sort_width),

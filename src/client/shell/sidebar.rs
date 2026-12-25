@@ -239,16 +239,17 @@ pub(crate) fn render_sidebar(
         crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
     hits.sidebar_section_divider =
         crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
-    put_text(
-        buffer,
-        workspace_area.x,
-        workspace_area.y,
-        workspace_area.width,
-        &super::sidebar_chrome::header_label(config, "spaces", snapshot.workspaces.len()),
-        super::sidebar_chrome::header_style(config),
-    );
-
-    render_host_label(buffer, workspace_area, snapshot, config);
+    if !config.color_bars() {
+        put_text(
+            buffer,
+            workspace_area.x,
+            workspace_area.y,
+            workspace_area.width,
+            &super::sidebar_chrome::header_label(config, "spaces", snapshot.workspaces.len()),
+            super::sidebar_chrome::header_style(config),
+        );
+        render_host_label(buffer, workspace_area, snapshot, config);
+    }
 
     let entries = workspace_entries(snapshot, state.collapsed_groups, Some(&config.sort_motion));
     let body = Rect::new(
@@ -329,19 +330,37 @@ pub(crate) fn render_sidebar(
         .saturating_sub(metrics.offset_from_bottom);
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
+    let bar_states = config
+        .color_bars()
+        .then(|| super::sidebar_bars::SpaceBarStates::new(snapshot, state.collapsed_groups));
     let items = entries
         .iter()
         .map(|entry| {
-            super::sidebar_overflow::item(
-                displayed_workspace_status(
-                    snapshot,
-                    &snapshot.workspaces[entry.index],
-                    state.collapsed_groups,
-                ),
+            let workspace = &snapshot.workspaces[entry.index];
+            let mut item = super::sidebar_overflow::item(
+                displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
                 entry.pin_rank,
-            )
+            );
+            item.bar = bar_states.as_ref().and_then(|states| states.of(workspace));
+            item
         })
         .collect::<Vec<_>>();
+    if config.color_bars() {
+        let host = host_label(snapshot, config);
+        super::sidebar_bars::draw_header(
+            buffer,
+            workspace_area,
+            ("spaces", palette.accent),
+            snapshot.workspaces.len(),
+            &items.iter().map(|item| item.bar).collect(),
+            host.as_deref().map(|text| super::sidebar_bars::HeaderEnd {
+                text,
+                style: Style::default().fg(palette.overlay0),
+                keep: false,
+            }),
+            config,
+        );
+    }
     let mut visible = Vec::new();
     let mut y = body.y + reserve.top;
     let bottom = body.bottom().saturating_sub(reserve.bottom);
@@ -461,7 +480,16 @@ pub(crate) fn render_sidebar(
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);
-    if config.mouse_capture {
+    if config.mouse_capture && config.color_bars() {
+        super::sidebar_bars::draw_footer(
+            buffer,
+            workspace_area,
+            None,
+            super::super::global_menu::global_menu_attention(snapshot),
+            config,
+            hits,
+        );
+    } else if config.mouse_capture {
         hits.new_workspace = Rect::new(
             workspace_area.x,
             footer_y,
@@ -536,7 +564,7 @@ pub(crate) fn render_sidebar(
         hits.sidebar_toggle.y,
         hits.sidebar_toggle.width,
         "«",
-        Style::default().fg(palette.overlay0),
+        super::sidebar_bars::collapse_style(config),
     );
 }
 
@@ -879,26 +907,33 @@ pub(in crate::client::shell) fn space_icon_turns(
     })
 }
 
+/// The host name a header shows with `ui.show_host`, in the header's case.
+fn host_label(snapshot: &ClientShellSnapshot, config: &ClientShellConfig) -> Option<String> {
+    let host = snapshot
+        .resource_facts
+        .as_ref()
+        .filter(|_| config.show_host)
+        .and_then(|facts| facts.host_label.as_deref())?;
+    Some(
+        if config.sidebar_style == crate::config::SidebarStyleConfig::Editorial {
+            host.to_uppercase()
+        } else {
+            host.to_lowercase()
+        },
+    )
+}
+
 pub(super) fn render_host_label(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
 ) {
-    if !config.show_host || area.is_empty() {
+    if area.is_empty() {
         return;
     }
-    let Some(host) = snapshot
-        .resource_facts
-        .as_ref()
-        .and_then(|facts| facts.host_label.as_deref())
-    else {
+    let Some(label) = host_label(snapshot, config) else {
         return;
-    };
-    let label = if config.sidebar_style == crate::config::SidebarStyleConfig::Editorial {
-        host.to_uppercase()
-    } else {
-        host.to_lowercase()
     };
     let width = super::render::display_width(&label);
     if width == 0 || area.width < 7 + 2 + width + 1 {

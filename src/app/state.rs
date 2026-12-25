@@ -966,6 +966,14 @@ impl NotificationLog {
         self.entries.iter().filter(|entry| !entry.read).count()
     }
 
+    /// Unread entries that need the person: a part of `unread_count`.
+    pub fn unread_attention_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| !entry.read && entry.kind == ToastKind::NeedsAttention)
+            .count()
+    }
+
     /// Mark one entry read. Idempotent; returns whether the flag changed
     /// (false for unknown ids and already-read entries).
     pub fn mark_read(&mut self, id: u64) -> bool {
