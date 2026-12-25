@@ -16,4 +16,6 @@ pub(super) struct ClientLoopConfig {
     pub(super) remote_image_paste_key:
         Option<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)>,
     pub(super) shell_config: Option<shell::ClientShellConfig>,
+    /// A remote viewer's own config file; `None` on the server's own machine.
+    pub(super) own_config: Option<own_config::OwnConfig>,
 }

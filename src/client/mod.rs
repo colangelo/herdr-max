@@ -34,6 +34,7 @@ mod image_files;
 mod input;
 mod loop_config;
 mod notifications;
+mod own_config;
 mod quiet_reconnect;
 mod reexec;
 mod rex_resume;
@@ -273,6 +274,7 @@ fn run_client_with_mode(
 ) -> io::Result<handoff::ClientExit> {
     init_logging();
 
+    let own_config = own_config::OwnConfig::for_client(is_remote_client_process());
     let loaded_config = crate::config::Config::load();
     // Windows may not have virtual terminal processing enabled until the rendered
     // client initializes the terminal, so defer the host mouse reset to
@@ -328,6 +330,7 @@ fn run_client_with_mode(
         endpoint_keybindings,
         remote_image_paste_key,
         shell_config,
+        own_config,
     };
 
     crate::logging::startup("client");
@@ -546,41 +549,59 @@ fn graphics_owner_is_active(
             .is_some_and(|shell| shell.endpoint_is_active(owner))
 }
 
-/// How often a remote viewer looks at this machine's install (fork issue 486).
-#[cfg(unix)]
-const INSTALLED_BUILD_POLL: Duration = Duration::from_secs(30);
+/// How often a remote viewer looks at this machine's install (fork issue 486)
+/// and at its own config file (fork issue 552).
+const OWN_MACHINE_POLL: Duration = Duration::from_secs(30);
 
-/// A remote viewer runs this machine's binary, and no handoff here reaches it:
-/// it is attached to another machine's server. This thread watches the install
-/// and tells the loop once per new build, which leaves the session for the
-/// reconnect loop's follow. It ends with the session (the channel closes).
-#[cfg(unix)]
-fn spawn_installed_build_watch(event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>) {
+/// A remote viewer runs on this machine but is attached to another machine's
+/// server, so no handoff and no config reload here reaches it. This thread
+/// looks at the install and at the client's own config file and tells the loop
+/// about each change once. It ends with the session (the channel closes).
+fn spawn_own_machine_watch(
+    event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
+    mut own_config: own_config::OwnConfig,
+) {
     let watch = move || loop {
-        std::thread::sleep(INSTALLED_BUILD_POLL);
+        std::thread::sleep(OWN_MACHINE_POLL);
         if event_tx.is_closed() {
             return;
         }
-        let Some((target, installed)) = reexec::installed_build_to_follow() else {
-            continue;
-        };
-        if !reexec::first_notice_of_install(&target) {
-            continue;
+        if own_config.changed()
+            && event_tx
+                .blocking_send(ClientLoopEvent::OwnConfigChanged)
+                .is_err()
+        {
+            return;
         }
-        info!(%installed, target = %target.display(), "remote viewer: another build is installed here");
-        if event_tx
-            .blocking_send(ClientLoopEvent::InstalledBuildChanged)
-            .is_err()
+        #[cfg(unix)]
+        if another_build_was_installed()
+            && event_tx
+                .blocking_send(ClientLoopEvent::InstalledBuildChanged)
+                .is_err()
         {
             return;
         }
     };
     if let Err(error) = std::thread::Builder::new()
-        .name("herdr-install-watch".into())
+        .name("herdr-own-watch".into())
         .spawn(watch)
     {
-        warn!(%error, "remote viewer: could not start the install watch");
+        warn!(%error, "remote viewer: could not start the watch on this machine");
     }
+}
+
+/// True once per new build installed on this machine (fork issue 486). The
+/// loop then leaves the session for the reconnect loop's follow.
+#[cfg(unix)]
+fn another_build_was_installed() -> bool {
+    let Some((target, installed)) = reexec::installed_build_to_follow() else {
+        return false;
+    };
+    if !reexec::first_notice_of_install(&target) {
+        return false;
+    }
+    info!(%installed, target = %target.display(), "remote viewer: another build is installed here");
+    true
 }
 
 /// The main client event loop.
@@ -727,9 +748,8 @@ async fn run_client_loop(
     let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<ClientLoopEvent>(256);
     #[cfg(unix)]
     let stdin_tx = event_tx.clone();
-    #[cfg(unix)]
-    if is_remote_client {
-        spawn_installed_build_watch(event_tx.clone());
+    if let Some(own_config) = config.own_config.take() {
+        spawn_own_machine_watch(event_tx.clone(), own_config);
     }
 
     let mut endpoint_commands = endpoint_commands::EndpointCommands::default();
@@ -1601,6 +1621,17 @@ async fn run_client_loop(
             #[cfg(unix)]
             ClientLoopEvent::TerminalRegained => {
                 rex_resume::report_attach(&mut io::stdout());
+            }
+            ClientLoopEvent::OwnConfigChanged => {
+                info!("this machine's config file changed; the remote viewer applies it");
+                apply_reload(
+                    &mut state,
+                    &mut write_stream,
+                    &mut pending_activation,
+                    &host_mouse_capture_active,
+                    &host_sgr_pixels_active,
+                    &mut prefix_input_source,
+                )?;
             }
             // The reconnect loop's follow execs the installed build and
             // reattaches to the same server (fork issue 486).
