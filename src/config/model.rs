@@ -349,6 +349,17 @@ pub enum PaneBorderActiveStyleConfig {
     Double,
 }
 
+/// How the sidebar's section headers, edge rows and buttons, the tabs and the
+/// top bar's counters are drawn (fork issue 543).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BarStyleConfig {
+    #[default]
+    Plain,
+    /// Coloured text: counts by state, thin rules, tabs in the space's colour.
+    Color,
+}
+
 /// How the spaces list and the agent panel show what is scrolled out of view
 /// (fork issue 159): summary rows at the edge, a lighter background on the
 /// rows next to it, both, or neither.
@@ -1705,6 +1716,9 @@ pub struct UiConfig {
     /// "both" (default), "rows" (summary rows at the edge), "fog" (a lighter
     /// background on the rows next to the edge) or "off".
     pub sidebar_overflow: SidebarOverflowConfig,
+    /// Look of the headers, edge rows, tabs and counters: "plain" (default) or
+    /// "color".
+    pub bar_style: BarStyleConfig,
     /// How far the fog lifts the rows next to a hidden edge, in percent of the
     /// way from the background to the text colour, nearest row first. 0 to 2
     /// entries, each clamped to 0..=60; 0 (or no entry) means no fog on that
@@ -2240,6 +2254,7 @@ impl Default for UiConfig {
             pane_todo_color: None,
             sidebar_active_border: SidebarActiveBorderConfig::Off,
             sidebar_overflow: SidebarOverflowConfig::default(),
+            bar_style: BarStyleConfig::default(),
             sidebar_fog: vec![17, 7],
             sidebar_fog_tint: 70,
             sidebar_fog_style: "lift".to_string(),
@@ -2781,6 +2796,19 @@ idle = "#4ade80"
         assert_eq!(clamp_display_panes_ms(0), MIN_DISPLAY_PANES_MS);
         assert_eq!(clamp_display_panes_ms(u64::MAX), MAX_DISPLAY_PANES_MS);
         assert_eq!(clamp_display_panes_ms(4000), 4000);
+    }
+
+    #[test]
+    fn bar_style_parses_and_defaults_to_plain() {
+        assert_eq!(Config::default().ui.bar_style, BarStyleConfig::Plain);
+        for (value, style) in [
+            ("plain", BarStyleConfig::Plain),
+            ("color", BarStyleConfig::Color),
+        ] {
+            let config: Config =
+                toml::from_str(&format!("[ui]\nbar_style = \"{value}\"\n")).unwrap();
+            assert_eq!(config.ui.bar_style, style);
+        }
     }
 
     #[test]
