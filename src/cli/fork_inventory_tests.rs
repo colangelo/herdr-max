@@ -159,6 +159,7 @@ fn fork_methods_are_in_the_operations_table() {
         "todo.remove",
         "todo.update",
         "workspace.pin",
+        "workspace.save_appearance",
         "workspace.set_appearance",
         "workspace.unpin",
     ] {

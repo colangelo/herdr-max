@@ -771,6 +771,21 @@ Metadata reporters provide values only; styling stays in the local sidebar confi
 
 Sidebar row settings affect only the expanded desktop sidebar. Collapsed and mobile views keep their compact layouts.
 
+#### A look kept in the repository
+
+A repository can carry the name, icon and colour of its spaces, so every Herdr that opens it shows the same ones. Put them in `.herdr/settings.toml` at the root of the repository and commit it:
+
+```toml
+[space]
+name = "api"
+icon = "🚀"
+color = "peach"
+```
+
+Every key is optional and takes the same values as above; `name` has at most 64 characters. You can let Herdr write the file: press `ctrl+s` in the icon picker, or run `herdr workspace save-appearance <workspace_id>`.
+
+What you choose for one space wins over the file: a name you gave it, or an icon and colour you picked. Clear the icon and colour to go back to the file's. A linked worktree uses the icon and colour from its own checkout but keeps its folder name. Herdr reads the file when a space opens, when its folder changes, and with each Git status refresh, which runs while the sidebar shows a branch or Git status. The file only sets these values; it never runs anything. A value Herdr cannot use is skipped, and the reason is in the server log.
+
 ### Spaces across machines
 
 With more than one machine connected, the spaces sidebar draws one group per machine by default, each with its own machine row. Set `spaces_grouping = "merged"` to draw one list of spaces across every connected machine instead:

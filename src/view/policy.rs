@@ -78,6 +78,7 @@ pub(crate) fn classify(name: &str) -> Option<ViewMethod> {
         | "workspace.unpin"
         // A space's icon and colour are the far herdr's (fork issue 528).
         | "workspace.set_appearance"
+        | "workspace.save_appearance"
         | "workspace.move"
         | "workspace.move_block"
         | "tab.sync"
@@ -282,6 +283,7 @@ mod tests {
             "workspace.create",
             "workspace.move",
             "workspace.pin",
+            "workspace.save_appearance",
             "workspace.set_appearance",
             "tab.move",
             "tab.sync",

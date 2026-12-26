@@ -6726,6 +6726,32 @@
           ],
           "type": "object"
         },
+        "WorkspaceSaveAppearanceParams": {
+          "description": "Write a workspace's icon, colour and hand-given name to\n`.herdr/settings.toml` in its repo (fork issue 562), where every herdr that\nopens the repo reads them. An absent field keeps the part shown, `\"\"` leaves\nit out, and any other value replaces it.",
+          "properties": {
+            "color": {
+              "description": "As in `workspace.set_appearance`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "glyph": {
+              "description": "As in `workspace.set_appearance`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace_id"
+          ],
+          "type": "object"
+        },
         "WorkspaceSetAppearanceParams": {
           "description": "Set a workspace's icon and colour (fork issue 528). With `clear`, the\ncurrent appearance is removed first. An absent field keeps its part, `\"\"`\nclears it, and any other value sets it.",
           "properties": {
@@ -9412,6 +9438,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/NotificationMarkSeenManyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.save_appearance",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorkspaceSaveAppearanceParams"
             }
           },
           "required": [

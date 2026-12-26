@@ -944,6 +944,7 @@ mod tests {
                     "unpin",
                     "rename",
                     "appearance",
+                    "save-appearance",
                     "report-metadata",
                     "close",
                 ],

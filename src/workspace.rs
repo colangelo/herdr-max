@@ -18,6 +18,7 @@ use crate::terminal::{TerminalId, TerminalRuntime, TerminalRuntimeRegistry, Term
 mod aggregate;
 pub mod appearance;
 mod git;
+pub(crate) mod repo_settings;
 mod tab;
 
 use self::git::git_status_cache_key_for_space;
@@ -30,6 +31,7 @@ pub use self::{
         git_space_metadata, git_status_cache_key, DetachedHead, GitSpaceMetadata,
         GitStatusCacheEntry, GitStatusRefreshDemand,
     },
+    repo_settings::RepoSettings,
     tab::{NewPane, Tab},
 };
 pub(crate) use self::{
@@ -58,6 +60,8 @@ pub struct WorkspaceGitStatus {
     pub detached_head: Option<DetachedHead>,
     pub ahead_behind: Option<(usize, usize)>,
     pub space: Option<GitSpaceMetadata>,
+    /// The checkout's `.herdr/settings.toml` (fork issue 562).
+    pub repo_settings: RepoSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +113,7 @@ impl WorkspaceGitStatusSnapshot {
             detached_head: self.detached_head,
             ahead_behind: self.ahead_behind,
             space: self.space,
+            repo_settings: RepoSettings::default(),
         }
     }
 }
@@ -212,9 +217,13 @@ pub struct Workspace {
     /// Where this space sits among the pinned ones (fork issue 148): pinned
     /// spaces are listed first by ascending value. `None` is not pinned.
     pub pin_order: Option<u64>,
-    /// The space's icon and colour (fork issue 528). Never `Some` with both
-    /// parts `None`; set it through [`Workspace::set_appearance`].
+    /// The icon and colour chosen for this space (fork issue 528). Never
+    /// `Some` with both parts `None`; set it through
+    /// [`Workspace::set_appearance`], show [`Workspace::shown_appearance`].
     pub appearance: Option<SpaceAppearance>,
+    /// The repo's own settings for its spaces, cached outside the render path
+    /// and not saved with the session (fork issue 562).
+    pub(crate) repo_settings: RepoSettings,
     pub(crate) metadata_tokens: crate::metadata_tokens::MetadataTokens,
     pub(crate) metadata_token_sequences: HashMap<String, u64>,
     /// Public pane numbers within this workspace. Closed pane numbers are not reused.
@@ -284,6 +293,7 @@ impl Workspace {
             worktree_space: None,
             pin_order: None,
             appearance: None,
+            repo_settings: RepoSettings::default(),
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
@@ -326,6 +336,7 @@ impl Workspace {
             worktree_space: None,
             pin_order: None,
             appearance: None,
+            repo_settings: RepoSettings::default(),
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
@@ -482,6 +493,7 @@ impl Workspace {
                 worktree_space: None,
                 pin_order: None,
                 appearance: None,
+                repo_settings: RepoSettings::default(),
                 metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
                 metadata_token_sequences: HashMap::new(),
                 public_pane_numbers,
@@ -1084,6 +1096,13 @@ impl Workspace {
         true
     }
 
+    /// The look to show: the one chosen for this space, else the repo's.
+    pub fn shown_appearance(&self) -> Option<&SpaceAppearance> {
+        self.appearance
+            .as_ref()
+            .or(self.repo_settings.appearance.as_ref())
+    }
+
     #[cfg(test)]
     pub fn resolved_identity_cwd(&self) -> Option<PathBuf> {
         Some(self.identity_cwd.clone())
@@ -1302,6 +1321,7 @@ impl Workspace {
             worktree_space: None,
             pin_order: None,
             appearance: None,
+            repo_settings: RepoSettings::default(),
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,

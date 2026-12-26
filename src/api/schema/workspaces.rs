@@ -59,6 +59,21 @@ pub struct WorkspaceSetAppearanceParams {
     pub clear: bool,
 }
 
+/// Write a workspace's icon, colour and hand-given name to
+/// `.herdr/settings.toml` in its repo (fork issue 562), where every herdr that
+/// opens the repo reads them. An absent field keeps the part shown, `""` leaves
+/// it out, and any other value replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceSaveAppearanceParams {
+    pub workspace_id: String,
+    /// As in `workspace.set_appearance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<String>,
+    /// As in `workspace.set_appearance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorkspaceMoveParams {
     pub workspace_id: String,
@@ -181,6 +196,21 @@ cli_projection! {
             .input(bindings::boolean("clear", true)
                 .help("Remove the icon and the colour first")
                 .order(2)),
+    }
+}
+
+cli_projection! {
+    pub(crate) WorkspaceSaveAppearanceProjection for WorkspaceSaveAppearanceParams {
+        workspace_id => Field::new(String::new())
+            .input(bindings::workspace_id().value_name("WORKSPACE_ID")),
+        glyph => Field::new(None)
+            .input(bindings::optional_text("glyph", "GLYPH")
+                .help("Save this icon instead of the one shown; \"\" saves none")
+                .order(0)),
+        color => Field::new(None)
+            .input(bindings::optional_text("color", "COLOR")
+                .help("Save this colour instead of the one shown; \"\" saves none")
+                .order(1)),
     }
 }
 

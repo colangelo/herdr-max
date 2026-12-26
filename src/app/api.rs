@@ -1787,6 +1787,9 @@ impl App {
             Method::WorkspaceSetAppearance(params) => {
                 return self.handle_workspace_set_appearance(request.id, params);
             }
+            Method::WorkspaceSaveAppearance(params) => {
+                return self.handle_workspace_save_appearance(request.id, params);
+            }
             Method::WorkspaceMove(params) => {
                 return self.handle_workspace_move(request.id, params);
             }

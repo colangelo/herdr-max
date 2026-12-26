@@ -5191,6 +5191,7 @@ fn unchanged_git_refresh_does_not_request_headless_render() {
             detached_head: None,
             ahead_behind: None,
             space: None,
+            repo_settings: Default::default(),
         }],
         cache_updates: Vec::new(),
     });
@@ -5250,6 +5251,7 @@ fn changed_git_refresh_requests_headless_render() {
             detached_head: None,
             ahead_behind: None,
             space: None,
+            repo_settings: Default::default(),
         }],
         cache_updates: Vec::new(),
     });

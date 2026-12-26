@@ -1840,6 +1840,7 @@ mod tests {
                 detached_head: None,
                 ahead_behind: Some((1, 0)),
                 space: None,
+                repo_settings: Default::default(),
             }],
             cache_updates: Vec::new(),
         });

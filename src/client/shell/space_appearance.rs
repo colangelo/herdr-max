@@ -317,6 +317,8 @@ pub(super) struct ClientSpaceAppearanceOverlay {
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) glyph: Option<String>,
     pub(super) color: Option<String>,
+    /// The server can write the look to the repo (fork issue 562).
+    pub(super) can_save: bool,
     pub(super) filter: TextEditor,
     pub(super) focus: AppearanceFocus,
     /// The swatch under the colour cursor: 0 is `none`, then
@@ -357,6 +359,7 @@ impl ClientSpaceAppearanceOverlay {
             status: workspace.agent_status,
             glyph,
             color,
+            can_save: false,
             filter: TextEditor::new("", false),
             focus: AppearanceFocus::Glyphs,
             swatch,
@@ -638,6 +641,17 @@ impl ClientSpaceAppearanceOverlay {
         )
     }
 
+    /// Write the draft to the repo's `.herdr/settings.toml`.
+    fn save_method(&self) -> crate::api::schema::Method {
+        crate::api::schema::Method::WorkspaceSaveAppearance(
+            crate::api::schema::WorkspaceSaveAppearanceParams {
+                workspace_id: self.workspace_id.clone(),
+                glyph: Some(self.glyph.clone().unwrap_or_default()),
+                color: Some(self.color.clone().unwrap_or_default()),
+            },
+        )
+    }
+
     pub(super) fn clear_method(&self) -> crate::api::schema::Method {
         crate::api::schema::Method::WorkspaceSetAppearance(
             crate::api::schema::WorkspaceSetAppearanceParams {
@@ -694,38 +708,41 @@ impl ClientShellState {
             .as_ref()
             .and_then(|facts| facts.workspace_appearance.as_ref())
             .and_then(|appearance| appearance.get(workspace_id));
-        self.overlay = Some(ClientShellOverlay::SpaceAppearance(
-            ClientSpaceAppearanceOverlay::new(
-                self.active_endpoint_id.clone(),
-                workspace,
-                appearance,
-            ),
-        ));
+        let mut picker = ClientSpaceAppearanceOverlay::new(
+            self.active_endpoint_id.clone(),
+            workspace,
+            appearance,
+        );
+        picker.can_save = self.endpoint_advertises_additive_method("workspace.save_appearance");
+        self.overlay = Some(ClientShellOverlay::SpaceAppearance(picker));
     }
 
     /// Send `method` to the space's own server and close the picker. When
     /// another endpoint became active meanwhile, nothing is sent.
-    fn finish_space_appearance(&mut self, clear: bool, outcome: &mut ClientShellInput) {
+    fn finish_space_appearance(
+        &mut self,
+        method: fn(&ClientSpaceAppearanceOverlay) -> crate::api::schema::Method,
+        outcome: &mut ClientShellInput,
+    ) {
         let Some(ClientShellOverlay::SpaceAppearance(picker)) = self.overlay.take() else {
             return;
         };
         if picker.endpoint_id == self.active_endpoint_id {
-            let method = if clear {
-                picker.clear_method()
-            } else {
-                picker.apply_method()
-            };
-            self.push_endpoint_method(method, outcome);
+            self.push_endpoint_method(method(&picker), outcome);
         }
         outcome.repaint = true;
     }
 
     pub(super) fn apply_space_appearance(&mut self, outcome: &mut ClientShellInput) {
-        self.finish_space_appearance(false, outcome);
+        self.finish_space_appearance(ClientSpaceAppearanceOverlay::apply_method, outcome);
     }
 
     pub(super) fn clear_space_appearance(&mut self, outcome: &mut ClientShellInput) {
-        self.finish_space_appearance(true, outcome);
+        self.finish_space_appearance(ClientSpaceAppearanceOverlay::clear_method, outcome);
+    }
+
+    fn save_space_appearance(&mut self, outcome: &mut ClientShellInput) {
+        self.finish_space_appearance(ClientSpaceAppearanceOverlay::save_method, outcome);
     }
 
     pub(super) fn insert_space_appearance_text(&mut self, text: &str) -> bool {
@@ -757,6 +774,12 @@ impl ClientShellState {
                 self.apply_space_appearance(outcome);
             }
             KeyCode::Delete => self.clear_space_appearance(outcome),
+            KeyCode::Char('s') if key.modifiers == KeyModifiers::CONTROL => {
+                if picker.can_save {
+                    picker.pick_cursor();
+                    self.save_space_appearance(outcome);
+                }
+            }
             KeyCode::Tab | KeyCode::BackTab => match picker.focus {
                 AppearanceFocus::Colors => picker.focus_glyphs(),
                 AppearanceFocus::Glyphs => picker.focus_colors(),
@@ -873,6 +896,8 @@ impl ClientShellState {
             self.clear_space_appearance(outcome);
         } else if super::contains(self.hits.overlay_cancel, point) {
             self.overlay = None;
+        } else if super::contains(self.hits.appearance_save, point) {
+            self.save_space_appearance(outcome);
         } else if let Some(ClientShellOverlay::SpaceAppearance(picker)) = self.overlay.as_mut() {
             if let Some(swatch) = swatch {
                 picker.pick_swatch(swatch);

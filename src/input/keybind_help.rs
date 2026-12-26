@@ -653,6 +653,7 @@ pub(crate) fn command_table(
             entry("space / click", "pick the colour or icon"),
             entry("enter", "pick and apply"),
             entry("delete", "clear the icon and colour"),
+            entry("ctrl+s", "save them to the repo's .herdr/settings.toml"),
             entry("esc", "cancel"),
         ],
     ));

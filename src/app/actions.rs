@@ -1437,6 +1437,17 @@ impl AppState {
                 ws.cached_git_space = result.space;
                 changed = true;
             }
+            if ws.repo_settings != result.repo_settings {
+                if let Some(problem) = result.repo_settings.problem.as_deref() {
+                    tracing::warn!(
+                        workspace = %ws.id,
+                        problem,
+                        "the repo's .herdr/settings.toml is not fully used"
+                    );
+                }
+                ws.repo_settings = result.repo_settings;
+                changed = true;
+            }
         }
         changed
     }
@@ -3000,6 +3011,7 @@ mod tests {
                 detached_head: None,
                 ahead_behind: Some((2, 1)),
                 space: None,
+                repo_settings: Default::default(),
             }],
         );
 
@@ -3070,6 +3082,7 @@ mod tests {
                 detached_head: None,
                 ahead_behind: Some((0, 1)),
                 space: None,
+                repo_settings: Default::default(),
             }],
         );
 
@@ -3102,6 +3115,7 @@ mod tests {
                 detached_head: None,
                 ahead_behind: None,
                 space: None,
+                repo_settings: Default::default(),
             }],
         );
 
@@ -3130,6 +3144,7 @@ mod tests {
                 detached_head: None,
                 ahead_behind: None,
                 space: None,
+                repo_settings: Default::default(),
             }],
         );
 
@@ -3158,6 +3173,7 @@ mod tests {
             }),
             ahead_behind: None,
             space: None,
+            repo_settings: Default::default(),
         };
 
         // `git checkout <sha>`: the branch goes, the detached fact arrives,
@@ -3204,6 +3220,7 @@ mod tests {
                     repo_root: "/other/repo".into(),
                     is_linked_worktree: false,
                 }),
+                repo_settings: Default::default(),
             }],
         );
 

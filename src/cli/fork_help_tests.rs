@@ -91,6 +91,10 @@ fn fork_help_preserves_command_summaries() {
             "Set a workspace's sidebar icon and colour",
         ),
         (
+            &["workspace", "save-appearance"][..],
+            "Save a workspace's icon, colour and name to .herdr/settings.toml in its repo",
+        ),
+        (
             &["client", "list"][..],
             "List attached clients: foreground, focused tab, input idle time, window focus",
         ),

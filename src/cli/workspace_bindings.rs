@@ -4,7 +4,8 @@ use clap::{Arg, ArgMatches, Command};
 
 use crate::api::schema::workspaces::{
     WorkspaceCloseProjection, WorkspaceCreateProjection, WorkspaceMetadataProjection,
-    WorkspaceRenameProjection, WorkspaceSetAppearanceParams, WorkspaceSetAppearanceProjection,
+    WorkspaceRenameProjection, WorkspaceSaveAppearanceProjection, WorkspaceSetAppearanceParams,
+    WorkspaceSetAppearanceProjection,
 };
 use crate::api::schema::{EmptyParams, Method, Request, WorkspaceTarget};
 
@@ -137,7 +138,7 @@ impl Leaf {
     }
 }
 
-pub(crate) const LEAVES: [Leaf; 10] = [
+pub(crate) const LEAVES: [Leaf; 11] = [
     Leaf {
         name: "pin",
         about: "Pin a workspace to the top of the list",
@@ -216,6 +217,17 @@ pub(crate) const LEAVES: [Leaf; 10] = [
             let params = WorkspaceSetAppearanceProjection::from_matches(matches)?;
             require_an_appearance_flag(&params)?;
             Ok(Method::WorkspaceSetAppearance(params))
+        },
+    },
+    Leaf {
+        name: "save-appearance",
+        about: "Save a workspace's icon, colour and name to .herdr/settings.toml in its repo",
+        id: "cli:workspace:save-appearance",
+        quiet: false,
+        arguments: WorkspaceSaveAppearanceProjection::arguments,
+        method: |matches| {
+            WorkspaceSaveAppearanceProjection::from_matches(matches)
+                .map(Method::WorkspaceSaveAppearance)
         },
     },
     Leaf {

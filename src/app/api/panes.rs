@@ -1342,6 +1342,7 @@ impl App {
                     self.render_dirty.clone(),
                 );
                 self.state.workspaces.push(workspace);
+                self.request_git_identity_refresh(std::time::Instant::now());
                 let target_ws_idx = self.state.workspaces.len() - 1;
                 created_workspace = true;
                 created_tab = true;
