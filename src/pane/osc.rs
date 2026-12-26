@@ -703,12 +703,15 @@ impl<'a> RootReport<'a> {
     }
 
     /// Whether the program wrote this about itself. herdr mirrors its own
-    /// status into a core pane as the same sequence (core-status-mirror D2),
-    /// with its own label for the agent or none, and reads it back from the
-    /// output. Taking that for evidence would make herdr believe itself.
+    /// status into a core pane as the same sequence (core-status-mirror D2) and
+    /// reads it back from the output. Taking that for evidence would make herdr
+    /// believe itself. herdr writes its own label for the agent, a hook's label
+    /// or none, so only another known name of an agent counts: `claude-code`,
+    /// where herdr says `claude`.
     fn is_programs_own(&self) -> bool {
-        self.app
-            .is_some_and(|app| !app.is_empty() && parse_canonical_agent_label(app).is_none())
+        self.app.is_some_and(|app| {
+            parse_agent_label(app).is_some() && parse_canonical_agent_label(app).is_none()
+        })
     }
 
     /// `state=<word>[:kind=<kind>]:app=<app>`, always in this order. The
@@ -1249,7 +1252,7 @@ mod tests {
             }
             .encode()
         };
-        for app in ["claude", "codex", ""] {
+        for app in ["claude", "codex", "agent", "my-agent", ""] {
             t.observe(&echo(CoreStatusWord::Working, app));
             assert_eq!(t.latest_status(), "", "{app:?}");
         }
