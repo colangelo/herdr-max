@@ -347,7 +347,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Trade-off: rare host terminal surface corruption may persist until the next full redraw.
 # redraw_on_focus_gained = true
 
-# Pane scrollback lines to scroll per mouse wheel notch.
+# Pane scrollback lines to scroll per mouse wheel notch, at most a quarter of
+# the pane's height so a small pane does not skip lines.
 # mouse_scroll_lines = 3
 
 # Ease wheel scrolling of pane scrollback: each notch's rows arrive over a few

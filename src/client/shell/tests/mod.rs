@@ -303,6 +303,7 @@ mod move_picker;
 mod navigator_overlays;
 mod notification_center;
 mod palette;
+mod pane_scrollbar;
 mod popup_focus_projection;
 #[cfg(unix)]
 mod quiet_reconnect;

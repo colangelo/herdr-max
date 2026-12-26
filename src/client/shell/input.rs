@@ -172,6 +172,16 @@ impl ClientShellState {
         let Some((column, row)) = geometry.cell(report.x, report.y) else {
             return ClientShellInput::default();
         };
+        // The host switches to pixels while the pointer rests on a scrollbar.
+        // A cell report it sent just before reads as a jump to the top left.
+        if self.pane_scrollbar_hovered
+            && self.chrome_drag.is_none()
+            && report.at_cell(column, row).kind == crossterm::event::MouseEventKind::Moved
+            && report.x <= u32::from(geometry.cols)
+            && report.y <= u32::from(geometry.rows)
+        {
+            return ClientShellInput::default();
+        }
         self.host_mouse_pixels = Some(crate::input::mouse::HostPixels {
             x: report.x,
             y: report.y,

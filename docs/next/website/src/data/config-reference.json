@@ -1142,7 +1142,7 @@
           "key": "ui.mouse_scroll_lines",
           "type": "integer",
           "default": "3",
-          "description": "Lines to scroll per mouse wheel notch."
+          "description": "Lines to scroll per mouse wheel notch, at most a quarter of the pane's height."
         },
         {
           "key": "ui.smooth_scroll",

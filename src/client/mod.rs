@@ -1247,6 +1247,7 @@ async fn run_client_loop(
                             .flatten();
                         (outcome, frame)
                     };
+                    sync_client_shell_pixel_mouse(&state, &host_sgr_pixels_active)?;
                     if finish_client_shell_input(
                         &mut state,
                         outcome,
@@ -1468,6 +1469,7 @@ async fn run_client_loop(
                             .flatten();
                         (outcome, frame)
                     };
+                    sync_client_shell_pixel_mouse(&state, &host_sgr_pixels_active)?;
                     if finish_client_shell_input(
                         &mut state,
                         outcome,
@@ -2452,7 +2454,7 @@ async fn run_client_loop(
                             effective_mouse_capture(enabled, state.direct_mouse_capture_preference);
                         let next_sgr_pixels = effective_sgr_pixel_mouse(
                             enabled,
-                            sgr_pixels,
+                            state.sgr_pixels_requested(),
                             state.pixel_mouse_available(),
                         );
                         let mouse_mode_changed = enabled != state.mouse_capture_active

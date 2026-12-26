@@ -161,6 +161,25 @@ pub(super) fn sync_client_shell_keyboard_report_all(
     Ok(())
 }
 
+/// Turns the host's pixel mouse reports on or off after input changed what
+/// the shell wants (fork issue 557).
+pub(super) fn sync_client_shell_pixel_mouse(
+    state: &ClientState,
+    host_sgr_pixels_active: &std::sync::atomic::AtomicBool,
+) -> Result<(), ClientError> {
+    let sgr_pixels = super::effective_sgr_pixel_mouse(
+        state.mouse_capture_active,
+        state.sgr_pixels_requested(),
+        state.pixel_mouse_available(),
+    );
+    if sgr_pixels != host_sgr_pixels_active.load(std::sync::atomic::Ordering::Acquire) {
+        super::set_mouse_capture(state.mouse_capture_active, sgr_pixels)
+            .map_err(ClientError::ConnectionFailed)?;
+        host_sgr_pixels_active.store(sgr_pixels, std::sync::atomic::Ordering::Release);
+    }
+    Ok(())
+}
+
 pub(super) fn clear_endpoint_host_effects(
     state: &mut ClientState,
     host_mouse_capture_active: &std::sync::atomic::AtomicBool,

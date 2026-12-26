@@ -309,6 +309,9 @@ pub(super) enum ClientChromeDrag {
     PaneScrollbar {
         hit: PaneHit,
         grab_row_offset: u16,
+        /// The pointer's row and the pane's offset at the drag's first pixel
+        /// report; `None` while the host reports only cells.
+        pixel_anchor: Option<(f32, usize)>,
         last_sent_offset: Option<usize>,
         last_sent_at: Option<std::time::Instant>,
     },
@@ -1233,6 +1236,8 @@ pub(crate) struct ClientShellState {
     /// went through.
     pub(super) pending_copy_source: Option<(String, ClientEndpointId)>,
     pub(super) host_mouse_pixels: Option<crate::input::mouse::HostPixels>,
+    /// The pointer is on a pane's scrollbar, see `wants_host_pixels`.
+    pub(super) pane_scrollbar_hovered: bool,
     pub(super) input_leases: ClientInputLeases,
     pub(super) scroll_entry_repeats:
         HashMap<crate::input::InputLeaseKey<u8>, crate::input::KeybindAction>,
@@ -1438,6 +1443,7 @@ impl ClientShellState {
             copy_feedback_deadline: None,
             pending_copy_source: None,
             host_mouse_pixels: None,
+            pane_scrollbar_hovered: false,
             input_leases: ClientInputLeases::default(),
             scroll_entry_repeats: HashMap::new(),
             popup_pending: false,

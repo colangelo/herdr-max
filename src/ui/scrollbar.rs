@@ -133,6 +133,23 @@ pub(crate) fn scrollbar_offset_from_drag_row(
     scrollbar_offset_from_thumb_top(metrics, track, desired_top)
 }
 
+/// The offset a drag of `rows` (down is positive, parts of a row count) gives
+/// a bar that showed `start_offset` when it began. Unlike
+/// [`scrollbar_offset_from_drag_row`] it reaches the lines between two rows of
+/// a short track.
+pub(crate) fn scrollbar_offset_from_drag_distance(
+    metrics: crate::pane::ScrollMetrics,
+    track: Rect,
+    start_offset: usize,
+    rows: f32,
+) -> usize {
+    let max = metrics.max_offset_from_bottom;
+    let thumb_len = scrollbar_thumb(metrics, track).map_or(1, |thumb| thumb.len);
+    let travel = track.height.saturating_sub(thumb_len).max(1);
+    let lines = rows * max as f32 / f32::from(travel);
+    (start_offset as f32 - lines).round().clamp(0.0, max as f32) as usize
+}
+
 pub(crate) fn render_scrollbar_buffer(
     buffer: &mut Buffer,
     metrics: crate::pane::ScrollMetrics,
