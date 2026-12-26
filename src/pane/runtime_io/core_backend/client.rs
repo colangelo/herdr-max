@@ -104,8 +104,9 @@ pub(crate) enum StreamEvent {
     /// (openspec/changes/core-status-mirror, D3).
     Wake,
     /// Core sized the terminal, at this point of the stream: what follows is
-    /// drawn at `cols` x `rows` (herdr-core#1, fork issue 523). Sent only on
-    /// an attach that asked for `resize_notifications`.
+    /// drawn at `cols` x `rows`. A SIZE_CONTROL frame (fork issue 525), or on
+    /// a core without those a RESIZE frame (herdr-core#1, fork issue 523),
+    /// sent only on an attach that asked for them.
     Resize {
         cols: u16,
         rows: u16,
@@ -220,6 +221,7 @@ struct Inner {
     /// `PROBE_WAIT` in milliseconds; a field so tests can shorten it.
     probe_wait_ms: AtomicU64,
     automatic_input: bool,
+    size_control: bool,
     /// This core's own id (`hello.core.id`), the owner part of a machine
     /// pane's session label (core-phase5 D5); `None` when it gave none.
     core_id: Option<String>,
@@ -320,9 +322,13 @@ impl CoreClient {
                 "protocol generation {generation}, this herdr speaks {PROTOCOL_GENERATION}"
             )));
         }
-        let automatic_input = result["features"]
-            .as_array()
-            .is_some_and(|features| features.iter().any(|f| f == "automatic_input"));
+        let has_feature = |name: &str| {
+            result["features"]
+                .as_array()
+                .is_some_and(|features| features.iter().any(|feature| feature == name))
+        };
+        let automatic_input = has_feature("automatic_input");
+        let size_control = has_feature("size_control");
         let core_id = result["core"]["id"]
             .as_str()
             .filter(|id| is_core_id(id))
@@ -348,6 +354,7 @@ impl CoreClient {
             probing: AtomicBool::new(false),
             probe_wait_ms: AtomicU64::new(PROBE_WAIT.as_millis() as u64),
             automatic_input,
+            size_control,
             core_id,
             on_event,
         });
@@ -368,6 +375,11 @@ impl CoreClient {
     /// are not a person typing).
     pub(crate) fn automatic_input(&self) -> bool {
         self.inner.automatic_input
+    }
+
+    /// Whether an attach on this core may ask for `size_control`.
+    pub(crate) fn size_control(&self) -> bool {
+        self.inner.size_control
     }
 
     /// This core's id from its hello, when it gave a well-formed one.
@@ -933,6 +945,14 @@ fn route(inner: &Arc<Inner>, frame: Frame) {
         // are ignored, as core ignores ours.
         kind::RESIZE => match frame.payload[..] {
             [c0, c1, r0, r1] => StreamEvent::Resize {
+                cols: u16::from_le_bytes([c0, c1]),
+                rows: u16::from_le_bytes([r0, r1]),
+            },
+            _ => return,
+        },
+        // The same with a flags byte: bit 0 says this viewer leads.
+        kind::SIZE_CONTROL => match frame.payload[..] {
+            [c0, c1, r0, r1, _flags] => StreamEvent::Resize {
                 cols: u16::from_le_bytes([c0, c1]),
                 rows: u16::from_le_bytes([r0, r1]),
             },

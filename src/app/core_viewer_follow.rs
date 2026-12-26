@@ -299,6 +299,41 @@ mod tests {
         finish(app);
     }
 
+    // Fork issue 556: a layout resize asks core and the grid takes the size
+    // where core's stream says it, never before: what core sent until then
+    // was drawn for the old size and would wrap in the new one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_layout_resize_waits_for_core_to_say_it_in_the_stream() {
+        let core = crate::pane::FakeCore::start_with(|config| {
+            config.size_control = true;
+            config.features.push("size_control");
+        });
+        std::env::set_var("HC_SOCKET", &core.socket);
+        let (app, terminal_id) = app_with_a_core_pane();
+        let address = address_of(&app, &terminal_id);
+        let channel = core.channel_of(1, &address).expect("the pane's channel");
+        let runtime = app.terminal_runtimes.get(&terminal_id).expect("a runtime");
+        let wait_for_size = |want: (u16, u16)| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while runtime.current_size() != want {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the grid never took {want:?}: {:?}",
+                    runtime.current_size()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        core.send_size_control(channel, 80, 24);
+        wait_for_size((24, 80));
+
+        runtime.resize(10, 40, 8, 16);
+        assert_eq!(runtime.current_size(), (24, 80), "asked, not taken");
+        core.send_size_control(channel, 40, 10);
+        wait_for_size((10, 40));
+        finish(app);
+    }
+
     // A size for a terminal herdr does not show is dropped.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_size_for_another_terminal_changes_no_pane() {

@@ -2346,14 +2346,26 @@ impl GridResizer<'_> {
     /// repeated under the content lock, so two threads resizing at once end
     /// with the grid at the size recorded last.
     fn resize(&self, size: (u16, u16, u32, u32)) -> Option<Vec<Bytes>> {
-        if self.size.get() == size {
+        self.update(|_| size)
+    }
+
+    /// [`Self::resize`] to what `change` makes of the size the grid has, for
+    /// a caller that knows only the rows and columns or only the cell.
+    fn update(
+        &self,
+        change: impl Fn((u16, u16, u32, u32)) -> (u16, u16, u32, u32),
+    ) -> Option<Vec<Bytes>> {
+        let current = self.size.get();
+        if change(current) == current {
             return None;
         }
         let _content_write_guard = match self.content_write_lock.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if self.size.get() == size {
+        let current = self.size.get();
+        let size = change(current);
+        if size == current {
             return None;
         }
         self.size.set(size);
@@ -3823,7 +3835,6 @@ impl PaneRuntime {
                 let render_dirty = render_dirty.clone();
                 let sized_events = events.clone();
                 Box::new(move |rows, cols| {
-                    let (_, _, cell_width_px, cell_height_px) = current_size.get();
                     let resizer = GridResizer {
                         size: &current_size,
                         terminal: &terminal,
@@ -3831,14 +3842,12 @@ impl PaneRuntime {
                         content_seq: &content_seq,
                         detection_content_seq: &detection_content_seq,
                     };
-                    let size = (
-                        rows.max(MIN_PANE_ROWS),
-                        cols.max(MIN_PANE_COLS),
-                        cell_width_px,
-                        cell_height_px,
-                    );
+                    let (rows, cols) = (rows.max(MIN_PANE_ROWS), cols.max(MIN_PANE_COLS));
                     // Core has the size: the terminal's answers are not sent.
-                    if resizer.resize(size).is_none() {
+                    if resizer
+                        .update(|(_, _, width, height)| (rows, cols, width, height))
+                        .is_none()
+                    {
                         return;
                     }
                     compression_wake.wake();
@@ -4599,6 +4608,23 @@ impl PaneRuntime {
     pub fn resize(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {
         #[cfg(unix)]
         let (rows, cols) = self.io.view_size().unwrap_or((rows, cols));
+        #[cfg(unix)]
+        if let Some(core) = self.io.sizes_in_stream() {
+            // A new cell size moves no text, so the grid takes it at once.
+            // Core answers the program for it.
+            let cell = (cell_width_px, cell_height_px);
+            let new_cell = self
+                .grid_resizer()
+                .update(|(rows, cols, _, _)| (rows, cols, cell.0, cell.1))
+                .is_some();
+            core.ask_size(
+                rows.max(MIN_PANE_ROWS),
+                cols.max(MIN_PANE_COLS),
+                cell,
+                new_cell,
+            );
+            return;
+        }
         // A core pane another viewer sized keeps that size while herdr's rect
         // is unchanged (rex-viewer D3).
         #[cfg(unix)]
@@ -4642,6 +4668,16 @@ impl PaneRuntime {
         self.resize_grid_to(rows, cols, cell_width_px, cell_height_px, true);
     }
 
+    fn grid_resizer(&self) -> GridResizer<'_> {
+        GridResizer {
+            size: &self.current_size,
+            terminal: &self.terminal,
+            content_write_lock: &self.content_write_lock,
+            content_seq: &self.content_seq,
+            detection_content_seq: &self.detection_content_seq,
+        }
+    }
+
     /// `tell_io` false keeps the size off the runtime: core already has it.
     fn resize_grid_to(
         &self,
@@ -4653,14 +4689,9 @@ impl PaneRuntime {
     ) {
         let rows = rows.max(MIN_PANE_ROWS);
         let cols = cols.max(MIN_PANE_COLS);
-        let resizer = GridResizer {
-            size: &self.current_size,
-            terminal: &self.terminal,
-            content_write_lock: &self.content_write_lock,
-            content_seq: &self.content_seq,
-            detection_content_seq: &self.detection_content_seq,
-        };
-        let Some(terminal_responses) = resizer.resize((rows, cols, cell_width_px, cell_height_px))
+        let Some(terminal_responses) =
+            self.grid_resizer()
+                .resize((rows, cols, cell_width_px, cell_height_px))
         else {
             return;
         };
@@ -5082,7 +5113,14 @@ impl PaneRuntime {
     /// takes that size first, so the repaint lands in a grid of its width
     /// instead of wrapping in the other viewer's narrower one, where it
     /// would stay after the grid grows (fork issue 513).
+    ///
+    /// Not where the stream carries the sizes: core says there where its
+    /// repaint for herdr's size begins (fork issue 556).
     fn take_back_own_size(&self) {
+        #[cfg(unix)]
+        if self.io.sizes_in_stream().is_some() {
+            return;
+        }
         #[cfg(unix)]
         if let Some((rows, cols)) = self.io.own_size_while_following() {
             let (_, _, cell_width_px, cell_height_px) = self.current_size.get();

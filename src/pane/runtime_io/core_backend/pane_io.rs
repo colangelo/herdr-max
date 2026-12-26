@@ -506,6 +506,10 @@ struct Shared {
     /// a second source. False on an older core, which keeps that path. Set
     /// by every attach, from its answer.
     in_band_size: AtomicBool,
+    /// Those sizes are SIZE_CONTROL notices (fork issue 525): the stream has
+    /// every byte and every size in the order core took them, with no
+    /// repaint between, so a grid that follows both keeps core's history.
+    size_control: AtomicBool,
     /// What core last said a person typed through another viewer (rex-viewer
     /// D7, `max.viewer_input`): its best guess that text is still unsent, and
     /// the unix ms of the last typing (0 while none was reported).
@@ -574,6 +578,25 @@ struct ViewIo {
     /// of attaching it, and the view binds the pane afresh, with its input
     /// held until a person's new click or focus.
     replaced: AtomicBool,
+}
+
+/// Where core said, in an attach answer, that the stream has its sizes.
+#[derive(Clone, Copy, Default)]
+struct StreamSizes {
+    /// In the stream at all: SIZE_CONTROL or RESIZE frames.
+    in_band: bool,
+    /// As SIZE_CONTROL frames.
+    control: bool,
+}
+
+impl StreamSizes {
+    fn answered(attach: &Value) -> Self {
+        let control = attach["size_control"] == true;
+        Self {
+            in_band: control || attach["resize_notifications"] == true,
+            control,
+        }
+    }
 }
 
 impl Shared {
@@ -1177,16 +1200,16 @@ impl StartedCore {
             Host::Machine(name) => Some(crate::core_machine::panes::link(name)),
         };
         let (events_tx, events_rx) = stream_channel();
-        let (channel, automatic_input, in_band_size) = match client.attach(
+        let (channel, automatic_input, sizes) = match client.attach(
             // Output printed before this attach has scrolled past the first
             // paint's screen: ask for the history too, or the pane loses it.
             // A reattach inside one pane's life does not, so lines are not
             // shown twice (D5); a new server's pane starts empty, so it does.
-            // Sizes come in the stream where core supports it (fork issue
-            // 523).
+            // Sizes come in the stream where core supports it (fork issues
+            // 523 and 525).
             json!({"terminal": address, "cols": cols, "rows": rows,
                    "history": FIRST_ATTACH_HISTORY_LINES, "untracked_input": true,
-                   "resize_notifications": true}),
+                   "size_control": client.size_control(), "resize_notifications": true}),
             events_tx.clone(),
             CALL_TIMEOUT,
         ) {
@@ -1214,7 +1237,7 @@ impl StartedCore {
                 (
                     attach["channel"].as_u64().unwrap_or(0) as u32,
                     client.automatic_input() && attach["automatic_input"] == true,
-                    attach["resize_notifications"] == true,
+                    StreamSizes::answered(&attach),
                 )
             }
             // A program that ended before we attached (a quick command): the
@@ -1222,7 +1245,7 @@ impl StartedCore {
             // a PTY pane does. Channel 0 marks "no stream".
             Err(CoreError::Rpc { kind, .. }) if kind == "finished" => {
                 queue_finished(&client, &address, &events_tx);
-                (0, false, false)
+                (0, false, StreamSizes::default())
             }
             Err(err) => {
                 // Do not leave a program running that no pane shows; one
@@ -1268,7 +1291,8 @@ impl StartedCore {
                 sink: events_tx,
                 size: Mutex::new((rows, cols)),
                 followed: Mutex::new(None),
-                in_band_size: AtomicBool::new(in_band_size),
+                in_band_size: AtomicBool::new(sizes.in_band),
+                size_control: AtomicBool::new(sizes.control),
                 viewer_draft: AtomicBool::new(false),
                 viewer_input_ms: AtomicU64::new(0),
                 viewer_draft_len: AtomicU32::new(0),
@@ -1372,6 +1396,7 @@ impl StartedCore {
                 followed: Mutex::new(None),
                 // A view follows its far size its own way (`follow_far_size`).
                 in_band_size: AtomicBool::new(false),
+                size_control: AtomicBool::new(false),
                 viewer_draft: AtomicBool::new(false),
                 viewer_input_ms: AtomicU64::new(0),
                 viewer_draft_len: AtomicU32::new(0),
@@ -1638,6 +1663,39 @@ impl CorePaneIo {
             cell: (cell_width_px, cell_height_px),
             replies,
         });
+    }
+
+    /// Whether this pane's stream has core's sizes as SIZE_CONTROL notices, so
+    /// the grid waits for them there. Resized any earlier, it wraps what core
+    /// had drawn for the old size and keeps lines in the history twice (fork
+    /// issue 556). False with no stream: nothing is on its way then, and the
+    /// reattach asks for the last size.
+    pub(crate) fn sizes_in_stream(&self) -> bool {
+        self.shared.view.is_none()
+            && self.shared.size_control.load(Ordering::Acquire)
+            && self.shared.stream().is_some()
+    }
+
+    /// Asks core for herdr's size, or tells it a new cell size, and leaves
+    /// the grid to the notice that answers ([`Self::sizes_in_stream`]). A
+    /// size that could not be queued is not kept, so the next layout pass
+    /// asks for it again.
+    pub(crate) fn ask_size(&self, rows: u16, cols: u16, cell: (u32, u32), new_cell: bool) {
+        let asked = std::mem::replace(&mut *lock(&self.shared.size), (rows, cols));
+        if asked == (rows, cols) && !new_cell {
+            return;
+        }
+        let queued = self.queue(WriteCmd::Resize {
+            rows,
+            cols,
+            cell,
+            replies: Vec::new(),
+        });
+        if queued.is_err() {
+            *lock(&self.shared.size) = asked;
+        } else if asked != (rows, cols) {
+            *lock(&self.shared.followed) = None;
+        }
     }
 
     /// Makes the program repaint at herdr's size (fork issue 522): core
@@ -2754,6 +2812,7 @@ fn attach_again(
     }
     // A view keeps the far size its own way (`follow_far_size`).
     if shared.view.is_none() {
+        params["size_control"] = Value::Bool(client.size_control());
         params["resize_notifications"] = Value::Bool(true);
     }
     let (staging, staged) = stream_channel();
@@ -2788,10 +2847,11 @@ fn attach_again(
             // Before the stream's frames reach the parser: its first RESIZE
             // comes right after the answer (fork issue 523). The core may be
             // another build than the last attach's.
-            shared.in_band_size.store(
-                shared.view.is_none() && attach["resize_notifications"] == true,
-                Ordering::Release,
-            );
+            if shared.view.is_none() {
+                let sizes = StreamSizes::answered(&attach);
+                shared.in_band_size.store(sizes.in_band, Ordering::Release);
+                shared.size_control.store(sizes.control, Ordering::Release);
+            }
             client.adopt_stream(channel, &staged, &shared.sink);
             shared.replaced.store(false, Ordering::Release);
             // A shutdown while the attach was in flight found no stream to
@@ -5499,6 +5559,85 @@ mod tests {
             Some(&(100, 30)),
             "herdr still sizes the terminal from its rect"
         );
+        pane.shutdown();
+    }
+
+    // Fork issue 525: core's own size notices are asked for where core has
+    // them, and the older RESIZE frames stay the fallback.
+    #[test]
+    fn a_pane_attach_asks_for_size_control_only_where_core_has_it() {
+        for has_it in [true, false] {
+            let core = FakeCore::start_with(|config| {
+                config.resize_notifications = true;
+                config.size_control = has_it;
+                if has_it {
+                    config.features.push("size_control");
+                }
+            });
+            let (pane, _, _) = in_band_pane(&core);
+            let attach = core
+                .requests()
+                .into_iter()
+                .find(|request| request["method"] == "terminal.attach")
+                .expect("an attach");
+            assert_eq!(attach["params"]["size_control"], has_it);
+            assert_eq!(attach["params"]["resize_notifications"], true);
+            assert_eq!(pane.sizes_in_stream(), has_it);
+            assert_eq!(pane.follow_core_size(20, 60), None, "the stream's to say");
+            pane.shutdown();
+        }
+    }
+
+    // Fork issue 556: herdr's own resize waits for core's notice, so what
+    // core sent before it is parsed at the size it was drawn for.
+    #[test]
+    fn a_size_herdr_asks_for_reaches_the_grid_with_cores_notice() {
+        let core = FakeCore::start_with(|config| {
+            config.size_control = true;
+            config.features.push("size_control");
+        });
+        let (pane, log, channel) = in_band_pane(&core);
+
+        pane.ask_size(30, 100, (8, 16), false);
+        pane.ask_size(30, 100, (8, 16), false);
+        wait_for("the size reached core", || {
+            resizes_on(&core, 1, channel) == [(120, 40), (100, 30)]
+        });
+        assert!(lock(&log).is_empty(), "the grid waits");
+
+        core.send(Frame::new(channel, kind::DATA, b"for 120x40".to_vec()));
+        core.send_size_control(channel, 100, 30);
+        core.send(Frame::new(channel, kind::DATA, b"for 100x30".to_vec()));
+        assert_eq!(
+            logged_until(&log, &Parsed::Bytes(b"for 100x30".to_vec())),
+            vec![
+                Parsed::Bytes(b"for 120x40".to_vec()),
+                Parsed::Grid(30, 100),
+                Parsed::Bytes(b"for 100x30".to_vec()),
+            ],
+        );
+        assert_eq!(pane.grid_size_for_rect(30, 100), (30, 100), "not followed");
+        writer_flushed(&pane, &core);
+        assert_eq!(
+            resizes_on(&core, 1, channel),
+            [(120, 40), (100, 30)],
+            "the same size is asked once"
+        );
+        pane.shutdown();
+    }
+
+    // A size that never left herdr is asked for again by the next layout
+    // pass: the grid would wait for its notice for good.
+    #[test]
+    fn a_size_that_could_not_be_queued_is_not_taken_as_asked() {
+        let core = FakeCore::start_with(|config| {
+            config.size_control = true;
+            config.features.push("size_control");
+        });
+        let (pane, _, _) = in_band_pane(&core);
+        lock(&pane.writer).take();
+        pane.ask_size(30, 100, (8, 16), false);
+        assert_eq!(*lock(&pane.shared.size), (40, 120));
         pane.shutdown();
     }
 
