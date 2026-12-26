@@ -105,6 +105,9 @@ fn row(label: &str, status: Option<AgentStatus>, status_text: &str) -> ClientNav
         status_text: status_text.into(),
         stale: false,
         current: false,
+        icon: None,
+        agent: status.is_some(),
+        score: 0.0,
         target: ClientNavigatorTarget::Pane {
             endpoint_id: ClientEndpointId::Local,
             pane_id: label.into(),
@@ -188,16 +191,16 @@ fn a_count_of_one_pane_is_singular() {
 // -- Esc --------------------------------------------------------------------------
 
 #[test]
-fn navigator_escape_blurs_then_clears_then_drops_the_chip_then_closes() {
+fn navigator_escape_clears_then_drops_the_chip_then_closes() {
     let mut state = state_with(two_panes(), 120, 40);
     bind(&mut state, KeybindAction::OpenNavigator);
+    // Ready to type; the old habit of `/` first adds nothing to the query.
     state.handle_input_bytes(b"/oth");
-    state.handle_input_bytes(b"\x1b");
-    assert!(!navigator(&state).search_focused);
     assert_eq!(navigator(&state).query.as_str(), "oth");
     state.handle_input_bytes(b"\x1b");
     assert_eq!(navigator(&state).query.as_str(), "");
-    state.handle_input_bytes(b"w");
+    assert!(navigator(&state).search_focused);
+    state.handle_input_bytes(b"\tw");
     assert_eq!(
         navigator(&state).filter,
         Some(ClientNavigatorFilter::Working)
@@ -206,6 +209,137 @@ fn navigator_escape_blurs_then_clears_then_drops_the_chip_then_closes() {
     assert_eq!(navigator(&state).filter, None);
     state.handle_input_bytes(b"\x1b");
     assert!(state.overlay.is_none());
+}
+
+// -- one search with the sidebar (fork issue 566) ---------------------------------
+
+/// Three spaces of one pane each; `lab` and `direction` run agents, and
+/// `direction` has an icon and a colour.
+fn three_spaces() -> ClientShellSnapshot {
+    let mut snapshot = super::snapshot();
+    let (space, tab, pane) = (
+        snapshot.workspaces[0].clone(),
+        snapshot.tabs[0].clone(),
+        snapshot.panes[0].clone(),
+    );
+    snapshot.workspaces.clear();
+    snapshot.tabs.clear();
+    snapshot.panes.clear();
+    snapshot.agents.clear();
+    for (at, name) in ["lab", "notes", "direction"].into_iter().enumerate() {
+        let (space_id, tab_id) = (format!("ws_{name}"), format!("tab_{name}"));
+        let mut space = space.clone();
+        space.workspace_id = space_id.clone();
+        space.label = name.into();
+        space.branch = None;
+        space.focused = at == 0;
+        snapshot.workspaces.push(space);
+        let mut tab = tab.clone();
+        tab.tab_id = tab_id.clone();
+        tab.workspace_id = space_id.clone();
+        snapshot.tabs.push(tab);
+        let mut pane = pane.clone();
+        pane.pane_id = format!("pane_{name}");
+        pane.workspace_id = space_id.clone();
+        pane.tab_id = tab_id.clone();
+        pane.label = None;
+        pane.focused = at == 0;
+        snapshot.panes.push(pane);
+        if name != "notes" {
+            let mut agent = agent(&format!("pane_{name}"), Some("claude"), AgentStatus::Idle);
+            agent.workspace_id = space_id;
+            agent.tab_id = tab_id;
+            snapshot.agents.push(agent);
+        }
+    }
+    snapshot.focused_workspace_id = Some("ws_lab".into());
+    snapshot.focused_tab_id = Some("tab_lab".into());
+    snapshot.focused_pane_id = Some("pane_lab".into());
+    super::space_appearance::appearance(
+        &mut snapshot,
+        &[("ws_direction", Some("\u{f489}"), Some("#ff375f"))],
+    );
+    snapshot
+}
+
+fn chosen(state: &ClientShellState) -> String {
+    let rows = rows(state);
+    let at = super::super::aggregate_navigation::navigator_selected_index(&rows, navigator(state))
+        .expect("a selected row");
+    match &rows[at].target {
+        ClientNavigatorTarget::Workspace { workspace_id, .. } => workspace_id.clone(),
+        ClientNavigatorTarget::Pane { pane_id, .. } => pane_id.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+#[test]
+fn go_to_draws_each_space_with_its_icon_and_colour() {
+    let config: Config = toml::from_str(
+        "[ui.sidebar.spaces]\nrows = [[\"space_icon\", { token = \"workspace\", fg = \"space\" }]]",
+    )
+    .unwrap();
+    let red = crate::protocol::color_to_u32(ratatui::style::Color::Rgb(0xff, 0x37, 0x5f));
+    for (config, name_is_red) in [(Config::default(), false), (config, true)] {
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        state.set_snapshot(Box::new(three_spaces()));
+        state.set_pane_surface(surface());
+        state.compose(120, 40).unwrap();
+        bind(&mut state, KeybindAction::OpenNavigator);
+        let frame = state.compose(120, 40).unwrap();
+        let row_of = |space: &str| {
+            state
+                .hits
+                .navigator_rows
+                .iter()
+                .find(|(_, target)| {
+                    matches!(target, ClientNavigatorTarget::Workspace { workspace_id, .. }
+                        if workspace_id == space)
+                })
+                .map(|(rect, _)| *rect)
+                .expect("the space's row")
+        };
+        let cell = |rect: Rect, x: u16| {
+            &frame.cells[usize::from(rect.y) * usize::from(frame.width) + usize::from(rect.x + x)]
+        };
+        let direction = row_of("ws_direction");
+        assert_eq!(cell(direction, 1).symbol, "\u{f489}");
+        assert_eq!(cell(direction, 1).fg, red);
+        assert_eq!(cell(direction, 4).symbol, "d");
+        assert_eq!(cell(direction, 4).fg == red, name_is_red);
+        // A space without a look keeps the slot, so the names line up.
+        let notes = row_of("ws_notes");
+        assert_eq!(cell(notes, 1).symbol, "·");
+        assert_eq!(cell(notes, 4).symbol, "n");
+    }
+}
+
+#[test]
+fn go_to_moves_as_the_sidebar_search_does() {
+    const PREVIOUS: &[u8] = b"\x1b[44;5u";
+    const NEXT: &[u8] = b"\x1b[46;5u";
+    let mut state = state_with(three_spaces(), 120, 40);
+    bind(&mut state, KeybindAction::OpenNavigator);
+    assert_eq!(chosen(&state), "pane_lab", "opens on the current pane");
+    // The agents only, wrapping, while typing and in the list.
+    for (key, expected) in [
+        (NEXT, "pane_direction"),
+        (NEXT, "pane_lab"),
+        (PREVIOUS, "pane_direction"),
+        (b"\t", "pane_direction"),
+        (PREVIOUS, "pane_lab"),
+        (b"\t", "pane_lab"),
+        // Every row, wrapping.
+        (b"\x10", "ws_lab"),
+        (b"\x10", "pane_direction"),
+        (b"\x0e", "ws_lab"),
+    ] {
+        state.handle_input_bytes(key);
+        assert_eq!(chosen(&state), expected, "{key:?}");
+    }
+    // The best match is the space of that name, not its first pane.
+    state.handle_input_bytes(b"dire");
+    assert_eq!(chosen(&state), "ws_direction");
 }
 
 // -- the link picker --------------------------------------------------------------

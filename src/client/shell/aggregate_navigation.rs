@@ -434,10 +434,19 @@ pub(super) fn navigator_rows(
             status_text: "clear".to_owned(),
             stale: false,
             current: false,
+            icon: None,
+            agent: false,
+            score: 0.0,
             target: ClientNavigatorTarget::ClearLink,
         });
     }
 
+    // As in the merged list: one space with a look keeps the slot for all.
+    let reserve_icon = endpoints
+        .iter()
+        .filter(|endpoint| !linking || endpoint.endpoint_id == *active_endpoint_id)
+        .filter_map(|endpoint| endpoint.snapshot.as_deref())
+        .any(render::sidebar::has_space_appearance);
     for endpoint in endpoints {
         let stale = endpoint.status != ClientEndpointStatus::Online;
         if linking && (stale || endpoint.endpoint_id != *active_endpoint_id) {
@@ -481,10 +490,11 @@ pub(super) fn navigator_rows(
             for workspace in &snapshot.workspaces {
                 let own_quality = space_quality(query, workspace);
                 let workspace_matches = endpoint_query_matches || own_quality.is_some();
-                let mut best = own_quality.filter(|_| searching).map_or(0.0, |quality| {
+                let own_score = own_quality.filter(|_| searching).map_or(0.0, |quality| {
                     let key = UseKey::space(&endpoint.endpoint_id, &workspace.workspace_id);
                     score(quality, navigator.search_use.boost(query, &key))
                 });
+                let mut best = own_score;
                 let mut children = Vec::new();
                 let workspace_tabs = tabs_by_workspace
                     .get(workspace.workspace_id.as_str())
@@ -541,11 +551,12 @@ pub(super) fn navigator_rows(
                         }
                         let pane_quality = pane_quality(query, &label, tab, pane, agent);
                         if workspace_matches || pane_quality.is_some() {
-                            if let Some(quality) = pane_quality.filter(|_| searching) {
-                                let key = UseKey::pane(&endpoint.endpoint_id, &pane.pane_id);
-                                best = best
-                                    .max(score(quality, navigator.search_use.boost(query, &key)));
-                            }
+                            let pane_score =
+                                pane_quality.filter(|_| searching).map_or(0.0, |quality| {
+                                    let key = UseKey::pane(&endpoint.endpoint_id, &pane.pane_id);
+                                    score(quality, navigator.search_use.boost(query, &key))
+                                });
+                            best = best.max(pane_score);
                             children.push(ClientNavigatorRow {
                                 depth: 1 + depth_offset,
                                 label,
@@ -564,6 +575,9 @@ pub(super) fn navigator_rows(
                                 stale,
                                 current: endpoint.endpoint_id == *active_endpoint_id
                                     && snapshot.focused_pane_id.as_deref() == Some(&pane.pane_id),
+                                icon: None,
+                                agent: agent.is_some(),
+                                score: pane_score,
                                 target: ClientNavigatorTarget::Pane {
                                     endpoint_id: endpoint.endpoint_id.clone(),
                                     pane_id: pane.pane_id.clone(),
@@ -585,6 +599,14 @@ pub(super) fn navigator_rows(
                         status_text: String::new(),
                         stale,
                         current: false,
+                        icon: render::sidebar::space_icon(
+                            snapshot,
+                            &workspace.workspace_id,
+                            reserve_icon,
+                        )
+                        .map(|icon| (icon.glyph.to_owned(), icon.color)),
+                        agent: false,
+                        score: own_score,
                         target: ClientNavigatorTarget::Workspace {
                             endpoint_id: endpoint.endpoint_id.clone(),
                             workspace_id: workspace.workspace_id.clone(),
@@ -613,6 +635,9 @@ pub(super) fn navigator_rows(
                     status_text: String::new(),
                     stale,
                     current: false,
+                    icon: None,
+                    agent: false,
+                    score: 0.0,
                     target: ClientNavigatorTarget::Machine {
                         endpoint_id: endpoint.endpoint_id.clone(),
                     },
@@ -628,13 +653,26 @@ pub(super) fn navigator_selected_index(
     rows: &[ClientNavigatorRow],
     navigator: &ClientNavigatorOverlay,
 ) -> Option<usize> {
-    match navigator.selected.as_ref() {
-        Some(target) => rows.iter().position(|row| row.target == *target),
-        None => rows
-            .iter()
-            .position(|row| matches!(row.target, ClientNavigatorTarget::Pane { .. }))
-            .or_else(|| (!rows.is_empty()).then_some(0)),
+    if let Some(target) = navigator.selected.as_ref() {
+        return rows.iter().position(|row| row.target == *target);
     }
+    // The best match, as in the sidebar search; the first of equals. A machine
+    // that is not online cannot be gone to, and a link needs a pane.
+    let linking = navigator.purpose == ClientNavigatorPurpose::TodoLink;
+    let is_pane =
+        |row: &ClientNavigatorRow| matches!(row.target, ClientNavigatorTarget::Pane { .. });
+    let mut best: Option<(usize, f64)> = None;
+    for (index, row) in rows.iter().enumerate() {
+        if row.score > best.map_or(0.0, |(_, score)| score)
+            && !row.stale
+            && (is_pane(row) || !linking)
+        {
+            best = Some((index, row.score));
+        }
+    }
+    best.map(|(index, _)| index)
+        .or_else(|| rows.iter().position(is_pane))
+        .or_else(|| (!rows.is_empty()).then_some(0))
 }
 
 pub(super) fn selected_navigator_target(

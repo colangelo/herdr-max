@@ -3028,6 +3028,7 @@ fn collapsed_aggregate_workspace_status_uses_its_status_color() {
 fn navigator_workspace_arrows_cross_machine_headings_without_activating_them() {
     let (mut state, endpoint_id) = state_with_remote();
     state.open_navigator_overlay();
+    state.handle_input_bytes(b"\t");
     for (key, expected_endpoint) in [
         (KeyCode::Right, endpoint_id),
         (KeyCode::Left, ClientEndpointId::Local),

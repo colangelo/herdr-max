@@ -473,6 +473,13 @@ pub(super) struct ClientNavigatorRow {
     pub(super) status_text: String,
     pub(super) stale: bool,
     pub(super) current: bool,
+    /// A space's icon, when some space in the list has one.
+    pub(super) icon: Option<(String, crate::ui::SpaceIconColor)>,
+    /// The pane runs an agent.
+    pub(super) agent: bool,
+    /// How well the row itself matches the search; 0 for one that is listed
+    /// for its space or its panes only, and without a search.
+    pub(super) score: f64,
     pub(super) target: ClientNavigatorTarget,
 }
 
