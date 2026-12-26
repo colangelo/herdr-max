@@ -98,7 +98,9 @@ impl App {
                 _ => None,
             };
             let style = match entry.style() {
-                Some(style) if entry_colours_valid(style) => segment_style(style, host_style),
+                Some(style) if entry_colours_valid(style) => {
+                    segment_style(style, host_style, entry.kind_name())
+                }
                 // Reported by `tab_bar_right_diagnostics`; shows nothing.
                 _ => continue,
             };
@@ -306,6 +308,7 @@ fn entry_colours_valid(style: &crate::config::TabBarEntryStyle) -> bool {
 fn segment_style(
     style: &crate::config::TabBarEntryStyle,
     host: Option<&crate::config::TabBarHostStyle>,
+    kind: &'static str,
 ) -> TabBarSegmentStyle {
     let pick = |own: &Option<String>, over: Option<&Option<String>>| {
         over.and_then(Clone::clone).or_else(|| own.clone())
@@ -318,6 +321,7 @@ fn segment_style(
         bg: pick(&style.bg, host.map(|host| &host.bg)),
         italic: style.italic.unwrap_or(false),
         value_fg: pick(&style.value_fg, host.map(|host| &host.value_fg)),
+        kind,
     }
 }
 

@@ -622,6 +622,11 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # counts by state in the headers and edge rows, the active tab in its space's colour.
 # bar_style = "plain"
 
+# Look of the tab bar. "classic", or "coins": round tabs of one width with the number on the
+# colour of the agent's state, the bell and the tasks in the middle, and the tab_bar_right
+# entries as one shape that gives up detail first in a narrow window. Needs a Nerd Font.
+# tab_bar_style = "classic"
+
 # Keep the search field on top of the sidebar on screen. false: it shows only while it is in
 # use, after keys.sidebar_search. It filters the spaces and the agents of every machine.
 # sidebar_search = false

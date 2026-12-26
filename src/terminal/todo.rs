@@ -220,16 +220,19 @@ impl TerminalState {
         ordered
     }
 
+    /// A todo that moved to the task store is counted there (fork issue 570).
     pub fn outstanding_todo_count(&self) -> usize {
-        self.todos.iter().filter(|todo| !todo.done).count()
+        self.outstanding_todos().count()
     }
 
     pub fn highest_outstanding_todo_priority(&self) -> Option<TodoPriority> {
+        self.outstanding_todos().map(|todo| todo.priority).max()
+    }
+
+    fn outstanding_todos(&self) -> impl Iterator<Item = &PaneTodo> {
         self.todos
             .iter()
-            .filter(|todo| !todo.done)
-            .map(|todo| todo.priority)
-            .max()
+            .filter(|todo| !todo.done && todo.migrated_to.is_none())
     }
 
     /// Restore path only: mutable access for the link post-pass, which cannot
@@ -313,6 +316,20 @@ mod tests {
         assert_eq!(todo.created_at_unix, 100);
         assert_eq!(todo.updated_at_unix, 100);
         assert_eq!(t.todos().len(), 1);
+    }
+
+    // Fork issue 570.
+    #[test]
+    fn a_todo_that_moved_to_the_task_store_is_not_open() {
+        let mut terminal = terminal();
+        let moved = terminal
+            .add_todo("moved", TodoPriority::High, None, 100)
+            .expect("todo")
+            .id;
+        assert_eq!(terminal.outstanding_todo_count(), 1);
+        assert!(terminal.stamp_todo_migrated(moved, "task.host-a.tk-1"));
+        assert_eq!(terminal.outstanding_todo_count(), 0);
+        assert_eq!(terminal.highest_outstanding_todo_priority(), None);
     }
 
     #[test]

@@ -342,6 +342,24 @@ class AgentDetectionManifestCheckTests(unittest.TestCase):
             with self.assertRaisesRegex(check.CheckError, "requires min_engine_version 5"):
                 check.load_manifest_dir(bundled, engine_version=5)
 
+    def test_rejects_a_gate_region_below_engine_six(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundled = Path(tmp) / "bundled"
+            bundled.mkdir()
+            gate = 'contains = ["ready"]\nnot = [{ region = "%s", contains = ["off"] }]'
+            content = manifest("codex", "2026.06.10.1")
+            path = bundled / "codex.toml"
+            path.write_text(content.replace('contains = ["ready"]', gate % "osc_progress"))
+            with self.assertRaisesRegex(check.CheckError, "requires min_engine_version 6"):
+                check.load_manifest_dir(bundled, engine_version=6)
+
+            content = content.replace("min_engine_version = 1", "min_engine_version = 6")
+            path.write_text(content.replace('contains = ["ready"]', gate % "osc_progress"))
+            check.load_manifest_dir(bundled, engine_version=6)
+            path.write_text(content.replace('contains = ["ready"]', gate % "nowhere"))
+            with self.assertRaisesRegex(check.CheckError, "invalid region"):
+                check.load_manifest_dir(bundled, engine_version=6)
+
     def test_top_non_empty_lines_requires_canonical_positive_bounded_count(self):
         base_rule = {
             "id": "test",

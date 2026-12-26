@@ -1176,6 +1176,8 @@ pub struct TabBarSegmentStyle {
     pub italic: bool,
     /// Value text colour in the chip look (fork issue 508).
     pub value_fg: Option<String>,
+    /// The entry's `type`.
+    pub kind: &'static str,
 }
 
 /// The `chip` look of the tab bar's right side with its value area colours

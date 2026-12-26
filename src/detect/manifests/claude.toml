@@ -1,6 +1,6 @@
 id = "claude"
-version = "2026.12.26.1"
-min_engine_version = 5
+version = "2026.12.26.2"
+min_engine_version = 6
 updated_at = "2026-12-26T00:00:00Z"
 aliases = ["claude-code"]
 # This fork's rules (ask_user_question_dialog, blocked_reason, named-session fix,
@@ -234,6 +234,16 @@ priority = 960
 region = "osc_status"
 visible_working = true
 regex = ['^state=working(?::|$)']
+# It also says "working" for as long as a shell it left in the background runs
+# (fork issue 575). Its progress (OSC 9;4) is off when no turn runs. A herdr
+# update can lose the progress; only then the line under the finished turn tells.
+not = [
+  { region = "osc_progress", regex = ['^4;0'] },
+  { all = [
+    { region = "osc_progress", regex = ['^$'] },
+    { region = "bottom_non_empty_lines(20)", line_regex = ['^\s*[\x{002A}\x{00B7}\x{2722}\x{2733}\x{2736}\x{273B}\x{273D}]\s+\S.*·\s+[1-9]\d* [^·]*still running\s*$'] },
+  ] },
+]
 
 [[rules]]
 id = "live_prompt_box"

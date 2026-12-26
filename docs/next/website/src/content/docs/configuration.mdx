@@ -440,6 +440,27 @@ bar_style = "color"   # "plain" (default) or "color"
 
 `herdr server reload-config` applies a change live.
 
+### Tab bar style
+
+`tab_bar_style` sets how the tab row is drawn:
+
+```toml
+[ui]
+tab_bar_style = "coins"   # "classic" (default) or "coins"
+```
+
+With `coins`, which needs a [Nerd Font](https://www.nerdfonts.com):
+
+- A tab is a round coin with its number, followed by its name. Full colour on a coin means a state, with the colours of `[ui.state_colors]`: working, done, held by background work, or blocked, which also gets a `!`. The active tab has the colour of its space. A tab without a name of its own shows the agent in it, or `shell`.
+- All tabs are equally wide. When the names do not fit, the other tabs shrink to their coins, so every number stays in view. With still more tabs, `‹3` and `4›` say how many are out of view; click one to scroll.
+- The bell and the open tasks sit in the middle of the bar, wherever `notification_center_position` opens the center. The bell counts the agents that wait for you now, on every connected machine. The todo counter is not shown.
+- The entries of `tab_bar_right` form one shape that ends in the `hostname` entry. An entry's `bg` colours its icon. In a narrow window they give up detail before the tabs do: first the year, the memory total, the longer load averages, the uptime and the date, then the icons, and last everything but the clock and the host. `tab_bar_right_look`, `tab_bar_right_separator` and an entry's `fg` do not apply.
+- A `notification` entry shows as a short message beside the bell, such as `infra finished`.
+
+`herdr server reload-config` applies a change live.
+
+### Status area
+
 Configure an ordered tmux-style status area at the right edge of the tab row:
 
 ```toml
