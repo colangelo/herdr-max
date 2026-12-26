@@ -360,19 +360,6 @@ pub enum BarStyleConfig {
     Color,
 }
 
-/// How the tab bar is drawn (fork issue 569).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TabBarStyleConfig {
-    /// Names on the bar, the status entries at the right; `bar_style` and
-    /// `tab_bar_right_look` give the colours.
-    #[default]
-    Classic,
-    /// Round tabs with the number on the state's colour, the bell and the
-    /// tasks in the middle, the status entries as one shape at the right.
-    Coins,
-}
-
 /// How the spaces list and the agent panel show what is scrolled out of view
 /// (fork issue 159): summary rows at the edge, a lighter background on the
 /// rows next to it, both, or neither.
@@ -1745,8 +1732,6 @@ pub struct UiConfig {
     /// Look of the headers, edge rows, tabs and counters: "plain" (default) or
     /// "color".
     pub bar_style: BarStyleConfig,
-    /// Look of the tab bar: "classic" (default) or "coins".
-    pub tab_bar_style: TabBarStyleConfig,
     /// Keep the search field on top of the sidebar on screen. Off, it shows
     /// only while it is in use.
     pub sidebar_search: bool,
@@ -2288,7 +2273,6 @@ impl Default for UiConfig {
             sidebar_active_border: SidebarActiveBorderConfig::Off,
             sidebar_overflow: SidebarOverflowConfig::default(),
             bar_style: BarStyleConfig::default(),
-            tab_bar_style: TabBarStyleConfig::default(),
             sidebar_search: false,
             sidebar_fog: vec![17, 7],
             sidebar_fog_tint: 70,
@@ -2831,16 +2815,6 @@ idle = "#4ade80"
         assert_eq!(clamp_display_panes_ms(0), MIN_DISPLAY_PANES_MS);
         assert_eq!(clamp_display_panes_ms(u64::MAX), MAX_DISPLAY_PANES_MS);
         assert_eq!(clamp_display_panes_ms(4000), 4000);
-    }
-
-    #[test]
-    fn tab_bar_style_parses_and_defaults_to_classic() {
-        assert_eq!(
-            Config::default().ui.tab_bar_style,
-            TabBarStyleConfig::Classic
-        );
-        let config: Config = toml::from_str("[ui]\ntab_bar_style = \"coins\"\n").unwrap();
-        assert_eq!(config.ui.tab_bar_style, TabBarStyleConfig::Coins);
     }
 
     #[test]

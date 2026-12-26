@@ -5,7 +5,6 @@ mod activity;
 mod agent_sidebar;
 mod aggregate_navigation;
 mod application_scroll;
-mod coin_bar;
 mod color_top_bar;
 mod display_panes;
 mod layout_controls;
