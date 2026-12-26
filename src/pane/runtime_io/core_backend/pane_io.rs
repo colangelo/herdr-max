@@ -2424,9 +2424,23 @@ fn spawn_parser(
                     }
                     // In stream order (fork issue 523): the grid takes the
                     // size before the repaint that follows is parsed.
-                    StreamEvent::Resize { cols, rows } => {
+                    StreamEvent::Resize { cols, rows, vacant } => {
                         if let Some((rows, cols)) = shared.follow_size(rows, cols) {
                             on_resize(rows, cols);
+                        }
+                        // The small viewer left: herdr sizes the terminal
+                        // again, and core's notice brings the grid back
+                        // (fork issue 560).
+                        if vacant && shared.view.is_none() {
+                            let (own_rows, own_cols) = *lock(&shared.size);
+                            if (own_rows, own_cols) != (rows, cols) {
+                                let _ = writer.try_send(WriteCmd::Resize {
+                                    rows: own_rows,
+                                    cols: own_cols,
+                                    cell: (0, 0),
+                                    replies: Vec::new(),
+                                });
+                            }
                         }
                     }
                     StreamEvent::Data(bytes) => {
@@ -5623,6 +5637,44 @@ mod tests {
             [(120, 40), (100, 30)],
             "the same size is asked once"
         );
+        pane.shutdown();
+    }
+
+    // Fork issue 560: core leaves the size as it is when the viewer that
+    // sized the terminal leaves, and says nobody sizes it now. Herdr then asks
+    // for its own size, but not while another viewer still leads.
+    #[test]
+    fn a_vacant_size_makes_herdr_size_the_terminal_again() {
+        let core = FakeCore::start_with(|config| {
+            config.size_control = true;
+            config.features.push("size_control");
+        });
+        let (pane, log, channel) = in_band_pane(&core);
+        wait_for("herdr's own size reached core", || {
+            resizes_on(&core, 1, channel) == [(120, 40)]
+        });
+
+        core.send_vacant_size(channel, 120, 40);
+        core.send(Frame::new(
+            channel,
+            kind::SIZE_CONTROL,
+            vec![60, 0, 20, 0, 0],
+        ));
+        core.send(Frame::new(channel, kind::DATA, b"phone".to_vec()));
+        logged_until(&log, &Parsed::Bytes(b"phone".to_vec()));
+        assert_eq!(
+            resizes_on(&core, 1, channel),
+            [(120, 40)],
+            "nothing while the size is herdr's or the phone leads"
+        );
+
+        core.send_vacant_size(channel, 60, 20);
+        wait_for("herdr asked for its own size", || {
+            resizes_on(&core, 1, channel) == [(120, 40), (120, 40)]
+        });
+        core.send_size_control(channel, 120, 40);
+        logged_until(&log, &Parsed::Grid(40, 120));
+        assert_eq!(pane.own_size_while_following(), None, "not followed");
         pane.shutdown();
     }
 

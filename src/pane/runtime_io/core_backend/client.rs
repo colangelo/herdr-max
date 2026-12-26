@@ -110,6 +110,9 @@ pub(crate) enum StreamEvent {
     Resize {
         cols: u16,
         rows: u16,
+        /// The viewer that sized the terminal left and none sizes it now
+        /// (fork issue 560). Never on a RESIZE frame.
+        vacant: bool,
     },
 }
 
@@ -947,14 +950,17 @@ fn route(inner: &Arc<Inner>, frame: Frame) {
             [c0, c1, r0, r1] => StreamEvent::Resize {
                 cols: u16::from_le_bytes([c0, c1]),
                 rows: u16::from_le_bytes([r0, r1]),
+                vacant: false,
             },
             _ => return,
         },
-        // The same with a flags byte: bit 0 says this viewer leads.
+        // The same with a flags byte: bit 0 says this viewer leads, bit 1
+        // that no viewer does.
         kind::SIZE_CONTROL => match frame.payload[..] {
-            [c0, c1, r0, r1, _flags] => StreamEvent::Resize {
+            [c0, c1, r0, r1, flags] => StreamEvent::Resize {
                 cols: u16::from_le_bytes([c0, c1]),
                 rows: u16::from_le_bytes([r0, r1]),
+                vacant: flags & 0b10 != 0,
             },
             _ => return,
         },
