@@ -226,6 +226,7 @@ herdr workspace pin <workspace_id>
 herdr workspace unpin <workspace_id>
 herdr workspace rename <workspace_id> <label>
 herdr workspace appearance <workspace_id> [--glyph GLYPH] [--color COLOR] [--clear]
+herdr workspace save-appearance <workspace_id> [--glyph GLYPH] [--color COLOR]
 herdr workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]
 herdr workspace close <workspace_id> [--group] [--force]
 ```
@@ -244,6 +245,7 @@ Give a space a sidebar icon and colour:
 herdr workspace appearance w1 --glyph 🚀 --color peach
 herdr workspace appearance w1 --color ""   # clear the colour, keep the icon
 herdr workspace appearance w1 --clear      # remove both
+herdr workspace save-appearance w1         # write them to .herdr/settings.toml in the repository
 ```
 
 `--glyph` takes one character, 1 or 2 cells wide (a Nerd Font icon or an emoji). `--color` takes a Catppuccin accent name (`rosewater`, `flamingo`, `pink`, `mauve`, `red`, `maroon`, `peach`, `yellow`, `green`, `teal`, `sky`, `sapphire`, `blue`, `lavender`, `grey`), a saturated name (`vivid-red`, `vivid-orange`, `vivid-yellow`, `vivid-green`, `vivid-mint`, `vivid-teal`, `vivid-cyan`, `vivid-blue`, `vivid-indigo`, `vivid-purple`, `vivid-pink`, `vivid-brown`, `vivid-grey`) or `#rrggbb`. A flag you leave out keeps that part, and `""` clears it. With no flag the command is a usage error; `herdr workspace get` shows the current appearance as `.result.workspace.appearance`. See [Space icons and colours](/docs/configuration/#space-icons-and-colours).

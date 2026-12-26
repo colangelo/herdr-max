@@ -802,6 +802,53 @@ fn space_appearance_picker_filter_pick_apply_cancel_clear() {
     );
 }
 
+#[test]
+fn the_picker_saves_the_draft_to_the_repo() {
+    let ctrl_s = |state: &mut ClientShellState| {
+        state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+        ))])
+    };
+    // An older server: no button, and the key does nothing.
+    let mut state = picker_state(Some(TERMINAL), Some("mauve"));
+    state.compose(100, 30).expect("frame");
+    assert_eq!(state.hits.appearance_save, Rect::default());
+    assert!(ctrl_s(&mut state).actions.is_empty());
+    assert!(state.overlay.is_some());
+
+    let open = || {
+        let mut state = picker_state(Some(TERMINAL), Some("mauve"));
+        state.set_endpoint_methods(Some(vec![
+            "workspace.save_appearance".into(),
+            "workspace.set_appearance".into(),
+        ]));
+        state.open_space_appearance("ws_a");
+        let frame = compose_at(&mut state, 100, 30);
+        (state, frame)
+    };
+    let (mut by_key, frame) = open();
+    assert!(rows_of(&frame).join("\n").contains("^s to repo"));
+    let (mut by_mouse, _) = open();
+    let button = by_mouse.hits.appearance_save;
+    for outcome in [ctrl_s(&mut by_key), click_at(&mut by_mouse, button)] {
+        let [ClientShellAction::Endpoint { request, .. }] = outcome.actions.as_slice() else {
+            panic!("one request, got {:?}", outcome.actions.len());
+        };
+        assert_eq!(
+            request.method,
+            crate::api::schema::Method::WorkspaceSaveAppearance(
+                crate::api::schema::WorkspaceSaveAppearanceParams {
+                    workspace_id: "ws_a".into(),
+                    glyph: Some(TERMINAL.into()),
+                    color: Some("mauve".into()),
+                }
+            )
+        );
+    }
+    assert!(by_key.overlay.is_none() && by_mouse.overlay.is_none());
+}
+
 /// CI review on PR 530: Enter keeps a glyph that is not in the grid, and
 /// keeps no glyph as no glyph, unless a cell was picked or moved to.
 #[test]

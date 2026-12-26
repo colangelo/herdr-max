@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use crate::api::schema::{
     EventData, EventEnvelope, EventKind, ResponseResult, WorkspaceCloseParams,
     WorkspaceCreateParams, WorkspaceMoveBlockParams, WorkspaceMoveParams, WorkspaceRenameParams,
-    WorkspaceReportMetadataParams, WorkspaceSetAppearanceParams, WorkspaceTarget,
+    WorkspaceReportMetadataParams, WorkspaceSaveAppearanceParams, WorkspaceSetAppearanceParams,
+    WorkspaceTarget,
 };
 use crate::app::App;
 
@@ -138,7 +139,9 @@ impl App {
     }
 
     /// `workspace.set_appearance` (fork issue 528): `clear` first, then each
-    /// given part (`""` clears it). A bad value refuses the whole call.
+    /// given part (`""` clears it). A bad value refuses the whole call. A
+    /// change of one part starts from the look shown, and a look equal to the
+    /// repo's is no choice, so the space keeps following the repo's file.
     pub(super) fn handle_workspace_set_appearance(
         &mut self,
         id: String,
@@ -150,34 +153,77 @@ impl App {
         let Some(ws) = self.state.workspaces.get(index) else {
             return workspace_not_found(id, &params.workspace_id);
         };
-        let mut next = if params.clear {
-            crate::workspace::SpaceAppearance::default()
-        } else {
-            ws.appearance.clone().unwrap_or_default()
+        let shown = ws.shown_appearance().filter(|_| !params.clear).cloned();
+        let next = match changed_appearance(shown, params.glyph, params.color) {
+            Ok(next) => next,
+            Err(error) => return invalid_appearance(id, error),
         };
-        if let Some(glyph) = params.glyph {
-            next.glyph = match appearance_part(&glyph, crate::workspace::appearance::validate_glyph)
-            {
-                Ok(part) => part,
-                Err(error) => return invalid_appearance(id, error),
-            };
-        }
-        if let Some(color) = params.color {
-            next.color = match appearance_part(&color, crate::workspace::appearance::validate_color)
-            {
-                Ok(part) => part,
-                Err(error) => return invalid_appearance(id, error),
-            };
-        }
-        let changed = self
-            .state
-            .workspaces
-            .get_mut(index)
-            .is_some_and(|ws| ws.set_appearance(Some(next)));
+        let changed = self.state.workspaces.get_mut(index).is_some_and(|ws| {
+            let own = Some(next).filter(|next| ws.repo_settings.appearance.as_ref() != Some(next));
+            ws.set_appearance(own)
+        });
         if changed {
             self.state.mark_session_dirty();
             self.emit_workspace_updated(index);
         }
+
+        encode_success(
+            id,
+            ResponseResult::WorkspaceInfo {
+                workspace: self.workspace_info(index),
+            },
+        )
+    }
+
+    /// `workspace.save_appearance` (fork issue 562): write the look shown,
+    /// with the given parts changed, and a name given by hand to the repo's
+    /// `.herdr/settings.toml`. The space then follows the file.
+    pub(super) fn handle_workspace_save_appearance(
+        &mut self,
+        id: String,
+        params: WorkspaceSaveAppearanceParams,
+    ) -> String {
+        let Some(index) = self.parse_workspace_id(&params.workspace_id) else {
+            return workspace_not_found(id, &params.workspace_id);
+        };
+        let Some(ws) = self.state.workspaces.get(index) else {
+            return workspace_not_found(id, &params.workspace_id);
+        };
+        let shown = ws.shown_appearance().cloned();
+        let next = match changed_appearance(shown, params.glyph, params.color) {
+            Ok(next) if next.is_empty() => {
+                return encode_error(
+                    id,
+                    "nothing_to_save",
+                    "the workspace has no icon and no colour",
+                );
+            }
+            Ok(next) => next,
+            Err(error) => return invalid_appearance(id, error),
+        };
+        let root = ws
+            .resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
+            .and_then(|cwd| crate::workspace::git_space_metadata(&cwd))
+            .map(|space| space.repo_root);
+        let Some(root) = root else {
+            return encode_error(
+                id,
+                "not_a_git_repository",
+                "the workspace is not in a Git repository",
+            );
+        };
+        let name = ws.custom_name.as_deref();
+        if let Err(problem) = crate::workspace::repo_settings::save(&root, name, &next) {
+            return encode_error(id, "save_failed", problem);
+        }
+        if let Some(ws) = self.state.workspaces.get_mut(index) {
+            ws.repo_settings.appearance = Some(next);
+            ws.set_appearance(None);
+        }
+        self.state.mark_session_dirty();
+        self.emit_workspace_updated(index);
+        // Other spaces of this repo, and the name, come from the file.
+        self.request_git_identity_refresh(std::time::Instant::now());
 
         encode_success(
             id,
@@ -485,6 +531,23 @@ fn appearance_part(
     Ok(Some(value.trim().to_string()))
 }
 
+/// `shown` with each given part changed.
+fn changed_appearance(
+    shown: Option<crate::workspace::SpaceAppearance>,
+    glyph: Option<String>,
+    color: Option<String>,
+) -> Result<crate::workspace::SpaceAppearance, crate::workspace::appearance::AppearanceError> {
+    use crate::workspace::appearance::{validate_color, validate_glyph};
+    let mut next = shown.unwrap_or_default();
+    if let Some(glyph) = glyph {
+        next.glyph = appearance_part(&glyph, validate_glyph)?;
+    }
+    if let Some(color) = color {
+        next.color = appearance_part(&color, validate_color)?;
+    }
+    Ok(next)
+}
+
 fn invalid_appearance(id: String, error: crate::workspace::appearance::AppearanceError) -> String {
     encode_error(id, "invalid_appearance", error.to_string())
 }
@@ -685,6 +748,86 @@ mod tests {
             workspaces[1].appearance,
             Some(info(Some("🚀"), Some("Mauve")))
         );
+    }
+
+    fn look(glyph: Option<&str>, color: Option<&str>) -> crate::workspace::SpaceAppearance {
+        crate::workspace::SpaceAppearance {
+            glyph: glyph.map(str::to_string),
+            color: color.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_hand_made_look_wins_over_the_repo_file() {
+        let mut app = app_with_workspaces(&["first"]);
+        let ws = app.public_workspace_id(0);
+        app.state.workspaces[0].repo_settings.appearance = Some(look(Some("🚀"), Some("peach")));
+
+        // One part changed by hand keeps the other one shown.
+        let response = set_appearance(&mut app, &ws, None, Some("red"), false);
+        assert_eq!(
+            appearance_in(&response),
+            Some(info(Some("🚀"), Some("red")))
+        );
+        let response = set_appearance(&mut app, &ws, None, None, true);
+        assert_eq!(
+            appearance_in(&response),
+            Some(info(Some("🚀"), Some("peach")))
+        );
+        // The repo's own look is no choice: the space follows the file.
+        set_appearance(&mut app, &ws, Some("🚀"), Some("peach"), false);
+        assert_eq!(app.state.workspaces[0].appearance, None);
+    }
+
+    #[test]
+    fn save_appearance_writes_the_repo_file_and_follows_it() {
+        let repo = std::env::temp_dir().join(format!("herdr-save-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let mut app = app_with_workspaces(&["first"]);
+        let ws = app.public_workspace_id(0);
+        let move_to = |app: &mut App, cwd: &std::path::Path| {
+            app.state.workspaces[0].identity_cwd = cwd.to_path_buf();
+            for terminal in app.state.terminals.values_mut() {
+                terminal.cwd = cwd.to_path_buf();
+            }
+        };
+        let save = |app: &mut App, color: Option<&str>| {
+            app.handle_workspace_save_appearance(
+                "req".into(),
+                WorkspaceSaveAppearanceParams {
+                    workspace_id: ws.clone(),
+                    glyph: None,
+                    color: color.map(str::to_string),
+                },
+            )
+        };
+        let code = |response: &str| {
+            let error: ErrorResponse = serde_json::from_str(response).unwrap();
+            error.error.code
+        };
+
+        move_to(&mut app, &repo);
+        assert_eq!(code(&save(&mut app, None)), "nothing_to_save");
+        assert_eq!(code(&save(&mut app, Some("plum"))), "invalid_appearance");
+        assert!(!repo.join(".herdr").exists());
+
+        app.state.workspaces[0].set_appearance(Some(look(Some("🚀"), Some("peach"))));
+        let response = save(&mut app, Some("red"));
+        assert_eq!(
+            appearance_in(&response),
+            Some(info(Some("🚀"), Some("red")))
+        );
+        assert_eq!(app.state.workspaces[0].appearance, None);
+        let settings = crate::workspace::repo_settings::read(&repo);
+        assert_eq!(settings.name.as_deref(), Some("first"));
+        assert_eq!(settings.appearance, Some(look(Some("🚀"), Some("red"))));
+        std::fs::remove_dir_all(&repo).unwrap();
+
+        std::fs::create_dir_all(&repo).unwrap();
+        assert_eq!(code(&save(&mut app, None)), "not_a_git_repository");
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 
     #[test]

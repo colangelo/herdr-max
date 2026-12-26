@@ -14,6 +14,8 @@ pub(crate) struct OverlayRender {
     /// The space icon picker's popup, swatches (0 is `none`) and glyph
     /// cells (an index into its grid) (fork issue 528).
     pub(crate) appearance_popup: Rect,
+    /// Its "to repo" button (fork issue 562).
+    pub(crate) appearance_save: Rect,
     pub(crate) appearance_swatches: Vec<(Rect, usize)>,
     pub(crate) appearance_glyphs: Vec<(Rect, usize)>,
     pub(crate) appearance_grid: super::super::space_appearance::AppearanceGridView,
@@ -1097,19 +1099,17 @@ fn render_space_appearance_overlay(
     };
     put_text(b, x, grid.bottom(), width, &cursor_name, dim);
 
-    let rects = render_button_row(
-        b,
-        i,
-        &[
-            ModalButton::primary("↵", "apply", p.accent),
-            ModalButton::secondary("del", "clear"),
-            ModalButton::secondary("esc", "cancel"),
-        ],
-        BUTTON_GAP,
-        i.height.saturating_sub(1),
-        p,
-    );
-    let [apply, clear, cancel] = rects.as_slice() else {
+    // Last, so a narrow popup drops this one; its key still works.
+    let mut buttons = vec![
+        ModalButton::primary("↵", "apply", p.accent),
+        ModalButton::secondary("del", "clear"),
+        ModalButton::secondary("esc", "cancel"),
+    ];
+    if v.can_save {
+        buttons.push(ModalButton::secondary("^s", "to repo"));
+    }
+    let rects = render_button_row(b, i, &buttons, BUTTON_GAP, i.height.saturating_sub(1), p);
+    let [apply, clear, cancel, save @ ..] = rects.as_slice() else {
         return None;
     };
     Some(OverlayRender {
@@ -1117,6 +1117,7 @@ fn render_space_appearance_overlay(
         primary: *apply,
         clear: *clear,
         cancel: *cancel,
+        appearance_save: save.first().copied().unwrap_or_default(),
         appearance_popup: q,
         appearance_swatches: swatches,
         appearance_glyphs: glyphs,

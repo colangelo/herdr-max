@@ -650,6 +650,7 @@ fn restore_workspace(
             worktree_space: snap.worktree_space.clone(),
             pin_order: snap.pin_order,
             appearance: snap.appearance.clone(),
+            repo_settings: crate::workspace::RepoSettings::default(),
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,

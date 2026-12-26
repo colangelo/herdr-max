@@ -357,7 +357,7 @@ fn resource_facts(
         if let Some(order) = state.pin_order {
             workspace_pins.insert(public.workspace_id.clone(), order);
         }
-        if let Some(appearance) = state.appearance.as_ref() {
+        if let Some(appearance) = state.shown_appearance() {
             workspace_appearance.insert(
                 public.workspace_id.clone(),
                 protocol::ClientWorkspaceAppearance {

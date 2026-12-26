@@ -191,6 +191,7 @@ pub(super) struct ShellHitMap {
     pub(super) overlay_primary: Rect,
     pub(super) overlay_clear: Rect,
     pub(super) overlay_cancel: Rect,
+    pub(super) appearance_save: Rect,
     pub(super) appearance_popup: Rect,
     pub(super) appearance_swatches: Vec<(Rect, usize)>,
     pub(super) appearance_glyphs: Vec<(Rect, usize)>,

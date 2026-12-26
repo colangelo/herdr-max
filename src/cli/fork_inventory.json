@@ -1539,6 +1539,25 @@
     "argv": [
       "herdr",
       "workspace",
+      "save-appearance",
+      "w1",
+      "--color",
+      "peach"
+    ],
+    "requests": [
+      {
+        "method": "workspace.save_appearance",
+        "params": {
+          "workspace_id": "w1",
+          "color": "peach"
+        }
+      }
+    ]
+  },
+  {
+    "argv": [
+      "herdr",
+      "workspace",
       "close",
       "w1"
     ],

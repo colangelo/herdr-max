@@ -253,6 +253,9 @@ operations::define_operations! {
     // Fork: marks several log entries read at once, advertised for the
     // notification center (fork issue 543).
     NotificationMarkSeenMany(NotificationMarkSeenManyParams) => "notification.mark_seen_many", true, true;
+    // Fork: writes a space's icon, colour and name to its repo's
+    // `.herdr/settings.toml`, advertised for the picker (fork issue 562).
+    WorkspaceSaveAppearance(WorkspaceSaveAppearanceParams) => "workspace.save_appearance", true, true;
 }
 
 #[cfg(test)]

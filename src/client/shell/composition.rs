@@ -1007,6 +1007,7 @@ impl ClientShellState {
                 self.hits.overlay_clear = rendered.clear;
                 self.hits.overlay_cancel = rendered.cancel;
                 self.hits.appearance_popup = rendered.appearance_popup;
+                self.hits.appearance_save = rendered.appearance_save;
                 self.hits.appearance_swatches = rendered.appearance_swatches;
                 self.hits.appearance_glyphs = rendered.appearance_glyphs;
                 self.hits.appearance_grid = rendered.appearance_grid;

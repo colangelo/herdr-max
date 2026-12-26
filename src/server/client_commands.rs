@@ -548,6 +548,12 @@ mod tests {
             actual.remove("workspace.set_appearance").as_deref(),
             Some("2eaabbd7026af22d4368532a35fc888f4cad07f76d9f1e620bb6aa4c21a27616")
         );
+        // Fork issue 562: `workspace.save_appearance` is additive, advertised
+        // for the picker's save to the repo.
+        assert_eq!(
+            actual.remove("workspace.save_appearance").as_deref(),
+            Some("9138337a399c92beb9324dedab51f519ea016acb4d0a7909f77bc8c1251c2515")
+        );
         // Fork issue 543: `notification.mark_seen_many` is additive, advertised
         // for the notification center's rows.
         assert_eq!(

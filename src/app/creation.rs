@@ -154,6 +154,8 @@ impl App {
             self.state.mode = Mode::Terminal;
         }
         self.schedule_session_save();
+        // The repo may carry a look for this space (fork issue 562).
+        self.request_git_identity_refresh(std::time::Instant::now());
         Ok(idx)
     }
 
@@ -449,7 +451,7 @@ impl App {
                     is_linked_worktree: space.is_linked_worktree,
                 }),
             pinned: ws.pin_order.is_some(),
-            appearance: ws.appearance.as_ref().map(|appearance| {
+            appearance: ws.shown_appearance().map(|appearance| {
                 crate::api::schema::WorkspaceAppearanceInfo {
                     glyph: appearance.glyph.clone(),
                     color: appearance.color.clone(),

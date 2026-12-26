@@ -272,13 +272,30 @@ fn refresh_workspace_git_statuses_with_cache_and_demand(
         if let Some(cache_entry) = cache_entry {
             cache_updates.push((job.cache_key.clone(), cache_entry));
         }
+        let repo_settings = snapshot
+            .space
+            .as_ref()
+            .map(|space| crate::workspace::repo_settings::read(&space.repo_root))
+            .unwrap_or_default();
+        // Worktrees of one repo keep their folder names, to stay apart.
+        let repo_name = repo_settings.name.clone().filter(|_| {
+            snapshot
+                .space
+                .as_ref()
+                .is_some_and(|space| !space.is_linked_worktree)
+        });
         results.extend(job.targets.into_iter().map(move |target| {
-            snapshot.clone().into_workspace_status(
+            let mut status = snapshot.clone().into_workspace_status(
                 target.workspace_id,
                 target.resolved_identity_cwd,
                 job.cache_key.clone(),
                 demand,
-            )
+            );
+            if let Some(name) = repo_name.clone() {
+                status.auto_label = name;
+            }
+            status.repo_settings = repo_settings.clone();
+            status
         }));
     }
 
@@ -588,6 +605,57 @@ mod tests {
         app.start_git_status_refresh_if_due(Instant::now());
         assert!(!app.git_refresh_in_flight);
         app.state.assert_invariants_for_test();
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_repo_file_names_and_styles_its_space() {
+        let repo = std::env::temp_dir().join(format!("herdr-repo-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        let nested = repo.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(repo.join(".herdr")).unwrap();
+        let file = repo.join(".herdr/settings.toml");
+        std::fs::write(&file, "[space]\nname = \"api\"\ncolor = \"teal\"\n").unwrap();
+
+        let mut app = test_app(&crate::config::Config::default());
+        let mut workspace = Workspace::test_new("test");
+        workspace.custom_name = None;
+        workspace.identity_cwd = nested.clone();
+        app.state.workspaces.push(workspace);
+        app.state.ensure_test_terminals();
+        for terminal in app.state.terminals.values_mut() {
+            terminal.cwd = nested.clone();
+        }
+        let refresh = |app: &mut App| {
+            let output = refresh_workspace_git_statuses_with_cache_and_demand(
+                app.workspace_git_refresh_items(false),
+                &app.git_status_cache,
+                GitStatusRefreshDemand::default(),
+            );
+            app.handle_internal_event_with_render_impact(AppEvent::GitStatusRefreshed {
+                results: output.results,
+                cache_updates: output.cache_updates,
+            })
+        };
+        let shown = |app: &App| {
+            let info = app.workspace_info(0);
+            (info.label, info.appearance.and_then(|look| look.color))
+        };
+
+        assert!(refresh(&mut app));
+        assert_eq!(shown(&app), ("api".into(), Some("teal".into())));
+        assert!(!refresh(&mut app), "an unchanged file draws nothing");
+        // Edited, with the Git status still cached; then removed.
+        std::fs::write(&file, "[space]\ncolor = \"red\"\n").unwrap();
+        assert!(refresh(&mut app));
+        let folder = repo.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(shown(&app), (folder.clone(), Some("red".into())));
+        std::fs::remove_file(&file).unwrap();
+        assert!(refresh(&mut app));
+        assert_eq!(shown(&app), (folder, None));
         std::fs::remove_dir_all(repo).unwrap();
     }
 
