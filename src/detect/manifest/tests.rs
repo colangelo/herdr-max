@@ -455,10 +455,22 @@ fn compiled_rules_are_shared_until_manifest_reload() {
         );
         assert!(compiled_rule_matches(
             &first.compiled_rules[0],
+            DetectionInput {
+                screen: "",
+                osc_title: "",
+                osc_progress: "",
+                osc_status: "",
+            },
             "cached-ready"
         ));
         assert!(!compiled_rule_matches(
             &first.compiled_rules[0],
+            DetectionInput {
+                screen: "",
+                osc_title: "",
+                osc_progress: "",
+                osc_status: "",
+            },
             "new-ready"
         ));
         assert_eq!(
@@ -971,6 +983,77 @@ contains = ["prompt-box"]
             AgentState::Unknown,
             "a pane with no agent has no rules"
         );
+    });
+}
+
+#[test]
+fn a_gate_region_requires_engine_six_and_a_known_name() {
+    let manifest = |engine: u32, region: &str| {
+        format!(
+            r#"
+id = "codex"
+version = "1"
+min_engine_version = {engine}
+
+[[rules]]
+id = "said"
+state = "working"
+region = "osc_status"
+regex = ['^state=working']
+not = [{{ any = [{{ region = "{region}", regex = ['^off'] }}] }}]
+"#
+        )
+    };
+    assert!(parse_manifest(&manifest(5, "osc_progress")).is_err());
+    assert!(parse_manifest(&manifest(6, "osc_progress")).is_ok());
+    assert!(parse_manifest(&manifest(6, "nowhere")).is_err());
+}
+
+// Fork issue 575: a program can call itself busy while no turn runs.
+#[test]
+fn a_gate_reads_its_own_region() {
+    with_manifest_dirs("gate-region", || {
+        write_local_codex(&rules_manifest(
+            r#"
+[[rules]]
+id = "said_working"
+state = "working"
+priority = 20
+region = "osc_status"
+regex = ['^state=working']
+not = [
+  { region = "osc_progress", regex = ['^off'] },
+  { all = [
+    { region = "osc_progress", regex = ['^$'] },
+    { region = "bottom_non_empty_lines(2)", contains = ["left running"] },
+  ] },
+]
+
+[[rules]]
+id = "box"
+state = "idle"
+priority = 10
+contains = ["prompt-box"]
+"#,
+        ));
+        for (screen, progress, state) in [
+            ("prompt-box", "on", AgentState::Working),
+            ("prompt-box", "", AgentState::Working),
+            ("prompt-box", "off", AgentState::Idle),
+            ("Left running\nprompt-box", "", AgentState::Idle),
+            ("left running\na\nprompt-box", "", AgentState::Working),
+            ("left running\nprompt-box", "on", AgentState::Working),
+            ("prompt-box off", "", AgentState::Working),
+        ] {
+            let read = crate::detect::detect_agent_with_osc(
+                Some(Agent::Codex),
+                screen,
+                "",
+                progress,
+                "state=working",
+            );
+            assert_eq!(read.state, state, "{screen:?} {progress:?}");
+        }
     });
 }
 

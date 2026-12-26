@@ -278,6 +278,7 @@ mod background_order;
 mod chrome_context;
 mod close_pane;
 mod close_tab;
+mod coin_bar;
 mod color_bars;
 mod color_top_bar;
 mod copy;

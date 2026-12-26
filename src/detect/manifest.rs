@@ -203,6 +203,9 @@ struct ManifestRule {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct ManifestGate {
+    /// The region this gate and the gates inside it read; unset reads the
+    /// one around it (fork issue 575).
+    region: Option<String>,
     #[serde(default)]
     all: Vec<ManifestGate>,
     #[serde(default)]
@@ -224,6 +227,7 @@ struct CompiledRule {
 
 #[derive(Debug, Clone)]
 struct CompiledGate {
+    region: Option<String>,
     all: Vec<CompiledGate>,
     any: Vec<CompiledGate>,
     not_gate: Vec<CompiledGate>,
@@ -523,7 +527,7 @@ fn evaluate_loaded_manifest(
         .zip(loaded.compiled_rules.iter())
     {
         let region_text = region(input, &rule.region);
-        let matched_rule = compiled_rule_matches(compiled_rule, region_text);
+        let matched_rule = compiled_rule_matches(compiled_rule, input, region_text);
         evaluated_rules.push(EvaluatedRule {
             id: rule.id.clone(),
             priority: rule.priority,
@@ -1082,6 +1086,16 @@ fn validate_manifest(manifest: &AgentManifest) -> Result<(), String> {
                 rule.id, OSC_STATUS_ENGINE_VERSION
             ));
         }
+        if manifest
+            .min_engine_version
+            .is_some_and(|version| version < GATE_REGION_ENGINE_VERSION)
+            && gates_name_a_region(&manifest_gate_from_rule(rule))
+        {
+            return Err(format!(
+                "rule {} uses a gate region but min_engine_version is below {}",
+                rule.id, GATE_REGION_ENGINE_VERSION
+            ));
+        }
         validate_rule_gate(rule, &mut complexity)
             .map_err(|err| format!("rule {} has invalid matcher gates: {err}", rule.id))?;
     }
@@ -1169,11 +1183,25 @@ fn validate_not_gate(
     Ok(())
 }
 
+fn gates_name_a_region(gate: &ManifestGate) -> bool {
+    gate.region.is_some()
+        || gate
+            .all
+            .iter()
+            .chain(&gate.any)
+            .chain(&gate.not_gate)
+            .any(gates_name_a_region)
+}
+
 fn validate_matcher_limits(
     gate: &ManifestGate,
     context: &str,
     complexity: &mut ManifestComplexity,
 ) -> Result<(), String> {
+    if let Some(region) = &gate.region {
+        validate_region_name(region)
+            .map_err(|err| format!("{context} uses invalid region: {err}"))?;
+    }
     let matcher_count = gate.contains.len() + gate.regex.len() + gate.line_regex.len();
     if matcher_count > MAX_MATCHERS_PER_GATE {
         return Err(format!(
@@ -1282,6 +1310,7 @@ fn manifest_matches_agent(manifest: &AgentManifest, agent: Agent) -> bool {
 
 fn manifest_gate_from_rule(rule: &ManifestRule) -> ManifestGate {
     ManifestGate {
+        region: None,
         all: rule.all.clone(),
         any: rule.any.clone(),
         not_gate: rule.not_gate.clone(),
@@ -1305,6 +1334,7 @@ fn compile_manifest(manifest: &AgentManifest) -> Result<Vec<CompiledRule>, Strin
 
 fn compile_gate(gate: &ManifestGate) -> Result<CompiledGate, String> {
     Ok(CompiledGate {
+        region: gate.region.clone(),
         all: gate
             .all
             .iter()
@@ -1338,9 +1368,25 @@ fn compile_gate(gate: &ManifestGate) -> Result<CompiledGate, String> {
     })
 }
 
-fn compiled_rule_matches(rule: &CompiledRule, text: &str) -> bool {
+fn compiled_rule_matches(rule: &CompiledRule, input: DetectionInput<'_>, text: &str) -> bool {
     let lower_text = text.to_lowercase();
-    compiled_gate_matches(&rule.gate, text, &lower_text)
+    compiled_gate_matches(&rule.gate, input, text, &lower_text)
+}
+
+/// A gate inside another one, on its own region when it names one.
+fn nested_gate_matches(
+    gate: &CompiledGate,
+    input: DetectionInput<'_>,
+    text: &str,
+    lower_text: &str,
+) -> bool {
+    match &gate.region {
+        Some(spec) => {
+            let text = region(input, spec);
+            compiled_gate_matches(gate, input, text, &text.to_lowercase())
+        }
+        None => compiled_gate_matches(gate, input, text, lower_text),
+    }
 }
 
 fn rule_evidence(rule: &ManifestRule, region_text: &str) -> RuleEvidence {
@@ -1365,7 +1411,12 @@ fn bounded_preview(text: &str) -> String {
     preview
 }
 
-fn compiled_gate_matches(gate: &CompiledGate, text: &str, lower_text: &str) -> bool {
+fn compiled_gate_matches(
+    gate: &CompiledGate,
+    input: DetectionInput<'_>,
+    text: &str,
+    lower_text: &str,
+) -> bool {
     if !gate
         .contains
         .iter()
@@ -1389,7 +1440,7 @@ fn compiled_gate_matches(gate: &CompiledGate, text: &str, lower_text: &str) -> b
     if !gate
         .all
         .iter()
-        .all(|nested| compiled_gate_matches(nested, text, lower_text))
+        .all(|nested| nested_gate_matches(nested, input, text, lower_text))
     {
         return false;
     }
@@ -1398,7 +1449,7 @@ fn compiled_gate_matches(gate: &CompiledGate, text: &str, lower_text: &str) -> b
         && !gate
             .any
             .iter()
-            .any(|nested| compiled_gate_matches(nested, text, lower_text))
+            .any(|nested| nested_gate_matches(nested, input, text, lower_text))
     {
         return false;
     }
@@ -1406,7 +1457,7 @@ fn compiled_gate_matches(gate: &CompiledGate, text: &str, lower_text: &str) -> b
     if gate
         .not_gate
         .iter()
-        .any(|nested| compiled_gate_matches(nested, text, lower_text))
+        .any(|nested| nested_gate_matches(nested, input, text, lower_text))
     {
         return false;
     }
@@ -1465,6 +1516,7 @@ fn region_count(spec: &str, name: &str) -> Option<usize> {
 const TOP_NON_EMPTY_LINES_ENGINE_VERSION: u32 = 3;
 const BLOCKED_REASON_ENGINE_VERSION: u32 = 4;
 const OSC_STATUS_ENGINE_VERSION: u32 = 5;
+const GATE_REGION_ENGINE_VERSION: u32 = 6;
 const MAX_TOP_REGION_LINE_COUNT: usize = u16::MAX as usize;
 
 fn top_region_count(spec: &str) -> Option<usize> {

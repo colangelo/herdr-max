@@ -229,6 +229,7 @@ pub(super) fn snapshot_with_completions(
                             italic: style.is_some_and(|style| style.italic),
                             icon: style.and_then(|style| style.icon.clone()),
                             value_fg: style.and_then(|style| style.value_fg.clone()),
+                            kind: None,
                         },
                     });
                 }
@@ -263,6 +264,10 @@ pub(super) fn snapshot_with_completions(
             value_fg: style
                 .filter(|_| chip.is_some())
                 .and_then(|style| style.value_fg.clone()),
+            kind: style
+                .map(|style| style.kind)
+                .filter(|kind| !kind.is_empty())
+                .map(str::to_owned),
         });
     }
     let tab_bar_styles = tab_bar_styles
@@ -273,6 +278,7 @@ pub(super) fn snapshot_with_completions(
                 || style.italic
                 || style.icon.is_some()
                 || style.value_fg.is_some()
+                || style.kind.is_some()
         })
         .then_some(tab_bar_styles);
     let tab_bar_look = chip.map(|chip| protocol::ClientTabBarLook {
@@ -1285,6 +1291,7 @@ mod tests {
                 bg: Some("#336699".into()),
                 italic: true,
                 value_fg: Some("#abcdef".into()),
+                kind: "text",
             },
             TabBarSegmentStyle::default(),
             TabBarSegmentStyle {
@@ -1293,6 +1300,7 @@ mod tests {
                 bg: Some("#ff0000".into()),
                 italic: false,
                 value_fg: None,
+                kind: "text",
             },
         ];
 
@@ -1319,6 +1327,7 @@ mod tests {
         );
         assert_eq!(styles[0].bg.as_deref(), Some("#336699"));
         assert!(styles[0].italic, "italic travels with the style");
+        assert_eq!(styles[0].kind.as_deref(), Some("text"));
         assert_eq!(styles[1], protocol::ClientTabBarStyle::default());
 
         // No colour anywhere: no fact.

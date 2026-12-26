@@ -59,7 +59,7 @@ RULE_KEYS = {
     "regex",
     "line_regex",
 }
-GATE_KEYS = {"all", "any", "not", "contains", "regex", "line_regex"}
+GATE_KEYS = {"region", "all", "any", "not", "contains", "regex", "line_regex"}
 STATES = {"idle", "working", "blocked", "unknown"}
 # Fork: why a blocked rule blocks (src/detect/mod.rs BlockedReason).
 BLOCKED_REASONS = {"question", "permission", "form", "other"}
@@ -195,8 +195,18 @@ def validate_manifest(path: Path, engine_version: int) -> dict:
             raise CheckError(
                 f"{path}: rule {rule['id']} region {region!r} requires min_engine_version 5"
             )
+        # Fork: a gate that reads another region (fork issue 575).
+        if min_engine < 6 and gates_name_a_region(rule):
+            raise CheckError(
+                f"{path}: rule {rule['id']} gate region requires min_engine_version 6"
+            )
 
     return manifest
+
+
+def gates_name_a_region(gate: dict) -> bool:
+    nested = [*gate.get("all", []), *gate.get("any", []), *gate.get("not", [])]
+    return any("region" in item or gates_name_a_region(item) for item in nested)
 
 
 def validate_answer_anchor(path: Path, manifest: dict) -> None:
@@ -243,16 +253,7 @@ def validate_rule(path: Path, index: int, rule: object, complexity: dict[str, in
     state = rule.get("state")
     if state is not None and state not in STATES:
         raise CheckError(f"{path}: rule {rule_id} has invalid state {state!r}")
-    region = rule.get("region", "whole_recent")
-    if not isinstance(region, str) or not REGION_RE.fullmatch(region):
-        raise CheckError(f"{path}: rule {rule_id} has invalid region {region!r}")
-    count_match = REGION_COUNT_RE.search(region)
-    if (
-        region.startswith("top_non_empty_lines(")
-        and count_match
-        and int(count_match.group(1)) > MAX_TOP_REGION_LINE_COUNT
-    ):
-        raise CheckError(f"{path}: rule {rule_id} has invalid region {region!r}")
+    validate_region(path, f"rule {rule_id}", rule.get("region", "whole_recent"))
     if "blocked_reason" in rule:
         if rule["blocked_reason"] not in BLOCKED_REASONS:
             raise CheckError(f"{path}: rule {rule_id} has invalid blocked_reason {rule['blocked_reason']!r}")
@@ -264,6 +265,18 @@ def validate_rule(path: Path, index: int, rule: object, complexity: dict[str, in
         if rule.get("visible_idle") or rule.get("visible_blocker") or rule.get("visible_working"):
             raise CheckError(f"{path}: rule {rule_id} skip_state_update cannot set visible flags")
     validate_gate(path, f"rule {rule_id}", rule, require_positive=True, depth=0, complexity=complexity)
+
+
+def validate_region(path: Path, label: str, region: object) -> None:
+    if not isinstance(region, str) or not REGION_RE.fullmatch(region):
+        raise CheckError(f"{path}: {label} has invalid region {region!r}")
+    count_match = REGION_COUNT_RE.search(region)
+    if (
+        region.startswith("top_non_empty_lines(")
+        and count_match
+        and int(count_match.group(1)) > MAX_TOP_REGION_LINE_COUNT
+    ):
+        raise CheckError(f"{path}: {label} has invalid region {region!r}")
 
 
 def validate_gate(
@@ -324,6 +337,8 @@ def validate_nested_gate(
         raise CheckError(f"{path}: {label} must be a table")
     if not require_positive and not has_any_matcher(gate):
         raise CheckError(f"{path}: {label} must contain a matcher")
+    if "region" in gate:
+        validate_region(path, label, gate["region"])
     validate_gate(path, label, gate, require_positive=require_positive, depth=depth, complexity=complexity)
 
 

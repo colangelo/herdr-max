@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 /// two blanks follow it, as after the icon of a `tab_bar_right` entry.
 pub(super) const WORK_ICON: &str = "\u{f00d6}"; // nf-md-briefcase
 pub(super) const TODO_ICON: &str = "\u{f0135}"; // nf-md-checkbox_marked_outline
-const BELL_ICON: &str = "\u{f009a}"; // nf-md-bell
+pub(super) const BELL_ICON: &str = "\u{f009a}"; // nf-md-bell
 
 /// A space's name, icon and colour, from the snapshot of its own server.
 pub(super) struct SpaceLook<'a> {
@@ -50,7 +50,7 @@ impl<'a> SpaceLook<'a> {
     }
 }
 
-fn capped(count: usize) -> String {
+pub(super) fn capped(count: usize) -> String {
     match count {
         0..=99 => count.to_string(),
         _ => "99+".to_owned(),

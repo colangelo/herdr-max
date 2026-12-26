@@ -1281,6 +1281,16 @@
           "description": "Hide the tab row when the workspace has one tab."
         },
         {
+          "key": "ui.tab_bar_style",
+          "type": "enum",
+          "default": "\"classic\"",
+          "description": "Look of the tab bar. `coins` draws every tab as a round coin with its number, on the colour of its agent's state, with its name behind it. The agents that wait for you and the open tasks sit in the middle, and the status entries of `tab_bar_right` give up detail before the tabs do. Reloads live.",
+          "values": [
+            "classic",
+            "coins"
+          ]
+        },
+        {
           "key": "ui.tab_bar_position",
           "type": "enum",
           "default": "\"top\"",
