@@ -319,3 +319,34 @@ fn a_pick_in_the_field_counts_in_go_to_too() {
         Some("ws_2")
     );
 }
+
+#[test]
+fn go_to_takes_the_state_words_and_selects_the_agent() {
+    let mut projected = spaces(&[("core", "/a"), ("site", "/b"), ("shell", "/c")]);
+    let agents = [("1", AgentStatus::Idle, 1), ("2", AgentStatus::Blocked, 2)];
+    projected.agents = super::background_order::machine("boot", &agents, "").agents;
+    for agent in &mut projected.agents {
+        let number = std::mem::take(&mut agent.pane_id);
+        agent.pane_id = format!("pane_{number}");
+        agent.workspace_id = format!("ws_{number}");
+        agent.tab_id = format!("tab_{number}");
+    }
+    let mut state = state_at(None, projected);
+    assert_eq!(listed(&mut state, "@b"), ["ws_2"]);
+    assert_eq!(listed(&mut state, "!@b"), ["ws_1"], "a shell has no state");
+    assert_eq!(listed(&mut state, "@b core"), [""; 0]);
+    assert_eq!(listed(&mut state, "@b site"), ["ws_2"]);
+
+    state.open_navigator_overlay();
+    state.handle_input_bytes(b"@b site");
+    let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_ref() else {
+        panic!("expected the navigator");
+    };
+    let rows =
+        render::client_navigator_rows(&state.endpoints, &state.active_endpoint_id, navigator);
+    let at = super::super::aggregate_navigation::navigator_selected_index(&rows, navigator);
+    assert!(matches!(
+        &rows[at.expect("a selection")].target,
+        ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_2"
+    ));
+}

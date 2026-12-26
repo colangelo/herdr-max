@@ -336,6 +336,9 @@ impl ClientShellState {
         target: &ClientNavigatorTarget,
         now: SystemTime,
     ) {
+        // Who is blocked now says nothing about who will be next time.
+        let (_, query) = super::state_words::StateWords::split(query);
+        let query = query.as_str();
         if normalized(query).is_empty() {
             return;
         }

@@ -792,3 +792,54 @@ fn the_command_palette_lists_and_runs_the_action() {
     keys(&mut state, b"\r");
     assert!(open(&state));
 }
+
+// R11
+
+#[test]
+fn a_state_keeps_the_agents_in_it_and_their_spaces_and_selects_the_agent() {
+    let mut snapshot = local();
+    if let Some(facts) = snapshot.resource_facts.as_mut() {
+        facts.background_count = Some([("direction".to_owned(), 1)].into_iter().collect());
+    }
+    let mut state = state_of(&config(false), snapshot);
+    keys(&mut state, OPEN);
+    for (query, expected) in [
+        ("@b", vec!["infra"]),
+        ("@w", vec!["herdr-core"]),
+        ("@bg", vec!["direction"]),
+        ("@i", vec![]),
+        ("@w @b core", vec!["herdr-core"]),
+        ("@b core", vec![]),
+        ("!@bg !@b", vec!["herdr-core"]),
+    ] {
+        keys(&mut state, b"\x15");
+        keys(&mut state, query.as_bytes());
+        let listed = expected.iter().map(|name| format!("space_{name}"));
+        assert_eq!(spaces(&mut state), listed.collect::<Vec<_>>(), "{query}");
+        assert_eq!(agents(&mut state), expected, "{query}");
+        let first = expected.first().map(|name| (*name).to_owned());
+        assert_eq!(selected(&mut state), Vec::from_iter(first), "{query}");
+    }
+    keys(&mut state, b"\x15@b");
+    assert_eq!(focused(&keys(&mut state, b"\r")), ["infra"]);
+}
+
+#[test]
+fn the_field_hints_at_the_states_and_a_lone_at_hides_nothing() {
+    let mut state = one(false);
+    keys(&mut state, OPEN);
+    keys(&mut state, b"@");
+    assert_eq!(sidebar(&mut state)[0], " ⌕ @b w d i bg");
+    assert_eq!(agents(&mut state).len(), 3);
+    keys(&mut state, b"w");
+    assert_eq!(sidebar(&mut state)[0], " ⌕ @working");
+    keys(&mut state, b"\x1b[D");
+    assert_eq!(
+        sidebar(&mut state)[0],
+        " ⌕ @w",
+        "the caret is not at the end"
+    );
+    keys(&mut state, b"\x1b[C");
+    keys(&mut state, b" ");
+    assert_eq!(sidebar(&mut state)[0], " ⌕ @w");
+}

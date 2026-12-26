@@ -39,6 +39,8 @@ A command with no key shows `unset` and still runs from the bar. The bar reads t
 
 `prefix+ctrl+k` (`keys.sidebar_search`) focuses the search field on top of the sidebar. Type to filter: the Spaces list and the Agents panel show only what matches, best match first, over every machine. Every word you type has to match, and a space or an agent matches by its name, title, branch, folder, or machine. A collapsed group or machine and an agent view do not hide a match. A list without one says `no match`.
 
+`@` and a state keeps only the agents in that state, and the spaces that hold one: `@blocked`, `@working` (or `@running`), `@done` (or `@unread`: finished, and you have not looked yet), `@idle`, and `@background` (or `@bg`: the turn is over, and work it launched still runs). The first letters are enough, so `@b` is `@blocked` and `@ba` is `@background`. Two states mean either one (`@b @d`), `!` leaves a state out (`!@i`), and words next to them still have to match (`@w core`). With a state in the query the first agent is selected, so `@b` and `Enter` go to an agent that waits for you.
+
 A key without the prefix can open it too, next to the default: `sidebar_search = ["ctrl+/", "prefix+ctrl+k"]`. Pressing it again closes the field. `ctrl+/` needs a terminal with the kitty keyboard protocol (Ghostty, kitty, WezTerm, recent iTerm2); others send it as `ctrl+_`, which goes to the pane as before.
 
 - `Up`/`Down`, `ctrl+k`/`ctrl+j` and `ctrl+p`/`ctrl+n` move through the spaces and then the agents, and wrap around.
@@ -186,7 +188,7 @@ The full keymap and the binding syntax live in the [keybinding reference](/docs/
 
 The Goto picker (`prefix+g`) lists each agent or terminal on its own row, grouped by workspace, and draws each workspace's icon and colour as the sidebar does. Split tabs never hide their panes behind another row. Click a row or press Enter to jump directly to it.
 
-It searches like the [sidebar search](#sidebar-search): type at once to search names, agent kinds, tabs, workspaces, branches, or paths, and the best match is selected. `Up`/`Down`, `ctrl+k`/`ctrl+j` and `ctrl+p`/`ctrl+n` move through the rows, `ctrl+,`/`ctrl+.` through the agents only, and both wrap around. `Esc` clears the search, and closes the picker when it is already empty.
+It searches like the [sidebar search](#sidebar-search): type at once to search names, agent kinds, tabs, workspaces, branches, or paths, and the best match is selected. The state words (`@blocked`, `!@idle`, …) work here too. `Up`/`Down`, `ctrl+k`/`ctrl+j` and `ctrl+p`/`ctrl+n` move through the rows, `ctrl+,`/`ctrl+.` through the agents only, and both wrap around. `Esc` clears the search, and closes the picker when it is already empty.
 
 `Tab` switches between typing and the list keys. There `j/k` move too, Left/Right jumps to the first agent or terminal in the previous/next workspace section without wrapping, `b/w/i/d` filter blocked, working, idle, or done agents, `a` shows all terminals again, and `/` or `Tab` goes back to typing. The selected destination's location and path appear below the list. When the list overflows, use the mouse wheel, click the scrollbar track, or drag its thumb to scroll without opening a destination.
 

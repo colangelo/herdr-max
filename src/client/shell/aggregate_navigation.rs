@@ -2,6 +2,8 @@
 
 use super::search_rank::{quality, score, Field, FieldKind};
 use super::search_use::UseKey;
+use super::state_presentation::Background;
+use super::state_words::StateWords;
 use super::*;
 use crate::protocol::{ClientShellAgent, ClientShellPane, ClientShellTab, ClientShellWorkspace};
 
@@ -404,7 +406,8 @@ pub(super) fn navigator_rows(
     active_endpoint_id: &ClientEndpointId,
     navigator: &ClientNavigatorOverlay,
 ) -> Vec<ClientNavigatorRow> {
-    let query = navigator.query.trim();
+    let (states, words) = StateWords::split(&navigator.query);
+    let query = words.as_str();
     let filter = |status| match navigator.filter {
         Some(ClientNavigatorFilter::Blocked) => status == crate::api::schema::AgentStatus::Blocked,
         Some(ClientNavigatorFilter::Working) => status == crate::api::schema::AgentStatus::Working,
@@ -413,7 +416,7 @@ pub(super) fn navigator_rows(
         None => true,
     };
     let searching = !query.is_empty();
-    let filtering = navigator.filter.is_some() || searching;
+    let filtering = navigator.filter.is_some() || states.any() || searching;
     // The link picker offers only the active server's panes: a todo links
     // within the server it lives on.
     let linking = navigator.purpose == ClientNavigatorPurpose::TodoLink;
@@ -546,7 +549,13 @@ pub(super) fn navigator_rows(
                             .as_deref()
                             .or(pane.cwd.as_deref())
                             .unwrap_or_default();
-                        if !filter(status) {
+                        let admitted = !states.any()
+                            || agent.is_some()
+                                && states.admit(
+                                    status,
+                                    Background::from_snapshot(snapshot, &pane.pane_id),
+                                );
+                        if !filter(status) || !admitted {
                             continue;
                         }
                         let pane_quality = pane_quality(query, &label, tab, pane, agent);
@@ -588,7 +597,10 @@ pub(super) fn navigator_rows(
                 }
                 if !filtering
                     || !children.is_empty()
-                    || (navigator.filter.is_none() && searching && workspace_matches)
+                    || (navigator.filter.is_none()
+                        && !states.any()
+                        && searching
+                        && workspace_matches)
                 {
                     let mut group = vec![ClientNavigatorRow {
                         depth: depth_offset,
@@ -624,7 +636,7 @@ pub(super) fn navigator_rows(
             .into_iter()
             .flat_map(|(_, group)| group)
             .collect::<Vec<_>>();
-        if !filtering || endpoint_query_matches || !endpoint_rows.is_empty() {
+        if !filtering || endpoint_query_matches && !states.any() || !endpoint_rows.is_empty() {
             if federated {
                 rows.push(ClientNavigatorRow {
                     depth: 0,
@@ -657,15 +669,17 @@ pub(super) fn navigator_selected_index(
         return rows.iter().position(|row| row.target == *target);
     }
     // The best match, as in the sidebar search; the first of equals. A machine
-    // that is not online cannot be gone to, and a link needs a pane.
-    let linking = navigator.purpose == ClientNavigatorPurpose::TodoLink;
+    // that is not online cannot be gone to, and a link needs a pane, as does
+    // who asks for a state.
+    let panes_only = navigator.purpose == ClientNavigatorPurpose::TodoLink
+        || StateWords::split(&navigator.query).0.any();
     let is_pane =
         |row: &ClientNavigatorRow| matches!(row.target, ClientNavigatorTarget::Pane { .. });
     let mut best: Option<(usize, f64)> = None;
     for (index, row) in rows.iter().enumerate() {
         if row.score > best.map_or(0.0, |(_, score)| score)
             && !row.stale
-            && (is_pane(row) || !linking)
+            && (is_pane(row) || !panes_only)
         {
             best = Some((index, row.score));
         }

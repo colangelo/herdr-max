@@ -1295,7 +1295,7 @@ fn render_navigator_overlay(
     } else {
         "search panes"
     };
-    let used = if let Some(filter) = n.filter.filter(|_| !n.search_focused) {
+    let mut used = if let Some(filter) = n.filter.filter(|_| !n.search_focused) {
         let status = navigator_filter_status(filter);
         let chip = format!(
             "{} {}",
@@ -1339,6 +1339,14 @@ fn render_navigator_overlay(
     } else {
         None
     };
+    if n.search_focused {
+        used += super::sidebar_search::render_state_hint(
+            b,
+            Rect::new(text_x, i.y, text_room.saturating_sub(1), 1),
+            &n.query,
+            Style::default().fg(p.overlay0).bg(p.panel_bg),
+        );
+    }
     // Over the empty field, which the editor has cleared.
     if n.query.is_empty() && n.filter.is_none() {
         put_text(

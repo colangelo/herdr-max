@@ -6,9 +6,11 @@
 //! the results in place of their lists.
 
 use super::move_picker::{list_chord, Chord};
-use super::render::put_text;
+use super::render::{display_width, put_text};
 use super::search_rank::{quality, score, Field, FieldKind};
 use super::search_use::{SearchUseAt, UseKey};
+use super::state_presentation::Background;
+use super::state_words::{self, StateWords};
 use super::*;
 use crate::protocol::{ClientShellAgent, ClientShellPane, ClientShellTab, CursorState};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -178,14 +180,21 @@ impl SidebarSearch {
         };
     }
 
-    /// Selects the first result when the selected one is gone.
+    /// Selects the first result when the selected one is gone. Who asks for a
+    /// state looks for an agent, so there that is the first agent.
     fn settle(&mut self) {
         let gone = self
             .selected
             .as_ref()
             .is_none_or(|selected| !self.results.targets().any(|target| target == selected));
         if gone {
-            self.selected = self.results.targets().next().cloned();
+            let (states, _) = StateWords::split(&self.query);
+            let agent = self.results.agents.iter().find(|row| row.online);
+            self.selected = agent
+                .filter(|_| states.any())
+                .map(|row| &row.target)
+                .or_else(|| self.results.targets().next())
+                .cloned();
             self.scroll.reveal = true;
         }
     }
@@ -420,8 +429,30 @@ pub(super) fn render_field(
                 &search.query,
                 Style::default().fg(palette.text),
             );
+            render_state_hint(buffer, text, &search.query, dim);
         }
         None => put_text(buffer, text.x, text.y, text.width, PLACEHOLDER, dim),
+    }
+}
+
+/// What is left of a state word, at the caret, when that is at the end of the
+/// query and `area` has room for it. Returns its width.
+pub(super) fn render_state_hint(
+    buffer: &mut Buffer,
+    area: Rect,
+    query: &TextEditor,
+    style: Style,
+) -> u16 {
+    let at = display_width(query);
+    if query.viewport(area.width).1 != at {
+        return 0;
+    }
+    match state_words::hint(query).map(|hint| (hint, display_width(hint))) {
+        Some((hint, width)) if at + width <= area.width => {
+            put_text(buffer, area.x + at, area.y, width, hint, style);
+            width
+        }
+        _ => 0,
     }
 }
 
@@ -567,6 +598,30 @@ impl ClientShellState {
     }
 
     fn search_results(&self, query: &str, search_use: &SearchUseAt) -> SearchResults {
+        let (states, words) = StateWords::split(query);
+        let query = words.as_str();
+        let admitted = |snapshot: &ClientShellSnapshot, agent: &ClientShellAgent| {
+            !states.any()
+                || states.admit(
+                    agent.agent_status,
+                    Background::from_snapshot(snapshot, &agent.pane_id),
+                )
+        };
+        // The spaces that hold an agent in a state the query asks for.
+        let holding = self
+            .endpoints
+            .iter()
+            .enumerate()
+            .filter(|_| states.any())
+            .filter_map(|(index, endpoint)| Some((index, endpoint.snapshot.as_deref()?)))
+            .flat_map(|(index, snapshot)| {
+                let agents = snapshot.agents.iter();
+                agents
+                    .filter(move |agent| admitted(snapshot, agent))
+                    .map(move |agent| (index, agent.workspace_id.as_str()))
+            })
+            .collect::<HashSet<_>>();
+
         let several = self.endpoints.len() > 1;
         let machine = |endpoint: &'_ ClientShellEndpoint| several.then(|| endpoint.label.clone());
         let online = |endpoint: &ClientShellEndpoint| {
@@ -580,6 +635,9 @@ impl ClientShellState {
                 continue;
             };
             let workspace = &snapshot.workspaces[entry.index];
+            if states.any() && !holding.contains(&(index, workspace.workspace_id.as_str())) {
+                continue;
+            }
             let target = SearchTarget::Space {
                 endpoint_id: endpoint.endpoint_id.clone(),
                 workspace_id: workspace.workspace_id.clone(),
@@ -639,9 +697,13 @@ impl ClientShellState {
                 continue;
             }
             let endpoint = &self.endpoints[index];
-            let Some(lookup) = &lookups[index] else {
+            let (Some(lookup), Some(snapshot)) = (&lookups[index], endpoint.snapshot.as_deref())
+            else {
                 continue;
             };
+            if !admitted(snapshot, agent) {
+                continue;
+            }
             let target = SearchTarget::Pane {
                 endpoint_id: endpoint.endpoint_id.clone(),
                 pane_id: agent.pane_id.clone(),

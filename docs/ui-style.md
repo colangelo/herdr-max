@@ -107,6 +107,7 @@ The field on top of the sidebar, under `ui.sidebar_search` or while it is in use
 - **Not in use:** the icon and the word are `overlay0`.
 - **In use:** the icon is bold `accent`, the query is `text`, and the caret is the terminal's. The word
   `search` stays, dim, until something is typed.
+- **State word:** what is left of the word being typed (`@w` + `orking`) follows it in `overlay0`.
 - **Results:** the rows of the list they stand in for, flat, with the jump number only where the key
   reaches it. The count in a section header is the number of results.
 - **Selected result:** the background of the sidebar's cursor row. The focused space or agent keeps its
