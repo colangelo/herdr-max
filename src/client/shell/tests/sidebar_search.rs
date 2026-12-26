@@ -568,6 +568,41 @@ fn the_keys_move_across_the_lists_and_open_the_result() {
     assert_eq!(focused(&keys(&mut state, b"\r")), ["space_herdr-core"]);
 }
 
+/// Fork issue 564.
+#[test]
+fn ctrl_comma_and_period_step_through_the_agents_only() {
+    // As the kitty keyboard protocol sends them.
+    const PREVIOUS: &[u8] = b"\x1b[44;5u";
+    const NEXT: &[u8] = b"\x1b[46;5u";
+    let mut state = one(false);
+    keys(&mut state, OPEN);
+    keys(&mut state, b"herdr");
+    assert_eq!(selected(&mut state), ["space_herdr-core"]);
+    for (key, expected) in [
+        (NEXT, "herdr-core"),
+        (NEXT, "infra"),
+        (NEXT, "herdr-core"),
+        (PREVIOUS, "infra"),
+        (PREVIOUS, "herdr-core"),
+        (UP, "space_herdr-core"),
+        (PREVIOUS, "infra"),
+    ] {
+        let outcome = keys(&mut state, key);
+        assert!(outcome.actions.is_empty(), "nothing reaches the pane");
+        assert_eq!(selected(&mut state), [expected], "{key:?}");
+    }
+    assert_eq!(focused(&keys(&mut state, b"\r")), ["infra"]);
+
+    // Without the modifier they are text, and with no match nothing moves.
+    keys(&mut state, OPEN);
+    keys(&mut state, b"a.b,c");
+    keys(&mut state, NEXT);
+    keys(&mut state, PREVIOUS);
+    let shown = sidebar(&mut state).join("\n");
+    assert!(shown.contains("a.b,c"), "{shown}");
+    assert!(selected(&mut state).is_empty());
+}
+
 #[test]
 fn enter_and_esc_close_an_empty_field_and_esc_clears_first() {
     let mut state = one(false);

@@ -44,8 +44,13 @@ pub(crate) fn read(root: &Path) -> RepoSettings {
     };
     let table = match text.parse::<toml::Table>() {
         Ok(table) => table,
+        // Where, not what: the parser's message can name a key of the file.
         Err(error) => {
-            return RepoSettings::unusable(format!("not valid TOML: {}", error.message()))
+            let line = error
+                .span()
+                .and_then(|span| text.get(..span.start))
+                .map_or(1, |before| before.matches('\n').count() + 1);
+            return RepoSettings::unusable(format!("not valid TOML, line {line}"));
         }
     };
     let space = match table.get("space") {
@@ -234,6 +239,7 @@ mod tests {
             "[space]\nname = \"\"\ncolor = 3\n",
             "space = \"secret-value\"\n",
             "secret-value\n",
+            "[space]\nsecret-value = 1\nsecret-value = 2\n",
         ] {
             std::fs::write(root.file(), text).unwrap();
             let settings = read(&root.0);

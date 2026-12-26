@@ -42,6 +42,7 @@ A command with no key shows `unset` and still runs from the bar. The bar reads t
 A key without the prefix can open it too, next to the default: `sidebar_search = ["ctrl+/", "prefix+ctrl+k"]`. Pressing it again closes the field. `ctrl+/` needs a terminal with the kitty keyboard protocol (Ghostty, kitty, WezTerm, recent iTerm2); others send it as `ctrl+_`, which goes to the pane as before.
 
 - `Up`/`Down`, `ctrl+k`/`ctrl+j` and `ctrl+p`/`ctrl+n` move through the spaces and then the agents, and wrap around.
+- `ctrl+,`/`ctrl+.` move through the agents only, and wrap around. Like `ctrl+/`, they need a terminal with the kitty keyboard protocol. A plain `,` or `.` is part of the query.
 - `Enter` goes to the selected result and closes the field. With an empty query it only closes it.
 - `Esc` clears the query, and closes the field when it is already empty. The prefix closes the field and starts a prefix command.
 - Click the field to focus it and a result to go to it. A click anywhere else closes the field and does what it always does.
