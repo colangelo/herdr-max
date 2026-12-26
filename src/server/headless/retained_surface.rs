@@ -42,15 +42,56 @@ fn patch_row_changed(frame: &FrameData, row: &protocol::PaneSurfacePatchRow) -> 
     Some(frame.cells[start..end] != row.cells)
 }
 
+/// The wire colours and modifier of one cell once its pane's look is applied.
+type CellLook = (u32, u32, u16);
+
+fn cell_look(
+    cell: &protocol::CellData,
+    appearance: Option<&mut crate::ui::PaneCellAppearance<'_>>,
+) -> CellLook {
+    let Some(appearance) = appearance else {
+        return (cell.fg, cell.bg, cell.modifier);
+    };
+    let (fg, bg, modifier) = appearance.restyle(
+        protocol::u32_to_color(cell.fg),
+        protocol::u32_to_color(cell.bg),
+        ratatui::style::Modifier::from_bits_retain(cell.modifier),
+    );
+    (
+        protocol::color_to_u32(fg),
+        protocol::color_to_u32(bg),
+        modifier.bits(),
+    )
+}
+
+fn shows(existing: &protocol::CellData, desired: &protocol::CellData, look: CellLook) -> bool {
+    let protocol::CellData {
+        symbol,
+        fg,
+        bg,
+        modifier,
+        skip,
+        hyperlink,
+    } = existing;
+    (*fg, *bg, *modifier) == look
+        && *skip == desired.skip
+        && *hyperlink == desired.hyperlink
+        && *symbol == desired.symbol
+}
+
+/// The spans of `patch` that differ from `frame`, with the pane's look applied
+/// so they match what the full renderer draws.
 fn changed_rows(
     frame: &FrameData,
     area: protocol::SurfaceRect,
     patch: &crate::pane::TerminalDirtyPatch,
+    mut appearance: Option<crate::ui::PaneCellAppearance<'_>>,
 ) -> Option<Vec<protocol::PaneSurfacePatchRow>> {
     if !rect_fits_frame(area, frame) {
         return None;
     }
     let mut rows = Vec::new();
+    let mut looks = Vec::with_capacity(usize::from(area.width));
     for (local_y, cells) in &patch.rows {
         if *local_y >= area.height {
             continue;
@@ -64,15 +105,22 @@ fn changed_rows(
         let frame_end = frame_start.checked_add(width)?;
         let existing = frame.cells.get(frame_start..frame_end)?;
         let desired = &cells[..width];
+        looks.clear();
+        looks.extend(
+            desired
+                .iter()
+                .map(|cell| cell_look(cell, appearance.as_mut())),
+        );
+        let unchanged = |x: usize| shows(&existing[x], &desired[x], looks[x]);
         let mut offset = 0;
         while offset < width {
-            if existing[offset] == desired[offset] {
+            if unchanged(offset) {
                 offset += 1;
                 continue;
             }
             let start = offset;
             offset += 1;
-            while offset < width && existing[offset] != desired[offset] {
+            while offset < width && !unchanged(offset) {
                 offset += 1;
             }
             // Include the following cell so a wide-to-narrow (or
@@ -82,12 +130,45 @@ fn changed_rows(
             rows.push(protocol::PaneSurfacePatchRow {
                 x: area.x.checked_add(u16::try_from(start).ok()?)?,
                 y,
-                cells: desired[start..end].to_vec(),
+                cells: desired[start..end]
+                    .iter()
+                    .zip(&looks[start..end])
+                    .map(|(cell, &(fg, bg, modifier))| protocol::CellData {
+                        fg,
+                        bg,
+                        modifier,
+                        ..cell.clone()
+                    })
+                    .collect(),
             });
             offset = end;
         }
     }
     Some(rows)
+}
+
+/// How the full renderer would restyle this pane's cells, see `render_panes`.
+fn pane_cell_appearance<'a>(
+    app: &'a app::App,
+    pane: &protocol::PaneSurfacePane,
+) -> Option<crate::ui::PaneCellAppearance<'a>> {
+    let multi_pane = app
+        .parse_pane_id(&pane.pane_id)
+        .and_then(|(workspace_index, pane_id)| {
+            let workspace = app.state.workspaces.get(workspace_index)?;
+            let tab = workspace
+                .tabs
+                .get(workspace.find_tab_index_for_pane(pane_id)?)?;
+            Some(tab.layout.pane_count() > 1)
+        })
+        .unwrap_or(false);
+    crate::ui::PaneCellAppearance::new(
+        &app.state.pane_appearance,
+        pane.focused,
+        multi_pane,
+        &app.state.palette,
+        &app.state.host_terminal_theme,
+    )
 }
 
 fn retained_scrollbar_patch(
@@ -397,9 +478,12 @@ impl HeadlessServer {
                 }
                 refresh_graphics |= collected_pane.graphics_may_have_placements;
                 let previous_pane = pane.clone();
-                let Some(rows) =
-                    changed_rows(&surface.frame, pane.inner_rect, &collected_pane.patch)
-                else {
+                let Some(rows) = changed_rows(
+                    &surface.frame,
+                    pane.inner_rect,
+                    &collected_pane.patch,
+                    pane_cell_appearance(&self.app, pane),
+                ) else {
                     fallback!("invalid_patch");
                 };
                 patch_rows.extend(rows);
@@ -650,6 +734,7 @@ mod tests {
                 height: 1,
             },
             &patch,
+            None,
         )
         .expect("valid patch");
 
@@ -687,6 +772,7 @@ mod tests {
                 height: 1,
             },
             &patch,
+            None,
         )
         .expect("valid patch");
 
@@ -723,6 +809,7 @@ mod tests {
                 height: 2,
             },
             &patch,
+            None,
         )
         .expect("valid patch");
 
