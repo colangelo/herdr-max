@@ -77,6 +77,10 @@ pub(crate) struct FakeConfig {
     /// that asks for it, as herdr-core#1 does (fork issue 523); the test
     /// sends the RESIZE frames itself.
     pub resize_notifications: bool,
+    /// The core has `size_control` (fork issue 525): `hello` lists it and
+    /// `terminal.attach` answers yes to an attach that asks for it. The test
+    /// sends the SIZE_CONTROL frames itself.
+    pub size_control: bool,
 }
 
 /// What a test's `machine.exec` handler is: the call's params in, core's
@@ -109,6 +113,7 @@ impl Default for FakeConfig {
             run_reply_without_pid: false,
             attach_answers_finished: false,
             resize_notifications: false,
+            size_control: false,
         }
     }
 }
@@ -250,6 +255,15 @@ impl FakeCore {
         let mut payload = cols.to_le_bytes().to_vec();
         payload.extend_from_slice(&rows.to_le_bytes());
         self.send(Frame::new(channel, kind::RESIZE, payload));
+    }
+
+    /// Says the same as a SIZE_CONTROL frame does on an attach with
+    /// `size_control` (fork issue 525), with herdr leading.
+    pub(crate) fn send_size_control(&self, channel: u32, cols: u16, rows: u16) {
+        let mut payload = cols.to_le_bytes().to_vec();
+        payload.extend_from_slice(&rows.to_le_bytes());
+        payload.push(1);
+        self.send(Frame::new(channel, kind::SIZE_CONTROL, payload));
     }
 
     /// Ends stream `channel` with `reason` (a JSON finished record, or empty
@@ -659,6 +673,10 @@ fn answer(
                 json!({"channel": channel, "automatic_input": true, "terminal": terminal});
             if config.resize_notifications && params["resize_notifications"] == true {
                 answer["resize_notifications"] = json!(true);
+            }
+            if config.size_control && params["size_control"] == true {
+                answer["size_control"] = json!(true);
+                answer["resize_notifications"] = json!(false);
             }
             (Ok(answer), paint)
         }

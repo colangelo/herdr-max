@@ -742,6 +742,16 @@ impl PaneIo {
         }
     }
 
+    /// A core pane whose grid takes its sizes from core's stream (fork issue
+    /// 556).
+    #[cfg(unix)]
+    pub(super) fn sizes_in_stream(&self) -> Option<&core_backend::CorePaneIo> {
+        match self {
+            PaneIo::Core(core) if core.sizes_in_stream() => Some(core),
+            _ => None,
+        }
+    }
+
     /// The grid size for herdr's rect, which a followed core size outranks
     /// while the rect is unchanged (rex-viewer D3).
     #[cfg(unix)]

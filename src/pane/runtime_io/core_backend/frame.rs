@@ -17,6 +17,7 @@ pub(crate) mod kind {
     pub(crate) const RESIZE: u8 = 3;
     pub(crate) const FACTS: u8 = 5;
     pub(crate) const AUTOMATIC_INPUT: u8 = 6;
+    pub(crate) const SIZE_CONTROL: u8 = 7;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
