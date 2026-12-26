@@ -176,7 +176,6 @@ impl ClientShellConfig {
             host_background: None,
             sidebar_overflow: config.ui.sidebar_overflow,
             bar_style: config.ui.bar_style,
-            tab_bar_style: config.ui.tab_bar_style,
             sidebar_search: config.ui.sidebar_search,
             sidebar_fog: config.sidebar_fog().0,
             sidebar_fog_tint: config.sidebar_fog().1,
@@ -471,7 +470,6 @@ impl ClientShellConfig {
                     .map(crate::config::parse_color);
                 self.sidebar_overflow = config.ui.sidebar_overflow;
                 self.bar_style = config.ui.bar_style;
-                self.tab_bar_style = config.ui.tab_bar_style;
                 self.sidebar_search = config.ui.sidebar_search;
                 self.sidebar_fog = config.sidebar_fog().0;
                 self.sidebar_fog_tint = config.sidebar_fog().1;

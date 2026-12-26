@@ -123,11 +123,6 @@ pub struct ClientTabBarStyle {
     /// Value text colour for the chip look (fork issue 508).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_fg: Option<String>,
-    /// What the entry shows, by its `type` in `tab_bar_right` (`load`, `cpu`,
-    /// ...), so a client can shorten it (fork issue 569). An unknown one is
-    /// only text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,7 +288,6 @@ mod tests {
                     italic: false,
                     icon: None,
                     value_fg: None,
-                    kind: None,
                 },
                 ClientTabBarStyle::default(),
                 ClientTabBarStyle {
@@ -302,7 +296,6 @@ mod tests {
                     italic: false,
                     icon: None,
                     value_fg: None,
-                    kind: None,
                 },
             ]
         );

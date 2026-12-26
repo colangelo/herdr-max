@@ -490,23 +490,6 @@ impl TabBarRightEntryConfig {
             Self::Invalid { .. } => None,
         }
     }
-
-    /// The entry's `type`, as the config writes it.
-    pub(crate) fn kind_name(&self) -> &'static str {
-        match self {
-            Self::Zoom { .. } => "zoom",
-            Self::Hostname { .. } => "hostname",
-            Self::Datetime { .. } => "datetime",
-            Self::Text { .. } => "text",
-            Self::Command { .. } => "command",
-            Self::Load { .. } => "load",
-            Self::Uptime { .. } => "uptime",
-            Self::Memory { .. } => "memory",
-            Self::Cpu { .. } => "cpu",
-            Self::Notification { .. } => "notification",
-            Self::Invalid { .. } => "",
-        }
-    }
 }
 
 pub(crate) fn parse_tab_bar_datetime_format(
