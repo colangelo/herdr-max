@@ -241,7 +241,8 @@ impl ClientShellState {
     ) {
         let mut navigator = ClientNavigatorOverlay {
             query: TextEditor::default(),
-            search_focused: false,
+            // Ready to type, as the sidebar search (fork issue 566).
+            search_focused: true,
             selected: None,
             scroll: 0,
             filter: None,
@@ -292,9 +293,41 @@ impl ClientShellState {
         }
         let selected =
             super::aggregate_navigation::navigator_selected_index(&rows, navigator).unwrap_or(0);
-        let next =
-            (selected as isize + delta).clamp(0, rows.len().saturating_sub(1) as isize) as usize;
+        // One step wraps around, as in the sidebar search; a jump stops.
+        let last = rows.len() - 1;
+        let next = match delta {
+            1 if selected >= last => 0,
+            -1 if selected == 0 => last,
+            _ => selected.saturating_add_signed(delta).min(last),
+        };
         navigator.selected = Some(rows[next].target.clone());
+    }
+
+    /// The next or previous row with an agent, wrapping around.
+    fn move_navigator_agent(&mut self, forward: bool) {
+        let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() else {
+            return;
+        };
+        let rows =
+            render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, navigator);
+        let selected = super::aggregate_navigation::navigator_selected_index(&rows, navigator);
+        let agents = || {
+            rows.iter()
+                .enumerate()
+                .filter(|(_, row)| row.agent && !row.stale)
+        };
+        let next = if forward {
+            agents()
+                .find(|(index, _)| selected.is_none_or(|selected| *index > selected))
+                .or_else(|| agents().next())
+        } else {
+            agents()
+                .rfind(|(index, _)| selected.is_some_and(|selected| *index < selected))
+                .or_else(|| agents().next_back())
+        };
+        if let Some((_, row)) = next {
+            navigator.selected = Some(row.target.clone());
+        }
     }
 
     pub(super) fn scroll_navigator_to(&mut self, scroll: usize, viewport_rows: usize) {
@@ -757,14 +790,12 @@ impl ClientShellState {
                     ..
                 }))
             );
-            // Esc steps back one stage at a time: leave the search, clear
-            // the query, drop the state chip, close.
+            // Esc steps back one stage at a time: clear the query, drop the
+            // state chip, close.
             if code == KeyCode::Esc {
                 let mut close = false;
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
-                    if search_focused {
-                        navigator.search_focused = false;
-                    } else if !navigator.query.is_empty() {
+                    if !navigator.query.is_empty() {
                         navigator.query.clear();
                         navigator.selected = None;
                     } else if navigator.filter.is_some() {
@@ -784,6 +815,29 @@ impl ClientShellState {
                 self.accept_navigator_selection(outcome);
                 return;
             }
+            // Match the typed character so layouts where `/` needs Shift work
+            // when the host reports it as a shifted key (report-all panes).
+            // A shifted key needs the host's text or shifted alternate: bare
+            // `CSI 47;2u` is Shift+/, which is not `/` on most layouts.
+            let shifted_without_evidence = key.modifiers.contains(KeyModifiers::SHIFT)
+                && key.generated_text.is_none()
+                && key.shifted_codepoint.is_none();
+            let typed_slash =
+                !shifted_without_evidence && crate::input::keybind_help_text_char(key) == Some('/');
+            // Between typing and the list, where letters are keys.
+            if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
+                if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    navigator.search_focused = !search_focused;
+                    navigator.filter = None;
+                }
+                outcome.repaint = true;
+                return;
+            }
+            if let (KeyCode::Char(step @ (',' | '.')), KeyModifiers::CONTROL) = (code, modifiers) {
+                self.move_navigator_agent(step == '.');
+                outcome.repaint = true;
+                return;
+            }
             // Searchable fork lists reserve these chords before text editing:
             // Ctrl-K moves the list here, while ordinary fields keep its kill.
             if modifiers == KeyModifiers::CONTROL {
@@ -800,6 +854,11 @@ impl ClientShellState {
             }
             if search_focused {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    // `/` started the search before it was ready at once: the
+                    // habit of typing it first does no harm.
+                    if typed_slash && navigator.query.is_empty() {
+                        return;
+                    }
                     if let Some(content_changed) = navigator.query.handle_key(key) {
                         if content_changed {
                             navigator.filter = None;
@@ -864,14 +923,7 @@ impl ClientShellState {
                 outcome.repaint = true;
                 return;
             }
-            // Match the typed character so layouts where `/` needs Shift work
-            // when the host reports it as a shifted key (report-all panes).
-            // A shifted key needs the host's text or shifted alternate: bare
-            // `CSI 47;2u` is Shift+/, which is not `/` on most layouts.
-            let shifted_without_evidence = key.modifiers.contains(KeyModifiers::SHIFT)
-                && key.generated_text.is_none()
-                && key.shifted_codepoint.is_none();
-            if !shifted_without_evidence && crate::input::keybind_help_text_char(key) == Some('/') {
+            if typed_slash {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
                     navigator.search_focused = true;
                     navigator.filter = None;

@@ -1404,10 +1404,16 @@ fn navigator_searches_ancestor_context_and_keeps_split_agents_individually_actio
             let selected =
                 super::super::aggregate_navigation::navigator_selected_index(&rows, navigator)
                     .expect("search destination");
-            assert!(matches!(
-                rows[selected].target,
-                ClientNavigatorTarget::Pane { .. }
-            ));
+            // The space itself when it matches as well as its panes do.
+            let best = rows.iter().map(|row| row.score).fold(0.0, f64::max);
+            if best > 0.0 {
+                assert_eq!(rows[selected].score, best, "query={query:?}");
+            } else {
+                assert!(matches!(
+                    rows[selected].target,
+                    ClientNavigatorTarget::Pane { .. }
+                ));
+            }
         }
     }
     let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_mut() else {
@@ -1578,6 +1584,7 @@ fn navigator_horizontal_arrows_jump_sections_but_edit_the_search_cursor() {
             pane_id: id.into(),
         })
     };
+    press(&mut state, KeyCode::Tab);
     press(&mut state, KeyCode::Left);
     assert_eq!(selected(&state), target("pane_1"));
     press(&mut state, KeyCode::Right);

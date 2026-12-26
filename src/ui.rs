@@ -42,7 +42,7 @@ pub(crate) use self::sidebar::{
     agent_panel_entries_from, expanded_sidebar_sections, resolved_token_spans,
     resolved_token_spans_with, sidebar_agent_rows, sidebar_section_divider_rect,
     sidebar_space_rows, AgentPanelEntry, AgentTokenContext, ResolvedToken, ResolvedTokenKind,
-    SpaceIconValue, SpaceTokenContext,
+    SpaceIconColor, SpaceIconValue, SpaceTokenContext, SPACE_ICON_SLOT,
 };
 use self::status::copy_feedback_rect;
 pub(crate) use self::status::{

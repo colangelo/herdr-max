@@ -679,6 +679,17 @@ pub struct SpacesSidebarConfig {
     pub zero: Option<String>,
 }
 
+impl SpacesSidebarConfig {
+    /// Whether the rows draw a space's name in the space's own colour.
+    pub(crate) fn names_take_the_space_color(&self) -> bool {
+        self.rows.iter().flatten().any(|token| {
+            let (token, style) = token.parts();
+            matches!(token, SpaceSidebarToken::Workspace)
+                && style.fg == Some(SidebarTokenColor::Space)
+        })
+    }
+}
+
 impl Default for SpacesSidebarConfig {
     fn default() -> Self {
         Self {

@@ -1178,7 +1178,12 @@ pub(super) fn navigator_row_label(
         .map(|status| presentation.icon(status, crate::config::StatusIndicatorStyle::Dots))
         .unwrap_or_default();
     let status_separator = if status.is_empty() { "" } else { " " };
-    let lead = format!("{indent}{current}{status}{status_separator}");
+    // The icon has a slot of its own width, so the names line up.
+    let icon = r.icon.as_ref().map_or_else(String::new, |(glyph, _)| {
+        let pad = crate::ui::SPACE_ICON_SLOT.saturating_sub(usize::from(display_width(glyph)));
+        format!("{glyph}{:pad$} ", "")
+    });
+    let lead = format!("{indent}{current}{icon}{status}{status_separator}");
     match &r.target {
         ClientNavigatorTarget::Pane { pane_id, .. }
             if purpose == ClientNavigatorPurpose::TodoLink =>
@@ -1285,6 +1290,11 @@ fn render_navigator_overlay(
     );
     let text_x = i.x + i.width.min(3);
     let text_room = i.right().saturating_sub(text_x);
+    let placeholder = if linking {
+        "search panes to link"
+    } else {
+        "search panes"
+    };
     let used = if let Some(filter) = n.filter.filter(|_| !n.search_focused) {
         let status = navigator_filter_status(filter);
         let chip = format!(
@@ -1306,20 +1316,7 @@ fn render_navigator_overlay(
                 .add_modifier(Modifier::BOLD),
         );
         display_width(&chip)
-    } else if n.query.is_empty() && !n.search_focused {
-        let placeholder = if linking {
-            "search panes to link"
-        } else {
-            "search panes"
-        };
-        put_text(
-            b,
-            text_x,
-            i.y,
-            text_room,
-            placeholder,
-            Style::default().fg(p.overlay0).bg(p.panel_bg),
-        );
+    } else if n.query.is_empty() {
         display_width(placeholder)
     } else {
         put_text(
@@ -1342,6 +1339,17 @@ fn render_navigator_overlay(
     } else {
         None
     };
+    // Over the empty field, which the editor has cleared.
+    if n.query.is_empty() && n.filter.is_none() {
+        put_text(
+            b,
+            text_x,
+            i.y,
+            text_room,
+            placeholder,
+            Style::default().fg(p.overlay0).bg(p.panel_bg),
+        );
+    }
     let pane_count =
         super::aggregate_navigation::navigator_pane_count(endpoints, active_endpoint_id, n);
     let count = format!(
@@ -1468,6 +1476,33 @@ fn render_navigator_overlay(
             &label,
             st,
         );
+        // The space's look, as the sidebar draws it. The selection bar and a
+        // machine that is not online keep the row's one colour.
+        if let Some((glyph, color)) = r.icon.as_ref().filter(|_| !r.stale && ix != selected) {
+            let color = match color {
+                crate::ui::SpaceIconColor::Rgb(red, green, blue) => {
+                    Some(ratatui::style::Color::Rgb(*red, *green, *blue))
+                }
+                crate::ui::SpaceIconColor::Name => None,
+                crate::ui::SpaceIconColor::Placeholder => Some(p.overlay0),
+            };
+            let colored = color.map_or(st, |color| st.fg(color));
+            let right = rect.right().saturating_sub(columns);
+            put_text(
+                b,
+                connector_x,
+                rect.y,
+                right.saturating_sub(connector_x),
+                glyph,
+                colored,
+            );
+            let named = matches!(r.icon, Some((_, crate::ui::SpaceIconColor::Rgb(..))))
+                && config.spaces.names_take_the_space_color();
+            if named {
+                let x = connector_x + crate::ui::SPACE_ICON_SLOT as u16 + 1;
+                put_text(b, x, rect.y, right.saturating_sub(x), &r.label, colored);
+            }
+        }
         if let Some((at, id)) = id_at.as_ref().filter(|_| !r.stale && ix != selected) {
             let x = rect.x.saturating_add(*at);
             put_text(
@@ -1600,14 +1635,15 @@ fn render_navigator_overlay(
     let hints: &[(&str, &str)] = if n.search_focused {
         &[
             ("enter", accept),
-            ("^j/^k/↑↓", "move"),
-            ("ctrl+u", "clear"),
-            ("esc", "back"),
+            ("^p/^n/↑↓", "move"),
+            ("^,/^.", "agents"),
+            ("tab", "list keys"),
+            ("esc", if n.query.is_empty() { "close" } else { "clear" }),
         ]
     } else {
         &[
             ("enter", accept),
-            ("/", "search"),
+            ("tab", "search"),
             ("b/w/i/d/a", "states"),
             ("j/k/^j/^k/↑↓", "move"),
             ("esc", "close"),

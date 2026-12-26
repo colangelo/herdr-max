@@ -631,6 +631,25 @@ pub(crate) fn command_table(
         ],
     ));
     groups.push((
+        "go to",
+        vec![
+            entry("type", "search; the best match is selected"),
+            entry(
+                "up / down / ctrl+k / ctrl+j / ctrl+p / ctrl+n",
+                "previous / next row",
+            ),
+            entry("ctrl+, / ctrl+.", "previous / next agent"),
+            entry("tab", "typing / list keys"),
+            entry(
+                "b / w / i / d / a",
+                "list keys: blocked, working, idle, done, all",
+            ),
+            entry("left / right", "list keys: previous / next space"),
+            entry("enter / click", "go there"),
+            entry("esc", "clear / close"),
+        ],
+    ));
+    groups.push((
         "move pane picker",
         vec![
             entry("enter / click", "move pane there"),
@@ -906,6 +925,7 @@ mod tests {
                 "pane todos",
                 "notification center",
                 "sidebar search",
+                "go to",
                 "move pane picker",
                 "space icon picker",
                 "command palette",

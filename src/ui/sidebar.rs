@@ -8,7 +8,8 @@ use ratatui::{
 
 pub(crate) use self::tokens::{
     agent_rows as sidebar_agent_rows, space_rows as sidebar_space_rows, AgentTokenContext,
-    ResolvedToken, ResolvedTokenKind, SpaceIconValue, SpaceTokenContext,
+    ResolvedToken, ResolvedTokenKind, SpaceIconColor, SpaceIconValue, SpaceTokenContext,
+    SPACE_ICON_SLOT,
 };
 use super::text::{display_width, truncate_end, truncate_start};
 use crate::app::state::Palette;
