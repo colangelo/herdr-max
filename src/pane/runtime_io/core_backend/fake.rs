@@ -266,6 +266,15 @@ impl FakeCore {
         self.send(Frame::new(channel, kind::SIZE_CONTROL, payload));
     }
 
+    /// The same notice when the viewer that sized the terminal left and none
+    /// sizes it now (fork issue 560).
+    pub(crate) fn send_vacant_size(&self, channel: u32, cols: u16, rows: u16) {
+        let mut payload = cols.to_le_bytes().to_vec();
+        payload.extend_from_slice(&rows.to_le_bytes());
+        payload.push(0b10);
+        self.send(Frame::new(channel, kind::SIZE_CONTROL, payload));
+    }
+
     /// Ends stream `channel` with `reason` (a JSON finished record, or empty
     /// for a stream that only dropped).
     pub(crate) fn close_stream(&self, channel: u32, reason: &[u8]) {
