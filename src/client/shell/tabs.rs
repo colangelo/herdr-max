@@ -273,7 +273,7 @@ pub(crate) fn render_tab_bar(
             );
         }
     }
-    hits.notification_chip = render_tab_bar_status(buffer, area, &block, palette);
+    render_tab_bar_status(buffer, area, &block, palette, hits);
 }
 
 /// A piece of the status block, left to right. Geometry only: the colours
@@ -696,10 +696,12 @@ fn render_tab_bar_status(
     area: Rect,
     block: &StatusBlock,
     palette: &Palette,
-) -> Rect {
+    hits: &mut ShellHitMap,
+) {
     let Some((status, parts)) = tab_bar_status_layout(block, area) else {
-        return Rect::default();
+        return;
     };
+    hits.status_entries = status;
     // Where the notification chip ended up: the click target of the toast it replaces.
     let slot = block.notification.as_ref().map(|(index, _)| *index);
     let mut chip_span: Option<(u16, u16)> = None;
@@ -845,9 +847,9 @@ fn render_tab_bar_status(
             chip_span = Some((first, x));
         }
     }
-    chip_span.map_or_else(Rect::default, |(first, end)| {
-        Rect::new(first, area.y, end.saturating_sub(first), 1)
-    })
+    if let Some((first, end)) = chip_span {
+        hits.notification_chip = Rect::new(first, area.y, end.saturating_sub(first), 1);
+    }
 }
 
 pub(in crate::client::shell) fn tab_drop_indicator_x(

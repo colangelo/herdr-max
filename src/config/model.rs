@@ -813,6 +813,9 @@ pub struct KeysConfig {
     /// Go to the space numbered 0, the pinned one `ui.sidebar.spaces.zero`
     /// names. Default: "prefix+0".
     pub switch_workspace_zero: BindingConfig,
+    /// Show that space while the key is held, then go back. Tapped, it shows
+    /// for `ui.display_panes_ms` or until the next key. Default: "alt+o".
+    pub peek_workspace_zero: BindingConfig,
     /// Show every pane's number, address, name and size in characters, and the
     /// window size, until the next key or for 3 seconds. Default: "prefix+i".
     pub display_panes: BindingConfig,
@@ -1021,6 +1024,8 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     switch_workspace_zero: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    peek_workspace_zero: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     display_panes: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     info_mode: Option<BindingConfig>,
@@ -1219,6 +1224,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(command_palette);
         apply_field!(sidebar_search);
         apply_field!(switch_workspace_zero);
+        apply_field!(peek_workspace_zero);
         apply_field!(display_panes);
         apply_field!(info_mode);
         apply_field!(previous_workspace);
@@ -1356,6 +1362,7 @@ impl KeysConfig {
         copy_effective_action_field!(command_palette, keybinds.command_palette);
         copy_effective_action_field!(sidebar_search, keybinds.sidebar_search);
         copy_effective_action_field!(switch_workspace_zero, keybinds.switch_workspace_zero);
+        copy_effective_action_field!(peek_workspace_zero, keybinds.peek_workspace_zero);
         copy_effective_action_field!(display_panes, keybinds.display_panes);
         copy_effective_action_field!(info_mode, keybinds.info_mode);
         copy_effective_action_field!(previous_workspace, keybinds.previous_workspace);
@@ -2145,6 +2152,7 @@ impl Default for KeysConfig {
             command_palette: BindingConfig::one("prefix+:"),
             sidebar_search: BindingConfig::one("prefix+ctrl+k"),
             switch_workspace_zero: BindingConfig::one("prefix+0"),
+            peek_workspace_zero: BindingConfig::one("alt+o"),
             display_panes: BindingConfig::one("prefix+i"),
             info_mode: BindingConfig::one("alt+i"),
             previous_workspace: BindingConfig::empty(),

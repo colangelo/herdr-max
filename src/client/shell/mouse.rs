@@ -745,6 +745,9 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+        if self.zero_peek_mouse(mouse, outcome) {
+            return;
+        }
         if matches!(mouse.kind, MouseEventKind::Down(_)) {
             let explicit = self.pane_labels_explicit;
             self.close_pane_labels();
@@ -2279,6 +2282,10 @@ impl ClientShellState {
                         crate::input::KeybindMatch::Action(crate::input::KeybindAction::NewTab),
                         outcome,
                     );
+                    return;
+                }
+                if super::contains(self.hits.status_entries, point) {
+                    self.press_status_entries(std::time::Instant::now(), outcome);
                     return;
                 }
                 if super::contains(self.hits.tab_scroll_left, point) {

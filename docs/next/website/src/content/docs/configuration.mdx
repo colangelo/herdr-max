@@ -749,6 +749,8 @@ Rules work with text-valued built-ins and custom `$name` tokens in Agent rows, `
 zero = "monitor"
 ```
 
+To look at that space and come back, hold the status entries at the right end of the top bar (`tab_bar_right`): it shows until you release the button. `alt+o` (`keys.peek_workspace_zero`) does the same while you hold it. Tap it, and the space shows for `ui.display_panes_ms` or until the next key, which is not passed on; a terminal that does not report key releases always works this way. A click during that time stays where you clicked. Double-click the status entries to go to the space and stay there. While no space has the number 0, `alt+o` belongs to the program in the pane.
+
 Override the complete Agent layout for a known agent under `rows_by_agent`:
 
 ```toml

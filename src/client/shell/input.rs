@@ -424,7 +424,7 @@ impl ClientShellState {
                 }
                 self.scroll_entry_repeats.remove(&lease_key);
                 let initial_context = self.input_context();
-                let target = if self.label_key(&key, outcome) {
+                let target = if self.zero_peek_key(&key, outcome) || self.label_key(&key, outcome) {
                     None
                 } else {
                     if self.mode != ClientShellMode::Resize {
@@ -434,6 +434,7 @@ impl ClientShellState {
                     }
                     self.route_key_press(&key, outcome)
                 };
+                self.name_zero_peek_key(lease_key);
                 if let Some(target) = target.as_ref() {
                     self.push_pane_key(target.clone(), key.clone(), outcome);
                 }
@@ -496,6 +497,7 @@ impl ClientShellState {
                 self.execute_repeat_plan(lease_key, key, plan, outcome);
             }
             KeyEventKind::Release => {
+                self.release_zero_peek_key(lease_key, std::time::Instant::now(), outcome);
                 self.forget_application_scroll_key(&lease_key);
                 self.scroll_entry_repeats.remove(&lease_key);
                 let Some(lease) = self.take_release_lease(&lease_key, &key) else {
@@ -771,14 +773,16 @@ impl ClientShellState {
                 }
                 if let Some(binding) =
                     crate::input::resolve_direct_binding(&self.config.keybinds.keybinds, key)
-                        // The pane-sync key is the pane's own key outside sync mode.
-                        .filter(|binding| {
-                            !matches!(
-                                binding,
-                                crate::input::KeybindMatch::Action(
-                                    crate::input::KeybindAction::TogglePaneSync
-                                )
-                            ) || self.focused_tab_syncs()
+                        // The pane-sync key is the pane's own key outside sync mode,
+                        // and the peek key is while no space has the number 0.
+                        .filter(|binding| match binding {
+                            crate::input::KeybindMatch::Action(
+                                crate::input::KeybindAction::TogglePaneSync,
+                            ) => self.focused_tab_syncs(),
+                            crate::input::KeybindMatch::Action(
+                                crate::input::KeybindAction::PeekWorkspaceZero,
+                            ) => self.zero_space().is_some(),
+                            _ => true,
                         })
                 {
                     // A held sync switch must not toggle the group or the pane back.

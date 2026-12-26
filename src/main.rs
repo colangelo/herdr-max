@@ -210,6 +210,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 #                          # letters reach spaces 10, 11, ... in list order, e.g.
 #                          # ["prefix+1..9", "prefix+a", "prefix+d", "prefix+f"]
 # switch_workspace_zero = "prefix+0"  # the pinned space that ui.sidebar.spaces.zero names
+# peek_workspace_zero = "alt+o"  # shows that space while held, then goes back; tapped, for ui.display_panes_ms
 # close_tab = "prefix+shift+x"
 # rename_pane = "prefix+shift+p"
 # break_pane = "prefix+!"

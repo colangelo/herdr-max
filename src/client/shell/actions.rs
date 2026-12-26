@@ -87,6 +87,10 @@ impl ClientShellState {
                     }
                     return;
                 }
+                if action == crate::input::KeybindAction::PeekWorkspaceZero {
+                    self.press_zero_peek_key(std::time::Instant::now(), outcome);
+                    return;
+                }
                 if matches!(
                     action,
                     crate::input::KeybindAction::DisplayPanes

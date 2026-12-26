@@ -17,6 +17,7 @@ mod sync_chrome;
 mod tab_indicators;
 mod wheel_glide;
 mod workspace_navigation;
+mod zero_peek;
 use workspace_navigation::{PendingWorkspaceHighlight, WorkspaceNavigationTarget};
 mod composition;
 mod config;

@@ -174,6 +174,8 @@ pub(super) struct ShellHitMap {
     pub(super) new_tab: Rect,
     pub(super) tab_scroll_left: Rect,
     pub(super) tab_scroll_right: Rect,
+    /// The status entries at the end of the tab bar.
+    pub(super) status_entries: Rect,
     pub(super) mobile_switch: Rect,
     pub(super) mobile_close: Rect,
     pub(super) mobile_targets: Vec<(Rect, ClientMobileTarget)>,
@@ -1169,6 +1171,8 @@ pub(crate) struct ClientShellState {
     pub(super) sidebar_section_split_manual: bool,
     pub(super) agent_panel_sort_manual: bool,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
+    pub(super) last_status_click: Option<std::time::Instant>,
+    pub(super) zero_peek: Option<super::zero_peek::ZeroPeek>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
     pub(super) tab_press: Option<ClientTabPress>,
@@ -1386,6 +1390,8 @@ impl ClientShellState {
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
             last_sidebar_divider_click: None,
+            last_status_click: None,
+            zero_peek: None,
             chrome_drag: None,
             workspace_press: None,
             tab_press: None,
@@ -2279,6 +2285,7 @@ impl ClientShellState {
             .chain(self.config.sort_motion.deadline)
             .chain(self.pane_labels_until)
             .chain(self.repeat_until)
+            .chain(self.zero_peek_deadline())
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)

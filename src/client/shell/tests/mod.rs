@@ -319,6 +319,7 @@ mod tui_look;
 mod turning_moon;
 mod wheel_glide;
 mod work_panel;
+mod zero_peek;
 
 #[test]
 fn resize_summary_survives_composition_with_connected_version() {

@@ -794,6 +794,12 @@
           "description": "Go to the space numbered 0, the pinned one that `ui.sidebar.spaces.zero` names. Does nothing without one."
         },
         {
+          "key": "keys.peek_workspace_zero",
+          "type": "keybinding",
+          "default": "\"alt+o\"",
+          "description": "Show the space numbered 0 while the key is held, then go back. Tapped, it shows for `ui.display_panes_ms` or until the next key. Without such a space the key goes to the pane."
+        },
+        {
           "key": "keys.close_tab",
           "type": "keybinding",
           "default": "\"prefix+shift+x\"",

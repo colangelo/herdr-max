@@ -502,6 +502,7 @@ pub struct Keybinds {
     pub command_palette: ActionKeybinds,
     pub sidebar_search: ActionKeybinds,
     pub switch_workspace_zero: ActionKeybinds,
+    pub peek_workspace_zero: ActionKeybinds,
     pub display_panes: ActionKeybinds,
     pub info_mode: ActionKeybinds,
     pub previous_workspace: ActionKeybinds,
@@ -767,6 +768,7 @@ impl Config {
             command_palette: empty_action!(),
             sidebar_search: empty_action!(),
             switch_workspace_zero: empty_action!(),
+            peek_workspace_zero: empty_action!(),
             display_panes: empty_action!(),
             info_mode: empty_action!(),
             previous_workspace: empty_action!(),
@@ -944,6 +946,7 @@ impl Config {
             );
             apply_action!(keybinds.display_panes, display_panes, source);
             apply_action!(keybinds.info_mode, info_mode, source);
+            apply_action!(keybinds.peek_workspace_zero, peek_workspace_zero, source);
             apply_action!(keybinds.previous_workspace, previous_workspace, source);
             apply_action!(keybinds.next_workspace, next_workspace, source);
             apply_action!(keybinds.previous_agent, previous_agent, source);

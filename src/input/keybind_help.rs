@@ -284,6 +284,11 @@ pub(crate) fn command_table(
                     "switch to workspace 0",
                 ),
                 act(
+                    KeybindAction::PeekWorkspaceZero,
+                    binding_label(&keybinds.peek_workspace_zero),
+                    "peek at workspace 0 (hold)",
+                ),
+                act(
                     KeybindAction::PreviousAgent,
                     binding_label(&keybinds.previous_agent),
                     "previous agent",

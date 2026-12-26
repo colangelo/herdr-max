@@ -686,7 +686,7 @@ pub(super) fn render(
         .map(|level| entries.pieces(level, &paint))
         .find(|pieces| free_from + 1 + width(pieces) <= area.right())
     {
-        put(buffer, area, area.right() - width(&pieces), &pieces);
+        hits.status_entries = put(buffer, area, area.right() - width(&pieces), &pieces);
     }
 
     if let Some(index) = state.tab_drag_insert_index {

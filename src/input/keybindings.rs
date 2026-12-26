@@ -95,6 +95,7 @@ pub(crate) enum KeybindAction {
     LastPane,
     DisplayPanes,
     InfoMode,
+    PeekWorkspaceZero,
     Help,
     Settings,
     ReloadConfig,
@@ -131,6 +132,10 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.help, KeybindAction::Help),
         (&keybinds.display_panes, KeybindAction::DisplayPanes),
         (&keybinds.info_mode, KeybindAction::InfoMode),
+        (
+            &keybinds.peek_workspace_zero,
+            KeybindAction::PeekWorkspaceZero,
+        ),
         (&keybinds.settings, KeybindAction::Settings),
         (&keybinds.workspace_picker, KeybindAction::WorkspacePicker),
         (&keybinds.new_workspace, KeybindAction::NewWorkspace),

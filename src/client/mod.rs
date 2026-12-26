@@ -2726,6 +2726,7 @@ async fn run_client_loop(
                         let shell = state.shell.as_mut().expect("checked shell mode");
                         let mut outcome = shell.tick_selection_autoscroll(now);
                         shell.tick_wheel_glide(now, &mut outcome);
+                        shell.tick_zero_peek(now, &mut outcome);
                         shell.tick_todo_panel(&mut outcome);
                         shell.tick_notification_center(&mut outcome);
                         shell.tick_todo_editor(&mut outcome);
