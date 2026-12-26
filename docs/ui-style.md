@@ -90,6 +90,9 @@ The look of the bars under `ui.bar_style = "color"`: coloured text and thin rule
   collapses something is `accent` (`menu`, `«`), and the detail next to it (`on build`) is dim.
 - **Tabs:** the active tab has the icon and the colour of its space, in bold and without a fill, or
   `accent` when the space has no colour. The other tabs are dim.
+- **Coins** (`ui.tab_bar_style = "coins"`): round ends (`U+E0B6`, `U+E0B4`). Full colour only for a
+  state; a name sits on `surface0` or, when active, on a shade of its space. What waits for the
+  person is `red` on a tint of red.
 - **Counters:** an icon, then the number, in the counter's colour. The bell counts what needs the
   person in bold `red` and the rest dim.
 - **Icons:** a Nerd Font icon counts as one cell but is drawn wider, so leave a space after it.

@@ -43,7 +43,7 @@ pub(super) struct WorkSummary {
     pub(super) conflicts: usize,
 }
 
-fn work(snapshot: &ClientShellSnapshot) -> Option<WorkSummary> {
+pub(super) fn work(snapshot: &ClientShellSnapshot) -> Option<WorkSummary> {
     let mut summary = WorkSummary::default();
     for fact in snapshot
         .resource_facts
@@ -172,7 +172,9 @@ pub(super) fn paint_floating(
     config: &ClientShellConfig,
     hits: &mut ShellHitMap,
 ) -> Option<Rect> {
-    if config.notification_center_position != NotificationCenterPositionConfig::BottomRight
+    // The coin bar holds the bell in its middle, wherever the center opens.
+    if config.tab_bar_style == crate::config::TabBarStyleConfig::Coins
+        || config.notification_center_position != NotificationCenterPositionConfig::BottomRight
         || buffer.area.is_empty()
     {
         return None;
