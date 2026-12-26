@@ -120,7 +120,7 @@ impl Entry {
                 let mut figures = figures(&self.value);
                 let used = format!("{:>5}", figures.next().unwrap_or_default());
                 match figures.next() {
-                    Some(total) if level < 2 => format!("{used}/{total}"),
+                    Some(total) if level < 2 => format!("{used} / {total}"),
                     _ => used,
                 }
             }
@@ -129,6 +129,27 @@ impl Entry {
             Kind::Other if digits => return None,
             Kind::Uptime | Kind::Hostname | Kind::Other => self.value.clone(),
         })
+    }
+}
+
+impl Entry {
+    /// `value` cut at what stands between its figures, which is drawn in the
+    /// entry's own colour: each part and whether it is a separator.
+    fn runs<'v>(&self, value: &'v str) -> Vec<(&'v str, bool)> {
+        let separator = match self.kind {
+            Kind::Load | Kind::Cpu => '│',
+            Kind::Memory => '/',
+            Kind::Uptime => '·',
+            Kind::Datetime | Kind::Hostname | Kind::Other => return vec![(value, false)],
+        };
+        value
+            .split_inclusive(separator)
+            .flat_map(|part| match part.strip_suffix(separator) {
+                Some(figure) => vec![(figure, false), (&part[figure.len()..], true)],
+                None => vec![(part, false)],
+            })
+            .filter(|(text, _)| !text.is_empty())
+            .collect()
     }
 }
 
@@ -218,14 +239,16 @@ impl StatusEntries {
                 entry.hue,
                 sleeve,
             ));
-            let mut value = piece(value, fg, sleeve);
-            if entry.italic {
-                value = italic(value);
+            for (text, between) in entry.runs(&value) {
+                let mut run = piece(text, if between { entry.hue } else { fg }, sleeve);
+                if entry.italic {
+                    run = italic(run);
+                }
+                if entry.accent {
+                    run = bold(run);
+                }
+                body.push(run);
             }
-            if entry.accent {
-                value = bold(value);
-            }
-            body.push(value);
         }
         let host = self.host.as_ref().filter(|_| level + 1 < LEVELS);
         let mut pieces = Vec::new();
@@ -313,7 +336,7 @@ mod tests {
             (
                 Kind::Memory,
                 "9.6G │ 64G",
-                [(1, Some(" 9.6G/64G")), (2, Some(" 9.6G")), (7, None)],
+                [(1, Some(" 9.6G / 64G")), (2, Some(" 9.6G")), (7, None)],
             ),
             (
                 Kind::Uptime,
@@ -339,6 +362,30 @@ mod tests {
             for (level, expected) in levels {
                 assert_eq!(entry.value(level).as_deref(), expected, "{kind:?} {level}");
             }
+        }
+    }
+
+    #[test]
+    fn what_stands_between_two_figures_is_apart() {
+        for (kind, value, expected) in [
+            (
+                Kind::Load,
+                "1.5 │ 1.8",
+                vec![("1.5 ", false), ("│", true), (" 1.8", false)],
+            ),
+            (
+                Kind::Memory,
+                "9G / 64G",
+                vec![("9G ", false), ("/", true), (" 64G", false)],
+            ),
+            (
+                Kind::Uptime,
+                "2d·8m",
+                vec![("2d", false), ("·", true), ("8m", false)],
+            ),
+            (Kind::Datetime, "26/12 13:46", vec![("26/12 13:46", false)]),
+        ] {
+            assert_eq!(entry(kind, value).runs(value), expected);
         }
     }
 

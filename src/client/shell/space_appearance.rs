@@ -13,7 +13,8 @@ use crossterm::event::{KeyCode, KeyModifiers};
 /// One named group of the curated glyphs.
 pub(super) struct GlyphGroup {
     pub(super) name: &'static str,
-    /// Each glyph with the name the filter matches.
+    /// Each glyph with the name the filter matches. A letter or a number is
+    /// `[a]` in a box and `(a)` in a circle, so `[` lists the boxes.
     pub(super) glyphs: &'static [(&'static str, &'static str)],
 }
 
@@ -256,6 +257,88 @@ pub(super) const GLYPH_GROUPS: &[GlyphGroup] = &[
             ("navigation", "\u{f0390}"), // nf-md-navigation
         ],
     },
+    GlyphGroup {
+        name: "letters",
+        glyphs: &[
+            ("[a]", "\u{f0b08}"), // nf-md-alpha_a_box
+            ("[b]", "\u{f0b09}"), // nf-md-alpha_b_box
+            ("[c]", "\u{f0b0a}"), // nf-md-alpha_c_box
+            ("[d]", "\u{f0b0b}"), // nf-md-alpha_d_box
+            ("[e]", "\u{f0b0c}"), // nf-md-alpha_e_box
+            ("[f]", "\u{f0b0d}"), // nf-md-alpha_f_box
+            ("[g]", "\u{f0b0e}"), // nf-md-alpha_g_box
+            ("[h]", "\u{f0b0f}"), // nf-md-alpha_h_box
+            ("[i]", "\u{f0b10}"), // nf-md-alpha_i_box
+            ("[j]", "\u{f0b11}"), // nf-md-alpha_j_box
+            ("[k]", "\u{f0b12}"), // nf-md-alpha_k_box
+            ("[l]", "\u{f0b13}"), // nf-md-alpha_l_box
+            ("[m]", "\u{f0b14}"), // nf-md-alpha_m_box
+            ("[n]", "\u{f0b15}"), // nf-md-alpha_n_box
+            ("[o]", "\u{f0b16}"), // nf-md-alpha_o_box
+            ("[p]", "\u{f0b17}"), // nf-md-alpha_p_box
+            ("[q]", "\u{f0b18}"), // nf-md-alpha_q_box
+            ("[r]", "\u{f0b19}"), // nf-md-alpha_r_box
+            ("[s]", "\u{f0b1a}"), // nf-md-alpha_s_box
+            ("[t]", "\u{f0b1b}"), // nf-md-alpha_t_box
+            ("[u]", "\u{f0b1c}"), // nf-md-alpha_u_box
+            ("[v]", "\u{f0b1d}"), // nf-md-alpha_v_box
+            ("[w]", "\u{f0b1e}"), // nf-md-alpha_w_box
+            ("[x]", "\u{f0b1f}"), // nf-md-alpha_x_box
+            ("[y]", "\u{f0b20}"), // nf-md-alpha_y_box
+            ("[z]", "\u{f0b21}"), // nf-md-alpha_z_box
+            ("(a)", "\u{f0bec}"), // nf-md-alpha_a_circle
+            ("(b)", "\u{f0bef}"), // nf-md-alpha_b_circle
+            ("(c)", "\u{f0bf2}"), // nf-md-alpha_c_circle
+            ("(d)", "\u{f0bf5}"), // nf-md-alpha_d_circle
+            ("(e)", "\u{f0bf8}"), // nf-md-alpha_e_circle
+            ("(f)", "\u{f0bfb}"), // nf-md-alpha_f_circle
+            ("(g)", "\u{f0bfe}"), // nf-md-alpha_g_circle
+            ("(h)", "\u{f0c01}"), // nf-md-alpha_h_circle
+            ("(i)", "\u{f0c04}"), // nf-md-alpha_i_circle
+            ("(j)", "\u{f0c07}"), // nf-md-alpha_j_circle
+            ("(k)", "\u{f0c0a}"), // nf-md-alpha_k_circle
+            ("(l)", "\u{f0c0d}"), // nf-md-alpha_l_circle
+            ("(m)", "\u{f0c10}"), // nf-md-alpha_m_circle
+            ("(n)", "\u{f0c13}"), // nf-md-alpha_n_circle
+            ("(o)", "\u{f0c16}"), // nf-md-alpha_o_circle
+            ("(p)", "\u{f0c19}"), // nf-md-alpha_p_circle
+            ("(q)", "\u{f0c1c}"), // nf-md-alpha_q_circle
+            ("(r)", "\u{f0c1f}"), // nf-md-alpha_r_circle
+            ("(s)", "\u{f0c22}"), // nf-md-alpha_s_circle
+            ("(t)", "\u{f0c25}"), // nf-md-alpha_t_circle
+            ("(u)", "\u{f0c28}"), // nf-md-alpha_u_circle
+            ("(v)", "\u{f0c2b}"), // nf-md-alpha_v_circle
+            ("(w)", "\u{f0c2e}"), // nf-md-alpha_w_circle
+            ("(x)", "\u{f0c31}"), // nf-md-alpha_x_circle
+            ("(y)", "\u{f0c34}"), // nf-md-alpha_y_circle
+            ("(z)", "\u{f0c37}"), // nf-md-alpha_z_circle
+        ],
+    },
+    GlyphGroup {
+        name: "numbers",
+        glyphs: &[
+            ("[0]", "\u{f03a1}"), // nf-md-numeric_0_box
+            ("[1]", "\u{f03a4}"), // nf-md-numeric_1_box
+            ("[2]", "\u{f03a7}"), // nf-md-numeric_2_box
+            ("[3]", "\u{f03aa}"), // nf-md-numeric_3_box
+            ("[4]", "\u{f03ad}"), // nf-md-numeric_4_box
+            ("[5]", "\u{f03b1}"), // nf-md-numeric_5_box
+            ("[6]", "\u{f03b3}"), // nf-md-numeric_6_box
+            ("[7]", "\u{f03b6}"), // nf-md-numeric_7_box
+            ("[8]", "\u{f03b9}"), // nf-md-numeric_8_box
+            ("[9]", "\u{f03bc}"), // nf-md-numeric_9_box
+            ("(0)", "\u{f0c9e}"), // nf-md-numeric_0_circle
+            ("(1)", "\u{f0ca0}"), // nf-md-numeric_1_circle
+            ("(2)", "\u{f0ca2}"), // nf-md-numeric_2_circle
+            ("(3)", "\u{f0ca4}"), // nf-md-numeric_3_circle
+            ("(4)", "\u{f0ca6}"), // nf-md-numeric_4_circle
+            ("(5)", "\u{f0ca8}"), // nf-md-numeric_5_circle
+            ("(6)", "\u{f0caa}"), // nf-md-numeric_6_circle
+            ("(7)", "\u{f0cac}"), // nf-md-numeric_7_circle
+            ("(8)", "\u{f0cae}"), // nf-md-numeric_8_circle
+            ("(9)", "\u{f0cb0}"), // nf-md-numeric_9_circle
+        ],
+    },
 ];
 
 /// The most glyph cells on one grid row.
@@ -269,7 +352,7 @@ pub(super) const NONE_WIDTH: u16 = 5;
 /// buttons.
 pub(super) const MIN_SIZE: (u16, u16) = (44, 18);
 /// The largest popup: 12 cells per row, and every group without scrolling.
-pub(super) const MAX_SIZE: (u16, u16) = (56, 37);
+pub(super) const MAX_SIZE: (u16, u16) = (56, 46);
 /// Grid rows per wheel step, as in the help panel.
 const WHEEL_ROWS: usize = 3;
 const FILTER_MAX_CHARS: usize = 64;
@@ -401,18 +484,20 @@ impl ClientSpaceAppearanceOverlay {
             name: "custom".into(),
             glyph: filter.to_owned(),
         });
+        // One letter or number is asked for by itself: its glyphs come first.
+        let own = [format!("[{lower}]"), format!("({lower})")];
+        let mut found = GLYPH_GROUPS
+            .iter()
+            .flat_map(|group| group.glyphs)
+            .filter(|(name, _)| name.contains(&lower))
+            .collect::<Vec<_>>();
+        found.sort_by_key(|(name, _)| !own.iter().any(|own| own == name));
         custom
             .into_iter()
-            .chain(
-                GLYPH_GROUPS
-                    .iter()
-                    .flat_map(|group| group.glyphs)
-                    .filter(|(name, _)| name.contains(&lower))
-                    .map(|(name, glyph)| GlyphCell {
-                        name: (*name).into(),
-                        glyph: (*glyph).into(),
-                    }),
-            )
+            .chain(found.into_iter().map(|(name, glyph)| GlyphCell {
+                name: (*name).into(),
+                glyph: (*glyph).into(),
+            }))
             .collect()
     }
 
@@ -919,7 +1004,7 @@ mod tests {
         let groups: Vec<_> = GLYPH_GROUPS.iter().map(|group| group.name).collect();
         assert_eq!(
             groups,
-            ["devices", "work", "code", "nature", "objects", "symbols"]
+            ["devices", "work", "code", "nature", "objects", "symbols", "letters", "numbers"]
         );
         let mut names = std::collections::HashSet::new();
         let mut glyphs = std::collections::HashSet::new();

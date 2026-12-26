@@ -497,11 +497,11 @@ fn the_glyph_grid_scrolls_and_follows_the_cursor() {
         let frame = compose_at(&mut state, width, height);
         assert_eq!(state.hits.appearance_grid.columns, columns);
         assert_cells_match_the_hits(&state, &frame);
-        let rect = cursor_rect(&state).expect("heart, in the last group");
+        let rect = cursor_rect(&state).expect("heart, far down");
         assert_eq!(frame.cell(rect.x + 1, rect.y).symbol, "\u{f004}");
         assert_eq!(frame.cell(rect.x, rect.y).bg, accent);
         if height == 60 {
-            assert_eq!(state.hits.appearance_popup.height, 37);
+            assert_eq!(state.hits.appearance_popup.height, 46);
             let shown = state.hits.appearance_glyphs.len();
             assert_eq!(shown, last + 1, "the largest popup shows every glyph");
             assert_eq!(state.hits.appearance_grid.scrollbar, Rect::default());
@@ -966,4 +966,17 @@ fn the_key_on_an_older_server_shows_a_notice() {
             "{methods:?}"
         );
     }
+}
+
+#[test]
+fn a_typed_letter_lists_its_own_glyphs_first() {
+    let names = |typed: char| {
+        let mut state = picker_state(None, None);
+        press(&mut state, KeyCode::Char(typed));
+        let cells = picker(&state).cells().into_iter().map(|cell| cell.name);
+        cells.collect::<Vec<_>>()
+    };
+    // `cat` and `map` have an `a` in the middle too.
+    assert_eq!(names('a')[..3], ["custom", "[a]", "(a)"]);
+    assert_eq!(names('7'), ["custom", "[7]", "(7)"]);
 }

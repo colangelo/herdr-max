@@ -345,7 +345,7 @@ fn nothing_is_drawn_over_anything_else_at_any_width() {
 #[test]
 fn the_numbers_give_way_before_the_tabs() {
     let mut state = state_with(tabs(5, 1));
-    let row = bar(&mut state, 230);
+    let row = bar(&mut state, 240);
     let wide = text(&row);
     assert!(wide.ends_with(&format!("{RIGHT} ")), "{wide:?}");
     let end = row.last().map(|cell| cell.bg);
@@ -357,13 +357,27 @@ fn the_numbers_give_way_before_the_tabs() {
     for shown in [
         "14.88 │ 19.78 │ 20.31",
         "P 79% │ E 96%",
-        "49.6G/64G",
+        "49.6G / 64G",
         "2d·17h·8m",
         "26/12/2026 13:46",
         "host-a",
     ] {
         assert!(wide.contains(shown), "{shown:?} not in {wide:?}");
     }
+    let between = |symbol: &str| {
+        row.iter()
+            .find(|cell| cell.symbol() == symbol)
+            .map(|c| c.fg)
+    };
+    assert_eq!(
+        between("│"),
+        Some(Color::Rgb(0xf3, 0x8b, 0xa8)),
+        "the load's"
+    );
+    assert_eq!(
+        between("·"),
+        row.iter().find(|c| c.symbol() == "U").map(|c| c.fg)
+    );
     let laptop = text(&bar(&mut state, 180));
     assert!(laptop.contains("26/12 13:46"), "{laptop:?}");
     assert!(
