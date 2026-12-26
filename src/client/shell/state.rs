@@ -27,6 +27,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) host_background: Option<crate::terminal_theme::RgbColor>,
     pub(super) sidebar_overflow: crate::config::SidebarOverflowConfig,
     pub(super) bar_style: crate::config::BarStyleConfig,
+    pub(super) tab_bar_style: crate::config::TabBarStyleConfig,
     /// `ui.sidebar_search`: the field is there when it is not in use too.
     pub(super) sidebar_search: bool,
     pub(super) sidebar_fog: [u32; crate::config::SIDEBAR_FOG_ROWS],

@@ -15,8 +15,8 @@ pub(super) use overlays::navigator_status_measure;
 pub(super) use overlays::{render_client_overlay, render_context_menu, render_global_menu};
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
 pub(super) use tabs::{
-    notification_text, render_tab_bar, tab_bar_status_width, TabBarNotification,
-    NOTIFICATION_CHIP_MAX_WIDTH,
+    centered_tab_scroll, max_tab_scroll, notification_text, render_tab_bar, tab_bar_status_width,
+    tab_drop_indicator_x, TabBarNotification, NOTIFICATION_CHIP_MAX_WIDTH,
 };
 
 pub(in crate::client::shell) fn render_sidebar_background(
@@ -291,6 +291,24 @@ pub(super) struct ShellRenderState<'a> {
 }
 
 impl<'a> ShellRenderState<'a> {
+    /// The snapshot of a machine; `active` is the one being drawn.
+    pub(super) fn snapshot_of<'s>(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        active: &'s ClientShellSnapshot,
+    ) -> Option<&'s ClientShellSnapshot>
+    where
+        'a: 's,
+    {
+        if endpoint_id == self.active_endpoint_id {
+            return Some(active);
+        }
+        self.endpoints
+            .iter()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+            .and_then(|endpoint| endpoint.snapshot.as_deref())
+    }
+
     /// The search field while a query filters the lists: they show its results.
     pub(super) fn filter(&self) -> Option<&'a super::sidebar_search::SidebarSearch> {
         self.search.filter(|search| search.filtering())
@@ -373,7 +391,17 @@ pub(super) fn render_shell(
             );
         }
     }
-    if layout.tab_bar.height > 0 {
+    if layout.tab_bar.height > 0 && config.tab_bar_style == crate::config::TabBarStyleConfig::Coins
+    {
+        super::coin_bar::render(
+            buffer,
+            layout.tab_bar,
+            snapshot,
+            config,
+            &mut state,
+            &mut hits,
+        );
+    } else if layout.tab_bar.height > 0 {
         render_tab_bar(
             buffer,
             layout.tab_bar,
@@ -386,15 +414,7 @@ pub(super) fn render_shell(
                 .tab_bar_notification
                 .map(|notification| TabBarNotification {
                     notification,
-                    snapshot: if &notification.endpoint_id == state.active_endpoint_id {
-                        Some(snapshot)
-                    } else {
-                        state
-                            .endpoints
-                            .iter()
-                            .find(|endpoint| endpoint.endpoint_id == notification.endpoint_id)
-                            .and_then(|endpoint| endpoint.snapshot.as_deref())
-                    },
+                    snapshot: state.snapshot_of(&notification.endpoint_id, snapshot),
                 }),
             &mut hits,
         );
