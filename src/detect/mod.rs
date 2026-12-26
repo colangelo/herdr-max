@@ -454,12 +454,13 @@ pub fn identify_agent_process_in_job(
     best.map(|(_, agent, name, pid)| (agent, name, pid))
 }
 
-/// Detect state using screen content plus OSC title/progress strings.
+/// Detect state using screen content plus OSC title/progress/status strings.
 pub fn detect_agent_with_osc(
     agent: Option<Agent>,
     screen_content: &str,
     osc_title: &str,
     osc_progress: &str,
+    osc_status: &str,
 ) -> AgentDetection {
     let Some(agent) = agent else {
         return AgentDetection {
@@ -478,6 +479,7 @@ pub fn detect_agent_with_osc(
             screen: screen_content,
             osc_title,
             osc_progress,
+            osc_status,
         },
     )
 }
@@ -2017,7 +2019,7 @@ mod tests {
     #[test]
     fn no_agent_returns_unknown() {
         assert_eq!(
-            detect_agent_with_osc(None, "anything", "", "").state,
+            detect_agent_with_osc(None, "anything", "", "", "state=working").state,
             AgentState::Unknown
         );
     }

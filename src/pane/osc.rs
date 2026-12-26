@@ -2,9 +2,10 @@ use std::path::PathBuf;
 
 use tracing::info;
 
-use crate::detect::{parse_agent_label, AgentState, ProgramStatus};
+use crate::detect::{parse_agent_label, parse_canonical_agent_label, AgentState, ProgramStatus};
 use crate::layout::PaneId;
 
+use super::runtime_io::CoreStatusWord;
 use super::terminal::GhosttyPaneCore;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,12 +497,16 @@ const AGENT_OSC_MAX_CHARS: usize = 256;
 ///   payload (e.g. `\x1b]0;\x07`) clears the stored value.
 /// - `latest_progress` — last OSC 9 payload (the part after `9;`), stored
 ///   as-is after sanitization. E.g. `"4;3;"` or `"4;0;"`.
+/// - `latest_status` — last OSC 7501 root report the program sent about
+///   itself, as [`RootReport::evidence`] writes it. It is evidence for the
+///   agent's own rules and never a status by itself (fork issue 571).
 #[derive(Debug, Default)]
 pub(super) struct AgentOscStateTracker {
     collector: OscStreamCollector,
     latest_title: Option<String>,
     terminal_title: Option<String>,
     latest_progress: Option<String>,
+    latest_status: Option<String>,
     status_queries: Vec<ProgramStatusQuery>,
     status_reports: Vec<Option<ProgramStatus>>,
 }
@@ -514,12 +519,15 @@ pub(super) struct ProgramStatusQuery {
 
 impl AgentOscStateTracker {
     pub(super) fn observe(&mut self, bytes: &[u8]) -> bool {
-        let (collector, latest_title, terminal_title, latest_progress) = (
-            &mut self.collector,
-            &mut self.latest_title,
-            &mut self.terminal_title,
-            &mut self.latest_progress,
-        );
+        let Self {
+            collector,
+            latest_title,
+            terminal_title,
+            latest_progress,
+            latest_status,
+            status_queries,
+            status_reports,
+        } = self;
         let mut terminal_title_changed = false;
         collector.observe(bytes, |body, end_offset, bel| {
             let Some((command, payload)) = parse_agent_osc_body(body) else {
@@ -538,10 +546,17 @@ impl AgentOscStateTracker {
                         Some(sanitize_agent_osc_string(payload, AGENT_OSC_MAX_CHARS));
                 }
                 b"7501" if payload == b"?" => {
-                    self.status_queries
-                        .push(ProgramStatusQuery { end_offset, bel });
+                    status_queries.push(ProgramStatusQuery { end_offset, bel });
                 }
-                b"7501" => self.status_reports.extend(parse_program_status(payload)),
+                b"7501" => {
+                    let Some(report) = RootReport::parse(payload) else {
+                        return;
+                    };
+                    status_reports.extend(report.program_status());
+                    if report.is_programs_own() {
+                        *latest_status = (report.state != "clear").then(|| report.evidence());
+                    }
+                }
                 _ => {}
             }
         });
@@ -584,48 +599,129 @@ impl AgentOscStateTracker {
         self.latest_progress.as_deref().unwrap_or("")
     }
 
-    /// Drops the retained title and progress so a new foreground agent cannot
+    /// Returns the program's own latest OSC 7501 report, or `""` if none.
+    pub(super) fn latest_status(&self) -> &str {
+        self.latest_status.as_deref().unwrap_or("")
+    }
+
+    /// Drops the retained title, progress and status so a new foreground agent cannot
     /// inherit OSC evidence emitted by a previous process. The in-flight parse
     /// state is kept: a sequence spanning the agent change finalizes normally
     /// and is attributed to the new agent.
     pub(super) fn clear_retained(&mut self) {
         self.latest_title = None;
         self.latest_progress = None;
+        self.latest_status = None;
     }
 }
 
-// `Some(None)` is an explicit root clear. Absent and empty ids both address the root.
-fn parse_program_status(payload: &[u8]) -> Option<Option<ProgramStatus>> {
-    const MAX_PAYLOAD_BYTES: usize = 4096 - b"\x1b]7501;".len() - b"\x1b\\".len();
-    if payload.len() > MAX_PAYLOAD_BYTES || payload.iter().any(|b| b.is_ascii_control()) {
-        return None;
+/// Whether the last OSC 7501 root report in a stream is the program's own word
+/// that it works or waits. herdr-core keeps the last one it saw, so this is
+/// what core has for the pane (fork issue 571).
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix core backend mirrors
+#[derive(Debug, Default)]
+pub(in crate::pane) struct ProgramWordTracker {
+    collector: OscStreamCollector,
+    word: Option<CoreStatusWord>,
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+impl ProgramWordTracker {
+    pub(in crate::pane) fn observe(&mut self, bytes: &[u8]) {
+        let Self { collector, word } = self;
+        collector.observe(bytes, |body, _, _| {
+            let Some((b"7501", payload)) = parse_agent_osc_body(body) else {
+                return;
+            };
+            if let Some(report) = RootReport::parse(payload) {
+                *word = match report.state {
+                    "working" if report.is_programs_own() => Some(CoreStatusWord::Working),
+                    "blocked" if report.is_programs_own() => Some(CoreStatusWord::Blocked),
+                    _ => None,
+                };
+            }
+        });
     }
-    let mut state = None;
-    let mut agent = None;
-    for pair in std::str::from_utf8(payload).ok()?.split(':') {
-        let Some((key, value)) = pair.split_once('=') else {
-            continue;
-        };
-        let (key, value) = (key.trim(), value.trim());
-        if key.len() > 16 {
+
+    pub(in crate::pane) fn word(&self) -> Option<CoreStatusWord> {
+        self.word
+    }
+}
+
+/// One OSC 7501 report about the root: absent and empty ids both address it.
+struct RootReport<'a> {
+    state: &'a str,
+    kind: Option<&'a str>,
+    app: Option<&'a str>,
+}
+
+impl<'a> RootReport<'a> {
+    fn parse(payload: &'a [u8]) -> Option<Self> {
+        const MAX_PAYLOAD_BYTES: usize = 4096 - b"\x1b]7501;".len() - b"\x1b\\".len();
+        if payload.len() > MAX_PAYLOAD_BYTES || payload.iter().any(|b| b.is_ascii_control()) {
             return None;
         }
-        match key {
-            "id" if !value.is_empty() => return None,
-            "state" => state = Some(value),
-            "app" if value.len() > 32 => return None,
-            "app" => agent = parse_agent_label(value),
-            _ => {}
+        let mut state = None;
+        let mut kind = None;
+        let mut app = None;
+        for pair in std::str::from_utf8(payload).ok()?.split(':') {
+            let Some((key, value)) = pair.split_once('=') else {
+                continue;
+            };
+            let (key, value) = (key.trim(), value.trim());
+            if key.len() > 16 {
+                return None;
+            }
+            match key {
+                "id" if !value.is_empty() => return None,
+                "state" => state = Some(value),
+                "app" if value.len() > 32 => return None,
+                "app" => app = Some(value),
+                "kind" => kind = Some(value),
+                _ => {}
+            }
         }
+        let state = state?;
+        matches!(
+            state,
+            "working" | "blocked" | "idle" | "done" | "error" | "clear"
+        )
+        .then_some(Self { state, kind, app })
     }
-    let state = match state? {
-        "working" => AgentState::Working,
-        "blocked" => AgentState::Blocked,
-        "idle" | "done" | "error" => AgentState::Idle,
-        "clear" => return Some(None),
-        _ => return None,
-    };
-    Some(Some(ProgramStatus { state, agent }))
+
+    // `Some(None)` is an explicit root clear.
+    fn program_status(&self) -> Option<Option<ProgramStatus>> {
+        let state = match self.state {
+            "working" => AgentState::Working,
+            "blocked" => AgentState::Blocked,
+            "idle" | "done" | "error" => AgentState::Idle,
+            "clear" => return Some(None),
+            _ => return None,
+        };
+        let agent = self.app.and_then(parse_agent_label);
+        Some(Some(ProgramStatus { state, agent }))
+    }
+
+    /// Whether the program wrote this about itself. herdr mirrors its own
+    /// status into a core pane as the same sequence (core-status-mirror D2),
+    /// with its own label for the agent or none, and reads it back from the
+    /// output. Taking that for evidence would make herdr believe itself.
+    fn is_programs_own(&self) -> bool {
+        self.app
+            .is_some_and(|app| !app.is_empty() && parse_canonical_agent_label(app).is_none())
+    }
+
+    /// `state=<word>[:kind=<kind>]:app=<app>`, always in this order. The
+    /// message is left out: it is free text and no rule should read it.
+    fn evidence(&self) -> String {
+        let mut out = format!("state={}", self.state);
+        for (key, value) in [("kind", self.kind), ("app", self.app)] {
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
+                out.push_str(&format!(":{key}={value}"));
+            }
+        }
+        sanitize_agent_osc_string(out.as_bytes(), AGENT_OSC_MAX_CHARS)
+    }
 }
 
 /// Splits an OSC body at the first `;`, returning `(command, payload)`.
@@ -1105,6 +1201,62 @@ mod tests {
         t.observe(b"\x1b]0;\x07");
         assert_eq!(t.latest_title(), "");
         assert_eq!(t.terminal_title(), None);
+    }
+
+    // Fork issue 571.
+    #[test]
+    fn the_programs_own_status_report_is_kept_as_evidence() {
+        let mut t = AgentOscStateTracker::default();
+        t.observe(b"\x1b]7501;state=working:app=claude-code:msg=UmVhZA==\x1b\\");
+        assert_eq!(t.latest_status(), "state=working:app=claude-code");
+        t.observe(b"\x1b]7501;app=claude-code:state=blo");
+        assert_eq!(t.latest_status(), "state=working:app=claude-code");
+        t.observe(b"cked:kind=permission\x07");
+        assert_eq!(
+            t.latest_status(),
+            "state=blocked:kind=permission:app=claude-code"
+        );
+
+        for ignored in [
+            "\x1b]7501;state=idle:app=claude-code:id=task-1\x1b\\",
+            "\x1b]7501;state=busy:app=claude-code\x1b\\",
+            "\x1b]7501;state=idle\x1b\\",
+            "\x1b]7501;?\x1b\\",
+        ] {
+            t.observe(ignored.as_bytes());
+            assert_eq!(
+                t.latest_status(),
+                "state=blocked:kind=permission:app=claude-code",
+                "{ignored:?}"
+            );
+        }
+
+        t.observe(b"\x1b]7501;state=clear:app=claude-code\x1b\\");
+        assert_eq!(t.latest_status(), "");
+        t.observe(b"\x1b]7501;state=working:app=claude-code\x1b\\");
+        t.clear_retained();
+        assert_eq!(t.latest_status(), "", "another agent starts blank");
+    }
+
+    #[test]
+    fn the_status_herdr_mirrors_is_never_evidence() {
+        use crate::pane::{CoreStatusApp, CoreStatusRecord, CoreStatusWord};
+        let mut t = AgentOscStateTracker::default();
+        let echo = |word, app: &str| {
+            CoreStatusRecord::Report {
+                word,
+                app: CoreStatusApp::parse(app),
+            }
+            .encode()
+        };
+        for app in ["claude", "codex", ""] {
+            t.observe(&echo(CoreStatusWord::Working, app));
+            assert_eq!(t.latest_status(), "", "{app:?}");
+        }
+        t.observe(b"\x1b]7501;state=blocked:app=claude-code\x1b\\");
+        t.observe(&echo(CoreStatusWord::Idle, "claude"));
+        t.observe(&CoreStatusRecord::Clear.encode());
+        assert_eq!(t.latest_status(), "state=blocked:app=claude-code");
     }
 
     #[test]

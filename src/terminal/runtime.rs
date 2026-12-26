@@ -634,6 +634,10 @@ impl TerminalRuntime {
         self.0.agent_osc_progress()
     }
 
+    pub fn agent_osc_status(&self) -> String {
+        self.0.agent_osc_status()
+    }
+
     pub(crate) fn recent_text_snapshot(&self, lines: usize) -> crate::pane::TerminalReadSnapshot {
         self.0.recent_text_snapshot(lines)
     }

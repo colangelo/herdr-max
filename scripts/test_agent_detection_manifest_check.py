@@ -329,6 +329,19 @@ class AgentDetectionManifestCheckTests(unittest.TestCase):
             with self.assertRaisesRegex(check.CheckError, "requires min_engine_version 3"):
                 check.load_manifest_dir(bundled, engine_version=3)
 
+    def test_rejects_osc_status_below_engine_five(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundled = Path(tmp) / "bundled"
+            bundled.mkdir()
+            content = manifest("codex", "2026.06.10.1").replace(
+                'contains = ["ready"]',
+                'region = "osc_status"\ncontains = ["ready"]',
+            )
+            (bundled / "codex.toml").write_text(content)
+
+            with self.assertRaisesRegex(check.CheckError, "requires min_engine_version 5"):
+                check.load_manifest_dir(bundled, engine_version=5)
+
     def test_top_non_empty_lines_requires_canonical_positive_bounded_count(self):
         base_rule = {
             "id": "test",
