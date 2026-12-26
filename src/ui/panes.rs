@@ -705,6 +705,69 @@ pub(super) fn render_panes(
     render_pane_borders(app, ws, target.tab_index, pane_infos, split_borders, frame);
 }
 
+/// How `[ui]` restyles the cells of one pane: background tint, inactive fade
+/// and faint. The full renderer and the retained row patches share it, so a
+/// row looks the same whichever of them drew it (fork issue 554).
+pub(crate) struct PaneCellAppearance<'a> {
+    tint: Option<Color>,
+    faint: bool,
+    fade: Option<super::inactive_dim::InactiveDim<'a>>,
+}
+
+impl<'a> PaneCellAppearance<'a> {
+    /// `None` when the pane's cells keep the look the program gave them.
+    pub(crate) fn new(
+        appearance: &crate::app::state::PaneAppearance,
+        focused: bool,
+        multi_pane: bool,
+        palette: &Palette,
+        host: &'a crate::terminal_theme::TerminalTheme,
+    ) -> Option<Self> {
+        let tint = if focused {
+            appearance.active_bg
+        } else {
+            appearance.inactive_bg
+        };
+        let unfocused = !focused && multi_pane;
+        let faint = unfocused && appearance.dim_inactive;
+        let fade = unfocused
+            .then(|| {
+                super::inactive_dim::InactiveDim::new(
+                    appearance.inactive_dim,
+                    tint,
+                    palette.panel_bg,
+                    palette.text,
+                    host,
+                )
+            })
+            .flatten();
+        (faint || tint.is_some() || fade.is_some()).then_some(Self { tint, faint, fade })
+    }
+
+    pub(crate) fn restyle(
+        &mut self,
+        fg: Color,
+        bg: Color,
+        modifier: Modifier,
+    ) -> (Color, Color, Modifier) {
+        let modifier = if self.faint {
+            modifier | Modifier::DIM
+        } else {
+            modifier
+        };
+        let bg = match self.tint {
+            Some(tint) if bg == Color::Reset => tint,
+            _ => bg,
+        };
+        let fg = self
+            .fade
+            .as_mut()
+            .and_then(|fade| fade.faded_fg(fg, bg, modifier))
+            .unwrap_or(fg);
+        (fg, bg, modifier)
+    }
+}
+
 fn apply_pane_appearance(
     buffer: &mut ratatui::buffer::Buffer,
     info: &PaneInfo,
@@ -713,43 +776,16 @@ fn apply_pane_appearance(
     palette: &Palette,
     host: &crate::terminal_theme::TerminalTheme,
 ) {
-    let tint = if info.is_focused {
-        appearance.active_bg
-    } else {
-        appearance.inactive_bg
-    };
-    let dim = !info.is_focused && multi_pane && appearance.dim_inactive;
-    let mut fade = if !info.is_focused && multi_pane {
-        super::inactive_dim::InactiveDim::new(
-            appearance.inactive_dim,
-            tint,
-            palette.panel_bg,
-            palette.text,
-            host,
-        )
-    } else {
-        None
-    };
-    if !dim && tint.is_none() && fade.is_none() {
+    let Some(mut appearance) =
+        PaneCellAppearance::new(appearance, info.is_focused, multi_pane, palette, host)
+    else {
         return;
-    }
+    };
     let inner = info.inner_rect.intersection(buffer.area);
     for y in inner.y..inner.bottom() {
         for x in inner.x..inner.right() {
             let cell = &mut buffer[(x, y)];
-            if dim {
-                cell.set_style(cell.style().add_modifier(Modifier::DIM));
-            }
-            if let Some(bg) = tint {
-                if cell.bg == Color::Reset {
-                    cell.set_bg(bg);
-                }
-            }
-            if let Some(fade) = fade.as_mut() {
-                if let Some(fg) = fade.faded_fg(cell.fg, cell.bg, cell.modifier) {
-                    cell.set_fg(fg);
-                }
-            }
+            (cell.fg, cell.bg, cell.modifier) = appearance.restyle(cell.fg, cell.bg, cell.modifier);
         }
     }
 }

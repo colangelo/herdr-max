@@ -7,6 +7,7 @@ mod event_fairness;
 mod guarded_actions;
 mod hint_notifications;
 mod native_graphics;
+mod pane_appearance;
 #[path = "pane_move.rs"]
 mod pane_move_tests;
 mod popup_owner;
