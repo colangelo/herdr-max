@@ -1173,6 +1173,7 @@ pub(crate) struct ClientShellState {
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
     pub(super) last_status_click: Option<std::time::Instant>,
     pub(super) zero_peek: Option<super::zero_peek::ZeroPeek>,
+    pub(super) shown_spaces: super::zero_peek::ShownSpaces,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
     pub(super) tab_press: Option<ClientTabPress>,
@@ -1392,6 +1393,7 @@ impl ClientShellState {
             last_sidebar_divider_click: None,
             last_status_click: None,
             zero_peek: None,
+            shown_spaces: Default::default(),
             chrome_drag: None,
             workspace_press: None,
             tab_press: None,
@@ -1986,6 +1988,7 @@ impl ClientShellState {
             }
         }
         self.snapshot = Some(snapshot);
+        self.note_shown_space();
         self.reconcile_application_scroll_projection();
         self.reconcile_pending_workspace_highlight();
         self.track_focus_use(std::time::SystemTime::now());

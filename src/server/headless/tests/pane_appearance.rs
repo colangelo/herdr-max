@@ -128,3 +128,54 @@ async fn an_unchanged_styled_row_is_not_sent_again() {
     );
     shutdown_test_runtimes(&mut server);
 }
+
+/// Fork issue 592: with the same screen in both panes, only the zero space
+/// shows them alike.
+#[tokio::test]
+async fn the_panes_of_the_zero_space_keep_their_colours() {
+    for (name, pinned, alike) in [
+        ("mon", true, true),
+        ("mon", false, false),
+        ("other", true, false),
+    ] {
+        let (mut server, panes) = two_pane_server(crate::app::state::PaneAppearance {
+            inactive_bg: Some(Color::Rgb(12, 12, 12)),
+            dim_inactive: true,
+            inactive_dim: 20,
+            ..Default::default()
+        });
+        server.app.state.sidebar_spaces.zero = Some("mon".into());
+        server.app.state.workspaces[0].custom_name = Some(name.into());
+        server.app.state.workspaces[0].pin_order = pinned.then_some(1);
+        let (_control, render) = connect_matching_test_shell(&mut server, 1);
+        server.render_and_stream();
+        let _ = render.recv().expect("first surface");
+        for retained in [false, true] {
+            if retained {
+                for pane in panes {
+                    write_shared_test_pane(&mut server, pane, UPDATE);
+                }
+                assert!(server.render_retained_pane_surface_and_stream(&HashSet::from(panes)));
+            }
+            let surface = baseline(&server);
+            let looks = |pane: &crate::protocol::PaneSurfacePane| {
+                let area = pane.inner_rect;
+                (0..2)
+                    .flat_map(|row| (0..30).map(move |column| (row, column)))
+                    .map(|(row, column)| {
+                        let at = usize::from(area.y + row) * usize::from(surface.frame.width)
+                            + usize::from(area.x + column);
+                        let cell = &surface.frame.cells[at];
+                        (cell.symbol.clone(), cell.fg, cell.bg, cell.modifier)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                looks(&surface.panes[0]) == looks(&surface.panes[1]),
+                alike,
+                "{name} pinned={pinned} retained={retained}"
+            );
+        }
+        shutdown_test_runtimes(&mut server);
+    }
+}

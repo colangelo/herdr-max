@@ -1320,6 +1320,20 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Whether `workspace` is the space numbered 0: pinned, with the name in
+    /// `ui.sidebar.spaces.zero` (fork issue 550). Its panes are never dimmed
+    /// (fork issue 592).
+    pub(crate) fn is_zero_space(&self, workspace: &crate::workspace::Workspace) -> bool {
+        let Some(zero) = self.sidebar_spaces.zero.as_deref() else {
+            return false;
+        };
+        workspace.pin_order.is_some()
+            && match workspace.custom_name.as_deref() {
+                Some(name) => name == zero,
+                None => workspace.display_name_from_terminals(&self.terminals) == zero,
+            }
+    }
+
     pub(crate) fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
         self.core_spaces_dirty = true;

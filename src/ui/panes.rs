@@ -662,6 +662,7 @@ pub(super) fn render_panes(
         return;
     };
 
+    let undimmed = app.is_zero_space(ws);
     for info in pane_infos {
         if let Some(rt) = app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id) {
             let show_cursor = info.is_focused
@@ -676,7 +677,8 @@ pub(super) fn render_panes(
                 .is_some_and(|tab| tab.layout.pane_count() > 1);
             apply_pane_appearance(
                 frame.buffer_mut(),
-                info,
+                info.inner_rect,
+                info.is_focused || undimmed,
                 multi_pane,
                 &app.pane_appearance,
                 &app.palette,
@@ -716,6 +718,7 @@ pub(crate) struct PaneCellAppearance<'a> {
 
 impl<'a> PaneCellAppearance<'a> {
     /// `None` when the pane's cells keep the look the program gave them.
+    /// Every pane of the zero space counts as `focused`.
     pub(crate) fn new(
         appearance: &crate::app::state::PaneAppearance,
         focused: bool,
@@ -770,18 +773,19 @@ impl<'a> PaneCellAppearance<'a> {
 
 fn apply_pane_appearance(
     buffer: &mut ratatui::buffer::Buffer,
-    info: &PaneInfo,
+    inner: Rect,
+    focused: bool,
     multi_pane: bool,
     appearance: &crate::app::state::PaneAppearance,
     palette: &Palette,
     host: &crate::terminal_theme::TerminalTheme,
 ) {
     let Some(mut appearance) =
-        PaneCellAppearance::new(appearance, info.is_focused, multi_pane, palette, host)
+        PaneCellAppearance::new(appearance, focused, multi_pane, palette, host)
     else {
         return;
     };
-    let inner = info.inner_rect.intersection(buffer.area);
+    let inner = inner.intersection(buffer.area);
     for y in inner.y..inner.bottom() {
         for x in inner.x..inner.right() {
             let cell = &mut buffer[(x, y)];
@@ -2096,14 +2100,6 @@ mod tests {
         let mut buffer = ratatui::buffer::Buffer::empty(area);
         buffer.set_style(area, Style::default().fg(Color::Rgb(200, 200, 200)));
         buffer[(0, 0)].set_bg(Color::Rgb(100, 100, 100));
-        let mut info = PaneInfo {
-            id: PaneId::from_raw(1),
-            rect: area,
-            inner_rect: area,
-            scrollbar_rect: None,
-            borders: Borders::NONE,
-            is_focused: false,
-        };
         let appearance = crate::app::state::PaneAppearance {
             inactive_bg: Some(Color::Rgb(0, 0, 0)),
             inactive_dim: 20,
@@ -2111,7 +2107,8 @@ mod tests {
         };
         apply_pane_appearance(
             &mut buffer,
-            &info,
+            area,
+            false,
             true,
             &appearance,
             &Palette::catppuccin(),
@@ -2121,20 +2118,20 @@ mod tests {
         assert_eq!(buffer[(0, 0)].fg, Color::Rgb(180, 180, 180));
         assert_eq!(buffer[(1, 0)].fg, Color::Rgb(160, 160, 160));
         buffer.set_style(area, Style::default().fg(Color::Rgb(200, 200, 200)));
-        info.is_focused = true;
         apply_pane_appearance(
             &mut buffer,
-            &info,
+            area,
+            true,
             true,
             &appearance,
             &Palette::catppuccin(),
             &Default::default(),
         );
         assert_eq!(buffer[(1, 0)].fg, Color::Rgb(200, 200, 200));
-        info.is_focused = false;
         apply_pane_appearance(
             &mut buffer,
-            &info,
+            area,
+            false,
             false,
             &appearance,
             &Palette::catppuccin(),

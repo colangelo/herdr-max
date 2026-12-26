@@ -54,7 +54,10 @@ fn shows(state: &mut ClientShellState, id: &str) {
     for space in &mut projected.workspaces {
         space.focused = space.workspace_id == id;
     }
+    let drawn = state.hits.status_entries;
     state.set_snapshot(Box::new(projected));
+    // The next frame has them in the same place.
+    state.hits.status_entries = drawn;
 }
 
 fn mouse(state: &mut ClientShellState, kind: MouseEventKind) -> Vec<String> {
@@ -66,6 +69,14 @@ fn mouse(state: &mut ClientShellState, kind: MouseEventKind) -> Vec<String> {
             modifiers: KeyModifiers::empty(),
         })]),
     )
+}
+
+fn double_click(state: &mut ClientShellState) -> Vec<String> {
+    state.last_status_click = None;
+    [DOWN, UP, DOWN, UP]
+        .into_iter()
+        .flat_map(|kind| mouse(state, kind))
+        .collect()
 }
 
 fn alt_o(state: &mut ClientShellState, kind: KeyEventKind) -> Vec<String> {
@@ -125,7 +136,7 @@ fn holding_the_status_entries_shows_the_zero_space_until_the_release() {
 }
 
 #[test]
-fn a_double_click_on_the_status_entries_goes_to_the_zero_space_and_stays() {
+fn a_double_click_on_the_status_entries_goes_to_the_zero_space_and_another_one_back() {
     let mut state = three_spaces(TabBarStyleConfig::Coins, true);
     assert_eq!(mouse(&mut state, DOWN), NOWHERE);
     assert_eq!(mouse(&mut state, UP), NOWHERE);
@@ -133,6 +144,23 @@ fn a_double_click_on_the_status_entries_goes_to_the_zero_space_and_stays() {
     shows(&mut state, "mon");
     assert_eq!(tick(&mut state, 60_000), NOWHERE);
     assert_eq!(mouse(&mut state, UP), NOWHERE);
+
+    assert_eq!(double_click(&mut state), ["ws_1"]);
+    shows(&mut state, "ws_1");
+    // Also when a key or the list led to the zero space.
+    shows(&mut state, "third");
+    shows(&mut state, "mon");
+    assert_eq!(double_click(&mut state), ["third"]);
+    // The space from before was closed.
+    let mut projected = state.snapshot.as_deref().unwrap().clone();
+    projected.revision += 1;
+    projected
+        .workspaces
+        .retain(|space| space.workspace_id != "third");
+    let drawn = state.hits.status_entries;
+    state.set_snapshot(Box::new(projected));
+    state.hits.status_entries = drawn;
+    assert_eq!(double_click(&mut state), NOWHERE);
 }
 
 #[test]

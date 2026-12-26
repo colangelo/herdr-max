@@ -152,19 +152,22 @@ fn pane_cell_appearance<'a>(
     app: &'a app::App,
     pane: &protocol::PaneSurfacePane,
 ) -> Option<crate::ui::PaneCellAppearance<'a>> {
-    let multi_pane = app
+    let (multi_pane, undimmed) = app
         .parse_pane_id(&pane.pane_id)
         .and_then(|(workspace_index, pane_id)| {
             let workspace = app.state.workspaces.get(workspace_index)?;
             let tab = workspace
                 .tabs
                 .get(workspace.find_tab_index_for_pane(pane_id)?)?;
-            Some(tab.layout.pane_count() > 1)
+            Some((
+                tab.layout.pane_count() > 1,
+                app.state.is_zero_space(workspace),
+            ))
         })
-        .unwrap_or(false);
+        .unwrap_or_default();
     crate::ui::PaneCellAppearance::new(
         &app.state.pane_appearance,
-        pane.focused,
+        pane.focused || undimmed,
         multi_pane,
         &app.state.palette,
         &app.state.host_terminal_theme,

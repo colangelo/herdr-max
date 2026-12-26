@@ -339,7 +339,8 @@ pub(super) fn spawn_herdr_with_path(
         runtime_dir,
         socket_path,
         path_override,
-        "onboarding = false\n",
+        // Not a login shell: /etc/profile can put a real agent before the test's own.
+        "onboarding = false\n[terminal]\nshell_mode = \"non_login\"\n",
     )
 }
 

@@ -1,7 +1,7 @@
 //! A look at the space numbered 0 that goes back by itself (fork issue 588):
 //! while the status entries of the top bar are held down, or with
 //! `keys.peek_workspace_zero`. A double click on the entries goes there for
-//! good.
+//! good, and another one goes back.
 
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,13 @@ const HOLD: Duration = Duration::from_millis(200);
 const DOUBLE_CLICK: Duration = Duration::from_millis(350);
 
 type Space = (ClientEndpointId, String);
+/// The space that shows, and the one that showed before it.
+#[derive(Default)]
+pub(super) struct ShownSpaces {
+    now: Option<Space>,
+    before: Option<Space>,
+}
+
 type HeldKey = crate::input::InputLeaseKey<u8>;
 
 /// A way to the zero space that ends by itself.
@@ -91,13 +98,19 @@ impl ClientShellState {
             .last_status_click
             .take()
             .is_some_and(|last| now.duration_since(last) <= DOUBLE_CLICK);
-        if self.zero_space().is_none() {
+        let Some(zero) = self.zero_space() else {
             return;
-        }
+        };
         if double {
-            let zero = KeybindAction::SwitchWorkspace(WorkspaceEntry::ZERO);
-            self.record_binding(KeybindMatch::Action(zero), outcome);
-            outcome.repaint = true;
+            if self.shown_space().as_ref() != Some(&zero) {
+                let zero = KeybindAction::SwitchWorkspace(WorkspaceEntry::ZERO);
+                self.record_binding(KeybindMatch::Action(zero), outcome);
+                outcome.repaint = true;
+            } else if let Some(before) = self.shown_spaces.before.clone() {
+                if !self.space_is_gone(&before) {
+                    self.focus_space(&before, outcome);
+                }
+            }
         } else {
             self.last_status_click = Some(now);
             self.zero_peek = Some(ZeroPeek::Waiting {
@@ -239,15 +252,38 @@ impl ClientShellState {
         let went_on = self
             .shown_space()
             .is_some_and(|shown| shown != from && shown != zero);
-        let gone = from.0 == self.active_endpoint_id
+        if !went_on && !self.space_is_gone(&from) {
+            self.focus_space(&from, outcome);
+        }
+    }
+
+    fn space_is_gone(&self, space: &Space) -> bool {
+        space.0 == self.active_endpoint_id
             && self.snapshot.as_deref().is_some_and(|snapshot| {
                 !snapshot
                     .workspaces
                     .iter()
-                    .any(|workspace| workspace.workspace_id == from.1)
-            });
-        if !went_on && !gone {
-            self.focus_space(&from, outcome);
+                    .any(|workspace| workspace.workspace_id == space.1)
+            })
+    }
+
+    /// After every new snapshot of the active machine.
+    pub(super) fn note_shown_space(&mut self) {
+        let Some(shown) = self
+            .snapshot
+            .as_deref()
+            .and_then(|snapshot| snapshot.focused_workspace_id.as_ref())
+        else {
+            return;
+        };
+        let same = self
+            .shown_spaces
+            .now
+            .as_ref()
+            .is_some_and(|now| now.0 == self.active_endpoint_id && now.1 == *shown);
+        if !same {
+            let now = (self.active_endpoint_id.clone(), shown.clone());
+            self.shown_spaces.before = self.shown_spaces.now.replace(now);
         }
     }
 
