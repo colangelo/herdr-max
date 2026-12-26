@@ -77,13 +77,12 @@ A scroll hint (`more lines`, `↓ 5 more`) is dim, not yellow.
 The look of the bars under `ui.bar_style = "color"`: coloured text and thin rules, no filled chips.
 `"plain"` keeps the dim bars. Origin: `openspec/changes/color-bars` and fork issue 543.
 
-- **Section header:** `SPACES 33 ─── × 1 ◐ 2 · 4 □ 19 ✓ 7`. The name is bold, `accent` for spaces and
-  machines and `mauve` for agents. The count is `text`. The rule is the name's colour mixed 45 percent
-  into the background, or `surface1` when either colour is not RGB. The header's rule is the only one:
-  no second rule above it.
+- **Section header:** `SPACES 33     × 1 ◐ 2 · 4 □ 19 ✓ 7`. The name is bold, `accent` for spaces and
+  machines and `mauve` for agents. The count is `text`. The row under it holds a full line in the
+  name's colour, `⎺` (U+23BA), which sits close to the header. It is the only one: no line above.
 - **Counts by state:** always in the order blocked, working, background, done, idle. Each is a bold
   glyph and number in the state's colour; idle is dim and not bold. Leave a zero out.
-- **Narrow:** the rule shrinks to one cell, then the counts go from the right, idle first. The name
+- **Narrow:** the blank shrinks to one cell, then the counts go from the right, idle first. The name
   and the sort label go last. An optional label (the host name) goes before any count.
 - **Edge row:** `↓ 15 more  ◐ 1 □ 4`, the text dim, then the same counts. Pin arrows keep their colours.
 - **Buttons:** what adds something is bold `green` (`+ new`, the `+` of the tabs), what opens or

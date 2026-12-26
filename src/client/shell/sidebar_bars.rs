@@ -15,6 +15,9 @@ use crate::ui::text::truncate_end;
 
 /// nf-md-menu. One cell wide by its width, but drawn wider: a space follows it.
 const MENU_ICON: &str = "\u{f035c}";
+/// The line under a header: at the very top of its row, so it is the header's
+/// and not the first row's (fork issue 579).
+const HEADER_LINE: &str = "⎺";
 
 /// What a row counts as in a bar, in the order the counts are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,8 +219,9 @@ pub(super) struct HeaderRects {
     pub(super) end: Rect,
 }
 
-/// Draws ` SPACES 33 ─── ! 1 ◐ 2 · 4 □ 19 ✓ 7` on the first row of `area`.
-/// Narrow, the rule shrinks to one cell, then the counts go from the right.
+/// Draws ` SPACES 33     ! 1 ◐ 2 · 4 □ 19 ✓ 7` on the first row of `area` and
+/// a line in the name's colour at the top of the second. Narrow, the blank
+/// shrinks to one cell, then the counts go from the right.
 pub(super) fn draw_header(
     buffer: &mut Buffer,
     area: Rect,
@@ -239,8 +243,7 @@ pub(super) fn draw_header(
     };
     let count = format!(" {count}");
     let name_width = 1 + display_width(&name) + display_width(&count);
-    // The name, then a one-cell rule between two spaces.
-    let room = area.width.saturating_sub(name_width + 3);
+    let room = area.width.saturating_sub(name_width + 1);
     let end = end.filter(|end| {
         end.keep || {
             let (_, all) = states.spans(u16::MAX, config);
@@ -268,24 +271,16 @@ pub(super) fn draw_header(
         name_width.min(end_rect.x.saturating_sub(area.x + end_gap)),
         1,
     );
-    let rule_x = name_rect.right() + 1;
-    let taken = if states_width > 0 {
-        states_x
-    } else {
-        end_rect.x
-    };
-    let rule_end = taken.saturating_sub(u16::from(taken < area.right()));
-    if rule_x < rule_end {
-        let rule = super::sidebar_overflow::lift(sidebar_base(config), color, 45)
-            .unwrap_or(palette.surface1);
-        let width = rule_end - rule_x;
+    // The empty row under it holds the line, as wide as the header's text.
+    if area.height > 1 {
+        let width = area.width - 1;
         put_text(
             buffer,
-            rule_x,
-            area.y,
+            area.x + 1,
+            area.y + 1,
             width,
-            &"─".repeat(usize::from(width)),
-            Style::default().fg(rule),
+            &HEADER_LINE.repeat(usize::from(width)),
+            Style::default().fg(color),
         );
     }
     let name_style = Style::default().fg(color).add_modifier(Modifier::BOLD);

@@ -243,7 +243,7 @@ pub(super) fn render_agent_panel_header(
         crate::config::AgentPanelSortConfig::Spaces => "grouped",
         crate::config::AgentPanelSortConfig::Priority => "priority",
     });
-    // A coloured header draws its own rule, so the row above it stays empty.
+    // A coloured header draws its own line, so the row above it stays empty.
     if config.color_bars() {
         if area.height < 2 {
             return false;
@@ -251,7 +251,7 @@ pub(super) fn render_agent_panel_header(
         let count = states.len();
         let rects = super::sidebar_bars::draw_header(
             buffer,
-            Rect::new(area.x, area.y + 1, area.width, 1),
+            Rect::new(area.x, area.y + 1, area.width, area.height - 1),
             ("agents", config.palette.mauve),
             count,
             &states.collect(),

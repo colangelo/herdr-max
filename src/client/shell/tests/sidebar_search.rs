@@ -424,7 +424,7 @@ fn a_color_header_counts_the_results() {
     keys(&mut state, OPEN);
     keys(&mut state, b"infra");
     let rows = sidebar(&mut state);
-    assert!(rows[1].starts_with(" spaces 1 ─"), "{rows:#?}");
+    assert!(rows[1].starts_with(" spaces 1  "), "{rows:#?}");
     assert_eq!(rows[1].matches(char::is_numeric).count(), 2, "one state");
 }
 

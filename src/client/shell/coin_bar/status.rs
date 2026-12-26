@@ -44,6 +44,9 @@ pub(super) struct StatusEntries {
     host: Option<Entry>,
 }
 
+/// Between two loads and between two kinds of core, on every level.
+const BETWEEN: &str = " │ ";
+
 /// The parts of `1.52 │ 1.80 │ 1.95`.
 fn figures(value: &str) -> impl Iterator<Item = &str> {
     value.split('│').map(str::trim)
@@ -103,7 +106,7 @@ impl Entry {
                     .take(shown)
                     .map(|figure| format!("{figure:>5}"))
                     .collect::<Vec<_>>()
-                    .join(" ")
+                    .join(BETWEEN)
             }
             Kind::Cpu => figures(&self.value)
                 .map(|figure| match figure.split_once(' ') {
@@ -112,7 +115,7 @@ impl Entry {
                     None => format!("{figure:>4}"),
                 })
                 .collect::<Vec<_>>()
-                .join(" "),
+                .join(BETWEEN),
             Kind::Memory => {
                 let mut figures = figures(&self.value);
                 let used = format!("{:>5}", figures.next().unwrap_or_default());
@@ -188,8 +191,8 @@ impl StatusEntries {
         Self { entries, host }
     }
 
-    /// The entries on `level`, from one round end to the other; empty when the
-    /// level shows none.
+    /// The entries on `level`, from one round end to the other, and a blank; empty
+    /// when the level shows none.
     pub(super) fn pieces(&self, level: usize, paint: &Paint<'_>) -> Vec<Span<'static>> {
         let (bar, sleeve) = (paint.bar, paint.sleeve);
         let digits = level >= DIGITS;
@@ -248,6 +251,11 @@ impl StatusEntries {
             pieces.push(bold(piece(text, host.hue, fill)));
             pieces.push(piece(RIGHT, fill, bar));
         }
+        // Ghostty paints the window's edge in the colour of a round end that
+        // is in the last column, so the bar's own blank ends the row.
+        if !pieces.is_empty() {
+            pieces.push(piece(" ", bar, bar));
+        }
         pieces
     }
 
@@ -288,7 +296,7 @@ mod tests {
                 Kind::Load,
                 "14.88 │ 19.78 │ 20.31",
                 [
-                    (0, Some("14.88 19.78 20.31")),
+                    (0, Some("14.88 │ 19.78 │ 20.31")),
                     (3, Some("14.88")),
                     (7, None),
                 ],
@@ -296,7 +304,11 @@ mod tests {
             (
                 Kind::Cpu,
                 "P 79% │ E 6%",
-                [(0, Some("P 79% E  6%")), (6, Some(" 79%   6%")), (7, None)],
+                [
+                    (0, Some("P 79% │ E  6%")),
+                    (6, Some(" 79% │   6%")),
+                    (7, None),
+                ],
             ),
             (
                 Kind::Memory,
