@@ -82,7 +82,7 @@ impl ClientShellState {
             position,
             geometry: pane_mouse_geometry(hit, position),
             modifiers: mouse.modifiers.bits(),
-            pending: carried.saturating_add(self.config.mouse_scroll_lines),
+            pending: carried.saturating_add(self.wheel_rows(hit)),
         });
         if !gliding {
             // A new glide moves at once; a running one keeps its own pace.

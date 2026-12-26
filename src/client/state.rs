@@ -99,6 +99,16 @@ impl Drop for ClientState {
 }
 
 impl ClientState {
+    /// Whether the endpoint's panes or the shell itself want the mouse in
+    /// pixels.
+    pub(super) fn sgr_pixels_requested(&self) -> bool {
+        self.endpoint_sgr_pixels_requested
+            || self
+                .shell
+                .as_ref()
+                .is_some_and(super::shell::ClientShellState::wants_host_pixels)
+    }
+
     pub(super) fn pixel_mouse_available(&self) -> bool {
         self.pixel_geometry_exact && self.host_sgr_pixel_mouse == Some(true)
     }

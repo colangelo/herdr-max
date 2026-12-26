@@ -54,6 +54,65 @@ impl ClientShellState {
         })
     }
 
+    /// The offset the pointer drags `hit`'s scrollbar to, by pixels when the
+    /// host reports them: a row of a short track stands for many lines
+    /// (fork issue 557).
+    fn pane_scrollbar_drag_offset(
+        &self,
+        hit: &PaneHit,
+        row: u16,
+        grab_row_offset: u16,
+        pixel_anchor: &mut Option<(f32, usize)>,
+    ) -> Option<usize> {
+        let pointer = self
+            .host_mouse_pixels
+            .and_then(crate::input::mouse::HostPixels::fractional_row);
+        let Some(pointer) = pointer else {
+            return Self::pane_scrollbar_offset(hit, row, Some(grab_row_offset));
+        };
+        let track = hit.scrollbar_rect?;
+        let metrics = hit.scroll.filter(|m| m.max_offset_from_bottom > 0)?;
+        let shown = self
+            .pane_scroll_targets
+            .get(&hit.pane_id)
+            .copied()
+            .unwrap_or(metrics.offset_from_bottom);
+        let (from, offset) = *pixel_anchor.get_or_insert((pointer, shown));
+        Some(crate::ui::scrollbar_offset_from_drag_distance(
+            metrics,
+            track,
+            offset,
+            pointer - from,
+        ))
+    }
+
+    /// Whether the host should report the mouse in pixels for herdr itself:
+    /// while the pointer is on, or drags, a pane's scrollbar.
+    pub(in crate::client) fn wants_host_pixels(&self) -> bool {
+        self.pane_scrollbar_hovered
+            || matches!(
+                self.chrome_drag,
+                Some(ClientChromeDrag::PaneScrollbar { .. })
+            )
+    }
+
+    fn pane_scrollbar_at(&self, point: (u16, u16)) -> Option<&PaneHit> {
+        self.hits.panes.iter().find(|hit| {
+            hit.scrollbar_rect
+                .is_some_and(|rect| super::contains(rect, point))
+                && hit
+                    .scroll
+                    .is_some_and(|metrics| metrics.max_offset_from_bottom > 0)
+        })
+    }
+
+    /// Rows one wheel notch scrolls the pane: `ui.mouse_scroll_lines`, but at
+    /// most a quarter of a small pane, so no line is jumped over unseen.
+    pub(super) fn wheel_rows(&self, hit: &PaneHit) -> usize {
+        let quarter = usize::from(hit.inner_rect.height / 4).max(1);
+        self.config.mouse_scroll_lines.min(quarter)
+    }
+
     pub(super) fn push_pane_scroll_offset(
         &mut self,
         pane_id: String,
@@ -316,11 +375,11 @@ impl ClientShellState {
         let offset_from_bottom = match mouse.kind {
             MouseEventKind::ScrollUp => metrics
                 .offset_from_bottom
-                .saturating_add(self.config.mouse_scroll_lines)
+                .saturating_add(self.wheel_rows(&hit))
                 .min(metrics.max_offset_from_bottom),
             MouseEventKind::ScrollDown => metrics
                 .offset_from_bottom
-                .saturating_sub(self.config.mouse_scroll_lines),
+                .saturating_sub(self.wheel_rows(&hit)),
             _ => unreachable!(),
         };
         if offset_from_bottom != metrics.offset_from_bottom {
@@ -697,6 +756,8 @@ impl ClientShellState {
 
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
+        self.pane_scrollbar_hovered =
+            self.overlay.is_none() && self.pane_scrollbar_at(point).is_some();
         if self.mode == ClientShellMode::Navigate
             && self.workspace_preview_action_blocked()
             && self.overlay.is_none()
@@ -1179,6 +1240,7 @@ impl ClientShellState {
                 Some(ClientChromeDrag::PaneScrollbar {
                     hit,
                     grab_row_offset,
+                    pixel_anchor,
                     last_sent_offset,
                     last_sent_at,
                 }) => {
@@ -1189,10 +1251,12 @@ impl ClientShellState {
                         .find(|current| current.pane_id == hit.pane_id)
                         .cloned()
                         .unwrap_or_else(|| hit.clone());
-                    let Some(offset) = Self::pane_scrollbar_offset(
+                    let mut anchor = *pixel_anchor;
+                    let Some(offset) = self.pane_scrollbar_drag_offset(
                         &current_hit,
                         mouse.row,
-                        Some(*grab_row_offset),
+                        *grab_row_offset,
+                        &mut anchor,
                     ) else {
                         self.chrome_drag = None;
                         return;
@@ -1202,16 +1266,20 @@ impl ClientShellState {
                         && last_sent_at.is_none_or(|last| {
                             now.duration_since(last) >= std::time::Duration::from_millis(33)
                         });
-                    if should_send {
-                        if let Some(ClientChromeDrag::PaneScrollbar {
-                            last_sent_offset,
-                            last_sent_at,
-                            ..
-                        }) = self.chrome_drag.as_mut()
-                        {
+                    if let Some(ClientChromeDrag::PaneScrollbar {
+                        pixel_anchor,
+                        last_sent_offset,
+                        last_sent_at,
+                        ..
+                    }) = self.chrome_drag.as_mut()
+                    {
+                        *pixel_anchor = anchor;
+                        if should_send {
                             *last_sent_offset = Some(offset);
                             *last_sent_at = Some(now);
                         }
+                    }
+                    if should_send {
                         self.push_pane_scroll_offset(current_hit.pane_id, offset, outcome);
                     }
                     return;
@@ -1386,6 +1454,7 @@ impl ClientShellState {
                     ClientChromeDrag::PaneScrollbar {
                         hit,
                         grab_row_offset,
+                        mut pixel_anchor,
                         last_sent_offset,
                         ..
                     } => {
@@ -1396,10 +1465,11 @@ impl ClientShellState {
                             .find(|current| current.pane_id == hit.pane_id)
                             .cloned()
                             .unwrap_or(hit);
-                        if let Some(offset) = Self::pane_scrollbar_offset(
+                        if let Some(offset) = self.pane_scrollbar_drag_offset(
                             &current_hit,
                             mouse.row,
-                            Some(grab_row_offset),
+                            grab_row_offset,
+                            &mut pixel_anchor,
                         ) {
                             if last_sent_offset != Some(offset) {
                                 self.push_pane_scroll_offset(current_hit.pane_id, offset, outcome);
@@ -2311,18 +2381,7 @@ impl ClientShellState {
                     );
                     return;
                 }
-                let scrollbar_hit = self
-                    .hits
-                    .panes
-                    .iter()
-                    .find(|hit| {
-                        hit.scrollbar_rect
-                            .is_some_and(|rect| super::contains(rect, point))
-                            && hit
-                                .scroll
-                                .is_some_and(|metrics| metrics.max_offset_from_bottom > 0)
-                    })
-                    .cloned();
+                let scrollbar_hit = self.pane_scrollbar_at(point).cloned();
                 if let Some(hit) = scrollbar_hit {
                     self.mode = ClientShellMode::Terminal;
                     self.push_endpoint_method(
@@ -2337,9 +2396,14 @@ impl ClientShellState {
                     if let Some(grab_row_offset) =
                         crate::ui::scrollbar_thumb_grab_offset(metrics, track, mouse.row)
                     {
+                        let pixel_anchor = self
+                            .host_mouse_pixels
+                            .and_then(crate::input::mouse::HostPixels::fractional_row)
+                            .map(|row| (row, metrics.offset_from_bottom));
                         self.chrome_drag = Some(ClientChromeDrag::PaneScrollbar {
                             hit,
                             grab_row_offset,
+                            pixel_anchor,
                             last_sent_offset: None,
                             last_sent_at: None,
                         });
@@ -2545,7 +2609,7 @@ impl ClientShellState {
                 position,
                 geometry,
                 modifiers: modifiers.bits(),
-                lines: self.config.mouse_scroll_lines.min(u16::MAX as usize) as u16,
+                lines: self.wheel_rows(hit).min(u16::MAX as usize) as u16,
             },
             outcome,
         );

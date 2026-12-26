@@ -8,6 +8,9 @@ fn wheel_state(smooth_scroll: bool, edit: impl FnOnce(&mut PaneSurfaceFrame)) ->
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
     let mut pane_surface = surface();
+    // Tall enough for the whole `mouse_scroll_lines` notch.
+    pane_surface.panes[0].rect.height = 12;
+    pane_surface.panes[0].inner_rect.height = 12;
     edit(&mut pane_surface);
     state.set_pane_surface(pane_surface);
     state.compose(106, 20).expect("pane surface");
@@ -68,6 +71,31 @@ fn smooth_scroll_off_sends_the_whole_notch_at_once() {
     assert_eq!(wheel_rows(&outcome), [(ClientMouseKind::ScrollUp, 3)]);
     assert!(state.wheel_glide.is_none());
     assert!(state.wheel_glide_deadline.is_none());
+}
+
+// Fork issue 557: a notch moves at most a quarter of a small pane.
+#[test]
+fn a_notch_in_a_small_pane_moves_fewer_rows() {
+    for (height, configured, rows) in [
+        (2, 3, 1),
+        (5, 3, 1),
+        (8, 3, 2),
+        (12, 3, 3),
+        (50, 3, 3),
+        (50, 1, 1),
+    ] {
+        let mut state = wheel_state(false, |surface| {
+            surface.panes[0].rect.height = height;
+            surface.panes[0].inner_rect.height = height;
+        });
+        state.config.mouse_scroll_lines = configured;
+        let outcome = wheel(&mut state, MouseEventKind::ScrollUp);
+        assert_eq!(
+            wheel_rows(&outcome),
+            [(ClientMouseKind::ScrollUp, rows)],
+            "{height} rows, mouse_scroll_lines = {configured}"
+        );
+    }
 }
 
 #[test]

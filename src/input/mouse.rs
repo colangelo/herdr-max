@@ -56,6 +56,15 @@ impl HostGeometry {
 }
 
 impl HostPixels {
+    /// The pointer's row in the host grid with its position inside the row,
+    /// so 3.5 is the middle of row 3.
+    pub(crate) fn fractional_row(self) -> Option<f32> {
+        let y = self.y.checked_sub(1)?;
+        let row_px = grid_extent(self.geometry.rows, self.geometry.height_px)?
+            / u32::from(self.geometry.rows);
+        Some(y as f32 / row_px as f32)
+    }
+
     pub(crate) fn pane_position(
         self,
         inner: ratatui::layout::Rect,
