@@ -775,6 +775,10 @@ impl PaneTerminal {
         self.ghostty.agent_osc_progress()
     }
 
+    pub fn agent_osc_status(&self) -> String {
+        self.ghostty.agent_osc_status()
+    }
+
     /// Clears retained OSC title/progress evidence on foreground agent change.
     pub fn clear_agent_osc_state(&self) {
         self.ghostty.clear_agent_osc_state()
@@ -1499,6 +1503,15 @@ impl GhosttyPaneTerminal {
         self.core
             .lock()
             .map(|core| core.agent_osc_state.latest_progress().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// Returns the program's own latest OSC 7501 report retained for agent
+    /// detection, or `""` if none has been seen.
+    pub fn agent_osc_status(&self) -> String {
+        self.core
+            .lock()
+            .map(|core| core.agent_osc_state.latest_status().to_owned())
             .unwrap_or_default()
     }
 

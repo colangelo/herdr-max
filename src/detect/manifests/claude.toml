@@ -1,9 +1,10 @@
 id = "claude"
-version = "2026.11.28.1"
-min_engine_version = 4
-updated_at = "2026-11-28T00:00:00Z"
+version = "2026.12.26.1"
+min_engine_version = 5
+updated_at = "2026-12-26T00:00:00Z"
 aliases = ["claude-code"]
-# This fork's rules (ask_user_question_dialog, blocked_reason, named-session fix)
+# This fork's rules (ask_user_question_dialog, blocked_reason, named-session fix,
+# osc_status)
 # live only here: a downloaded claude manifest never replaces it.
 fork = true
 
@@ -194,6 +195,45 @@ all = [
     { line_regex = ['^\s*\x{276F}?\s*Decline\b'] },
   ] },
 ]
+
+# What Claude Code itself says with OSC 7501. Scrolled up in fullscreen it
+# takes the busy line and any dialog off the screen and leaves the prompt box,
+# so the screen reads idle (fork issue 571). Every dialog and busy line on the
+# screen still comes first: it knows more (the question type, background work).
+# "done" and "idle" have no rule, the screen decides those.
+[[rules]]
+id = "osc_status_permission"
+state = "blocked"
+priority = 979
+region = "osc_status"
+visible_blocker = true
+blocked_reason = "permission"
+regex = ['^state=blocked:kind=permission(?::|$)']
+
+[[rules]]
+id = "osc_status_question"
+state = "blocked"
+priority = 979
+region = "osc_status"
+visible_blocker = true
+blocked_reason = "question"
+regex = ['^state=blocked:kind=question(?::|$)']
+
+[[rules]]
+id = "osc_status_blocked"
+state = "blocked"
+priority = 978
+region = "osc_status"
+visible_blocker = true
+regex = ['^state=blocked(?::|$)']
+
+[[rules]]
+id = "osc_status_working"
+state = "working"
+priority = 960
+region = "osc_status"
+visible_working = true
+regex = ['^state=working(?::|$)']
 
 [[rules]]
 id = "live_prompt_box"

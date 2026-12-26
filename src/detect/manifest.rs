@@ -14,14 +14,16 @@ use super::{
 pub const DEFAULT_KNOWN_AGENT_IDLE_FALLBACK: &str = "default_known_agent_idle_fallback";
 
 /// Input to the detection engine, carrying the screen snapshot plus any
-/// OSC-derived strings captured from the terminal title / progress sequences.
-/// Pass empty strings for `osc_title` and `osc_progress` when the data is not
+/// OSC-derived strings captured from the terminal title / progress / status
+/// sequences. Pass empty strings for the `osc_*` fields when the data is not
 /// available — behavior is identical to the pre-OSC engine in that case.
 #[derive(Debug, Clone, Copy)]
 pub struct DetectionInput<'a> {
     pub screen: &'a str,
     pub osc_title: &'a str,
     pub osc_progress: &'a str,
+    /// What the program last said about itself with OSC 7501.
+    pub osc_status: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,6 +386,7 @@ pub fn detect(agent: Agent, screen_content: &str) -> AgentDetection {
             screen: screen_content,
             osc_title: "",
             osc_progress: "",
+            osc_status: "",
         },
     )
 }
@@ -402,6 +405,7 @@ pub fn explain(agent: Agent, screen_content: &str) -> DetectionExplain {
             screen: screen_content,
             osc_title: "",
             osc_progress: "",
+            osc_status: "",
         },
     )
 }
@@ -1068,6 +1072,16 @@ fn validate_manifest(manifest: &AgentManifest) -> Result<(), String> {
                 rule.id, TOP_NON_EMPTY_LINES_ENGINE_VERSION
             ));
         }
+        if rule.region.trim() == "osc_status"
+            && manifest
+                .min_engine_version
+                .is_some_and(|version| version < OSC_STATUS_ENGINE_VERSION)
+        {
+            return Err(format!(
+                "rule {} uses osc_status but min_engine_version is below {}",
+                rule.id, OSC_STATUS_ENGINE_VERSION
+            ));
+        }
         validate_rule_gate(rule, &mut complexity)
             .map_err(|err| format!("rule {} has invalid matcher gates: {err}", rule.id))?;
     }
@@ -1231,7 +1245,8 @@ fn validate_region_name(spec: &str) -> Result<(), String> {
         | "last_non_empty_above_prompt_box"
         | "after_last_horizontal_rule"
         | "osc_title"
-        | "osc_progress" => Ok(()),
+        | "osc_progress"
+        | "osc_status" => Ok(()),
         _ if region_count(trimmed, "bottom_lines").is_some()
             || region_count(trimmed, "bottom_non_empty_lines").is_some()
             || top_region_count(trimmed).is_some() =>
@@ -1405,6 +1420,7 @@ fn region<'a>(input: DetectionInput<'a>, spec: &str) -> &'a str {
     match trimmed {
         "osc_title" => return input.osc_title,
         "osc_progress" => return input.osc_progress,
+        "osc_status" => return input.osc_status,
         _ => {}
     }
     // All other regions operate on the screen content as before.
@@ -1448,6 +1464,7 @@ fn region_count(spec: &str, name: &str) -> Option<usize> {
 
 const TOP_NON_EMPTY_LINES_ENGINE_VERSION: u32 = 3;
 const BLOCKED_REASON_ENGINE_VERSION: u32 = 4;
+const OSC_STATUS_ENGINE_VERSION: u32 = 5;
 const MAX_TOP_REGION_LINE_COUNT: usize = u16::MAX as usize;
 
 fn top_region_count(spec: &str) -> Option<usize> {

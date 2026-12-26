@@ -67,7 +67,7 @@ REGION_RE = re.compile(
     r"^(whole_recent|whole_recent_without_current_prompt_marker|after_last_prompt_marker|"
     r"before_current_prompt_marker|current_prompt_block_marker|after_current_prompt_block_marker|"
     r"prompt_box_body|above_prompt_box|last_non_empty_above_prompt_box|after_last_horizontal_rule|"
-    r"osc_title|osc_progress|"
+    r"osc_title|osc_progress|osc_status|"
     r"bottom_lines\([1-9][0-9]*\)|bottom_non_empty_lines\([1-9][0-9]*\)|"
     r"top_non_empty_lines\([1-9][0-9]*\))$"
 )
@@ -189,6 +189,11 @@ def validate_manifest(path: Path, engine_version: int) -> dict:
         if region.startswith("top_non_empty_lines(") and min_engine < 3:
             raise CheckError(
                 f"{path}: rule {rule['id']} region {region!r} requires min_engine_version 3"
+            )
+        # Fork: what the program says about itself (fork issue 571).
+        if region == "osc_status" and min_engine < 5:
+            raise CheckError(
+                f"{path}: rule {rule['id']} region {region!r} requires min_engine_version 5"
             )
 
     return manifest

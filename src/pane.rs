@@ -1957,11 +1957,13 @@ fn spawn_basic_detection_task(
             last_screen_scan_detection_content_seq = current_detection_content_seq;
             let osc_title = terminal.agent_osc_title();
             let osc_progress = terminal.agent_osc_progress();
+            let osc_status = terminal.agent_osc_status();
             let screen_detection = detection_update_for_publish_with_osc(
                 agent,
                 content,
                 &osc_title,
                 &osc_progress,
+                &osc_status,
                 process_exited,
             );
             publish_codex_prompt_observation(
@@ -4402,11 +4404,13 @@ impl PaneRuntime {
                     last_screen_scan_detection_content_seq = current_detection_content_seq;
                     let osc_title = terminal.agent_osc_title();
                     let osc_progress = terminal.agent_osc_progress();
+                    let osc_status = terminal.agent_osc_status();
                     let screen_detection = detection_update_for_publish_with_osc(
                         agent,
                         content,
                         &osc_title,
                         &osc_progress,
+                        &osc_status,
                         process_exited,
                     );
                     publish_codex_prompt_observation(
@@ -4925,6 +4929,10 @@ impl PaneRuntime {
 
     pub fn agent_osc_progress(&self) -> String {
         self.terminal.agent_osc_progress()
+    }
+
+    pub fn agent_osc_status(&self) -> String {
+        self.terminal.agent_osc_status()
     }
 
     pub(crate) fn recent_text_snapshot(&self, lines: usize) -> TerminalReadSnapshot {

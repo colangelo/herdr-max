@@ -6,7 +6,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::pane::runtime_io::CoreStatusRecord;
+use crate::pane::osc::ProgramWordTracker;
+use crate::pane::runtime_io::{CoreStatusRecord, CoreStatusWord};
 
 /// How long the pane's output must be quiet before a record is written.
 pub(super) const QUIET: Duration = Duration::from_millis(100);
@@ -117,6 +118,13 @@ pub(super) struct StatusMirror {
     /// written. Core's turn rises only when its record leaves `working`, so it
     /// goes out just before the next record (openspec/changes/core-phase4, D6).
     owed_working: Option<CoreStatusRecord>,
+    /// What the program itself last told core, while that is still what core
+    /// has (fork issue 571).
+    program: ProgramWordTracker,
+    /// Whether herdr has read this program as working or blocked yet. Until
+    /// then an idle or a clear only says that herdr has not looked, as right
+    /// after it took the pane over in an update.
+    looked: bool,
     not_before: Option<Instant>,
 }
 
@@ -140,10 +148,22 @@ impl MirrorWrite {
     }
 }
 
+/// The word of a record that says the agent works or waits.
+fn active_word(record: &CoreStatusRecord) -> Option<CoreStatusWord> {
+    match record {
+        CoreStatusRecord::Report {
+            word: word @ (CoreStatusWord::Working | CoreStatusWord::Blocked),
+            ..
+        } => Some(*word),
+        _ => None,
+    }
+}
+
 impl StatusMirror {
     /// Every chunk core sends for the pane, before it is parsed.
     pub(super) fn observe(&mut self, bytes: &[u8], now: Instant) {
         self.scanner.feed(bytes);
+        self.program.observe(bytes);
         self.last_output = Some(now);
     }
 
@@ -151,6 +171,7 @@ impl StatusMirror {
     /// `clear` when nothing was ever written, needs no write, unless a
     /// `working` is owed: then it carries that turn's end to core.
     pub(super) fn offer(&mut self, record: CoreStatusRecord) {
+        self.looked |= active_word(&record).is_some();
         let working = record.is_working();
         if working
             && !self
@@ -186,6 +207,16 @@ impl StatusMirror {
             return None;
         }
         let record = self.pending.take()?;
+        if let Some(word) = self.program.word() {
+            let said = active_word(&record) == Some(word);
+            if said || !self.looked {
+                // Core already has the program's own report, which says more
+                // and which core gives back to the next herdr.
+                self.written = Some(CoreStatusRecord::Report { word, app: None });
+                self.owed_working = None;
+                return None;
+            }
+        }
         let owed_working = (!record.is_working())
             .then(|| self.owed_working.clone())
             .flatten();
@@ -212,7 +243,7 @@ impl StatusMirror {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pane::runtime_io::{CoreStatusApp, CoreStatusWord};
+    use crate::pane::runtime_io::CoreStatusApp;
 
     fn ground_after(bytes: &[u8]) -> bool {
         let mut scanner = EscapeScanner::default();
@@ -354,6 +385,69 @@ mod tests {
             mirror.take_due(now + QUIET * 2),
             Some(plain(CoreStatusRecord::Clear))
         );
+    }
+
+    const SAYS_WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x1b\\";
+    const SAYS_BLOCKED: &[u8] =
+        b"\x1b]7501;state=blocked:kind=permission:app=claude-code:msg=UmVhZA==\x1b\\";
+
+    // Fork issue 571: core keeps the program's own record.
+    #[test]
+    fn a_word_the_program_told_core_is_not_written_again() {
+        let now = Instant::now();
+        let mut mirror = StatusMirror::default();
+        mirror.observe(SAYS_WORKING, now);
+        mirror.offer(working());
+        assert_eq!(write_due(&mut mirror, now), None);
+
+        mirror.offer(blocked());
+        assert_eq!(
+            write_due(&mut mirror, now),
+            Some(plain(blocked())),
+            "herdr saw a dialog the program did not report"
+        );
+        mirror.observe(&blocked().encode(), now);
+        mirror.offer(working());
+        assert_eq!(
+            write_due(&mut mirror, now),
+            Some(plain(working())),
+            "the program's word is no longer what core has"
+        );
+
+        mirror.observe(SAYS_WORKING, now);
+        mirror.offer(CoreStatusRecord::Clear);
+        assert_eq!(
+            write_due(&mut mirror, now),
+            Some(plain(CoreStatusRecord::Clear)),
+            "the agent is gone"
+        );
+    }
+
+    #[test]
+    fn a_herdr_that_just_took_the_pane_over_keeps_the_programs_word() {
+        let now = Instant::now();
+        let mut mirror = StatusMirror::default();
+        mirror.offer(idle());
+        mirror.observe(SAYS_BLOCKED, now);
+        assert_eq!(write_due(&mut mirror, now), None);
+        mirror.offer(CoreStatusRecord::Clear);
+        assert_eq!(write_due(&mut mirror, now), None);
+        mirror.offer(blocked());
+        assert_eq!(write_due(&mut mirror, now), None);
+
+        mirror.offer(CoreStatusRecord::Clear);
+        assert_eq!(
+            write_due(&mut mirror, now),
+            Some(plain(CoreStatusRecord::Clear)),
+            "after a look, a clear is a clear"
+        );
+    }
+
+    fn blocked() -> CoreStatusRecord {
+        CoreStatusRecord::Report {
+            word: CoreStatusWord::Blocked,
+            app: CoreStatusApp::parse("claude"),
+        }
     }
 
     #[test]

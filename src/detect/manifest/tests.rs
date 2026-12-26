@@ -542,6 +542,7 @@ regex = ['^progress-marker$']
                 screen,
                 osc_title: title,
                 osc_progress: progress,
+                osc_status: "",
             };
             let result = explain_with_input(Agent::Codex, input);
             assert_eq!(result.state, state);
@@ -552,8 +553,13 @@ regex = ['^progress-marker$']
                     .map(|matched| matched.id.as_str()),
                 Some(rule)
             );
-            let detection =
-                crate::detect::detect_agent_with_osc(Some(Agent::Codex), screen, title, progress);
+            let detection = crate::detect::detect_agent_with_osc(
+                Some(Agent::Codex),
+                screen,
+                title,
+                progress,
+                "",
+            );
             assert_eq!(detection.state, state);
             assert_eq!(detection.visible_idle, state == AgentState::Idle);
             assert_eq!(detection.visible_working, state == AgentState::Working);
@@ -565,6 +571,7 @@ regex = ['^progress-marker$']
                 screen: "",
                 osc_title: "progress-marker",
                 osc_progress: "title-marker",
+                osc_status: "",
             },
         );
         assert!(swapped.matched_rule.is_none());
@@ -667,7 +674,8 @@ fn screen_regions_extract_structure_without_classifying_agent_state() {
                 DetectionInput {
                     screen,
                     osc_title: "",
-                    osc_progress: ""
+                    osc_progress: "",
+                    osc_status: "",
                 },
                 spec
             ),
@@ -855,7 +863,8 @@ fn bottom_non_empty_lines_uses_bottom_occurrence_for_repeated_text() {
             DetectionInput {
                 screen: content,
                 osc_title: "",
-                osc_progress: ""
+                osc_progress: "",
+                osc_status: "",
             },
             "bottom_non_empty_lines(2)"
         ),
@@ -871,7 +880,8 @@ fn top_non_empty_lines_uses_top_occurrence_for_repeated_text() {
             DetectionInput {
                 screen: content,
                 osc_title: "",
-                osc_progress: ""
+                osc_progress: "",
+                osc_status: "",
             },
             "top_non_empty_lines(2)"
         ),
@@ -906,6 +916,62 @@ region = " top_non_empty_lines(1) "
 contains = ["active"]
 "#;
     assert!(parse_manifest(manifest).is_err());
+}
+
+#[test]
+fn osc_status_requires_engine_five_when_declared() {
+    let manifest = |engine: u32| {
+        format!(
+            r#"
+id = "codex"
+version = "1"
+min_engine_version = {engine}
+
+[[rules]]
+id = "said"
+state = "working"
+region = "osc_status"
+regex = ['^state=working']
+"#
+        )
+    };
+    assert!(parse_manifest(&manifest(4)).is_err());
+    assert!(parse_manifest(&manifest(5)).is_ok());
+}
+
+// Fork issue 571: the screen of a scrolled-up agent keeps only its prompt box.
+#[test]
+fn a_status_rule_reads_only_what_the_program_said() {
+    with_manifest_dirs("osc-status", || {
+        write_local_codex(&rules_manifest(
+            r#"
+[[rules]]
+id = "said_working"
+state = "working"
+priority = 20
+region = "osc_status"
+regex = ['^state=working']
+
+[[rules]]
+id = "box"
+state = "idle"
+priority = 10
+contains = ["prompt-box"]
+"#,
+        ));
+        let state = |screen, osc_status| {
+            crate::detect::detect_agent_with_osc(Some(Agent::Codex), screen, "", "", osc_status)
+                .state
+        };
+        assert_eq!(state("prompt-box", "state=working"), AgentState::Working);
+        assert_eq!(state("prompt-box", "state=done"), AgentState::Idle);
+        assert_eq!(state("prompt-box state=working", ""), AgentState::Idle);
+        assert_eq!(
+            crate::detect::detect_agent_with_osc(None, "", "", "", "state=working").state,
+            AgentState::Unknown,
+            "a pane with no agent has no rules"
+        );
+    });
 }
 
 // Synthetic protocol: an idle prompt-box rule, a low-priority "background"
