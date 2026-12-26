@@ -13,6 +13,8 @@ use crate::pane::runtime_io::{CoreStatusRecord, CoreStatusWord};
 pub(super) const QUIET: Duration = Duration::from_millis(100);
 /// How long to wait after the terminal's buffer was full.
 const BUSY_RETRY: Duration = Duration::from_millis(250);
+/// How long a herdr that just took the pane over may need to look at it.
+const FIRST_LOOK: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StringKind {
@@ -125,6 +127,8 @@ pub(super) struct StatusMirror {
     /// then an idle or a clear only says that herdr has not looked, as right
     /// after it took the pane over in an update.
     looked: bool,
+    /// When this herdr first saw output of the pane.
+    opened: Option<Instant>,
     not_before: Option<Instant>,
 }
 
@@ -165,13 +169,17 @@ impl StatusMirror {
         self.scanner.feed(bytes);
         self.program.observe(bytes);
         self.last_output = Some(now);
+        self.opened.get_or_insert(now);
     }
 
     /// A new record replaces any waiting one. A record already written, or a
-    /// `clear` when nothing was ever written, needs no write, unless a
+    /// `clear` when nobody wrote anything, needs no write, unless a
     /// `working` is owed: then it carries that turn's end to core.
     pub(super) fn offer(&mut self, record: CoreStatusRecord) {
-        self.looked |= active_word(&record).is_some();
+        if !self.looked && active_word(&record).is_some() {
+            self.looked = true;
+            self.not_before = None;
+        }
         let working = record.is_working();
         if working
             && !self
@@ -183,7 +191,7 @@ impl StatusMirror {
         }
         let redundant = match &self.written {
             Some(written) => *written == record,
-            None => record.is_clear(),
+            None => record.is_clear() && self.program.word().is_none(),
         };
         let carries_turn = !working && self.owed_working.is_some();
         self.pending = (!redundant || carries_turn).then_some(record);
@@ -208,10 +216,15 @@ impl StatusMirror {
         }
         let record = self.pending.take()?;
         if let Some(word) = self.program.word() {
-            let said = active_word(&record) == Some(word);
-            if said || !self.looked {
-                // Core already has the program's own report, which says more
-                // and which core gives back to the next herdr.
+            // Core already has the program's own report, which says more and
+            // which core gives back to the next herdr.
+            let looked_by = self.opened.map_or(now, |opened| opened + FIRST_LOOK);
+            if !self.looked && now < looked_by {
+                self.pending = Some(record);
+                self.not_before = Some(looked_by);
+                return None;
+            }
+            if active_word(&record) == Some(word) {
                 self.written = Some(CoreStatusRecord::Report { word, app: None });
                 self.owed_working = None;
                 return None;
@@ -432,6 +445,11 @@ mod tests {
         assert_eq!(write_due(&mut mirror, now), None);
         mirror.offer(CoreStatusRecord::Clear);
         assert_eq!(write_due(&mut mirror, now), None);
+        assert_eq!(
+            mirror.wake_in(now),
+            Some(FIRST_LOOK),
+            "no agent shows up: the clear still goes out"
+        );
         mirror.offer(blocked());
         assert_eq!(write_due(&mut mirror, now), None);
 
