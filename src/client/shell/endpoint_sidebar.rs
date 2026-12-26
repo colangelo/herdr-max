@@ -762,6 +762,7 @@ pub(super) fn render_expanded(
         super::sidebar_bars::draw_footer(
             buffer,
             workspace_area,
+            hits.sidebar_section_divider,
             Some(active_endpoint_label(state)),
             active_snapshot.is_some_and(super::global_menu::global_menu_attention),
             config,

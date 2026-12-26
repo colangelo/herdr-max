@@ -434,7 +434,7 @@ bar_style = "color"   # "plain" (default) or "color"
 
 - With `color`, a section header counts its rows by state: `SPACES 33     × 1 ◐ 2 ■ 4 □ 19 ✓ 7`. The counts are, in this order, blocked, working, held by background work, done, and idle, each with its glyph and colour from `[ui.state_symbols]`, `[ui.state_colors]` and `status_indicators`. A state without rows is left out, and so is a row without a known state, for example a space with no agent. When the header is too narrow, idle goes first, then done, then background. Click the sort label at the right end of the Agents header to change the sort.
 - An edge row of `sidebar_overflow` counts every hidden state in the same way, `↓ 15 more  ◐ 1 □ 4`, instead of only the most urgent one.
-- The row under the Spaces list reads `+ new` and `menu`, with a menu icon that needs a [Nerd Font](https://www.nerdfonts.com). With more than one machine, `+ new on build` names the machine that gets the space.
+- The row under the Spaces list reads `+ new` and `menu`, with a menu icon that needs a [Nerd Font](https://www.nerdfonts.com). With more than one machine, `+ new on build` names the machine that gets the space. A green line under it closes the list.
 - The active tab takes the icon and the colour of its space.
 - The work, todo and notification counters use icons instead of letters.
 

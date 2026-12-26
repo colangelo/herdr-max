@@ -79,7 +79,8 @@ The look of the bars under `ui.bar_style = "color"`: coloured text and thin rule
 
 - **Section header:** `SPACES 33     × 1 ◐ 2 · 4 □ 19 ✓ 7`. The name is bold, `accent` for spaces and
   machines and `mauve` for agents. The count is `text`. The row under it holds a full line in the
-  name's colour, `⎺` (U+23BA), which sits close to the header. It is the only one: no line above.
+  name's colour, `⎺` (U+23BA), which sits close to the header.
+- **New row:** `+ new on build … menu` has the same line under it, in the `green` of `+ new`.
 - **Counts by state:** always in the order blocked, working, background, done, idle. Each is a bold
   glyph and number in the state's colour; idle is dim and not bold. Leave a zero out.
 - **Narrow:** the blank shrinks to one cell, then the counts go from the right, idle first. The name

@@ -517,6 +517,7 @@ pub(crate) fn render_sidebar(
         super::sidebar_bars::draw_footer(
             buffer,
             workspace_area,
+            hits.sidebar_section_divider,
             None,
             super::super::global_menu::global_menu_attention(snapshot),
             config,

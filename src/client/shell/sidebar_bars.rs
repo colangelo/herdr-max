@@ -15,8 +15,8 @@ use crate::ui::text::truncate_end;
 
 /// nf-md-menu. One cell wide by its width, but drawn wider: a space follows it.
 const MENU_ICON: &str = "\u{f035c}";
-/// The line under a header: at the very top of its row, so it is the header's
-/// and not the first row's (fork issue 579).
+/// The line under a header or the new row: at the very top of its row, so it
+/// belongs to the text above it (fork issues 579 and 585).
 const HEADER_LINE: &str = "⎺";
 
 /// What a row counts as in a bar, in the order the counts are drawn.
@@ -273,15 +273,7 @@ pub(super) fn draw_header(
     );
     // The empty row under it holds the line, as wide as the header's text.
     if area.height > 1 {
-        let width = area.width - 1;
-        put_text(
-            buffer,
-            area.x + 1,
-            area.y + 1,
-            width,
-            &HEADER_LINE.repeat(usize::from(width)),
-            Style::default().fg(color),
-        );
+        draw_line(buffer, Rect::new(area.x, area.y + 1, area.width, 1), color);
     }
     let name_style = Style::default().fg(color).add_modifier(Modifier::BOLD);
     if name_rect.width < name_width {
@@ -309,11 +301,27 @@ pub(super) fn draw_header(
     }
 }
 
-/// Draws `+ new on build` and `󰍜  menu` on the last row of `area`. `machine` is
-/// where a new space opens, when there is more than one.
+/// The line on `row`, as wide as the text above it.
+fn draw_line(buffer: &mut Buffer, row: Rect, color: Color) {
+    let width = row.width.saturating_sub(1);
+    put_text(
+        buffer,
+        row.x + 1,
+        row.y,
+        width,
+        &HEADER_LINE.repeat(usize::from(width)),
+        Style::default().fg(color),
+    );
+}
+
+/// Draws `+ new on build` and `󰍜  menu` on the last row of `area`, and a line
+/// in the green of `+ new` on `divider`, the row between the two lists, which
+/// is empty otherwise. `machine` is where a new space opens, when there is more
+/// than one.
 pub(super) fn draw_footer(
     buffer: &mut Buffer,
     area: Rect,
+    divider: Rect,
     machine: Option<&str>,
     attention: bool,
     config: &ClientShellConfig,
@@ -363,6 +371,10 @@ pub(super) fn draw_footer(
         Style::default().fg(palette.overlay0),
     );
     hits.new_workspace = Rect::new(area.x, y, new_width + machine_width, 1);
+
+    if !divider.is_empty() {
+        draw_line(buffer, divider, palette.green);
+    }
 }
 
 /// The style of `«`, which collapses the sidebar.

@@ -124,11 +124,6 @@ fn color_headers_count_rows_by_state() {
         row(&buffer, 59, agents_y),
         format!(" AGENTS 8 {} × 1 ◐ 1 · 2 □ 2 ✓ 1 priority", blank(20))
     );
-    assert_eq!(
-        row(&buffer, 59, agents_y - 1).trim(),
-        "",
-        "the header has its own line"
-    );
 
     let p = state.config.palette.clone();
     for (y, name, color) in [(0, "S", p.accent), (agents_y, "A", p.mauve)] {
@@ -366,6 +361,11 @@ fn color_footer_keeps_its_click_areas() {
     assert_eq!(buffer[(new.x + 1, new.y)].fg, p.green);
     assert!(buffer[(new.x + 1, new.y)].modifier.contains(Modifier::BOLD));
     assert_eq!(buffer[(menu.x, menu.y)].fg, p.accent);
+    // Its line is on the row that divides the lists, which still drags.
+    let line = state.hits.sidebar_section_divider;
+    assert_eq!((line.y, line.right()), (new.y + 1, menu.right()));
+    assert_eq!(text(&buffer, line), format!(" {}", "⎺".repeat(39)));
+    assert_eq!(buffer[(line.x + 1, line.y)].fg, p.green);
     let collapse = state.hits.sidebar_toggle;
     assert_eq!(text(&buffer, collapse), "«");
     assert_eq!(buffer[(collapse.x, collapse.y)].fg, p.accent);
