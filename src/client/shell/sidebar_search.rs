@@ -190,6 +190,33 @@ impl SidebarSearch {
         }
     }
 
+    /// The next or previous agent, past the spaces. From a space, or from no
+    /// selection, that is the first or the last one.
+    fn step_agent(&mut self, forward: bool) {
+        let agents = self
+            .results
+            .agents
+            .iter()
+            .filter(|row| row.online)
+            .map(|row| &row.target)
+            .collect::<Vec<_>>();
+        let Some(last) = agents.len().checked_sub(1) else {
+            return;
+        };
+        let current = agents
+            .iter()
+            .position(|target| Some(*target) == self.selected.as_ref());
+        let next = match (current, forward) {
+            (Some(at), true) if at < last => at + 1,
+            (Some(at), false) if at > 0 => at - 1,
+            (_, true) => 0,
+            (_, false) => last,
+        };
+        let next = agents[next].clone();
+        self.selected = Some(next);
+        self.scroll.reveal = true;
+    }
+
     fn step(&mut self, forward: bool) {
         let targets = self.results.targets().collect::<Vec<_>>();
         if targets.is_empty() {
@@ -776,6 +803,16 @@ impl ClientShellState {
                 self.refresh_sidebar_search();
                 if let Some(search) = self.sidebar_search_mut() {
                     search.step(chord == Chord::Next);
+                }
+                outcome.repaint = true;
+            }
+            // Beside `ctrl+/`; a plain `,` or `.` is text (fork issue 564).
+            (KeyCode::Char(step @ (',' | '.')), _)
+                if modifiers == crossterm::event::KeyModifiers::CONTROL =>
+            {
+                self.refresh_sidebar_search();
+                if let Some(search) = self.sidebar_search_mut() {
+                    search.step_agent(step == '.');
                 }
                 outcome.repaint = true;
             }

@@ -625,6 +625,7 @@ pub(crate) fn command_table(
                 "up / down / ctrl+k / ctrl+j / ctrl+p / ctrl+n",
                 "previous / next result",
             ),
+            entry("ctrl+, / ctrl+.", "previous / next agent, past the spaces"),
             entry("enter / click", "go to the result"),
             entry("esc", "clear the query / close"),
         ],
