@@ -1390,6 +1390,34 @@ pub struct SemanticNotification {
     pub position: Option<crate::config::ToastHerdrPosition>,
 }
 
+impl SemanticNotification {
+    /// How long [`Self::pane_note`] stays up.
+    pub(crate) const PANE_NOTE_DURATION: std::time::Duration = std::time::Duration::from_secs(4);
+
+    /// A note about one pane, for the centre of that pane. It uses a shape no
+    /// other sender makes (a custom notification with a pane), so an older
+    /// client shows it by its toast settings (fork issue 606).
+    pub(crate) fn pane_note(title: &str, body: &str, pane_id: String) -> Self {
+        Self {
+            kind: SemanticNotificationKind::Custom,
+            title: title.to_owned(),
+            body: Some(body.to_owned()),
+            sound: None,
+            agent: None,
+            workspace_id: None,
+            tab_id: None,
+            pane_id: Some(pane_id),
+            position: Some(crate::config::ToastHerdrPosition::Center),
+        }
+    }
+
+    pub(crate) fn is_pane_note(&self) -> bool {
+        self.kind == SemanticNotificationKind::Custom
+            && self.pane_id.is_some()
+            && self.position == Some(crate::config::ToastHerdrPosition::Center)
+    }
+}
+
 /// Messages sent from the server to the client over the client protocol socket.
 ///
 /// Variant order is frozen for endpoint generation 1. Add compatible endpoint

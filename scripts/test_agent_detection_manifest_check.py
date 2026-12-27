@@ -136,6 +136,11 @@ class AgentDetectionManifestCheckTests(unittest.TestCase):
             path.write_text(forked + anchor.replace('"ctrl_end"', '"home"'))
             with self.assertRaisesRegex(check.CheckError, "bottom"):
                 check.validate_manifest(path, engine_version=1)
+            path.write_text(forked + anchor + "scrolled_line_regex = ['more below$']\n")
+            check.validate_manifest(path, engine_version=1)
+            path.write_text(forked + anchor + "scrolled_line_regex = [1]\n")
+            with self.assertRaisesRegex(check.CheckError, "scrolled_line_regex"):
+                check.validate_manifest(path, engine_version=1)
             path.write_text(forked + anchor + "extra = 1\n")
             with self.assertRaisesRegex(check.CheckError, "unknown field"):
                 check.validate_manifest(path, engine_version=1)

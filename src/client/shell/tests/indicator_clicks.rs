@@ -168,3 +168,38 @@ fn the_indicators_do_nothing_outside_terminal_navigate_and_resize() {
         Some(ClientShellOverlay::TodoPanel(_))
     ));
 }
+
+/// Fork issue 613.
+#[test]
+fn clicking_the_arrow_of_a_pane_zooms_it_and_goes_back() {
+    let mut state = state();
+    assert!(state.hits.pane_zooms.is_empty(), "alone in its tab");
+
+    let mut split = state.snapshot.as_deref().unwrap().clone();
+    split.revision += 1;
+    let mut other = split.panes[0].clone();
+    other.pane_id = "pane_2".into();
+    other.focused = false;
+    split.panes.push(other);
+    let surface = state.pane_surface.clone().unwrap();
+    for zoomed in [false, true] {
+        split.revision += 1;
+        split.tabs[0].zoomed = zoomed;
+        state.set_snapshot(Box::new(split.clone()));
+        let mut surface = surface.clone();
+        surface.projection_revision = split.revision;
+        state.set_pane_surface(surface);
+        state.compose(W, H).unwrap();
+        let [(rect, pane_id)] = &state.hits.pane_zooms[..] else {
+            panic!("one button: {:?}", state.hits.pane_zooms);
+        };
+        assert_eq!(pane_id, "pane_1");
+        let at = (rect.x + 1, rect.y);
+        let clicked = click(&mut state, at);
+        assert!(state.overlay.is_none());
+        assert!(matches!(
+            methods(&clicked).as_slice(),
+            [Method::PaneZoom(params)] if params.pane_id.as_deref() == Some("pane_1")
+        ));
+    }
+}

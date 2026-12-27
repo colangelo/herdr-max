@@ -1034,19 +1034,25 @@ fn render_pane_border_titles(
         let terminal = ws
             .pane_state(info.id)
             .and_then(|pane| app.terminals.get(&pane.attached_terminal_id));
-        let indicator = terminal.and_then(|terminal| {
-            crate::ui::pane_todo_indicator_for_rect(
-                info.rect,
-                true,
-                crate::ui::TodoDisplaySummary::from_terminal(terminal),
-                app.pane_appearance.show_todos,
-                &app.palette,
-                app.pane_appearance.todo_color,
-            )
-        });
-        let reserved = indicator
-            .as_ref()
-            .map_or(0, |indicator| indicator.rect.width);
+        let zoom = ws
+            .find_tab_index_for_pane(info.id)
+            .and_then(|index| ws.tabs.get(index))
+            .map_or(crate::ui::PaneZoomState::Alone, |tab| {
+                crate::ui::PaneZoomState::new(tab.zoomed, tab.layout.pane_count())
+            });
+        let corner = crate::ui::pane_corner_for_rect(
+            info.rect,
+            true,
+            terminal
+                .map(crate::ui::TodoDisplaySummary::from_terminal)
+                .unwrap_or_default(),
+            zoom,
+            info.is_focused,
+            app.pane_appearance.show_todos,
+            &app.palette,
+            app.pane_appearance.todo_color,
+        );
+        let reserved = corner.width();
         if let Some(title) = terminal
             .and_then(|terminal| {
                 view_border_label(
@@ -1081,9 +1087,7 @@ fn render_pane_border_titles(
                 buffer.set_stringn(start, y, title, usize::from(end - start), style);
             }
         }
-        if let Some(indicator) = indicator {
-            crate::ui::paint_pane_todo_indicator(buffer, &indicator);
-        }
+        crate::ui::paint_pane_corner(buffer, &corner);
     }
 }
 

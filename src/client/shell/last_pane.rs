@@ -1,0 +1,69 @@
+//! The pane shown before the current one, on any machine, for `keys.last_pane`
+//! (fork issue 611). A server knows only the focus changes within itself, so
+//! the client remembers which panes it showed.
+
+use super::*;
+
+/// A pane of one run of one machine's server. After a restart the same id can
+/// be another pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShownPane {
+    endpoint_id: ClientEndpointId,
+    boot_id: String,
+    pane_id: String,
+}
+
+#[derive(Default)]
+pub(super) struct ShownPanes {
+    now: Option<ShownPane>,
+    before: Option<ShownPane>,
+}
+
+impl ClientShellState {
+    /// After every new snapshot of the active machine. A peek at the zero space
+    /// goes back by itself, so what it shows does not count.
+    pub(super) fn note_shown_pane(&mut self) {
+        if matches!(
+            self.zero_peek,
+            Some(super::zero_peek::ZeroPeek::Showing { .. })
+        ) {
+            return;
+        }
+        let Some(shown) = self.snapshot.as_deref().and_then(|snapshot| {
+            Some(ShownPane {
+                endpoint_id: self.active_endpoint_id.clone(),
+                boot_id: snapshot.boot_id.clone(),
+                pane_id: snapshot.focused_pane_id.clone()?,
+            })
+        }) else {
+            return;
+        };
+        if self.shown_panes.now.as_ref() != Some(&shown) {
+            self.shown_panes.before = self.shown_panes.now.replace(shown);
+        }
+    }
+
+    /// The pane `keys.last_pane` goes to, while it still exists on a machine
+    /// that is online.
+    pub(super) fn last_pane(&self) -> Option<(ClientEndpointId, String)> {
+        let before = self.shown_panes.before.as_ref()?;
+        let endpoint = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == before.endpoint_id)?;
+        let snapshot = if before.endpoint_id == self.active_endpoint_id {
+            self.snapshot.as_deref()?
+        } else {
+            endpoint
+                .snapshot
+                .as_deref()
+                .filter(|_| endpoint.status == ClientEndpointStatus::Online)?
+        };
+        (snapshot.boot_id == before.boot_id
+            && snapshot
+                .panes
+                .iter()
+                .any(|pane| pane.pane_id == before.pane_id))
+        .then(|| (before.endpoint_id.clone(), before.pane_id.clone()))
+    }
+}

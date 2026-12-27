@@ -146,6 +146,16 @@ impl ClientShellState {
         event: SemanticNotification,
         now: std::time::Instant,
     ) -> (Vec<ClientShellNotificationEffect>, bool) {
+        // A note about the pane being typed in: it answers a key, so it shows
+        // at once whatever the toast settings, over a toast that is up.
+        if event.is_pane_note() {
+            self.visible_notification = Some(ClientVisibleNotification {
+                endpoint_id: endpoint_id.clone(),
+                event,
+                deadline: now.checked_add(SemanticNotification::PANE_NOTE_DURATION),
+            });
+            return (Vec::new(), true);
+        }
         let delay = if event.kind == SemanticNotificationKind::Custom {
             0
         } else {
@@ -463,6 +473,44 @@ mod duration_tests {
             "replacement"
         );
         assert!(state.queued_notifications.is_empty());
+    }
+    #[test]
+    fn a_pane_note_shows_in_its_pane_whatever_the_toast_settings() {
+        let mut config = Config::default();
+        config.ui.toast.delivery = crate::config::ToastDelivery::Off;
+        config.ui.toast.herdr.in_tab_bar = true;
+        config.ui.toast.herdr.finished_seconds = 0;
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        state.set_snapshot(Box::new(super::super::tests::snapshot()));
+        let mut surface = super::super::tests::surface();
+        let size = Rect::new(0, 0, 80, 20);
+        surface.frame =
+            FrameData::from_ratatui_buffer_with_hyperlinks(&Buffer::empty(size), None, &[]);
+        surface.panes[0].rect.width = size.width;
+        surface.panes[0].rect.height = size.height;
+        surface.panes[0].inner_rect.width = size.width;
+        surface.panes[0].inner_rect.height = size.height;
+        state.set_pane_surface(surface);
+        let now = std::time::Instant::now();
+        state.queue_visible_notification(note("a toast that is up"), now);
+
+        let (effects, repaint) = state.receive_notification(
+            &ClientEndpointId::Local,
+            SemanticNotification::pane_note("not stopped", "Esc again to stop", "pane_1".into()),
+            now,
+        );
+        assert!(effects.is_empty() && repaint);
+        state.compose(140, 24).expect("frame");
+        let pane = state.hits.panes[0].inner_rect;
+        let card = state.hits.notification_toast;
+        assert!(card.width > 0 && card.height > 0);
+        assert_eq!(card.x, pane.x + (pane.width - card.width) / 2);
+        assert_eq!(card.y, pane.y + (pane.height - card.height) / 2);
+
+        state.tick_notifications(now + std::time::Duration::from_millis(3999));
+        assert!(state.visible_notification.is_some());
+        state.tick_notifications(now + std::time::Duration::from_secs(4));
+        assert!(state.visible_notification.is_none());
     }
     #[test]
     fn configured_positive_duration_controls_expiry_without_losing_arrival_order() {

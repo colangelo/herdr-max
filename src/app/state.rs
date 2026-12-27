@@ -1243,6 +1243,8 @@ pub struct AppState {
     pub workspace_sort: WorkspaceSort,
     pub next_agent_state_change_seq: u64,
     pub confirm_close: bool,
+    /// `ui.scrolled_esc`, read when a typed Esc reaches the server.
+    pub scrolled_esc: crate::config::ScrolledEscConfig,
     pub pane_borders: crate::config::PaneBordersConfig,
     pub pane_outer_borders: bool,
     pub pane_scrollbars: bool,
@@ -1529,6 +1531,7 @@ impl AppState {
             workspace_sort: WorkspaceSort::Manual,
             next_agent_state_change_seq: 0,
             confirm_close: true,
+            scrolled_esc: crate::config::ScrolledEscConfig::default(),
             pane_appearance: PaneAppearance::default(),
             pane_borders: crate::config::PaneBordersConfig::Auto,
             pane_outer_borders: true,

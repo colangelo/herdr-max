@@ -85,6 +85,7 @@ mod native_graphics;
 mod notifications;
 mod render;
 mod retained_surface;
+mod scrolled_esc;
 mod surface_interest;
 mod sync_input;
 

@@ -148,6 +148,16 @@ impl HeadlessServer {
         pane_id: String,
         events: Vec<ClientPaneInputEvent>,
     ) -> bool {
+        self.route_synced_pane_input_at(client_id, pane_id, events, Instant::now())
+    }
+
+    pub(super) fn route_synced_pane_input_at(
+        &mut self,
+        client_id: u64,
+        pane_id: String,
+        events: Vec<ClientPaneInputEvent>,
+        now: Instant,
+    ) -> bool {
         if self.handoff_in_progress
             || !self
                 .clients
@@ -285,13 +295,27 @@ impl HeadlessServer {
                 changed |= runtime.scroll_metrics() != before;
                 continue;
             }
-            let recipients = self.sync_input_recipients(workspace_index, runtime_pane_id, &event);
+            // A held Esc keeps its lease, with no recipients: its repeats and
+            // its release go nowhere either.
+            let recipients = match self.hold_scrolled_esc(
+                client_id,
+                workspace_index,
+                runtime_pane_id,
+                &pane_id,
+                &event,
+                now,
+            ) {
+                Some(view_changed) => {
+                    changed |= view_changed;
+                    Vec::new()
+                }
+                None => self.sync_input_recipients(workspace_index, runtime_pane_id, &event),
+            };
             if let Some(client) = self.clients.get_mut(&client_id) {
                 let _ = client.sync_input_leases.press(recipients.clone(), &event);
             }
             changed |= self.deliver_captured_input(&recipients, &event, &mut typed_panes);
         }
-        let now = Instant::now();
         for pane_id in typed_panes {
             self.note_interactive_input(pane_id, now);
         }

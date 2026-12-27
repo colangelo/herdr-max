@@ -176,6 +176,8 @@ pub(crate) struct ClientConnection {
     /// Presses forwarded by this shell that need release on abrupt teardown.
     shell_held_inputs: HashMap<ClientShellPressId, ClientShellHeldInput>,
     pub(crate) sync_input_leases: super::sync_input::SyncInputLeases,
+    /// Esc presses held back from a working agent in a scrolled pane.
+    pub(crate) scrolled_esc: super::scrolled_esc::ScrolledEscGuard<crate::layout::PaneId>,
     /// Temporary files staged from this client's local clipboard image pastes.
     pub(crate) staged_clipboard_files: Vec<PathBuf>,
     /// Connection-local workspace and tab projection for a client-owned shell.
@@ -251,6 +253,7 @@ impl ClientConnection {
             host_keyboard_protocol_active: None,
             shell_held_inputs: HashMap::new(),
             sync_input_leases: Default::default(),
+            scrolled_esc: Default::default(),
             staged_clipboard_files: Vec::new(),
             shell_location: None,
             shell_snapshot: None,

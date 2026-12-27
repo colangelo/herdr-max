@@ -477,3 +477,31 @@ fn tabs_that_do_not_fit_scroll_as_coins() {
     bar(&mut state, 90);
     assert_eq!(state.hits.tabs[0].1, first, "and back");
 }
+
+/// Fork issue 612: the number in a tab's id only grows, so the coin counts the
+/// places in the bar, as the keys do.
+#[test]
+fn a_coin_shows_the_place_of_its_tab_and_not_the_number_of_its_id() {
+    let mut projected = tabs(3, 1);
+    for (tab, (number, label)) in
+        projected
+            .tabs
+            .iter_mut()
+            .zip([(9, "1"), (45, "45"), (46, "2027")])
+    {
+        tab.number = number;
+        tab.label = label.into();
+        tab.custom_label = true;
+    }
+    let mut state = state_with(projected);
+    let row = bar(&mut state, 180);
+    let hits = state.hits.tabs.clone();
+    // A name that is only the place or the id's number gives way to the agent.
+    for ((rect, _), start) in
+        hits.iter()
+            .zip(["1\u{e0b4} claude ", "2\u{e0b4} claude ", "3\u{e0b4} 2027 "])
+    {
+        let shown = drawn(&state, &row, *rect);
+        assert!(shown.starts_with(&format!("{LEFT}{start}")), "{shown:?}");
+    }
+}

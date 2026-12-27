@@ -112,6 +112,20 @@ impl ClientShellState {
         if !self.multi_endpoint_active() {
             return false;
         }
+        if action == KeybindAction::LastPane {
+            let Some((endpoint_id, pane_id)) = self
+                .last_pane()
+                .filter(|(endpoint_id, _)| *endpoint_id != self.active_endpoint_id)
+            else {
+                return false;
+            };
+            self.focus_or_activate(
+                endpoint_id,
+                ClientEndpointFocusTarget::Pane(pane_id),
+                outcome,
+            );
+            return true;
+        }
         if let (KeybindAction::SwitchWorkspace(index), true) = (action, self.merged_spaces_active())
         {
             // The merged list's own numbers, across machines (fork issue 420).

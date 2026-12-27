@@ -14,6 +14,8 @@ mod popup_owner;
 mod remembered_client_size;
 #[path = "pane_graphics.rs"]
 mod retained_graphics_tests;
+#[cfg(unix)]
+mod scrolled_esc;
 #[path = "surface_delta.rs"]
 mod surface_delta_tests;
 #[path = "surface_interest.rs"]

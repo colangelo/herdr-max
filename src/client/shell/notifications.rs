@@ -249,8 +249,9 @@ pub(super) fn render_visible_notification_for_source(
 ) -> Rect {
     let event = &notification.event;
     let position = event.position.unwrap_or(config.toast_position);
-    let source = if event.kind == SemanticNotificationKind::Custom
-        && config.herdr_toast.pane_feedback == crate::config::ToastPaneFeedback::Pane
+    let source = if event.is_pane_note()
+        || (event.kind == SemanticNotificationKind::Custom
+            && config.herdr_toast.pane_feedback == crate::config::ToastPaneFeedback::Pane)
     {
         source.filter(|pane| {
             let (width, height) = notification_size(

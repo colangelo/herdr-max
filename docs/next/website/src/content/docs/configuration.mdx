@@ -393,6 +393,8 @@ Set `smooth_scroll = true` under `[ui]` to ease mouse wheel scrolling of pane sc
 
 Dragging a pane's scrollbar follows the mouse by pixels when the host terminal reports them (SGR-Pixels, mode 1016), so a short pane with a long history can still stop on any line. Elsewhere the drag moves one text row at a time.
 
+Esc in a pane whose agent is working stops the agent, also when you only wanted to leave a scrolled-up view. `scrolled_esc` under `[ui]` holds that Esc while the view is not at the bottom: `"jump"` (the default) shows a note in the centre of the pane and goes to the bottom, `"note"` shows the note and leaves the view, and `"off"` sends Esc as before. The note shows whatever `ui.toast` is set to. See [Esc while scrolled up](/docs/keyboard/#esc-while-scrolled-up) for when the next Esc goes through.
+
 Set `tab_bar_position = "bottom"` under `[ui]` to place the desktop tab row below the terminal panes. Prefix, Navigate, Copy, and Resize mode bars temporarily replace the bottom tab row while active. The default is `"top"`.
 
 ### Hidden rows
@@ -451,7 +453,7 @@ tab_bar_style = "coins"   # "classic" (default) or "coins"
 
 With `coins`, which needs a [Nerd Font](https://www.nerdfonts.com):
 
-- A tab is a round coin with its number, followed by its name. Full colour on a coin means a state, with the colours of `[ui.state_colors]`: working, done, held by background work, or blocked, which also gets a `!`. The active tab has the colour of its space. A tab without a name of its own shows the agent in it, or `shell`.
+- A tab is a round coin with its place in the row (1, 2, 3), followed by its name. Full colour on a coin means a state, with the colours of `[ui.state_colors]`: working, done, held by background work, or blocked, which also gets a `!`. The active tab has the colour of its space. A tab without a name of its own, or named only by its number, shows the agent in it, or `shell`.
 - All tabs are equally wide. When the names do not fit, the other tabs shrink to their coins, so every number stays in view. With still more tabs, `‹3` and `4›` say how many are out of view; click one to scroll.
 - The bell and the open tasks sit in the middle of the bar, wherever `notification_center_position` opens the center. The bell counts the agents that wait for you now, on every connected machine. The todo counter is not shown.
 - The entries of `tab_bar_right` form one shape that ends in the `hostname` entry. An entry's `bg` colours its icon. In a narrow window they give up detail before the tabs do: first the year, the memory total, the longer load averages, the uptime and the date, then the icons, and last everything but the clock and the host. `tab_bar_right_look`, `tab_bar_right_separator` and an entry's `fg` do not apply.

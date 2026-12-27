@@ -941,7 +941,7 @@
           "key": "keys.last_pane",
           "type": "keybinding",
           "default": "unset",
-          "description": "Focus the last focused pane across workspaces and tabs. Unset by default."
+          "description": "Focus the last focused pane across workspaces, tabs and connected machines. Unset by default."
         },
         {
           "key": "keys.split_vertical",
@@ -1242,7 +1242,7 @@
           "key": "ui.show_pane_todo_indicator",
           "type": "boolean",
           "default": "true",
-          "description": "Show a todo indicator at the far right of a split pane's top border, carrying the pane's outstanding todo count."
+          "description": "Show the zoom button (`▴`, or `▾` while zoomed) at the far right of a split pane's top border, and before it the pane's outstanding todo count."
         },
         {
           "key": "ui.pane_todo_color",
@@ -1415,6 +1415,17 @@
           "type": "integer",
           "default": "0",
           "description": "Milliseconds after a prefix pane move (focus or swap, h/j/k/l) during which the same keys keep moving without the prefix, like tmux repeat-time. 0 is off; clamped to 0..=10000."
+        },
+        {
+          "key": "ui.scrolled_esc",
+          "type": "enum",
+          "default": "\"jump\"",
+          "description": "Esc typed in a scrolled-up pane whose agent is working. \"jump\" holds it, says so in the centre of the pane and goes to the bottom; \"note\" holds it and leaves the view; \"off\" sends it. Presses in the first second are held too; after that Esc stops the agent. Read by the server that owns the pane. Reloads live.",
+          "values": [
+            "jump",
+            "note",
+            "off"
+          ]
         },
         {
           "key": "ui.display_panes_ms",

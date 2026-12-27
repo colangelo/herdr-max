@@ -1,7 +1,7 @@
 use super::*;
 use crate::protocol::{ClientKeyCode, ClientKeyKind, ClientPaneInputEvent};
 
-fn fixture() -> (
+pub(super) fn fixture() -> (
     HeadlessServer,
     [crate::layout::PaneId; 3],
     Vec<mpsc::Receiver<Bytes>>,
@@ -59,7 +59,7 @@ fn install_runtime(
     receiver
 }
 
-fn drain(receiver: &mut mpsc::Receiver<Bytes>) -> Vec<u8> {
+pub(super) fn drain(receiver: &mut mpsc::Receiver<Bytes>) -> Vec<u8> {
     let mut bytes = Vec::new();
     while let Ok(packet) = receiver.try_recv() {
         bytes.extend_from_slice(&packet);

@@ -851,6 +851,7 @@ impl App {
             workspace_sort,
             next_agent_state_change_seq: 0,
             confirm_close: config.ui.confirm_close,
+            scrolled_esc: config.ui.scrolled_esc,
             pane_appearance: crate::app::state::PaneAppearance::from_config(config),
             pane_borders: config.ui.pane_borders,
             pane_outer_borders: config.ui.pane_outer_borders,
@@ -1419,6 +1420,7 @@ impl App {
                 self.state.pane_appearance = crate::app::state::PaneAppearance::from_config(config);
                 self.state.pane_borders = config.ui.pane_borders;
                 self.state.pane_outer_borders = config.ui.pane_outer_borders;
+                self.state.scrolled_esc = config.ui.scrolled_esc;
                 self.state.pane_scrollbars = config.ui.pane_scrollbars;
                 self.state.pane_gaps = config.ui.pane_gaps;
                 self.state.show_agent_labels_on_pane_borders =
@@ -2894,7 +2896,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            "[terminal]\ndefault_shell = \"nu\"\nshell_mode = \"non_login\"\nnew_cwd = \"home\"\n[keys]\nnew_workspace = \"prefix+m\"\nprefix = \"ctrl+a\"\n[update]\nversion_check = false\nmanifest_check = false\n[server]\nheadless_cols = 160\nheadless_rows = 50\nremember_client_size = false\n[ui]\nagent_panel_sort = \"priority\"\nworkspace_sort = \"priority\"\n[ui.toast]\ndelivery = \"herdr\"\n",
+            "[terminal]\ndefault_shell = \"nu\"\nshell_mode = \"non_login\"\nnew_cwd = \"home\"\n[keys]\nnew_workspace = \"prefix+m\"\nprefix = \"ctrl+a\"\n[update]\nversion_check = false\nmanifest_check = false\n[server]\nheadless_cols = 160\nheadless_rows = 50\nremember_client_size = false\n[ui]\nagent_panel_sort = \"priority\"\nworkspace_sort = \"priority\"\nscrolled_esc = \"note\"\n[ui.toast]\ndelivery = \"herdr\"\n",
         )
         .unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
@@ -2922,6 +2924,10 @@ mod tests {
         );
         assert_eq!(app.state.agent_panel_sort, state::AgentPanelSort::Priority);
         assert_eq!(app.state.workspace_sort, state::WorkspaceSort::Priority);
+        assert_eq!(
+            app.state.scrolled_esc,
+            crate::config::ScrolledEscConfig::Note
+        );
         let report = app.reload_config();
         assert_eq!(report.status, crate::config::ConfigReloadStatus::Applied);
         assert!(app.state.request_client_config_reload);

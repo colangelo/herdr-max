@@ -456,6 +456,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # to the pane. 0 is off; clamped to 0..=10000. Try 400.
 # repeat_time_ms = 0
 
+# Esc in a pane whose agent is working while you are scrolled up would stop the
+# agent by accident. "jump" holds that Esc, says so in the pane and goes to the
+# bottom; "note" holds it and leaves the view; "off" sends it. Esc again after
+# one second stops the agent.
+# scrolled_esc = "jump"
+
 # Custom values reported through pane metadata use a $name token.
 # A token occurrence may be styled with { token = "workspace", fg = "#89b4fa", bold = true, dim = false, italic = true }.
 # fg = "space" takes the colour of the row's space, and changes nothing while it has none.
@@ -598,8 +604,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # pane_title_active_color = "#ffd700"
 # pane_title_inactive_color = "#7a7a7a"
 
-# Show a todo indicator (▾ N outstanding) at the far right of a split pane's
-# top border. Panes with no todos are unaffected.
+# Show the zoom button (▴, or ▾ while zoomed) at the far right of a split pane's
+# top border, and before it the count of the pane's outstanding todos.
 # show_pane_todo_indicator = true
 
 # Colour for the pane todo indicator while todos are outstanding (same syntax

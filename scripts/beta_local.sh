@@ -104,7 +104,7 @@ if [ -n "$LANE" ]; then RUNNER=(lockf -k "$LANE" nice -n 15); else RUNNER=(nice 
 # (fork issue 602). Of the prefixes that match, rustc uses the last one.
 REMAP="--remap-path-prefix=$HOME=/build --remap-path-prefix=$HOME/.rustup/toolchains=/rust"
 REMAP+=" --remap-path-prefix=$HOME/.cargo/registry/src=/cargo"
-"${RUNNER[@]}" env RUSTFLAGS="$REMAP" \
+"${RUNNER[@]}" env RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$REMAP" \
   CARGO_BUILD_JOBS="$JOBS" CARGO_INCREMENTAL=0 ZIG="$ZIG" \
   LIBGHOSTTY_VT_OPTIMIZE=ReleaseFast LIBGHOSTTY_VT_SIMD=true \
   HERDR_BUILD_CHANNEL=max HERDR_BUILD_ID="$BUILD_ID" \

@@ -1013,6 +1013,7 @@ const REMOTE_INPUT_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[test]
 fn federated_client_starts_without_local_and_survives_its_restart() {
+    const F9: &[u8] = b"\x1b[20~";
     use std::os::unix::fs::PermissionsExt;
 
     let _lock = test_lock();
@@ -1043,7 +1044,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     fs::create_dir_all(config_home.join(app_dir_name())).unwrap();
     fs::write(
         config_home.join(app_dir_name()).join("config.toml"),
-        "onboarding = false\n",
+        "onboarding = false\n[keys]\nlast_pane = \"f9\"\n",
     )
     .unwrap();
     let catalog_dir = runtime_dir
@@ -1108,6 +1109,13 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     );
 
     let mut input = client._master.as_ref().unwrap().take_writer().unwrap();
+    // A row can be off the screen for a moment while a machine comes or goes.
+    let visible_row_click = |label: &str| {
+        wait_until(Duration::from_secs(5), Duration::from_millis(20), || {
+            screen_text().contains(label)
+        });
+        sidebar_row_click(&screen_text(), label)
+    };
     send_pane_shell_command(&remote_api, remote_pane, "reconnect_survivor=ALIVE");
     for cycle in 1..=3 {
         let pid: libc::pid_t = fs::read_to_string(&bridge_pid)
@@ -1225,7 +1233,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         assert_eq!(unsafe { libc::kill(bridge, libc::SIGSTOP) }, 0);
         let _resume_bridge = ResumeBridge(bridge);
         input
-            .write_all(&sidebar_row_click(&screen_text(), "local-returned"))
+            .write_all(&visible_row_click("local-returned"))
             .unwrap();
         assert!(
             wait_until(Duration::from_secs(3), Duration::from_millis(20), || {
@@ -1247,14 +1255,28 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
             "Local input must become usable while the remote bridge remains stopped"
         );
     }
-    input
-        .write_all(&sidebar_row_click(&screen_text(), "remote-ready"))
-        .unwrap();
+    input.write_all(&visible_row_click("remote-ready")).unwrap();
     assert!(wait_until(
         Duration::from_secs(10),
         Duration::from_millis(20),
         || screen_text().contains("REMOTE_STILL_SELECTED")
     ));
+    // The last pane key goes back over the machine switch, both ways.
+    for shown in ["LOCAL_INPUT-WHILE_REMOTE_STALLED", "REMOTE_STILL_SELECTED"] {
+        assert!(
+            wait_until(Duration::from_secs(10), Duration::from_millis(500), || {
+                if screen_text().contains(shown) {
+                    return true;
+                }
+                input.write_all(F9).unwrap();
+                wait_until(Duration::from_secs(2), Duration::from_millis(20), || {
+                    screen_text().contains(shown)
+                })
+            }),
+            "last pane must show {shown}: {}",
+            screen_text()
+        );
+    }
 
     let watermark = output_len(&output);
     support::stop_spawned_herdr(&mut *remote_server.child);
@@ -1278,7 +1300,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     // Select the fresh workspace below Local's restored workspace.
     // A fast shutdown may leave no saved workspace, so locate the actual row.
     input
-        .write_all(&sidebar_row_click(&screen_text(), "local-returned"))
+        .write_all(&visible_row_click("local-returned"))
         .unwrap();
     assert!(
         wait_until(Duration::from_secs(10), Duration::from_millis(20), || {

@@ -286,10 +286,9 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
-                tab_bar_notification: self
-                    .visible_notification
-                    .as_ref()
-                    .filter(|_| self.visible_endpoint_notice.is_none()),
+                tab_bar_notification: self.visible_notification.as_ref().filter(|notification| {
+                    self.visible_endpoint_notice.is_none() && !notification.event.is_pane_note()
+                }),
             },
         );
         if let (Some(ClientShellOverlay::SidebarSearch(search)), Some(scroll)) =
@@ -337,33 +336,34 @@ impl ClientShellState {
             })
             .collect();
         if self.config.mouse_capture {
-            if let Some(todos) = snapshot
+            let todos = snapshot
                 .resource_facts
                 .as_ref()
-                .and_then(|facts| facts.pane_todos.as_ref())
-            {
-                for pane in &surface.panes {
-                    if let Some(summary) = todos.get(&pane.pane_id) {
-                        let rect = Rect::new(
-                            layout.pane_surface.x.saturating_add(pane.rect.x),
-                            layout.pane_surface.y.saturating_add(pane.rect.y),
-                            pane.rect.width,
-                            pane.rect.height,
-                        );
-                        if let Some(indicator) = crate::ui::pane_todo_indicator_for_rect(
-                            rect,
-                            pane.inner_rect.y > pane.rect.y,
-                            crate::ui::TodoDisplaySummary::from_fact(summary),
-                            self.config.show_pane_todos,
-                            &self.config.palette,
-                            self.config.todo_color,
-                        ) {
-                            self.hits
-                                .pane_todos
-                                .push((indicator.rect, pane.pane_id.clone()));
-                        }
-                    }
-                }
+                .and_then(|facts| facts.pane_todos.as_ref());
+            for pane in &surface.panes {
+                let rect = Rect::new(
+                    layout.pane_surface.x.saturating_add(pane.rect.x),
+                    layout.pane_surface.y.saturating_add(pane.rect.y),
+                    pane.rect.width,
+                    pane.rect.height,
+                );
+                let corner = crate::ui::pane_corner_for_rect(
+                    rect,
+                    pane.inner_rect.y > pane.rect.y,
+                    todos
+                        .and_then(|todos| todos.get(&pane.pane_id))
+                        .map(crate::ui::TodoDisplaySummary::from_fact)
+                        .unwrap_or_default(),
+                    pane_zoom_state(snapshot, &pane.pane_id),
+                    pane.focused,
+                    self.config.show_pane_todos,
+                    &self.config.palette,
+                    self.config.todo_color,
+                );
+                let hit =
+                    |control: crate::ui::PaneCornerControl| (control.rect, pane.pane_id.clone());
+                self.hits.pane_todos.extend(corner.todos.map(hit));
+                self.hits.pane_zooms.extend(corner.zoom.map(hit));
             }
         }
         let topology_signature = pane_surface_topology_signature(surface);
@@ -1162,5 +1162,21 @@ fn banner_overlap(banner_bottom: u16, pane_surface: Rect) -> u16 {
         0
     } else {
         pane_surface.y
+    })
+}
+
+/// The zoom button's state for `pane_id`, from its tab in the snapshot.
+fn pane_zoom_state(snapshot: &ClientShellSnapshot, pane_id: &str) -> crate::ui::PaneZoomState {
+    let tab_of = |pane_id: &str| {
+        let pane = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id)?;
+        snapshot.tabs.iter().find(|tab| tab.tab_id == pane.tab_id)
+    };
+    tab_of(pane_id).map_or(crate::ui::PaneZoomState::Alone, |tab| {
+        let panes = snapshot
+            .panes
+            .iter()
+            .filter(|pane| pane.tab_id == tab.tab_id)
+            .count();
+        crate::ui::PaneZoomState::new(tab.zoomed, panes)
     })
 }

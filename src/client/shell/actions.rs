@@ -1447,15 +1447,12 @@ impl ClientShellState {
                 }))
             }
             KeybindAction::LastPane => {
-                let pane_id = self.previous_pane_id.as_ref()?;
-                if Some(pane_id.as_str()) == focused_pane.as_deref()
-                    || !snapshot.panes.iter().any(|pane| &pane.pane_id == pane_id)
-                {
-                    return None;
-                }
-                Some(Method::PaneFocus(PaneTarget {
-                    pane_id: pane_id.clone(),
-                }))
+                // One on another machine is `handle_endpoint_navigation`'s.
+                let (_, pane_id) = self.last_pane().filter(|(endpoint_id, pane_id)| {
+                    *endpoint_id == self.active_endpoint_id
+                        && Some(pane_id) != focused_pane.as_ref()
+                })?;
+                Some(Method::PaneFocus(PaneTarget { pane_id }))
             }
             KeybindAction::Zoom => Some(Method::PaneZoom(PaneZoomParams {
                 pane_id: focused_pane,

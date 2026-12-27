@@ -319,6 +319,20 @@ pub enum SortMotionEasingConfig {
     Bubble,
 }
 
+/// What a lone Esc does in a scrolled-up pane whose agent is working (fork
+/// issue 606).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrolledEscConfig {
+    /// Held once with a note, and the view goes to the bottom.
+    #[default]
+    Jump,
+    /// Held once with a note; the view stays.
+    Note,
+    /// Sent to the agent like every other key.
+    Off,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SortMotionConfig {
@@ -907,7 +921,7 @@ pub struct KeysConfig {
     pub cycle_pane_next: BindingConfig,
     /// Cycle to the previous pane. Default: "prefix+shift+tab".
     pub cycle_pane_previous: BindingConfig,
-    /// Focus the last focused pane across workspaces and tabs. Unset by default.
+    /// Focus the last focused pane across workspaces, tabs and connected machines. Unset by default.
     pub last_pane: BindingConfig,
     /// Split pane vertically (side by side). Default: "prefix+v"
     pub split_vertical: BindingConfig,
@@ -1595,8 +1609,9 @@ pub struct UiConfig {
     pub pane_gaps: bool,
     /// Show agent labels in split pane borders when no manual pane label is set. Default: false.
     pub show_agent_labels_on_pane_borders: bool,
-    /// Show a todo indicator at the far right of a split pane's top border,
-    /// carrying the pane's outstanding todo count. Default: true.
+    /// Show the zoom button (`▴`, or `▾` while zoomed) at the far right of a
+    /// split pane's top border, and before it the pane's outstanding todo
+    /// count. Default: true.
     pub show_pane_todo_indicator: bool,
     /// Hide the tab row when the workspace has one tab. Default: false.
     pub hide_tab_bar_when_single_tab: bool,
@@ -1689,6 +1704,10 @@ pub struct UiConfig {
     /// `repeat-time`; each repeat restarts the window. 0 turns it off.
     /// Clamped to 0..=10000. Default: 0.
     pub repeat_time_ms: u64,
+    /// Esc in a scrolled-up pane whose agent is working: "jump" holds it once,
+    /// says so in the pane and goes to the bottom, "note" does not move the
+    /// view, "off" sends it. Default: "jump".
+    pub scrolled_esc: ScrolledEscConfig,
     /// Notification center position. "top-right" puts the indicator in the
     /// tab bar with the dropdown under its right edge; "bottom-right" floats
     /// the indicator in the frame's bottom-right corner with the dropdown
@@ -2281,6 +2300,7 @@ impl Default for UiConfig {
             status_spinner_ms: DEFAULT_STATUS_SPINNER_MS,
             display_panes_ms: DEFAULT_DISPLAY_PANES_MS,
             repeat_time_ms: 0,
+            scrolled_esc: ScrolledEscConfig::Jump,
             notification_center_position: NotificationCenterPositionConfig::TopRight,
             accent: "cyan".into(),
             workspace_number_color: None,
@@ -3416,6 +3436,20 @@ mouse_scroll_lines = 0
             [TabBarRightEntryConfig::Notification { .. }]
         ));
         assert!(!Config::default().ui.toast.herdr.in_tab_bar);
+    }
+
+    #[test]
+    fn scrolled_esc_parses_and_defaults_to_jump() {
+        assert_eq!(Config::default().ui.scrolled_esc, ScrolledEscConfig::Jump);
+        for (value, expected) in [
+            ("jump", ScrolledEscConfig::Jump),
+            ("note", ScrolledEscConfig::Note),
+            ("off", ScrolledEscConfig::Off),
+        ] {
+            let config: Config =
+                toml::from_str(&format!("[ui]\nscrolled_esc = \"{value}\"\n")).unwrap();
+            assert_eq!(config.ui.scrolled_esc, expected);
+        }
     }
 
     #[test]

@@ -36,6 +36,11 @@ pub(crate) struct ManifestAnswerAnchor {
     /// The key that takes the app to its bottom.
     #[serde(default)]
     bottom: AnchorBottomKey,
+    /// While the app is scrolled up, the last row above its prompt box (or
+    /// the last row of the screen, for `whole_recent`) matches one of these.
+    /// One blank row may follow it (fork issue 606). Empty: herdr cannot tell.
+    #[serde(default)]
+    scrolled_line_regex: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
@@ -64,6 +69,7 @@ pub(crate) struct AnswerAnchor {
     answer: Vec<Regex>,
     pinned_top_rows: usize,
     bottom: PaneApplicationScrollIntent,
+    scrolled: Vec<Regex>,
 }
 
 /// The last turn found on one screen: its prompt row and, when it is on the
@@ -77,11 +83,12 @@ pub(crate) struct LastTurn {
 impl ManifestAnswerAnchor {
     pub(super) fn validate(&self) -> Result<(), String> {
         region_of(&self.region)?;
-        for (name, list) in [
-            ("prompt_line_regex", &self.prompt_line_regex),
-            ("answer_line_regex", &self.answer_line_regex),
+        for (name, list, required) in [
+            ("prompt_line_regex", &self.prompt_line_regex, true),
+            ("answer_line_regex", &self.answer_line_regex, true),
+            ("scrolled_line_regex", &self.scrolled_line_regex, false),
         ] {
-            if list.is_empty() {
+            if required && list.is_empty() {
                 return Err(format!("answer_anchor.{name} must not be empty"));
             }
             if list.len() > MAX_ANCHOR_REGEXES {
@@ -128,6 +135,7 @@ impl ManifestAnswerAnchor {
                 AnchorBottomKey::End => PaneApplicationScrollIntent::End,
                 AnchorBottomKey::CtrlEnd => PaneApplicationScrollIntent::CtrlEnd,
             },
+            scrolled: compile("scrolled_line_regex", &self.scrolled_line_regex)?,
         })
     }
 }
@@ -158,6 +166,32 @@ impl AnswerAnchor {
             AnchorRegion::WholeRecent => screen,
         };
         region.lines().collect()
+    }
+
+    /// Whether a detection screen shows the app scrolled up from its bottom.
+    /// Only the last row above the prompt box counts, touching it or with one
+    /// blank row between. Without a prompt box there is no such row, so the
+    /// same words in the transcript do not count.
+    pub(crate) fn shows_scrolled_up(&self, screen: &str) -> bool {
+        if self.scrolled.is_empty() {
+            return false;
+        }
+        let region = match self.region {
+            AnchorRegion::AbovePromptBox => {
+                let above = super::manifest::above_prompt_box(screen);
+                if above.len() == screen.len() {
+                    return false;
+                }
+                above
+            }
+            AnchorRegion::WholeRecent => screen.trim_end(),
+        };
+        region
+            .lines()
+            .rev()
+            .take(2)
+            .find(|row| !row.trim().is_empty())
+            .is_some_and(|row| self.scrolled.iter().any(|regex| regex.is_match(row)))
     }
 
     fn is_prompt(&self, row: &str) -> bool {
@@ -236,6 +270,7 @@ mod tests {
             answer_line_regex: vec!["^\\* ".into()],
             pinned_top_rows: pinned,
             bottom: AnchorBottomKey::CtrlEnd,
+            scrolled_line_regex: Vec::new(),
         }
         .compile()
         .expect("anchor compiles")
@@ -317,12 +352,69 @@ mod tests {
             answer_line_regex: vec!["^\\* ".into()],
             pinned_top_rows: 0,
             bottom: AnchorBottomKey::End,
+            scrolled_line_regex: Vec::new(),
         }
         .compile()
         .expect("anchor compiles");
         let screen = "> asked\n* answer\n──────\n> typed\n──────\nfooter";
         assert_eq!(anchor.content_rows(screen), vec!["> asked", "* answer"]);
         assert_eq!(anchor.bottom_intent(), PaneApplicationScrollIntent::End);
+    }
+
+    #[test]
+    fn scrolled_marker_is_the_pill_on_the_row_above_the_prompt_box() {
+        let anchor = ManifestAnswerAnchor {
+            region: "above_prompt_box".into(),
+            prompt_line_regex: vec!["^> ".into()],
+            answer_line_regex: vec!["^\\* ".into()],
+            pinned_top_rows: 0,
+            bottom: AnchorBottomKey::CtrlEnd,
+            scrolled_line_regex: vec!["(?:^|\\s)to the end ↓(?:\\s|$)".into()],
+        }
+        .compile()
+        .expect("anchor compiles");
+        let screen = |above: &str| format!("> asked\n{above}\n──────\n> typed\n──────\nfooter ↓");
+        for scrolled in [
+            "            to the end ↓",
+            "  text to the end ↓",
+            "  text to the end ↓ text",
+            "  text to the end ↓\n",
+        ] {
+            assert!(anchor.shows_scrolled_up(&screen(scrolled)), "{scrolled}");
+        }
+        for at_bottom in [
+            "* the button says to the end ↓\n  and more",
+            "* the button says to the end ↓\n\n",
+            "* it goes to the end",
+        ] {
+            assert!(!anchor.shows_scrolled_up(&screen(at_bottom)), "{at_bottom}");
+        }
+        assert!(
+            !anchor.shows_scrolled_up("> asked\n  to the end ↓"),
+            "no prompt box, no row above it"
+        );
+    }
+
+    #[test]
+    fn an_anchor_without_a_scrolled_marker_never_reads_scrolled() {
+        assert!(!anchor(0).shows_scrolled_up("> asked\n* answer"));
+        let mut manifest = ManifestAnswerAnchor {
+            region: "whole_recent".into(),
+            prompt_line_regex: vec!["^> ".into()],
+            answer_line_regex: vec!["^\\* ".into()],
+            pinned_top_rows: 0,
+            bottom: AnchorBottomKey::End,
+            scrolled_line_regex: vec!["more below$".into()],
+        };
+        assert!(manifest
+            .compile()
+            .expect("anchor compiles")
+            .shows_scrolled_up("* answer\n  more below\n\n"));
+        manifest.scrolled_line_regex = vec!["(".into()];
+        assert!(manifest
+            .validate()
+            .unwrap_err()
+            .contains("scrolled_line_regex"));
     }
 
     #[test]
@@ -333,6 +425,7 @@ mod tests {
             answer_line_regex: vec!["^\\* ".into()],
             pinned_top_rows: 0,
             bottom: AnchorBottomKey::End,
+            scrolled_line_regex: Vec::new(),
         };
         let mut empty = base.clone();
         empty.answer_line_regex.clear();

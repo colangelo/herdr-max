@@ -1,5 +1,5 @@
 id = "claude"
-version = "2026.12.27.1"
+version = "2026.12.27.2"
 min_engine_version = 6
 updated_at = "2026-12-27T00:00:00Z"
 aliases = ["claude-code"]
@@ -390,3 +390,11 @@ prompt_line_regex = ['^❯\s+\S']
 answer_line_regex = ['^[⏺●]\s+\S']
 pinned_top_rows = 1
 bottom = "ctrl_end"
+# Scrolled up, the row above the prompt box has a pill in its middle (measured on
+# 2.1.358: `Jump to bottom · fn+↓ to scroll`; older: `Jump to bottom (click) ↓`;
+# its docs: a count such as `3 new messages`), over whatever transcript text the
+# row holds. The bare words count only far from any text (fork issue 606).
+scrolled_line_regex = [
+  '(?:^|\s)(?:Jump to bottom|\d+ new messages?)(?: \(click\))? (?:↓|· \S+ to scroll)(?:\s|$)',
+  '\s{8}(?:Jump to bottom|\d+ new messages?)\s*$',
+]

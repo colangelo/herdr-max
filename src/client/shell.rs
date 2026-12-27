@@ -8,6 +8,7 @@ mod application_scroll;
 mod coin_bar;
 mod color_top_bar;
 mod display_panes;
+mod last_pane;
 mod layout_controls;
 mod list_motion;
 mod machine_diagnostics;

@@ -5,7 +5,7 @@ mod onboarding;
 mod pane_todo_indicator;
 mod panes;
 pub(crate) use pane_todo_indicator::{
-    paint_pane_todo_indicator, pane_todo_indicator_for_rect, todo_priority_color,
+    paint_pane_corner, pane_corner_for_rect, todo_priority_color, PaneCornerControl, PaneZoomState,
     TodoDisplaySummary,
 };
 mod release_notes;

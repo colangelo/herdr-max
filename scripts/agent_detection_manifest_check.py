@@ -41,6 +41,7 @@ ANSWER_ANCHOR_KEYS = {
     "answer_line_regex",
     "pinned_top_rows",
     "bottom",
+    "scrolled_line_regex",
 }
 RULE_KEYS = {
     "id",
@@ -218,8 +219,10 @@ def validate_answer_anchor(path: Path, manifest: dict) -> None:
     unknown = sorted(set(anchor) - ANSWER_ANCHOR_KEYS)
     if unknown:
         raise CheckError(f"{path}: answer_anchor has unknown field(s): {', '.join(unknown)}")
-    for key in ("prompt_line_regex", "answer_line_regex"):
+    for key in ("prompt_line_regex", "answer_line_regex", "scrolled_line_regex"):
         value = anchor.get(key)
+        if key == "scrolled_line_regex" and value is None:
+            continue
         if not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value):
             raise CheckError(f"{path}: answer_anchor.{key} must be a non-empty array of strings")
         if len(value) > MAX_ANCHOR_REGEXES:

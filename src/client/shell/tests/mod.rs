@@ -295,6 +295,7 @@ mod input_conformance;
 #[path = "input.rs"]
 mod input_domain;
 mod keybindings_settings;
+mod last_pane;
 mod link_hover;
 mod mark_read;
 mod merged_spaces;

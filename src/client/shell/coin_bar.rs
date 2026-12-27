@@ -133,8 +133,11 @@ struct CoinTab<'a> {
 }
 
 impl<'a> CoinTab<'a> {
+    /// `place` is the tab's place in the bar, from 1, which its key uses too.
+    /// `tab.number` belongs to its id: it only grows and says nothing here.
     fn new(
         tab: &'a ClientShellTab,
+        place: usize,
         snapshot: &ClientShellSnapshot,
         config: &ClientShellConfig,
     ) -> Self {
@@ -162,11 +165,18 @@ impl<'a> CoinTab<'a> {
                 ))
             }
         };
-        let mut number = tab.number.to_string();
+        let mut number = place.to_string();
+        // A name that only repeats a number tells less than what runs there.
+        let named = tab.custom_label
+            && tab
+                .label
+                .trim()
+                .parse::<usize>()
+                .map_or(true, |label| label != place && label != tab.number);
         if tab.agent_status == AgentStatus::Blocked {
             number.push('!');
         }
-        let mut name = if tab.custom_label {
+        let mut name = if named {
             tab.label.clone()
         } else {
             agents()
@@ -180,7 +190,7 @@ impl<'a> CoinTab<'a> {
             tab,
             number,
             name,
-            named: tab.custom_label,
+            named,
             state,
         }
     }
@@ -532,7 +542,8 @@ pub(super) fn render(
         .tabs
         .iter()
         .filter(|tab| Some(tab.workspace_id.as_str()) == snapshot.focused_workspace_id.as_deref())
-        .map(|tab| CoinTab::new(tab, snapshot, config))
+        .enumerate()
+        .map(|(index, tab)| CoinTab::new(tab, index + 1, snapshot, config))
         .collect::<Vec<_>>();
 
     let lead = |name: bool| {

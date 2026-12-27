@@ -241,6 +241,22 @@ impl ClientShellState {
         {
             return false;
         }
+        let zoomed = self
+            .hits
+            .pane_zooms
+            .iter()
+            .find(|(rect, _)| super::contains(*rect, point))
+            .map(|(_, pane_id)| pane_id.clone());
+        if let Some(pane_id) = zoomed {
+            self.push_endpoint_method(
+                crate::api::schema::Method::PaneZoom(crate::api::schema::PaneZoomParams {
+                    pane_id: Some(pane_id),
+                    mode: crate::api::schema::PaneZoomMode::Toggle,
+                }),
+                outcome,
+            );
+            return true;
+        }
         let Some(pane_id) = self
             .hits
             .pane_todos
