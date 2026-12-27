@@ -316,7 +316,7 @@ fn scroll_instruction_bar_matches_the_fork() {
     .unwrap();
     let text: String = (0..120).map(|x| buffer[(x, 2)].symbol()).collect();
     assert!(text.starts_with(
-        " SCROLL  ^u/^d page  ^k/^j line  g/G top/bottom  q/esc exit  keys scroll the app"
+        " SCROLL  ^u/^d page  ^k/^j line  g/G top/bottom  ^e end  q/esc exit  keys scroll the app"
     ));
     assert_eq!(buffer[(0, 2)].bg, config.palette.accent);
 }
@@ -525,6 +525,34 @@ fn last_answer_key_is_in_the_help_panel() {
             "{configuration}"
         );
     }
+}
+
+// Fork issue 628: no second prefix inside the modes.
+#[test]
+fn ctrl_e_leaves_the_scroll_mode_and_copy_mode_at_the_bottom() {
+    let press =
+        |state: &mut ClientShellState| key(state, KeyCode::Char('e'), KeyModifiers::CONTROL);
+    let mut state = state(Some("claude"), None);
+    enter(&mut state);
+    assert_bottom_request(&press(&mut state));
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert!(state.application_scroll.is_none());
+
+    assert!(state.enter_copy_mode(&mut ClientShellInput::default()));
+    assert_bottom_request(&press(&mut state));
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+
+    // Selected text is kept: to the bottom, and still in copy mode.
+    assert!(state.enter_copy_mode(&mut ClientShellInput::default()));
+    key(&mut state, KeyCode::Char('v'), KeyModifiers::NONE);
+    let outcome = press(&mut state);
+    assert!(!sent(&outcome.actions)
+        .iter()
+        .any(|method| matches!(method, Method::PaneScrollToBottom(_))));
+    assert_eq!(state.mode, ClientShellMode::Copy);
+    let copy_mode = state.copy_mode.as_ref().unwrap();
+    assert!(copy_mode.selection.is_some());
+    assert_eq!(copy_mode.offset_from_bottom, 0);
 }
 
 // Fork issue 624: `prefix+ctrl+e` takes the pane to its bottom.

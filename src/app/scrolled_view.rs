@@ -39,7 +39,10 @@ impl ScrolledView {
     /// For a person or command that asks for the bottom: the key of an agent
     /// whose screen does not show that it is scrolled up. At the bottom the key
     /// does nothing. A question on the screen gets no input (fork issue 626).
-    pub(crate) fn unseen(terminal: &TerminalState, runtime: &TerminalRuntime) -> Option<Self> {
+    pub(crate) fn assume_scrolled_up(
+        terminal: &TerminalState,
+        runtime: &TerminalRuntime,
+    ) -> Option<Self> {
         (terminal.state != crate::detect::AgentState::Blocked
             && runtime.alternate_screen_active()
             && terminal

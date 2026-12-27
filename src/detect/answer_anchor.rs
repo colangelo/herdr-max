@@ -188,11 +188,10 @@ impl AnswerAnchor {
             }
             AnchorRegion::WholeRecent => (screen.trim_end(), usize::MAX),
         };
-        let mut rows = region.lines().rev().take(MAX_HINT_ROWS + 2).peekable();
-        while rows
-            .next_if(|row| is_right_edge_hint(row, box_width) && !self.is_scrolled_marker(row))
-            .is_some()
-        {}
+        let mut rows = region.lines().rev().peekable();
+        for _ in 0..MAX_HINT_ROWS {
+            rows.next_if(|row| is_right_edge_hint(row, box_width) && !self.is_scrolled_marker(row));
+        }
         rows.take(2)
             .find(|row| !row.trim().is_empty())
             .is_some_and(|row| self.is_scrolled_marker(row))
@@ -415,6 +414,10 @@ mod tests {
         for (above, scrolled) in [
             (format!("  text to the end ↓ text\n{hint}"), true),
             (format!("  text to the end ↓\n{hint}\n{hint}\n{hint}"), true),
+            (
+                format!("  text to the end ↓\n{hint}\n{hint}\n{hint}\n{hint}"),
+                false,
+            ),
             (format!("  text to the end ↓\n* more\n{hint}"), false),
             (format!("  text to the end ↓\n{:>30}", "code"), false),
             (format!("{:>39}", "to the end ↓"), true),

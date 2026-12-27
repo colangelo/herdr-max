@@ -200,6 +200,8 @@ pub(super) fn render_mode_bar(
                         (" move  ".to_owned(), base),
                         ("^k/^j".to_owned(), key),
                         (" scroll  ".to_owned(), base),
+                        ("^e".to_owned(), key),
+                        (" end  ".to_owned(), base),
                         ("/ ?".to_owned(), key),
                         (" search  ".to_owned(), base),
                         ("n/N".to_owned(), key),
@@ -223,6 +225,8 @@ pub(super) fn render_mode_bar(
                     (" line  ".to_owned(), base),
                     ("g/G".to_owned(), key),
                     (" top/bottom  ".to_owned(), base),
+                    ("^e".to_owned(), key),
+                    (" end  ".to_owned(), base),
                     ("q/esc".to_owned(), key),
                     (" exit  keys scroll the app".to_owned(), base),
                 ]);

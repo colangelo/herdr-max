@@ -364,19 +364,31 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
-    /// The modes that take every key still know a direct `scroll_to_bottom`
-    /// key, such as `alt+e`.
+    /// The scroll mode and copy mode take every key, so they know their own
+    /// way out at the bottom: ctrl+e, as `prefix+ctrl+e` without the prefix
+    /// (fork issue 628), or a direct `scroll_to_bottom` key such as `alt+e`.
+    /// Copy mode stays open with text selected, so the selection is kept.
     pub(super) fn scroll_to_bottom_key(
         &mut self,
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) -> bool {
+        let ctrl_e = matches!(key.code, KeyCode::Char('e' | 'E'))
+            && key.modifiers.difference(KeyModifiers::SHIFT) == KeyModifiers::CONTROL;
         let keybinds = &self.config.keybinds.keybinds;
-        let matched = keybinds.scroll_to_bottom.matches_direct_key(key);
-        if matched {
+        if !ctrl_e && !keybinds.scroll_to_bottom.matches_direct_key(key) {
+            return false;
+        }
+        let selecting = self
+            .copy_mode
+            .as_ref()
+            .is_some_and(|copy_mode| copy_mode.selection.is_some());
+        if selecting {
+            self.move_copy_history(false, outcome);
+        } else {
             self.scroll_focused_pane_to_bottom(outcome);
         }
-        matched
+        true
     }
 
     /// Whether the scrolled agent takes Ctrl+Home and Ctrl+End, by the same

@@ -36,7 +36,17 @@ The client SHALL bind `scroll_to_bottom` (default `prefix+ctrl+e`) to take the f
 
 ### Requirement: It leaves the scrolling modes
 
-From the scroll mode or copy mode the action SHALL leave the mode with the view at the bottom. A direct binding SHALL work in both modes, except while a copy mode search is typed.
+From the scroll mode or copy mode the action SHALL leave the mode with the view at the bottom. Inside both modes `ctrl+e` and a direct binding SHALL do the same without the prefix, except while a copy mode search is typed. In copy mode with text selected they SHALL go to the bottom and stay in the mode with the selection kept.
+
+#### Scenario: No second prefix
+
+- **WHEN** the scroll mode was opened with `prefix+ctrl+u` and `ctrl+e` is pressed
+- **THEN** the pane goes to its bottom and the keys are the program's again
+
+#### Scenario: Text is selected
+
+- **WHEN** text is selected in copy mode and `ctrl+e` is pressed
+- **THEN** the view goes to the bottom, copy mode stays open and the selection grows to there
 
 #### Scenario: A direct key in the scroll mode
 

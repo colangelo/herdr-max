@@ -693,7 +693,7 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
-    fn move_copy_history(&mut self, top: bool, outcome: &mut ClientShellInput) {
+    pub(super) fn move_copy_history(&mut self, top: bool, outcome: &mut ClientShellInput) {
         let Some(hit) = self.copy_hit() else {
             return;
         };

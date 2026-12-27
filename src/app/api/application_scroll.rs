@@ -26,7 +26,7 @@ impl App {
             return encode_error(id, "pane_not_found", "pane not found");
         };
         let view = ScrolledView::of(terminal, runtime);
-        if let Some(view) = view.or_else(|| ScrolledView::unseen(terminal, runtime)) {
+        if let Some(view) = view.or_else(|| ScrolledView::assume_scrolled_up(terminal, runtime)) {
             if let Err(err) = view.scroll_to_bottom(runtime) {
                 return encode_error(id, "pane_scroll_failed", err);
             }
