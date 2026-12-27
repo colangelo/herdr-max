@@ -3311,7 +3311,7 @@ mod tests {
                         super::super::snapshot::PaneSnapshot {
                             cwd,
                             label: None,
-                            agent_name: Some("cchv-helper".into()),
+                            agent_name: Some("site-helper".into()),
                             managed_agent_kind: None,
                             agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
                                 source: "herdr:claude".into(),
@@ -3369,7 +3369,7 @@ mod tests {
             .next()
             .expect("restored terminal should exist");
         // Fork issue 136: the herdr name came back with the resumed session.
-        assert_eq!(terminal.agent_name.as_deref(), Some("cchv-helper"));
+        assert_eq!(terminal.agent_name.as_deref(), Some("site-helper"));
         assert_eq!(terminal.managed_agent_kind(), None);
     }
 

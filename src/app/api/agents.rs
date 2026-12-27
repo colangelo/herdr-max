@@ -111,6 +111,16 @@ fn append_codex_paste_boundary(runtime: &crate::terminal::TerminalRuntime, text:
 }
 
 impl App {
+    /// herdr-core panes, and so drafts typed through another viewer, are Unix-only.
+    #[cfg(not(unix))]
+    pub(super) fn viewer_draft_gate(
+        &self,
+        _ws_idx: usize,
+        _pane_id: crate::layout::PaneId,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     pub(super) fn handle_agent_list(
         &mut self,
         id: String,

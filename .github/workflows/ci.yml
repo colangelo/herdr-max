@@ -68,20 +68,17 @@ jobs:
           - os: ubuntu-latest
             kind: unix
             nextest_filter: all()
-          # macOS is advisory: GitHub often never hands the job a hosted
-          # arm64 runner and drops it after ~15 min in the queue. The macOS
-          # gate is the local `just check` before every push, and betas build
-          # on the always-on Mac. fork issue 285
-          - os: macos-latest
-            kind: unix
-            nextest_filter: not binary(live_handoff)
-            advisory: true
+          # No macOS job: GitHub never hands it a hosted arm64 runner and drops it after ~15 min in the
+          # queue, which marks the whole run red. The macOS gate is the local `just check`.
+          # fork issues 285, 597
           # Pinned to windows-2022 like the ConPTY package job: windows-latest
           # moved to VS 18 / MSVC 14.52 on 2026-11-19, whose STL headers zig's
           # clang rejects when it builds vendored libghostty-vt.
           # fork issue 292
+          # Advisory: the fork does not ship a Windows build.
           - os: windows-2022
             kind: windows
+            advisory: true
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.advisory == true }}
     timeout-minutes: 30
@@ -250,6 +247,7 @@ jobs:
   windows-conpty-package:
     name: Windows ConPTY package
     runs-on: windows-2022
+    continue-on-error: true
     timeout-minutes: 25
     steps:
       - name: Checkout

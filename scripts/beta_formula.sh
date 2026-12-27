@@ -56,7 +56,7 @@ class ${CLASS} < Formula
   desc "${DESC}"
   homepage "https://github.com/colangelo/herdr-max"
   version "${VERSION}"
-  license "AGPL-3.0-or-later"
+  license "Apache-2.0"
 
 FORMULA
 if [ -n "$X86_64" ]; then

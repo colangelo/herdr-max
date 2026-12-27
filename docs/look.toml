@@ -1,0 +1,61 @@
+# The look of the pictures in the README. Copy what you like into ~/.config/herdr/config.toml, then run
+# `herdr-max server reload-config`. The icons need a Nerd Font (https://www.nerdfonts.com).
+
+[keys]
+workspace_appearance = "prefix+shift+i"   # pick the icon and colour of a space
+
+[ui]
+bar_style = "color"
+tab_bar_style = "coins"
+sidebar_style = "editorial"
+sidebar_search = true
+workspace_sort = "priority"
+agent_panel_sort = "priority"
+show_workspace_numbers = true
+show_agent_numbers = true
+workspace_number_color = "#8f4747"
+agent_number_color = "#8f4747"
+agent_number_prefix = "⌥"
+show_agent_labels_on_pane_borders = true
+pane_border_active_color = "#d78700"
+pane_border_active_style = "heavy"
+sidebar_active_border = "left"
+inactive_pane_dim = 20
+background_mark = "braille"
+status_indicators = "symbols"
+sidebar_width = 34
+tab_bar_right = [
+  { type = "notification" },
+  { type = "load",     icon = "\U000f029a", fg = "#1b1f27", bg = "#f38ba8" },
+  { type = "cpu",      icon = "\U000f061a", fg = "#1b1f27", bg = "#c678dd" },
+  { type = "memory",   icon = "\U000f035b", fg = "#1b1f27", bg = "#56b6c2" },
+  { type = "datetime", icon = "\U000f00f0", fg = "#1b1f27", bg = "#ebcb8b", format = "%H:%M", italic = true },
+  { type = "hostname", icon = "\U000f048b", fg = "#1b1f27", bg = "#d78700" },
+]
+
+[ui.state_colors]
+working = "#ffc832"
+idle = "#4ade80"
+done = "#4ade80"
+background = "#22d3ee"
+
+[ui.sidebar.spaces]
+row_gap = 0
+zero = "monitor"
+rows = [
+  ["state_icon", "space_icon", { token = "workspace", fg = "space" }],
+  [{ token = "branch", dim = false }, "git_status"],
+]
+
+[ui.sidebar.agents]
+row_gap = 0
+rows = [
+  ["state_icon", "space_icon", { token = "workspace", fg = "space" }, "tab"],
+  ["agent"],
+]
+
+[ui.toast]
+delivery = "herdr"
+
+[ui.toast.herdr]
+in_tab_bar = true
