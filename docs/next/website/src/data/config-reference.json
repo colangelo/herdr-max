@@ -878,6 +878,12 @@
           "description": "Scroll an agent pane (Claude Code) so its last answer starts at the top, then stay in the scroll mode."
         },
         {
+          "key": "keys.scroll_to_bottom",
+          "type": "keybinding",
+          "default": "\"prefix+ctrl+e\"",
+          "description": "Take the focused pane to its bottom, and leave the scroll mode or copy mode."
+        },
+        {
           "key": "keys.focus_pane_left",
           "type": "keybinding",
           "default": "\"prefix+h\"",

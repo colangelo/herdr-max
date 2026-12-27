@@ -230,6 +230,7 @@ mod tests {
                 "pane.redraw",
                 "pane.scroll",
                 "pane.scroll_application",
+                "pane.scroll_to_bottom",
                 "pane.scroll_to_last_answer",
                 "pane.selection.read",
                 "pane.zoom",

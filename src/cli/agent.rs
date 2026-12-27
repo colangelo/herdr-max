@@ -681,7 +681,7 @@ fn scroll_agent_to_bottom(target: &str) -> std::io::Result<Option<i32>> {
     const TRIES: usize = 20;
     for attempt in 0..TRIES {
         let response = super::send_request(&Request {
-            id: "cli:agent:read".into(),
+            id: "cli:agent:read:scroll-bottom".into(),
             method: Method::PaneScrollToBottom(crate::api::schema::PaneTarget {
                 pane_id: target.to_owned(),
             }),

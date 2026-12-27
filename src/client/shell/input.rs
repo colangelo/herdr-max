@@ -847,15 +847,14 @@ impl ClientShellState {
                 None
             }
             ClientShellMode::Copy => {
-                if self
+                let searching = self
                     .copy_mode
                     .as_ref()
-                    .is_none_or(|copy_mode| copy_mode.search_prompt.is_none())
-                    && self.config.keybinds.matches_prefix(key)
-                {
+                    .is_some_and(|copy_mode| copy_mode.search_prompt.is_some());
+                if !searching && self.config.keybinds.matches_prefix(key) {
                     self.mode = ClientShellMode::Prefix;
                     outcome.repaint = true;
-                } else {
+                } else if searching || !self.scroll_to_bottom_key(key, outcome) {
                     self.route_copy_mode_key(key, outcome);
                 }
                 None

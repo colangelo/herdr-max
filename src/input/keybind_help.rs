@@ -490,6 +490,11 @@ pub(crate) fn command_table(
                     "scroll to last answer (claude)",
                 ),
                 act(
+                    KeybindAction::ScrollToBottom,
+                    binding_label(&keybinds.scroll_to_bottom),
+                    "scroll to bottom",
+                ),
+                act(
                     KeybindAction::Zoom,
                     binding_label(&keybinds.zoom),
                     "zoom pane",

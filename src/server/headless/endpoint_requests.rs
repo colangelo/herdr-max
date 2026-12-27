@@ -94,11 +94,12 @@ impl HeadlessServer {
             return false;
         }
 
-        // Both scroll the application on the pane the person looks at; the
+        // These scroll the application on the pane the person looks at; the
         // last-answer scroll (fork issue 325) is a run of the same input.
         let application_scroll_pane = match &request.method {
             api::schema::Method::PaneScrollApplication(params) => Some(params.pane_id.as_str()),
-            api::schema::Method::PaneScrollToLastAnswer(target) => Some(target.pane_id.as_str()),
+            api::schema::Method::PaneScrollToLastAnswer(target)
+            | api::schema::Method::PaneScrollToBottom(target) => Some(target.pane_id.as_str()),
             _ => None,
         };
         if let Some(pane_id) = application_scroll_pane {

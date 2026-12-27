@@ -234,6 +234,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 #                                             # pane they do nothing unless copy mode is already open
 # scroll_to_last_answer = "prefix+shift+u"    # an agent pane (Claude Code): scroll so its last answer
 #                                             # starts at the top, then stay in the scroll mode
+# scroll_to_bottom = "prefix+ctrl+e"          # the focused pane, or an agent that scrolls its own view, goes
+#                                             # to its bottom; also leaves the scroll mode and copy mode
 # focus_pane_left = "prefix+h"
 # focus_pane_down = "prefix+j"
 # focus_pane_up = "prefix+k"

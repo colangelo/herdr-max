@@ -348,6 +348,37 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
+    /// `scroll_to_bottom` (fork issue 624): the server knows who has the view
+    /// scrolled up, herdr or the app. Leaves the scroll mode and copy mode.
+    pub(super) fn scroll_focused_pane_to_bottom(&mut self, outcome: &mut ClientShellInput) {
+        self.leave_application_scroll(outcome);
+        if let Some(copy_mode) = self.copy_mode.as_mut() {
+            // Out at the bottom, not back where copy mode began.
+            copy_mode.entry_offset_from_bottom = 0;
+            self.exit_copy_mode(false, outcome);
+        }
+        let Some(pane_id) = self.focused_pane_id() else {
+            return;
+        };
+        self.push_endpoint_method(Method::PaneScrollToBottom(PaneTarget { pane_id }), outcome);
+        outcome.repaint = true;
+    }
+
+    /// The modes that take every key still know a direct `scroll_to_bottom`
+    /// key, such as `alt+e`.
+    pub(super) fn scroll_to_bottom_key(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        let keybinds = &self.config.keybinds.keybinds;
+        let matched = keybinds.scroll_to_bottom.matches_direct_key(key);
+        if matched {
+            self.scroll_focused_pane_to_bottom(outcome);
+        }
+        matched
+    }
+
     /// Whether the scrolled agent takes Ctrl+Home and Ctrl+End, by the same
     /// table the server uses to go to the bottom (fork issue 619).
     fn ctrl_application_scroll(&self) -> bool {
@@ -388,6 +419,9 @@ impl ClientShellState {
         if self.config.keybinds.matches_prefix(key) {
             self.leave_application_scroll(outcome);
             self.mode = ClientShellMode::Prefix;
+            return;
+        }
+        if self.scroll_to_bottom_key(key, outcome) {
             return;
         }
         if matches!(key.code, KeyCode::Esc | KeyCode::Enter)

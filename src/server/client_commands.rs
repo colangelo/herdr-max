@@ -536,6 +536,12 @@ mod tests {
             actual.remove("pane.scroll_to_last_answer").as_deref(),
             Some("155a4d25ad8aa604bb834156a7ca04be35be3afdec0632e1820cc7ae064d2b9b")
         );
+        // Fork issue 624: `pane.scroll_to_bottom` is additive, advertised for
+        // the `scroll_to_bottom` key.
+        assert_eq!(
+            actual.remove("pane.scroll_to_bottom").as_deref(),
+            Some("626507c60386acb204f02a42f9b03f44a9cf290235f98436f484498106947f97")
+        );
         // Fork issue 522: `pane.redraw` is additive, advertised for the
         // `redraw_panes` key.
         assert_eq!(

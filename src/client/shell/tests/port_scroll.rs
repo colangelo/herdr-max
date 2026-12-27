@@ -526,3 +526,104 @@ fn last_answer_key_is_in_the_help_panel() {
         );
     }
 }
+
+// Fork issue 624: `prefix+ctrl+e` takes the pane to its bottom.
+fn bottom_key(state: &mut ClientShellState) -> ClientShellInput {
+    key(state, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    key(state, KeyCode::Char('e'), KeyModifiers::CONTROL)
+}
+
+/// The methods of the requests, without the cancelled ones.
+fn sent(actions: &[ClientShellAction]) -> Vec<&Method> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => Some(&request.method),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_bottom_request(outcome: &ClientShellInput) {
+    let methods = sent(&outcome.actions);
+    let Some(Method::PaneScrollToBottom(target)) = methods.last() else {
+        panic!("scroll to bottom last: {methods:?}");
+    };
+    assert_eq!(target.pane_id, "pane_1");
+    assert!(outcome.requests.is_empty(), "never typed into the app");
+}
+
+#[test]
+fn the_bottom_key_asks_the_server_and_opens_no_mode() {
+    for agent in [Some("claude"), None] {
+        let mut state = state(agent, None);
+        let outcome = bottom_key(&mut state);
+        assert_bottom_request(&outcome);
+        assert_eq!(sent(&outcome.actions).len(), 1);
+        assert_eq!(state.mode, ClientShellMode::Terminal);
+    }
+    // Without the prefix the key is the app's.
+    let mut state = state(Some("claude"), None);
+    let plain = key(&mut state, KeyCode::Char('e'), KeyModifiers::CONTROL);
+    assert!(plain.actions.is_empty());
+    assert!(matches!(
+        plain.requests.as_slice(),
+        [ClientMessage::ClientShellPaneInput { .. }]
+    ));
+}
+
+#[test]
+fn a_direct_bottom_key_works_from_the_scroll_mode_and_copy_mode_and_leaves_them() {
+    let config: Config =
+        toml::from_str("[keys]\nscroll_to_bottom = [\"prefix+ctrl+e\", \"alt+e\"]\n").unwrap();
+    let keybinds = config.live_keybinds_with_diagnostics().unwrap().0;
+    let mut state = state(Some("claude"), None);
+    state.config.keybinds = keybinds;
+    let press = |state: &mut ClientShellState| key(state, KeyCode::Char('e'), KeyModifiers::ALT);
+    assert_bottom_request(&press(&mut state));
+
+    enter(&mut state);
+    assert_bottom_request(&press(&mut state));
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert!(state.application_scroll.is_none());
+
+    assert!(state.enter_copy_mode(&mut ClientShellInput::default()));
+    let outcome = press(&mut state);
+    assert_bottom_request(&outcome);
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert!(state.copy_mode.is_none());
+
+    // In a search the keys are text.
+    assert!(state.enter_copy_mode(&mut ClientShellInput::default()));
+    key(&mut state, KeyCode::Char('/'), KeyModifiers::NONE);
+    assert!(sent(&press(&mut state).actions).is_empty());
+    assert_eq!(state.mode, ClientShellMode::Copy);
+}
+
+#[test]
+fn the_bottom_key_does_not_go_back_to_where_copy_mode_began() {
+    let mut state = state(None, None);
+    assert!(state.enter_copy_mode(&mut ClientShellInput::default()));
+    state.copy_mode.as_mut().unwrap().entry_offset_from_bottom = 7;
+    let outcome = bottom_key(&mut state);
+    assert_bottom_request(&outcome);
+    for method in sent(&outcome.actions) {
+        if let Method::PaneScroll(params) = method {
+            assert!(!format!("{params:?}").contains('7'), "{params:?}");
+        }
+    }
+    assert!(state.copy_mode.is_none());
+}
+
+#[test]
+fn the_bottom_key_is_in_the_help_panel() {
+    let state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let groups = crate::input::keybind_help_groups(
+        &state.config.keybinds.keybinds,
+        &state.config.keybinds.prefix,
+    );
+    assert!(groups
+        .iter()
+        .flat_map(|(_, rows)| rows)
+        .any(|(binding, row)| binding == "prefix+ctrl+e" && row.as_ref() == "scroll to bottom"));
+}

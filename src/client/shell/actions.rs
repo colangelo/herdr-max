@@ -302,6 +302,10 @@ impl ClientShellState {
                     self.start_last_answer_scroll(outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::ScrollToBottom {
+                    self.scroll_focused_pane_to_bottom(outcome);
+                    return;
+                }
                 if self.handle_endpoint_navigation(action, outcome) {
                     return;
                 }

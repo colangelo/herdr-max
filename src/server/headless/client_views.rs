@@ -295,6 +295,7 @@ impl HeadlessServer {
                 | Method::PaneScroll(_)
                 | Method::PaneScrollApplication(_)
                 | Method::PaneScrollToLastAnswer(_)
+                | Method::PaneScrollToBottom(_)
                 | Method::PaneClear(_)
                 // The client asking for a redraw sizes its tab (fork issue 522).
                 | Method::PaneRedraw(_)
