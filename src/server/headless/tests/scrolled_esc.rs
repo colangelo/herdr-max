@@ -368,3 +368,32 @@ scrolled_line_regex = ['more below$']
     crate::detect::manifest::reload_manifests();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Fork issue 626: who asks for the bottom gets it without a known button.
+#[tokio::test]
+async fn scroll_to_bottom_reaches_an_agent_whose_button_is_not_recognised() {
+    for (state, reaches) in [
+        (AgentState::Idle, true),
+        (AgentState::Working, true),
+        (AgentState::Blocked, false),
+    ] {
+        let mut typed = Typed::new();
+        typed.set_agent(Some(Agent::Claude), state);
+        typed
+            .runtime()
+            .test_process_pty_bytes(b"\x1b[?1049h\x1b[2J\x1b[Htext\r\n  a new button\r\n\r\n>");
+        let bottom_key = typed
+            .runtime()
+            .encode_application_scroll(crate::api::schema::PaneApplicationScrollIntent::CtrlEnd, 1)
+            .unwrap();
+        let pane_id = typed.server.app.public_pane_id(0, typed.panes[0]).unwrap();
+        let response = typed.server.app.handle_api_request(api::schema::Request {
+            id: "bottom".into(),
+            method: api::schema::Method::PaneScrollToBottom(api::schema::PaneTarget { pane_id }),
+        });
+        assert!(response.contains("\"was_scrolled_up\":false"), "{response}");
+        let expected = if reaches { bottom_key } else { Vec::new() };
+        assert_eq!(drain(&mut typed.receivers[0]), expected, "{state:?}");
+        typed.finish();
+    }
+}

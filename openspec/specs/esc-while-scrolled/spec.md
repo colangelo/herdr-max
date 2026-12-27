@@ -68,12 +68,17 @@ The Release and Repeat events of a held Esc SHALL be swallowed with it, and a Re
 
 ### Requirement: When a view is not at the bottom
 
-A view SHALL count as scrolled up when herdr's own scroll offset is above zero or, for an agent on the alternate screen, when the last row above its prompt box, with at most one blank row between, carries the marker of its detection manifest. For Codex and pi, their "to the bottom" button within the last 14 rows of the screen SHALL count instead. With no match, Esc SHALL be sent.
+A view SHALL count as scrolled up when herdr's own scroll offset is above zero or, for an agent on the alternate screen, when the last row above its prompt box, with at most one blank row between, carries the marker of its detection manifest. Up to three rows that hold only a hint at the right edge of the box SHALL be skipped. For Codex and pi, their "to the bottom" button within the last 14 rows of the screen SHALL count instead. With no match, Esc SHALL be sent.
 
 #### Scenario: Claude Code fullscreen
 
 - **WHEN** the row above the prompt box has `Jump to bottom · fn+↓ to scroll`
 - **THEN** the view counts as scrolled up, also with one blank row between that row and the box
+
+#### Scenario: A hint above the prompt box
+
+- **WHEN** Claude Code shows `new task? /clear to save 210.3k tokens` at the right edge right above the box, and `Jump to bottom` on the row above it
+- **THEN** the view counts as scrolled up
 
 #### Scenario: Codex and pi fullscreen
 

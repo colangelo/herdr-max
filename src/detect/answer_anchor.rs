@@ -170,28 +170,36 @@ impl AnswerAnchor {
 
     /// Whether a detection screen shows the app scrolled up from its bottom.
     /// Only the last row above the prompt box counts, touching it or with one
-    /// blank row between. Without a prompt box there is no such row, so the
-    /// same words in the transcript do not count.
+    /// blank row between; the app's own hints at the right edge are skipped
+    /// (fork issue 626). Without a prompt box there is no such row, so the same
+    /// words in the transcript do not count.
     pub(crate) fn shows_scrolled_up(&self, screen: &str) -> bool {
         if self.scrolled.is_empty() {
             return false;
         }
-        let region = match self.region {
+        let (region, box_width) = match self.region {
             AnchorRegion::AbovePromptBox => {
                 let above = super::manifest::above_prompt_box(screen);
                 if above.len() == screen.len() {
                     return false;
                 }
-                above
+                let border = screen[above.len()..].lines().next().unwrap_or_default();
+                (above, border.trim_end().chars().count())
             }
-            AnchorRegion::WholeRecent => screen.trim_end(),
+            AnchorRegion::WholeRecent => (screen.trim_end(), usize::MAX),
         };
-        region
-            .lines()
-            .rev()
-            .take(2)
+        let mut rows = region.lines().rev().take(MAX_HINT_ROWS + 2).peekable();
+        while rows
+            .next_if(|row| is_right_edge_hint(row, box_width) && !self.is_scrolled_marker(row))
+            .is_some()
+        {}
+        rows.take(2)
             .find(|row| !row.trim().is_empty())
-            .is_some_and(|row| self.scrolled.iter().any(|regex| regex.is_match(row)))
+            .is_some_and(|row| self.is_scrolled_marker(row))
+    }
+
+    fn is_scrolled_marker(&self, row: &str) -> bool {
+        self.scrolled.iter().any(|regex| regex.is_match(row))
     }
 
     fn is_prompt(&self, row: &str) -> bool {
@@ -257,6 +265,18 @@ pub(crate) fn row_key(row: &str) -> String {
     let body = &row[start..];
     let cut = body.find("   ").map_or(body.len(), |index| index);
     row[..start + cut].trim_end().to_string()
+}
+
+/// Rows of hints an app stacks between its scrolled-up button and its prompt box.
+const MAX_HINT_ROWS: usize = 3;
+
+/// Whether `row` is only a short text at the right edge of a box `width` wide,
+/// such as Claude Code's `new task? /clear to save 210.3k tokens`.
+fn is_right_edge_hint(row: &str, width: usize) -> bool {
+    let row = row.trim_end();
+    let end = row.chars().count();
+    let indent = end - row.trim_start().chars().count();
+    end > 0 && indent >= 8 && end.abs_diff(width) <= 3
 }
 
 #[cfg(test)]
@@ -388,6 +408,22 @@ mod tests {
             "* it goes to the end",
         ] {
             assert!(!anchor.shows_scrolled_up(&screen(at_bottom)), "{at_bottom}");
+        }
+        // Fork issue 626: hints at the right edge of the box are skipped.
+        let screen = |above: &str| format!("> asked\n{above}\n{}\n> typed\n────", "─".repeat(40));
+        let hint = format!("{:>39}", "clear to save tokens");
+        for (above, scrolled) in [
+            (format!("  text to the end ↓ text\n{hint}"), true),
+            (format!("  text to the end ↓\n{hint}\n{hint}\n{hint}"), true),
+            (format!("  text to the end ↓\n* more\n{hint}"), false),
+            (format!("  text to the end ↓\n{:>30}", "code"), false),
+            (format!("{:>39}", "to the end ↓"), true),
+        ] {
+            assert_eq!(
+                anchor.shows_scrolled_up(&screen(&above)),
+                scrolled,
+                "{above}"
+            );
         }
         assert!(
             !anchor.shows_scrolled_up("> asked\n  to the end ↓"),

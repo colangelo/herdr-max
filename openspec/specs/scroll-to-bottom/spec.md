@@ -20,6 +20,20 @@ The client SHALL bind `scroll_to_bottom` (default `prefix+ctrl+e`) to take the f
 - **WHEN** `ctrl+e` is pressed with no prefix and no direct binding
 - **THEN** it goes to the program
 
+### Requirement: It does not depend on the button
+
+`pane.scroll_to_bottom` SHALL give Claude Code, Codex and pi their bottom key also when their screen does not show that it is scrolled up, unless the agent waits on a question.
+
+#### Scenario: A button herdr does not know
+
+- **WHEN** an idle agent is scrolled up, its button is not recognised and the key is pressed
+- **THEN** the view goes to the bottom
+
+#### Scenario: A question at the bottom
+
+- **WHEN** the agent waits on a question that shows on the screen and the key is pressed
+- **THEN** the program receives nothing
+
 ### Requirement: It leaves the scrolling modes
 
 From the scroll mode or copy mode the action SHALL leave the mode with the view at the bottom. A direct binding SHALL work in both modes, except while a copy mode search is typed.

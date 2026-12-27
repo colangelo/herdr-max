@@ -6,9 +6,8 @@ use crate::app::scrolled_view::ScrolledView;
 use crate::app::App;
 
 impl App {
-    /// `pane.scroll_to_bottom` (fork issue 619). The application gets its
-    /// bottom key only while its screen shows that it is scrolled up, so a
-    /// view that is at its bottom gets no input.
+    /// `pane.scroll_to_bottom` (fork issue 619). The answer says whether the
+    /// screen showed a scrolled-up view.
     pub(super) fn handle_pane_scroll_to_bottom(
         &mut self,
         id: String,
@@ -27,7 +26,7 @@ impl App {
             return encode_error(id, "pane_not_found", "pane not found");
         };
         let view = ScrolledView::of(terminal, runtime);
-        if let Some(view) = view {
+        if let Some(view) = view.or_else(|| ScrolledView::unseen(terminal, runtime)) {
             if let Err(err) = view.scroll_to_bottom(runtime) {
                 return encode_error(id, "pane_scroll_failed", err);
             }

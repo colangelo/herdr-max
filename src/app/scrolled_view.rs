@@ -36,6 +36,18 @@ impl ScrolledView {
             .map(Self::Application)
     }
 
+    /// For a person or command that asks for the bottom: the key of an agent
+    /// whose screen does not show that it is scrolled up. At the bottom the key
+    /// does nothing. A question on the screen gets no input (fork issue 626).
+    pub(crate) fn unseen(terminal: &TerminalState, runtime: &TerminalRuntime) -> Option<Self> {
+        (terminal.state != crate::detect::AgentState::Blocked
+            && runtime.alternate_screen_active()
+            && terminal
+                .effective_known_agent()
+                .is_some_and(crate::detect::scrolled_view::scrolls_with_ctrl))
+        .then_some(Self::Application(PaneApplicationScrollIntent::CtrlEnd))
+    }
+
     pub(crate) fn scroll_to_bottom(self, runtime: &TerminalRuntime) -> Result<(), String> {
         match self {
             Self::Herdr => runtime.scroll_reset(),
