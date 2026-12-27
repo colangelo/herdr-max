@@ -1971,6 +1971,9 @@ impl App {
             Method::PaneClearScrollback(target) => {
                 return self.handle_pane_clear_scrollback(request.id, target)
             }
+            Method::PaneScrollToBottom(target) => {
+                return self.handle_pane_scroll_to_bottom(request.id, target);
+            }
             Method::PaneRedraw(params) => return self.handle_pane_redraw(request.id, params),
             Method::PaneClose(params) => return self.handle_pane_close(request.id, params),
             Method::PaneRespawn(target) => {

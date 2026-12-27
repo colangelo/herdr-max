@@ -186,9 +186,28 @@ async fn jump_takes_the_view_down_note_leaves_it_and_off_changes_nothing() {
 }
 
 #[tokio::test]
-async fn an_agent_that_is_not_working_gets_its_esc() {
+async fn an_idle_agent_is_taken_to_the_bottom_without_a_note() {
+    let mut typed = Typed::new();
+    typed.set_agent(Some(Agent::Codex), AgentState::Idle);
+    assert!(typed.send(0, press()).is_empty());
+    assert_eq!(typed.offset(), 0);
+    assert!(typed.send(500, press()).is_empty());
+    typed.assert_no_note();
+    assert_eq!(typed.send(1000, press()), b"\x1b");
+    typed.finish();
+
+    for mode in [ScrolledEscConfig::Note, ScrolledEscConfig::Off] {
+        let mut typed = Typed::new();
+        typed.set_agent(Some(Agent::Codex), AgentState::Idle);
+        typed.server.app.state.scrolled_esc = mode;
+        assert_eq!(typed.send(0, press()), b"\x1b", "{mode:?}");
+        typed.finish();
+    }
+}
+
+#[tokio::test]
+async fn a_blocked_agent_and_a_plain_shell_get_their_esc() {
     for (agent, state) in [
-        (Some(Agent::Codex), AgentState::Idle),
         (Some(Agent::Codex), AgentState::Blocked),
         (None, AgentState::Working),
     ] {
@@ -263,6 +282,33 @@ async fn a_held_esc_reaches_no_synchronized_peer() {
     assert_eq!(drain(&mut typed.receivers[1]), b"\x1b");
     assert_eq!(drain(&mut typed.receivers[2]), b"\x1b");
     typed.finish();
+}
+
+/// Agents without a marker in their manifest are known by their button.
+#[tokio::test]
+async fn an_agent_with_a_known_button_gets_its_bottom_key_instead_of_esc() {
+    let mut agents = 0;
+    for (agent, button) in crate::detect::scrolled_view::buttons_for_test() {
+        agents += 1;
+        let mut typed = Typed::new();
+        typed.set_agent(Some(agent), AgentState::Working);
+        typed.runtime().test_process_pty_bytes(b"\x1b[?1049h");
+        let bottom_key = typed
+            .runtime()
+            .encode_application_scroll(crate::api::schema::PaneApplicationScrollIntent::CtrlEnd, 1)
+            .unwrap();
+        typed
+            .runtime()
+            .test_process_pty_bytes(format!("\x1b[2J\x1b[Htext\r\n  {button}\r\n\r\n>").as_bytes());
+        assert_eq!(typed.send(0, press()), bottom_key, "{agent:?}");
+        typed.assert_note();
+        typed
+            .runtime()
+            .test_process_pty_bytes(b"\x1b[2J\x1b[Htext\r\n\r\n>");
+        assert_eq!(typed.send(1000, press()), b"\x1b", "{agent:?}");
+        typed.finish();
+    }
+    assert!(agents > 0);
 }
 
 /// A made-up fullscreen app; its marker comes from a test manifest.

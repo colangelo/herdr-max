@@ -314,6 +314,7 @@ herdr pane move <pane_id> --new-workspace [--label TEXT] [--tab-label TEXT] [--f
 herdr pane clear [<pane_id>|--pane ID|--current]
 herdr pane mark-seen [--workspace ID]
 herdr pane redraw [--pane ID]
+herdr pane scroll-bottom <target>
 herdr pane close <pane_id> [--force]
 herdr pane respawn <pane_id> [--resume] [--force]
 herdr pane respawn <pane_id> --if-idle [--check]
@@ -345,6 +346,12 @@ window, left panes drawn at its size. A pane on herdr-core takes herdr's size
 back from that viewer first. Each terminal shrinks by one row and returns, so the
 program gets a resize signal and redraws. Nothing is typed into the pane. The
 result reports `panes`, the number of panes reached. It sends `pane.redraw`.
+
+`pane scroll-bottom` takes a pane's view to its bottom: Herdr's own scrollback
+or, for Claude Code, Codex and pi in their fullscreen mode, the agent's own view.
+The target is a pane ID or an agent name. The result reports `was_scrolled_up`; a
+view that is already at its bottom gets no input. It moves the view for everyone
+who looks at the pane. It sends `pane.scroll_to_bottom`.
 
 `pane respawn` restarts a pane's process in place. The pane keeps its ID,
 position, size, label, and todos; only the process is replaced. A pane launched
@@ -530,7 +537,7 @@ For the pane-versus-agent model and complete orchestration examples, see [Agent 
 ```bash
 herdr agent list [--input-box] [--json]
 herdr agent get <target>
-herdr agent read <target> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi] [--strip-dim]
+herdr agent read <target> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi] [--strip-dim] [--bottom]
 herdr agent send-keys <target> <key> [key ...]
 herdr agent prompt <target> <text> [--wait] [--until STATUS]... [--timeout MS]
 herdr agent message <target> <text> [--note] [--interrupt]
@@ -558,7 +565,7 @@ A successful start returns only after the expected agent owns the same terminal 
 
 `idle` and `done` both mean ready for input. The CLI/API uses the server's seen state: `done` is idle but not yet marked seen, explicit `pane focus` / `agent focus` commands mark the target seen, and reads do not. Each TUI client tracks viewed completions independently, so its Done badge can differ from the CLI or another client. `blocked` means Herdr recognized an approval or question UI. `unknown` means an agent is present but Herdr cannot classify it confidently, not that its work succeeded.
 
-`agent send-keys` sends logical terminal keys such as `enter`, `up`, `esc`, or `ctrl+c`. Herdr validates every key before writing any bytes. `agent read` reads the resolved terminal stream, and `agent rename` names an already detected agent.
+`agent send-keys` sends logical terminal keys such as `enter`, `up`, `esc`, or `ctrl+c`. Herdr validates every key before writing any bytes. `agent read` reads the resolved terminal stream. With `--bottom` it first takes the agent's view to its bottom, so a question that waits below a scrolled-up view is in the text; the view moves for everyone who looks at the pane. `agent rename` names an already detected agent.
 
 `agent explain` asks the running server to classify the same bottom-buffer detection snapshot used by screen detection, so live output reflects the server's active manifest cache. Because this uses the `agent.explain` socket method, restart or hand off to an updated server after upgrading Herdr before using live explain. Use `--file PATH --agent LABEL` to explain a saved fixture locally instead. The default output shows the agent, final state, manifest source and version, matched rule with its region evidence, and any fallback, skip, or warning reasons. Add `--verbose` for visible evidence flags, cached remote version, local override shadowing, remote update status, and the full evaluated-rules list with matcher and region evidence. Add `--json` for issue reports or tests.
 

@@ -1706,7 +1706,8 @@ pub struct UiConfig {
     pub repeat_time_ms: u64,
     /// Esc in a scrolled-up pane whose agent is working: "jump" holds it once,
     /// says so in the pane and goes to the bottom, "note" does not move the
-    /// view, "off" sends it. Default: "jump".
+    /// view, "off" sends it. "jump" also goes to the bottom for an idle agent.
+    /// Default: "jump".
     pub scrolled_esc: ScrolledEscConfig,
     /// Notification center position. "top-right" puts the indicator in the
     /// tab bar with the dropdown under its right edge; "bottom-right" floats

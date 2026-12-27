@@ -3500,6 +3500,42 @@ mod tests {
         assert_eq!(runtime.scroll_metrics().unwrap().max_offset_from_bottom, 0);
     }
 
+    // Fork issue 619: herdr's own scrollback; the agent's view is covered by
+    // `server::headless::tests::scrolled_esc`, which shares the code.
+    #[tokio::test]
+    async fn api_pane_scroll_to_bottom_says_whether_the_view_was_up() {
+        let (mut app, public_pane_id, pane_id) = app_with_scrollback_runtime();
+        app.state
+            .runtime_for_pane_in_workspace(&app.terminal_runtimes, 0, pane_id)
+            .expect("runtime")
+            .scroll_up(3);
+        for was_scrolled_up in [true, false] {
+            let response = app.handle_pane_scroll_to_bottom(
+                "req".into(),
+                PaneTarget {
+                    pane_id: public_pane_id.clone(),
+                },
+            );
+            let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+            assert_eq!(
+                success.result,
+                ResponseResult::PaneScrolledToBottom { was_scrolled_up }
+            );
+            let runtime = app
+                .state
+                .runtime_for_pane_in_workspace(&app.terminal_runtimes, 0, pane_id)
+                .expect("runtime");
+            assert_eq!(runtime.scroll_metrics().unwrap().offset_from_bottom, 0);
+        }
+        let missing = app.handle_pane_scroll_to_bottom(
+            "req".into(),
+            PaneTarget {
+                pane_id: "w9:p9".into(),
+            },
+        );
+        assert!(missing.contains("pane_not_found"), "{missing}");
+    }
+
     #[tokio::test]
     async fn api_pane_clear_purges_scrollback_and_preserves_screen() {
         let (mut app, public_pane_id, pane_id) = app_with_scrollback_runtime();

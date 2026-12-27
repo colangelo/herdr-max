@@ -137,6 +137,7 @@ fn fork_methods_are_in_the_operations_table() {
         "pane.respawn_agent",
         "pane.respawn_if_idle",
         "pane.scroll_application",
+        "pane.scroll_to_bottom",
         "pane.sync",
         "pane.sync_pair",
         "plugin.popup.close",

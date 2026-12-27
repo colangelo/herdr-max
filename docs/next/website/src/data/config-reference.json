@@ -1420,7 +1420,7 @@
           "key": "ui.scrolled_esc",
           "type": "enum",
           "default": "\"jump\"",
-          "description": "Esc typed in a scrolled-up pane whose agent is working. \"jump\" holds it, says so in the centre of the pane and goes to the bottom; \"note\" holds it and leaves the view; \"off\" sends it. Presses in the first second are held too; after that Esc stops the agent. Read by the server that owns the pane. Reloads live.",
+          "description": "Esc typed in a scrolled-up pane whose agent is working. \"jump\" holds it, says so in the centre of the pane and goes to the bottom; \"note\" holds it and leaves the view; \"off\" sends it. Presses in the first second are held too; after that Esc stops the agent. \"jump\" also goes to the bottom, without a note, when the agent is idle. Read by the server that owns the pane. Reloads live.",
           "values": [
             "jump",
             "note",

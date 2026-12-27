@@ -60,6 +60,12 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Operation::Get(params) => agent_get(params),
         Operation::Focus(params) => agent_focus(params),
         Operation::Read(params) => agent_read(params),
+        Operation::ReadAtBottom(params) => {
+            if let Some(code) = scroll_agent_to_bottom(&params.target)? {
+                return Ok(code);
+            }
+            agent_read(params)
+        }
         Operation::SendKeys(params) => agent_send_keys(params),
         Operation::Rename(params) => agent_rename(params),
         Operation::Wait(params) => agent_wait(params),
@@ -669,6 +675,31 @@ fn agent_send_keys(params: AgentSendKeysParams) -> std::io::Result<i32> {
     })?)
 }
 
+/// Scrolls until the view is at its bottom: an agent needs a moment to redraw
+/// (fork issue 619). `Some` is the exit code of an error, already printed.
+fn scroll_agent_to_bottom(target: &str) -> std::io::Result<Option<i32>> {
+    const TRIES: usize = 20;
+    for attempt in 0..TRIES {
+        let response = super::send_request(&Request {
+            id: "cli:agent:read".into(),
+            method: Method::PaneScrollToBottom(crate::api::schema::PaneTarget {
+                pane_id: target.to_owned(),
+            }),
+        })?;
+        if response.get("error").is_some() {
+            return super::print_response(&response).map(Some);
+        }
+        if response["result"]["was_scrolled_up"] != true {
+            return Ok(None);
+        }
+        if attempt + 1 < TRIES {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    eprintln!("the agent's view is still scrolled up; reading it as it is");
+    Ok(None)
+}
+
 fn agent_read(params: AgentReadParams) -> std::io::Result<i32> {
     let lines = params.lines;
     let response = super::send_request(&Request {
@@ -681,6 +712,44 @@ fn agent_read(params: AgentReadParams) -> std::io::Result<i32> {
 #[cfg(test)]
 mod fork_regression_tests {
     use super::*;
+
+    // Fork issue 619.
+    #[test]
+    fn read_bottom_scrolls_until_the_view_is_down_and_then_reads() {
+        let read = |capture: &crate::cli::fork_inventory_tests::Capture| {
+            let args = args(&["read", "worker", "--bottom"]);
+            let operation =
+                crate::cli::projection::parse(command(), &args, bindings::from_matches).unwrap();
+            let bindings::Operation::ReadAtBottom(params) = operation else {
+                panic!("--bottom must scroll first");
+            };
+            let code = scroll_agent_to_bottom(&params.target).unwrap();
+            if code.is_none() {
+                agent_read(params).unwrap();
+            }
+            let methods: Vec<String> = capture
+                .take()
+                .iter()
+                .map(|request| request["method"].as_str().unwrap().to_owned())
+                .collect();
+            (code, methods)
+        };
+        let capture = crate::cli::fork_inventory_tests::Capture::begin();
+        for up in [true, false] {
+            capture.queue_response(serde_json::json!({"result": {"was_scrolled_up": up}}));
+        }
+        let scroll = "pane.scroll_to_bottom".to_owned();
+        assert_eq!(
+            read(&capture),
+            (
+                None,
+                vec![scroll.clone(), scroll.clone(), "agent.read".into()]
+            )
+        );
+        capture.queue_response(serde_json::json!({"error": {"code": "pane_not_found"}}));
+        assert_eq!(read(&capture), (Some(1), vec![scroll]));
+    }
+
     #[test]
     fn fork_inventory_startup_deadline_reports_timeout_after_name_release() {
         let capture = crate::cli::fork_inventory_tests::Capture::begin();

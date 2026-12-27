@@ -48,6 +48,7 @@ pub(crate) fn classify(name: &str) -> Option<ViewMethod> {
         | "pane.zoom"
         | "pane.scroll"
         | "pane.scroll_application"
+        | "pane.scroll_to_bottom"
         | "pane.scroll_to_last_answer"
         | "pane.clear"
         | "pane.clear_scrollback"

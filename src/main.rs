@@ -459,7 +459,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Esc in a pane whose agent is working while you are scrolled up would stop the
 # agent by accident. "jump" holds that Esc, says so in the pane and goes to the
 # bottom; "note" holds it and leaves the view; "off" sends it. Esc again after
-# one second stops the agent.
+# one second stops the agent. "jump" goes to the bottom for an idle agent too.
 # scrolled_esc = "jump"
 
 # Custom values reported through pane metadata use a $name token.
@@ -1141,7 +1141,9 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--skill") {
         platform::begin_cli_output();
-        print!("{SKILL}");
+        // The commands name the program that runs; the skill keeps its own name.
+        let (header, body) = SKILL.split_at(SKILL.find("\n# ").unwrap_or(0));
+        print!("{header}{}", crate::build_info::named(body));
         return Ok(());
     }
 

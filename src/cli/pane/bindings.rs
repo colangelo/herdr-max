@@ -524,6 +524,15 @@ pub(super) const LEAVES: &[Leaf] = &[
         PaneRedrawProjection,
         PaneRedraw
     ),
+    // Fork issue 619: herdr's scrollback or the agent's own view.
+    leaf!(
+        "scroll-bottom",
+        "Take a pane's view to its bottom",
+        "cli:pane:scroll-bottom",
+        Json,
+        PaneScrollToBottomProjection,
+        PaneScrollToBottom
+    ),
     // Fork issue 276: clear every unread pane, in one space or the session.
     leaf!(
         "mark-seen",
@@ -1042,6 +1051,9 @@ cli_projection! { pub(crate) PaneClearScrollbackProjection for PaneTarget {
 } }
 cli_projection! { pub(crate) PaneRedrawProjection for PaneRedrawParams {
     pane_id => Field::new(None::<String>).input(Input::value("pane", "PANE_ID", |slot, value| { *slot = Some(crate::cli::normalize_pane_id(value)); Ok(()) })),
+} }
+cli_projection! { pub(crate) PaneScrollToBottomProjection for PaneTarget {
+    pane_id => Field::new(String::new()).input(pane_id().value_name("target")),
 } }
 cli_projection! { pub(crate) PaneMarkSeenProjection for PaneMarkSeenParams {
     workspace_id => Field::new(None::<String>).input(Input::value("workspace", "WORKSPACE_ID", |slot, value| { *slot = Some(crate::cli::normalize_workspace_id(value)); Ok(()) })),

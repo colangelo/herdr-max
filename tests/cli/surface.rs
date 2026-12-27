@@ -300,6 +300,19 @@ fn root_and_command_group_help_point_agents_to_plain_text_docs() {
 }
 
 #[test]
+fn skill_prints_the_bundled_skill() {
+    let output = Command::new(env!("CARGO_BIN_EXE_herdr"))
+        .arg("--skill")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        include_str!("../../skills/herdr/SKILL.md")
+    );
+}
+
+#[test]
 fn subcommand_help_explains_automation_semantics_without_a_server() {
     let cases: &[(&[&str], &str)] = &[
         (&["agent", "wait", "--help"], "Without --until"),

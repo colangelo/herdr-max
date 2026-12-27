@@ -3,59 +3,14 @@
 //! `server::scrolled_esc`'s.
 
 use super::*;
-use crate::api::schema::PaneApplicationScrollIntent;
+use crate::app::scrolled_view::ScrolledView;
 use crate::config::ScrolledEscConfig;
+use crate::detect::AgentState;
 use crate::protocol::{ClientKeyKind, ClientPaneInputEvent, SemanticNotification};
 use crate::server::scrolled_esc::{lone_esc, EscVerdict};
-use crate::terminal::{TerminalRuntime, TerminalState};
 
 const NOTE_TITLE: &str = "not stopped: you were scrolled up";
 const NOTE_BODY: &str = "Esc again to stop";
-
-/// Who has the pane's view scrolled up.
-#[derive(Clone, Copy)]
-enum ScrolledView {
-    /// herdr's own scrollback.
-    Herdr,
-    /// The application, with the key that takes it to its bottom.
-    Application(PaneApplicationScrollIntent),
-}
-
-/// Reads the pane's screen, unless herdr itself has the view scrolled up.
-fn scrolled_view(terminal: &TerminalState, runtime: &TerminalRuntime) -> Option<ScrolledView> {
-    if runtime
-        .scroll_metrics()
-        .is_some_and(|metrics| metrics.offset_from_bottom > 0)
-    {
-        return Some(ScrolledView::Herdr);
-    }
-    if !runtime.alternate_screen_active() {
-        return None;
-    }
-    let agent = terminal.effective_known_agent()?;
-    let screen = runtime.detection_text();
-    crate::detect::manifest::answer_anchor(agent)
-        .filter(|anchor| anchor.shows_scrolled_up(&screen))
-        .map(|anchor| anchor.bottom_intent())
-        .or_else(|| crate::detect::scrolled_view::bottom_key(agent, &screen))
-        .map(ScrolledView::Application)
-}
-
-fn scroll_to_bottom(runtime: &TerminalRuntime, view: ScrolledView) -> Result<(), String> {
-    match view {
-        ScrolledView::Herdr => runtime.scroll_reset(),
-        ScrolledView::Application(intent) => {
-            let bytes = runtime
-                .encode_application_scroll(intent, 1)
-                .filter(|bytes| !bytes.is_empty())
-                .ok_or_else(|| "the application takes no scroll input".to_string())?;
-            runtime
-                .try_send_bytes(Bytes::from(bytes))
-                .map_err(|err| err.to_string())?;
-        }
-    }
-    Ok(())
-}
 
 impl HeadlessServer {
     /// Whether this typed event is an Esc to hold back: it then goes to no
@@ -84,7 +39,8 @@ impl HeadlessServer {
             .and_then(|terminal_id| self.app.state.terminals.get(terminal_id))
             .filter(|terminal| {
                 mode != ScrolledEscConfig::Off
-                    && terminal.state == crate::detect::AgentState::Working
+                    && (terminal.state == AgentState::Working
+                        || terminal.state == AgentState::Idle && mode == ScrolledEscConfig::Jump)
                     && terminal.effective_agent_label().is_some()
             });
         let runtime = self.app.state.runtime_for_pane_in_workspace(
@@ -108,7 +64,7 @@ impl HeadlessServer {
         let mut view = None;
         let verdict = guard.press(pane_id, now, || {
             if !herdr_scrolls {
-                view = scrolled_view(terminal, runtime);
+                view = ScrolledView::of(terminal, runtime);
             }
             view.is_some()
         });
@@ -119,11 +75,15 @@ impl HeadlessServer {
         }
         let before = runtime.scroll_metrics();
         if let Some(view) = view.filter(|_| mode == ScrolledEscConfig::Jump) {
-            if let Err(err) = scroll_to_bottom(runtime, view) {
+            if let Err(err) = view.scroll_to_bottom(runtime) {
                 warn!(client_id, terminal_id = %terminal.id, err = %err, "scroll to the bottom failed");
             }
         }
         let changed = runtime.scroll_metrics() != before;
+        // Nothing was saved from a stop, and the jump shows by itself.
+        if terminal.state == AgentState::Idle {
+            return Some(changed);
+        }
         self.send_to_client(
             client_id,
             ServerMessage::SemanticNotification(SemanticNotification::pane_note(

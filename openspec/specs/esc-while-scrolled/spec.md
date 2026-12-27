@@ -50,7 +50,7 @@ Every Esc within 1 second of the first held press SHALL be swallowed, measured f
 
 ### Requirement: Never hold anything else
 
-herdr SHALL send without holding: input from the API, the CLI, another agent or a direct terminal attach; Esc in a popup, in a pane with no agent, or for an agent that is not working; Esc with modifiers, Alt chords, escape sequences and pasted text.
+herdr SHALL send without holding: input from the API, the CLI, another agent or a direct terminal attach; Esc in a popup, in a pane with no agent, or for an agent that waits on a question; Esc with modifiers, Alt chords, escape sequences and pasted text.
 
 #### Scenario: A dialog is open
 
@@ -93,3 +93,12 @@ When Esc is held in the pane it was typed in, it SHALL be held for the panes tha
 
 - **WHEN** three panes share typing and Esc is held in the first
 - **THEN** none of the three programs receives it
+
+### Requirement: An idle agent's view goes to the bottom
+
+With `jump`, a lone Esc typed in a pane whose agent is idle and whose view is not at the bottom SHALL take the view to the bottom, SHALL NOT be sent, and SHALL show no note. The times of the later Esc SHALL be the same as for a working agent. With `note` or `off` it SHALL be sent.
+
+#### Scenario: Reading back in an idle pane
+
+- **WHEN** the agent is idle, the view is scrolled up and Esc is pressed
+- **THEN** the view goes to the bottom, no Esc reaches the program and no note shows

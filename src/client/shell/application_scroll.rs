@@ -348,7 +348,9 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
-    fn claude_application_scroll(&self) -> bool {
+    /// Whether the scrolled agent takes Ctrl+Home and Ctrl+End, by the same
+    /// table the server uses to go to the bottom (fork issue 619).
+    fn ctrl_application_scroll(&self) -> bool {
         self.application_scroll
             .as_ref()
             .and_then(|scroll| {
@@ -371,7 +373,7 @@ impl ClientShellState {
                             .and_then(crate::detect::parse_agent_label)
                     })
             })
-            == Some(crate::detect::Agent::Claude)
+            .is_some_and(crate::detect::scrolled_view::scrolls_with_ctrl)
     }
 
     pub(super) fn route_application_scroll_key(
@@ -430,24 +432,22 @@ impl ClientShellState {
             KeyCode::Char('k') | KeyCode::Up if !ctrl => Some(Intent::WheelUp),
             KeyCode::Char('j') | KeyCode::Down if !ctrl => Some(Intent::WheelDown),
             KeyCode::Char('g') | KeyCode::Home if !ctrl => {
-                Some(if self.claude_application_scroll() {
+                Some(if self.ctrl_application_scroll() {
                     Intent::CtrlHome
                 } else {
                     Intent::Home
                 })
             }
-            KeyCode::Char('n' | 'N') if ctrl => Some(if self.claude_application_scroll() {
+            KeyCode::Char('n' | 'N') if ctrl => Some(if self.ctrl_application_scroll() {
                 Intent::CtrlEnd
             } else {
                 Intent::End
             }),
-            KeyCode::Char('G') | KeyCode::End if !ctrl => {
-                Some(if self.claude_application_scroll() {
-                    Intent::CtrlEnd
-                } else {
-                    Intent::End
-                })
-            }
+            KeyCode::Char('G') | KeyCode::End if !ctrl => Some(if self.ctrl_application_scroll() {
+                Intent::CtrlEnd
+            } else {
+                Intent::End
+            }),
             _ => None,
         };
         if let Some(intent) = intent {

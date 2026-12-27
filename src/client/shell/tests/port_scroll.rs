@@ -68,9 +68,11 @@ fn finish(state: &mut ClientShellState, actions: &[ClientShellAction]) -> Vec<Cl
 
 #[test]
 fn scroll_top_and_bottom_follow_effective_agent_precedence() {
-    for (effective, display, claude) in [
-        (Some("claude"), Some("codex"), true),
-        (Some("codex"), Some("claude"), false),
+    for (effective, display, ctrl) in [
+        (Some("claude"), Some("opencode"), true),
+        (Some("codex"), None, true),
+        (Some("pi"), None, true),
+        (Some("opencode"), Some("claude"), false),
         (None, Some("claude"), true),
         (Some("custom"), Some("claude"), true),
         (None, None, false),
@@ -90,7 +92,7 @@ fn scroll_top_and_bottom_follow_effective_agent_precedence() {
             (KeyCode::End, KeyModifiers::empty(), false),
         ] {
             let outcome = key(&mut state, code, modifiers);
-            let expected = match (claude, top) {
+            let expected = match (ctrl, top) {
                 (true, true) => Intent::CtrlHome,
                 (true, false) => Intent::CtrlEnd,
                 (false, true) => Intent::Home,

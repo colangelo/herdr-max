@@ -340,6 +340,12 @@ pub enum ResponseResult {
     PaneRedrawn {
         panes: usize,
     },
+    /// `pane.scroll_to_bottom`: whether the view was scrolled up. An agent's
+    /// own view moves a moment later; ask again to see that it did
+    /// (fork issue 619).
+    PaneScrolledToBottom {
+        was_scrolled_up: bool,
+    },
     /// A forced respawn: the process it stopped, if one was running, and the
     /// open todos the pane still carries.
     Respawned {

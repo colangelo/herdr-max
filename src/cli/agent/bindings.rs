@@ -232,6 +232,7 @@ pub(crate) enum Operation {
     Get(AgentTarget),
     Focus(AgentTarget),
     Read(AgentReadParams),
+    ReadAtBottom(AgentReadParams),
     SendKeys(AgentSendKeysParams),
     Rename(AgentRenameParams),
     Wait(AgentWaitParams),
@@ -255,7 +256,7 @@ pub(crate) fn command() -> Command {
         .subcommand(message_command())
         .subcommand(leaf("get", TargetProjection::arguments(), "Show an agent"))
         .subcommand(leaf("focus", TargetProjection::arguments(), "Focus an agent"))
-        .subcommand(leaf("read", AgentReadProjection::arguments(), "Read agent terminal output")
+        .subcommand(leaf("read", { let mut arguments = AgentReadProjection::arguments(); arguments.push(clap::Arg::new("bottom").long("bottom").action(clap::ArgAction::SetTrue).help("Take the agent's view to its bottom first")); arguments }, "Read agent terminal output")
             .override_usage("herdr agent read <TARGET> [OPTIONS]"))
         .subcommand(leaf("send-keys", AgentSendKeysProjection::arguments(), "Send key presses to an agent")
             .after_help("Use esc as the canonical Escape key name; escape is also accepted."))
@@ -308,7 +309,11 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         "read" => {
             let mut params = AgentReadProjection::from_matches(matches)?;
             params.strip_ansi = !matches!(params.format, ReadFormat::Ansi);
-            Operation::Read(params)
+            if matches.get_flag("bottom") {
+                Operation::ReadAtBottom(params)
+            } else {
+                Operation::Read(params)
+            }
         }
         "send-keys" => Operation::SendKeys(AgentSendKeysProjection::from_matches(matches)?),
         "rename" => Operation::Rename(AgentRenameProjection::from_matches(matches)?),

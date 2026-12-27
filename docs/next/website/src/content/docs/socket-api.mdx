@@ -107,7 +107,7 @@ Raw socket method names use dot notation:
 | Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.pin`, `workspace.unpin`, `workspace.set_appearance`, `workspace.save_appearance`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
 | Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
 | Tab | `tab.create`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.sync`, `tab.move`, `tab.close` |
-| Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.sync`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_hint`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.clear`, `pane.clear_scrollback`, `pane.mark_seen`, `pane.close`, `pane.close_if_terminal`, `pane.split_if_terminal`, `pane.rename_if_terminal`, `pane.respawn`, `pane.respawn_agent`, `pane.respawn_if_idle`, `pane.wait_for_output`, `pane.orphan.list`, `pane.orphan.adopt`, `pane.orphan.end`, `pane.redraw` |
+| Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.sync`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_hint`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.clear`, `pane.clear_scrollback`, `pane.mark_seen`, `pane.close`, `pane.close_if_terminal`, `pane.split_if_terminal`, `pane.rename_if_terminal`, `pane.respawn`, `pane.respawn_agent`, `pane.respawn_if_idle`, `pane.wait_for_output`, `pane.orphan.list`, `pane.orphan.adopt`, `pane.orphan.end`, `pane.redraw`, `pane.scroll_to_bottom` |
 | Popup | `popup.close`, `plugin.popup.close` |
 | Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio`, `layout.balance`, `layout.set_preset`, `layout.apply_preset` |
 | Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.message`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.pin`, `agent.unpin`, `agent.start`, `agent.view.set`, `agent.view.clear` |
@@ -447,6 +447,17 @@ An unknown `pane_id` fails with `pane_not_found`. From the client shell
 
 ```json
 {"id":"req_redraw","method":"pane.redraw","params":{}}
+```
+
+`pane.scroll_to_bottom` (CLI `herdr pane scroll-bottom`) takes a pane's view to its
+bottom: Herdr's scrollback, or the view of Claude Code, Codex or pi in fullscreen
+mode. `pane_id` is a pane ID or an agent name. The response is
+`type: "pane_scrolled_to_bottom"` with `was_scrolled_up`. The agent gets its
+bottom key only while its screen shows that it is scrolled up, and redraws a
+moment later: ask again until `was_scrolled_up` is `false`.
+
+```json
+{"id":"req_bottom","method":"pane.scroll_to_bottom","params":{"pane_id":"w1:p2"}}
 ```
 
 A pane's `agent_session` carries `restore_argv` when a restore would start an agent there: the exact command, resume command plus the launch flags Herdr kept (Herdr adds `--remote` for Codex panes on its app server). It is absent when the pane would come back as a plain shell, for example when the session on record belongs to an agent that no longer runs there.

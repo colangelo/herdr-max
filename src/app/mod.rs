@@ -43,6 +43,7 @@ mod pane_resume;
 mod pane_suspension;
 mod popup;
 mod runtime;
+pub(crate) mod scrolled_view;
 mod session;
 pub mod state;
 mod sync_panes;
@@ -4567,6 +4568,8 @@ mod tests {
         let mut app = test_app();
         for _ in 0..3 {
             assert!(app.ensure_default_workspace(), "reopened at once");
+            // Starting the shell can take over a second on a busy machine.
+            app.default_workspace_reopen.opened(Instant::now());
             app.state.close_workspaces(vec![0]);
         }
 

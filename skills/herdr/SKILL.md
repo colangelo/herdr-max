@@ -168,6 +168,14 @@ herdr agent get reviewer
 herdr agent read reviewer --source recent-unwrapped --lines 120
 ```
 
+An agent that draws its own full screen can be scrolled up, by the user or by a mouse wheel. Its question then waits below the view: `agent get` says `blocked`, but a plain read shows only old text. Add `--bottom` to go to the bottom first and read in one call:
+
+```bash
+herdr agent read reviewer --bottom --source visible
+```
+
+`--bottom` knows Claude Code, Codex, and pi. It answers nothing, and it moves the view for everyone who looks at that pane, so use it to check a blocked agent, not to follow a working one. `herdr pane scroll-bottom <target>` moves the view without a read.
+
 If a wait fails or returns `blocked`, inspect `agent get` and `agent read` before deciding what input to send. A timeout or stalled response does not prove the prompt was never delivered; do not blindly submit it again. Use the pane surface only when raw terminal control is intentional.
 
 ## Run an ordinary command in another pane

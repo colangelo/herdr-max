@@ -9417,6 +9417,22 @@
         {
           "properties": {
             "method": {
+              "const": "pane.scroll_to_bottom",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "workspace.set_appearance",
               "type": "string"
             },
@@ -14723,6 +14739,23 @@
               "required": [
                 "type",
                 "panes"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "`pane.scroll_to_bottom`: whether the view was scrolled up. An agent's\nown view moves a moment later; ask again to see that it did\n(fork issue 619).",
+              "properties": {
+                "type": {
+                  "const": "pane_scrolled_to_bottom",
+                  "type": "string"
+                },
+                "was_scrolled_up": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "type",
+                "was_scrolled_up"
               ],
               "type": "object"
             },

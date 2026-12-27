@@ -976,6 +976,7 @@ mod tests {
                 &[
                     "mark-seen",
                     "redraw",
+                    "scroll-bottom",
                     "list",
                     "current",
                     "get",

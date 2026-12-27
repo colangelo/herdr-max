@@ -1219,6 +1219,13 @@ const FORK_PANE_REQUEST_CASES: &[(&str, &[&str], &str, &str, &str)] = &[
     ),
     ("redraw", &[], "cli:pane:redraw", "pane.redraw", r#"{}"#),
     (
+        "scroll-bottom",
+        &["pane"],
+        "cli:pane:scroll-bottom",
+        "pane.scroll_to_bottom",
+        r#"{"pane_id":"pane"}"#,
+    ),
+    (
         "mark-seen",
         &["--workspace", "w2"],
         "cli:pane:mark-seen",
