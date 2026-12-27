@@ -232,7 +232,7 @@ Mouse drag selections and selections started with `v`, Space, or `V` remain acti
 
 When you are scrolled up in a pane whose agent is working, the first Esc does not reach the agent, because it would stop the turn by accident. A note in the centre of the pane says `not stopped: you were scrolled up · Esc again to stop`, and the view goes to the bottom. Esc pressed again within one second of that first press is held too, so a quick `Esc Esc` stops nothing. After that second, and until the note ends (four seconds after the first press), Esc goes to the agent. Later, the next Esc in a scrolled-up view is a first one again.
 
-Herdr knows that you are scrolled up from its own scrollback or, for an agent that scrolls itself on the alternate screen, from the `scrolled_line_regex` in the `[answer_anchor]` table of its detection manifest. Claude Code has one. With an agent that has none, Esc works as before.
+Herdr knows that you are scrolled up from its own scrollback or, for an agent that scrolls itself on the alternate screen, from the `scrolled_line_regex` in the `[answer_anchor]` table of its detection manifest. Claude Code has one, and herdr knows the "to the bottom" button of Codex and pi by itself. With another agent on the alternate screen, Esc works as before.
 
 Only a plain Esc that you type is held. Esc for an idle agent or for one that waits on a dialog, Esc in a popup, Esc with a modifier, and keys sent by the CLI or the socket API go straight through. Set `ui.scrolled_esc` to `"note"` to keep the view where it is, or to `"off"` to turn this off.
 

@@ -7,6 +7,7 @@ pub(crate) mod answer_anchor;
 pub mod background;
 pub mod manifest;
 pub mod manifest_update;
+pub(crate) mod scrolled_view;
 
 pub use background::background_count;
 

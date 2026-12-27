@@ -32,12 +32,13 @@ fn scrolled_view(terminal: &TerminalState, runtime: &TerminalRuntime) -> Option<
     if !runtime.alternate_screen_active() {
         return None;
     }
-    let anchor = terminal
-        .effective_known_agent()
-        .and_then(crate::detect::manifest::answer_anchor)?;
-    anchor
-        .shows_scrolled_up(&runtime.detection_text())
-        .then(|| ScrolledView::Application(anchor.bottom_intent()))
+    let agent = terminal.effective_known_agent()?;
+    let screen = runtime.detection_text();
+    crate::detect::manifest::answer_anchor(agent)
+        .filter(|anchor| anchor.shows_scrolled_up(&screen))
+        .map(|anchor| anchor.bottom_intent())
+        .or_else(|| crate::detect::scrolled_view::bottom_key(agent, &screen))
+        .map(ScrolledView::Application)
 }
 
 fn scroll_to_bottom(runtime: &TerminalRuntime, view: ScrolledView) -> Result<(), String> {
