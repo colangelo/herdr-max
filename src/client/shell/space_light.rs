@@ -12,6 +12,15 @@ const GLOW: [u32; 3] = [100, 58, 16];
 /// Ticks the name rests between two runs.
 const PAUSE: usize = 4;
 
+/// The light's colour for a theme with this text colour: white, or the text itself when that is dark,
+/// because white letters vanish on the light background of such a theme (fork issue 600).
+pub(super) fn light_for(text: Color) -> Color {
+    match text {
+        Color::Rgb(r, g, b) if u32::from(r) + u32::from(g) + u32::from(b) < 384 => text,
+        _ => Color::Rgb(255, 255, 255),
+    }
+}
+
 /// `name` with the light at `frame`: it moves one cell per tick from the first
 /// cell to the last, then rests. A base colour that is not RGB stays as it is.
 pub(super) fn lit_name(name: &str, base: Style, frame: u8, light: Color) -> Vec<Span<'static>> {
@@ -60,6 +69,14 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn the_light_is_dark_where_the_text_is_dark() {
+        let latte_text = Color::Rgb(76, 79, 105);
+        assert_eq!(light_for(latte_text), latte_text);
+        assert_eq!(light_for(Color::Rgb(205, 214, 244)), WHITE);
+        assert_eq!(light_for(Color::Reset), WHITE);
     }
 
     #[test]

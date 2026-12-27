@@ -2009,7 +2009,7 @@
           "key": "tasks.forge_accounts",
           "type": "table",
           "default": "{}",
-          "description": "Which account is ac on each forge, as `forge_id = \"account\"` (for example `gitea-lab = \"ac\"`). An issue assigned to that account is marked as the user's in the work panel and counts as needing ac. A config reload picks changes up."
+          "description": "Which account is yours on each forge, as `forge_id = \"account\"` (for example `gitea-lab = \"me\"`). An issue assigned to that account is marked as yours in the work panel and counts as needing you. A config reload picks changes up."
         },
         {
           "key": "tasks.asks_py",

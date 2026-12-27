@@ -531,7 +531,7 @@ mod tests {
     fn origin() -> Origin {
         Origin {
             host: "host-a".into(),
-            by: "site-worker".into(),
+            by: "demo-work".into(),
             via: Via::Cli,
         }
     }
@@ -551,7 +551,7 @@ mod tests {
         MoveContext {
             other_run_running: false,
             run_is_current: true,
-            by: "site-worker".into(),
+            by: "demo-work".into(),
             reason: Some("because".into()),
             at: Timestamp("2026-10-21T21:00:00Z".into()),
         }
@@ -603,7 +603,7 @@ mod tests {
             assert_eq!(task.validate(), Err(TaskError::OwnerInvalid), "{name}");
         }
         task.owner = Owner::Agent {
-            name: "site-worker".into(),
+            name: "demo-work".into(),
             session_ref: None,
         };
         assert_eq!(task.validate(), Ok(()));
@@ -726,7 +726,7 @@ mod tests {
         // Closing records who and why; reopening clears it.
         task.move_status(Done, &ctx()).unwrap();
         let closed = task.closed.clone().expect("a closed task says how");
-        assert_eq!(closed.by, "site-worker");
+        assert_eq!(closed.by, "demo-work");
         assert_eq!(closed.reason.as_deref(), Some("because"));
         task.move_status(Open, &ctx()).unwrap();
         assert_eq!(task.closed, None);

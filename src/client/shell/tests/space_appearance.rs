@@ -501,7 +501,7 @@ fn the_glyph_grid_scrolls_and_follows_the_cursor() {
         assert_eq!(frame.cell(rect.x + 1, rect.y).symbol, "\u{f004}");
         assert_eq!(frame.cell(rect.x, rect.y).bg, accent);
         if height == 60 {
-            assert_eq!(state.hits.appearance_popup.height, 46);
+            assert_eq!(state.hits.appearance_popup.height, 47);
             let shown = state.hits.appearance_glyphs.len();
             assert_eq!(shown, last + 1, "the largest popup shows every glyph");
             assert_eq!(state.hits.appearance_grid.scrollbar, Rect::default());

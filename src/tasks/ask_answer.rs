@@ -1,4 +1,4 @@
-//! the user's done and not-doing on their own task rows (fork issue 241, task 3.8).
+//! The user's done and not-doing on their own task rows (fork issue 241, task 3.8).
 //!
 //! The server never writes the asks bucket and never holds the relay
 //! credential. It runs the asks desk's `asks.py task-answer` on this Mac and
@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn the_script_path_opens_a_tilde_and_is_off_when_unset() {
-        let home = Path::new("/home/ac");
+        let home = Path::new("/home/u");
         assert_eq!(script_path("", home), None);
         assert_eq!(script_path("  ", home), None);
         assert_eq!(

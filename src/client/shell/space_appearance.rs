@@ -202,6 +202,7 @@ pub(super) const GLYPH_GROUPS: &[GlyphGroup] = &[
             ("bike", "\u{f00a3}"),      // nf-md-bike
             ("train", "\u{f052c}"),     // nf-md-train
             ("truck", "\u{f053d}"),     // nf-md-truck
+            ("pump", "\u{f0298}"),      // nf-md-gas_station
             ("ship", "\u{f0213}"),      // nf-md-ferry
             ("home", "\u{f015}"),       // nf-fa-home
             ("factory", "\u{f020f}"),   // nf-md-factory
@@ -352,7 +353,7 @@ pub(super) const NONE_WIDTH: u16 = 5;
 /// buttons.
 pub(super) const MIN_SIZE: (u16, u16) = (44, 18);
 /// The largest popup: 12 cells per row, and every group without scrolling.
-pub(super) const MAX_SIZE: (u16, u16) = (56, 46);
+pub(super) const MAX_SIZE: (u16, u16) = (56, 47);
 /// Grid rows per wheel step, as in the help panel.
 const WHEEL_ROWS: usize = 3;
 const FILTER_MAX_CHARS: usize = 64;

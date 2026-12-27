@@ -892,7 +892,7 @@ mod tests {
                 "--priority",
                 "high",
                 "--by",
-                "site-worker",
+                "demo-work",
             ]),
             Some("w1:p2"),
         )
@@ -901,7 +901,7 @@ mod tests {
             method_json(&plan),
             json!({"method": "task.add", "params": {
                 "title": "write the store", "priority": "high",
-                "pane_id": "w1:p2", "by": "site-worker", "via": "cli"
+                "pane_id": "w1:p2", "by": "demo-work", "via": "cli"
             }})
         );
         let outside = self::plan(&args(&["add", "no pane"]), None).unwrap();

@@ -36,7 +36,7 @@
             "1": {
               "cwd": "/home/test/projects/herdr",
               "label": "build",
-              "agent_name": "site-worker",
+              "agent_name": "demo-work",
               "managed_agent_kind": "claude",
               "agent_session": {
                 "source": "herdr:claude",

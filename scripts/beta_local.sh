@@ -100,7 +100,11 @@ started=$(date +%s)
 # With a release lane (BETA_LOCAL_LANE), a publish build takes it: one release at a time on this Mac. Always -k,
 # or lockf deletes the file at exit and the lock splits. Without one, plain nice.
 if [ -n "$LANE" ]; then RUNNER=(lockf -k "$LANE" nice -n 15); else RUNNER=(nice -n 15); fi
-"${RUNNER[@]}" env \
+# Panic messages carry source paths: give them neutral prefixes, so no public binary names this account's home
+# (fork issue 602). Of the prefixes that match, rustc uses the last one.
+REMAP="--remap-path-prefix=$HOME=/build --remap-path-prefix=$HOME/.rustup/toolchains=/rust"
+REMAP+=" --remap-path-prefix=$HOME/.cargo/registry/src=/cargo"
+"${RUNNER[@]}" env RUSTFLAGS="$REMAP" \
   CARGO_BUILD_JOBS="$JOBS" CARGO_INCREMENTAL=0 ZIG="$ZIG" \
   LIBGHOSTTY_VT_OPTIMIZE=ReleaseFast LIBGHOSTTY_VT_SIMD=true \
   HERDR_BUILD_CHANNEL=max HERDR_BUILD_ID="$BUILD_ID" \
@@ -138,6 +142,7 @@ for arch in "${ARCHS[@]}"; do
     got=$("$BIN" --version)
     [ "$got" = "$want" ] || die "the ${arch} binary says '${got}', expected '${want}'"
   fi
+  ! grep -aqF "$HOME/" "$BIN" || die "the ${arch} binary names $HOME"
   BINS+=("$BIN")
   SHAS+=("$(shasum -a 256 "$BIN" | cut -d' ' -f1)")
   echo "$want  ${arch}  macOS ${minos}+  sha256 ${SHAS[${#SHAS[@]}-1]}"

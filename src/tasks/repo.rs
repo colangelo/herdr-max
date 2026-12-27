@@ -209,14 +209,14 @@ mod tests {
 
     #[test]
     fn urls_of_every_shape_name_the_same_repo() {
-        let want = Some(remote("gitea.example.net", "dev/herdr-max"));
+        let want = Some(remote("gitea.example.net", "Acme-forks/herdr-max"));
         for url in [
-            "https://gitea.example.net/dev/herdr-max.git",
-            "https://user:token@gitea.example.net/dev/herdr-max",
-            "https://gitea.example.net:3000/dev/herdr-max/",
-            "ssh://git@Gitea.Example.net:2222/dev/herdr-max.git",
-            "git@gitea.example.net:dev/herdr-max.git",
-            "gitea.example.net:dev/herdr-max",
+            "https://gitea.example.net/Acme-forks/herdr-max.git",
+            "https://user:token@gitea.example.net/Acme-forks/herdr-max",
+            "https://gitea.example.net:3000/Acme-forks/herdr-max/",
+            "ssh://git@Gitea.Example.net:2222/Acme-forks/herdr-max.git",
+            "git@gitea.example.net:Acme-forks/herdr-max.git",
+            "gitea.example.net:Acme-forks/herdr-max",
         ] {
             assert_eq!(parse_remote_url(url), want, "{url}");
         }
@@ -257,12 +257,12 @@ mod tests {
             ("origin", "git@github.com:colangelo/herdr-max.git"),
             (
                 "internal",
-                "https://gitea.example.net/dev/herdr-max.git",
+                "https://gitea.example.net/Acme-forks/herdr-max.git",
             ),
         ]);
         assert_eq!(
             pick_remote(&both),
-            Some(remote("gitea.example.net", "dev/herdr-max"))
+            Some(remote("gitea.example.net", "Acme-forks/herdr-max"))
         );
         let broken = set(&[
             ("origin", "git@github.com:colangelo/herdr-max.git"),
@@ -277,11 +277,11 @@ mod tests {
 
     #[test]
     fn the_remote_matches_a_project_ignoring_case_and_a_missing_host() {
-        let repo = remote("gitea.example.net", "dev/herdr-max");
-        assert!(repo.is("gitea.example.net", "ac-forks/herdr-max"));
-        assert!(repo.is("", "dev/herdr-max"));
-        assert!(!repo.is("github.com", "dev/herdr-max"));
-        assert!(!repo.is("gitea.example.net", "AC-forks/worklink"));
+        let repo = remote("gitea.example.net", "Acme-forks/herdr-max");
+        assert!(repo.is("gitea.example.net", "acme-forks/herdr-max"));
+        assert!(repo.is("", "Acme-forks/herdr-max"));
+        assert!(!repo.is("github.com", "Acme-forks/herdr-max"));
+        assert!(!repo.is("gitea.example.net", "Acme-forks/worklink"));
     }
 
     fn wait_for(resolver: &RepoResolver, cwd: &Path) -> RepoState {
@@ -352,10 +352,10 @@ mod tests {
         std::fs::write(
             main.join(".git/config"),
             "[remote \"origin\"]\n\turl = git@github.com:colangelo/herdr-max.git\n\
-             [remote \"internal\"]\n\turl = https://gitea.example.net/dev/herdr-max.git\n",
+             [remote \"internal\"]\n\turl = https://gitea.example.net/Acme-forks/herdr-max.git\n",
         )
         .unwrap();
-        let want = Some(remote("gitea.example.net", "dev/herdr-max"));
+        let want = Some(remote("gitea.example.net", "Acme-forks/herdr-max"));
         assert_eq!(read_repo(&main), want);
         let wt = root.join("wt");
         std::fs::create_dir_all(&wt).unwrap();

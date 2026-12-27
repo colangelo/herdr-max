@@ -71,14 +71,9 @@ jobs:
           # No macOS job: GitHub never hands it a hosted arm64 runner and drops it after ~15 min in the
           # queue, which marks the whole run red. The macOS gate is the local `just check`.
           # fork issues 285, 597
-          # Pinned to windows-2022 like the ConPTY package job: windows-latest
-          # moved to VS 18 / MSVC 14.52 on 2026-11-19, whose STL headers zig's
-          # clang rejects when it builds vendored libghostty-vt.
-          # fork issue 292
-          # Advisory: the fork does not ship a Windows build.
-          - os: windows-2022
-            kind: windows
-            advisory: true
+          # No Windows test job: GitHub's image could never start it (bash fails in the Rust tools step), and
+          # a failed job shows as a red cross on the commit even when it is advisory. The Windows ConPTY
+          # package job below still builds and starts Herdr there. fork issues 292, 475, 597
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.advisory == true }}
     timeout-minutes: 30

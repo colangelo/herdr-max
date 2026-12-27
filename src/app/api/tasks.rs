@@ -1000,7 +1000,7 @@ mod tests {
         fn add(&mut self, title: &str) -> String {
             let response = self.request(Method::TaskAdd(TaskAddParams {
                 title: title.into(),
-                by: Some("site-worker".into()),
+                by: Some("demo-work".into()),
                 ..TaskAddParams::default()
             }));
             let key = response["result"]["task"]["key"]
@@ -1030,8 +1030,8 @@ mod tests {
         let response = h.request(Method::TaskAdd(TaskAddParams {
             title: "write the store".into(),
             priority: Some(crate::api::schema::TaskPriorityInfo::High),
-            owner: Some("site-worker".into()),
-            by: Some("site-worker".into()),
+            owner: Some("demo-work".into()),
+            by: Some("demo-work".into()),
             via: Some("cli".into()),
             ..TaskAddParams::default()
         }));
@@ -1043,8 +1043,8 @@ mod tests {
         assert_eq!(task["title"], "write the store");
         assert_eq!(task["status"], "open");
         assert_eq!(task["priority"], "high");
-        assert_eq!(task["owner"], "site-worker");
-        assert_eq!(task["created_by"], "site-worker");
+        assert_eq!(task["owner"], "demo-work");
+        assert_eq!(task["created_by"], "demo-work");
         assert_eq!(task["created_via"], "cli");
         assert_eq!(task["pending"], true, "its write has not landed yet");
         let key = task["key"].as_str().unwrap().to_owned();
@@ -1163,7 +1163,7 @@ mod tests {
         let key = h.add("finish me");
         let done = h.request(Method::TaskDone(TaskMoveStatusParams {
             key: key.clone(),
-            by: Some("site-worker".into()),
+            by: Some("demo-work".into()),
             reason: Some("shipped".into()),
             ..TaskMoveStatusParams::default()
         }));

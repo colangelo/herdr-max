@@ -270,7 +270,7 @@ Exploratory conversation before that point is unconstrained — the Superpowers 
 
 ## Fork: every fix, bug and feature gets a Gitea issue
 
-Fork only (dev/herdr-max). Every piece of fork work gets an issue on the fork's Gitea tracker,
+Fork only (Herdr Max). Every piece of fork work gets an issue on the fork's Gitea tracker,
 (its address is in the `herdr-fork-tracking` skill), **opened when the work is approved or
 found, before it starts**. That covers a bug found, a fix, a feature, an upstream cherry-pick
 batch or port, and a follow-up spotted during other work. Don't file a closed record after the

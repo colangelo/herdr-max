@@ -215,7 +215,7 @@ fn answers() -> Answers {
                 "2026-10-21T11:00:00Z",
             ),
             issue(
-                "dev/herdr-max",
+                "me/herdr-max",
                 241,
                 "the task store",
                 &["status/in-progress"],
@@ -224,14 +224,14 @@ fn answers() -> Answers {
         ],
         projects: vec![
             project("ac/worklink", 84, true),
-            project("dev/herdr-max", 85, false),
+            project("me/herdr-max", 85, false),
         ],
         tasks: vec![
             task(
                 "task.host-a.tk-1",
                 "write the store",
                 TaskShownInfo::Running,
-                "site-worker",
+                "demo-work",
                 "wrk",
             ),
             task(
@@ -243,9 +243,9 @@ fn answers() -> Answers {
             ),
             task(
                 "task.host-a.tk-3",
-                "wait for ac",
+                "wait for you",
                 TaskShownInfo::Waiting,
-                "site-worker",
+                "demo-work",
                 "wrk",
             ),
         ],
@@ -484,15 +484,15 @@ fn this_repo_orders_by_horizon_and_shows_the_sync_line_in_utc() {
 fn this_repo_is_what_the_server_resolved_not_a_folder_guess() {
     // The pane's remote names the herdr-max repo, whatever the folder is called.
     let mut a = answers();
-    a.repo = repo_found("dev/herdr-max", false);
+    a.repo = repo_found("me/herdr-max", false);
     let mut state = state_with();
     open_with(&mut state, &a);
     let rows = titles(&state);
     assert!(
-        rows[0].starts_with("note: dev/herdr-max is not mirrored"),
+        rows[0].starts_with("note: me/herdr-max is not mirrored"),
         "{rows:?}"
     );
-    assert!(rows.contains(&"# dev/herdr-max 1".to_owned()), "{rows:?}");
+    assert!(rows.contains(&"# me/herdr-max 1".to_owned()), "{rows:?}");
     assert!(
         !rows.iter().any(|row| row.contains("ac/worklink")),
         "{rows:?}"
@@ -610,7 +610,7 @@ fn needs_me_shows_the_reason_on_each_row_in_the_plans_order() {
             "task.host-a.tk-9",
             "stuck run",
             TaskShownInfo::RunUnknown,
-            "site-worker",
+            "demo-work",
             "wrk",
         ),
         1,
@@ -714,7 +714,7 @@ fn in_flight_has_issues_with_a_run_or_the_label_then_tasks_without_an_issue() {
                 "task.host-a.tk-1",
                 "run on #1",
                 TaskShownInfo::Running,
-                "site-worker",
+                "demo-work",
                 "wrk",
             ),
             1,
@@ -723,14 +723,14 @@ fn in_flight_has_issues_with_a_run_or_the_label_then_tasks_without_an_issue() {
             "task.host-a.tk-2",
             "loose run",
             TaskShownInfo::Running,
-            "site-worker",
+            "demo-work",
             "wrk",
         ),
         task(
             "task.host-a.tk-3",
             "idle",
             TaskShownInfo::Open,
-            "site-worker",
+            "demo-work",
             "wrk",
         ),
     ];
@@ -761,18 +761,18 @@ fn my_tasks_lists_mine_first_then_the_agents_open_tasks_by_owner() {
     assert_eq!(
         titles(&state),
         [
-            "# mine — the user's task rows 1",
+            "# mine — your task rows 1",
             "ask desk.a1",
+            "# demo-work · wrk 2",
+            "task write the store",
+            "task wait for you",
             "# herdr-helper · helper 1",
             "task review it",
-            "# site-worker · wrk 2",
-            "task write the store",
-            "task wait for ac",
         ]
     );
     let text = boxed(&mut state).join("\n");
     assert!(text.contains("● write the store"), "{text}");
-    assert!(text.contains("◌ wait for ac"), "{text}");
+    assert!(text.contains("◌ wait for you"), "{text}");
     assert!(text.contains("☐ review it"), "{text}");
     assert!(
         text.contains("run unknown") || text.contains("running"),

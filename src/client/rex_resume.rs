@@ -428,7 +428,7 @@ mod tests {
         line.split(' ').map(String::from).collect()
     }
 
-    /// the user's hm4 shape: no `--session` typed, so none is reported, or Rex
+    /// The user's hm4 shape: no `--session` typed, so none is reported, or Rex
     /// reads the record as `flags_differ` and never reopens the tab.
     #[test]
     fn the_reported_argv_equals_the_typed_one_for_the_hm4_shape() {

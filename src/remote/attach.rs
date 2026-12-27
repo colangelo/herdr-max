@@ -5804,7 +5804,7 @@ function Get-Process {
     fn known_remote_binary_candidate_script_probes_every_requested_name() {
         // A `herdr-beta` client must find a remote `herdr-beta` (the beta
         // install) as well as a managed `herdr`, or it reinstalls over a
-        // perfectly current remote — see dev/herdr#22.
+        // perfectly current remote — see fork issue 22.
         let script = known_remote_binary_candidate_script(
             &RemotePlatform {
                 os: "macos",

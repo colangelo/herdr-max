@@ -1165,7 +1165,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
                         if style.fg == name.fg {
                             config.state_color(status)
                         } else {
-                            ratatui::style::Color::Rgb(255, 255, 255)
+                            super::space_light::light_for(palette.text)
                         },
                     )
                 } else {

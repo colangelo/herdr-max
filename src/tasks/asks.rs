@@ -1,4 +1,4 @@
-//! the user's asks (bucket `ASKS`, contracts § 4), read by the server and never
+//! The user's asks (bucket `ASKS`, contracts § 4), read by the server and never
 //! written from here. Keys are `<desk>.<id>` (worklink's rows
 //! `<desk>.wl.<id>`); a row is a decision, a rule or one of the user's own task
 //! rows (`kind: "task"`).
@@ -328,7 +328,7 @@ mod tests {
             serde_json::json!({
                 "id": "t1021-01", "desk": "desk", "status": "open", "kind": "task",
                 "title": "review the port", "how": "read the diff", "where": "herdr-max #241",
-                "horizon": "now", "filed_by": "site-worker",
+                "horizon": "now", "filed_by": "demo-work",
                 "options": [{"label": "Done"}], "free_text": false
             })
         )));

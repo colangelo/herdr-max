@@ -1896,7 +1896,7 @@ pub struct TasksConfig {
     pub bus_session: String,
     /// The file that holds the bus credential (`NATS_URL`, `NATS_USER`, `NATS_PASSWORD`, optional `NATS_JS_DOMAIN`), relative to herdr's config dir or absolute. It must be a file of your user that no one else can read. Only the bus session reads it, when it starts: a new file is picked up by a restart or a live handoff, not by a config reload. Default: bus.env.
     pub bus_env: String,
-    /// Which account is ac on each forge, as `forge_id = "account"` (for example `gitea-lab = "ac"`). An issue assigned to that account is marked as the user's in the work panel and counts as needing ac. A config reload picks changes up. Default: empty.
+    /// Which account is yours on each forge, as `forge_id = "account"` (for example `gitea-lab = "me"`). An issue assigned to that account is marked as yours in the work panel and counts as needing you. A config reload picks changes up. Default: empty.
     pub forge_accounts: std::collections::BTreeMap<String, String>,
     /// The asks desk's `asks.py`, which the done and not-doing keys of the work panel run on this machine, in a fixed environment that holds no bus credential of herdr's. A leading `~/` is your home folder. A config reload picks changes up. Default: unset, which turns those keys off: they are refused with a message that names this setting.
     pub asks_py: String,

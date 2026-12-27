@@ -101,6 +101,37 @@ fn online(endpoint: &ClientShellEndpoint) -> bool {
     endpoint.status == ClientEndpointStatus::Online && endpoint.snapshot.is_some()
 }
 
+/// The zero space of the first machine that has one is the zero space of the
+/// list. That of another machine is pinned for its own list, where it needs the
+/// pin to be number 0: here it is a space without a pin (fork issue 605).
+fn unpin_other_zero_spaces(units: &mut [Unit<'_>], name: &str) {
+    let zeros = units
+        .iter()
+        .enumerate()
+        .filter(|(_, unit)| super::pins::is_zero(unit.endpoint.snapshot, name, &unit.entries[0]))
+        .map(|(at, unit)| (at, unit.endpoint.endpoint_index))
+        .collect::<Vec<_>>();
+    let Some(&(_, first)) = zeros.first() else {
+        return;
+    };
+    for (at, machine) in zeros {
+        if machine == first {
+            continue;
+        }
+        units[at].rank.0 = None;
+        let removed = units[at].entries[0].pin_rank.take();
+        // The colours of the machine's other pin marks run on without a gap.
+        for rank in units
+            .iter_mut()
+            .filter(|unit| unit.endpoint.endpoint_index == machine)
+            .flat_map(|unit| &mut unit.entries)
+            .filter_map(|entry| entry.pin_rank.as_mut())
+        {
+            *rank -= usize::from(removed.is_some_and(|removed| *rank > removed));
+        }
+    }
+}
+
 /// The merged list. `project` applies the bubble-motion projection; pass false
 /// only for the sorted target itself.
 pub(super) fn merged_space_rows<'a>(
@@ -168,6 +199,10 @@ pub(super) fn merged_space_rows<'a>(
         }
     }
 
+    if let Some(name) = config.sort_motion.zero_space.as_deref() {
+        unpin_other_zero_spaces(&mut units, name);
+    }
+
     // Pinned units first, by machine and then by pin order (a pin is a
     // per-server counter, so two machines' pins cannot be compared). Then the
     // rest under the client's own sort. The sort is stable.
@@ -217,11 +252,12 @@ pub(super) fn merged_space_rows<'a>(
 
     let keys = units.iter().map(|unit| unit.key.clone()).collect();
     // After the motion, like the list of one machine. With the name pinned on
-    // two machines the first one drawn is it.
+    // two machines, the one that kept its pin above is drawn first and is it.
     let zero = config.sort_motion.zero_space.as_deref().and_then(|name| {
-        units
-            .iter()
-            .position(|unit| super::pins::is_zero(unit.endpoint.snapshot, name, &unit.entries[0]))
+        units.iter().position(|unit| {
+            unit.rank.0.is_some()
+                && super::pins::is_zero(unit.endpoint.snapshot, name, &unit.entries[0])
+        })
     });
     if let Some(at) = zero {
         units[..=at].rotate_right(1);

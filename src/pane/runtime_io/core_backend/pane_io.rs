@@ -448,7 +448,7 @@ fn nudge_size((rows, cols): (u16, u16)) -> (u16, u16) {
 const NUDGE_GAP: Duration = Duration::from_millis(30);
 
 /// A draft typed through another viewer holds typed sends back only while it
-/// is fresh (the user, 2026-12-03: a stray key, or text meant for another window,
+/// is fresh (asked 2026-12-03: a stray key, or text meant for another window,
 /// must not stop a send for good). A short draft (at most
 /// [`VIEWER_SHORT_DRAFT_CHARS`] characters) is fresh for 10 s after its last
 /// key, any other for 120 s; with no length from core every draft counts as

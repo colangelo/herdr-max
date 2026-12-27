@@ -1638,7 +1638,7 @@ fn live_handoff_keeps_unmanaged_agent_name_bound_to_saved_session() {
     // only the `HERDR_AGENT` environment hint to identify the pane — and macOS
     // withholds argv and environment for SIP-protected platform binaries like
     // `/bin/sleep`, so the hint is unreadable there and the pane never
-    // registers as hosting an agent. See dev/herdr#40.
+    // registers as hosting an agent. See fork issue 40.
     fs::write(
         &fake_pi,
         format!(

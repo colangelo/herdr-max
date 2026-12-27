@@ -124,7 +124,7 @@ herdr-max on core SHALL select it in their own config.
 
 ### Requirement: Core's CPU cost is gated before the rollout
 
-Before core becomes the runtime of every pane on the user's Macs, the busy profile, eight runs a side, SHALL show herdr's
+Before core becomes the runtime of every pane on the owner's Macs, the busy profile, eight runs a side, SHALL show herdr's
 server on core at most 1.3 times its CPU on the PTY by median, and core's total CPU (herdr's server, the core server
 and its holder) at most 1.2 times phase 2's measured total, in both the default and the one-process profile. A
 result within the measured noise band of the gate SHALL be decided by eight more runs a side.

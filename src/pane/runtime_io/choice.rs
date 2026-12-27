@@ -120,7 +120,7 @@ mod tests {
     }
 
     // V32 (core-phase3 D13): both computer-use host panes match the
-    // explicit list and the `*-hlp` default of the user's configs.
+    // explicit list and the `*-hlp` default.
     #[test]
     fn the_computer_use_host_panes_are_excluded() {
         for list in [&HOSTS[..], &["*-hlp"][..]] {

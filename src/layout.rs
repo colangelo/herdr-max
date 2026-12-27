@@ -2049,7 +2049,7 @@ mod tests {
         }
     }
 
-    /// the user's shape (#175), `Split(Split(left, Split(c1, c2)), c3)`, 100 columns
+    /// The user's shape (#175), `Split(Split(left, Split(c1, c2)), c3)`, 100 columns
     /// wide: left 20, c1 30, c2 30, c3 20.
     fn left_then_two_then_one() -> TileLayout {
         let inner = ratioed(0.5, Node::Pane(pane(2)), Node::Pane(pane(3)));

@@ -661,7 +661,7 @@ how it ended arrives later as `task.changed` with that `write_id` and an
 `outcome` of `applied`, `conflict`, `exists`, `failed` or `unknown`.
 
 ```json
-{"id":"req_t1","method":"task.add","params":{"title":"write the store","by":"site-worker","via":"cli","pane_id":"w1:p2"}}
+{"id":"req_t1","method":"task.add","params":{"title":"write the store","by":"demo-work","via":"cli","pane_id":"w1:p2"}}
 {"id":"req_t1","result":{"type":"task","task":{"key":"task.studio.tk-01j...","status":"open","shown":"open","rev":0,"pending":true},"write_id":"01j...","pending":true}}
 {"id":"req_t2","method":"task.update","params":{"key":"task.studio.tk-01j...","expected_rev":1,"title":"write the store and its tests"}}
 ```

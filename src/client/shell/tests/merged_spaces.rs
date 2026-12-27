@@ -348,6 +348,44 @@ fn the_zero_space_of_any_machine_leads_and_its_key_goes_there() {
     );
 }
 
+/// Fork issue 605. The second machine needs the pin for its own number 0; in
+/// this list its zero space is one without a pin.
+#[test]
+fn the_zero_space_of_another_machine_is_not_a_pin_here() {
+    for sort in [WorkspaceSortConfig::Priority, WorkspaceSortConfig::Manual] {
+        let mut cfg = config(true, sort, true);
+        cfg.ui.sidebar.spaces.zero = Some("mon".into());
+        let here = [
+            ("A", "alpha", AgentStatus::Idle),
+            ("M", "mon", AgentStatus::Idle),
+        ];
+        let there = [
+            ("N", "mon", AgentStatus::Idle),
+            ("P", "papa", AgentStatus::Idle),
+        ];
+        let (mut state, remote) = two_machines(&cfg, &here, &there);
+        let mut local = machine_snapshot("boot-1", &here);
+        pins(&mut local, &[("M", 1)]);
+        state.set_snapshot(Box::new(local));
+        let mut other = machine_snapshot("remote-boot", &there);
+        pins(&mut other, &[("N", 1), ("P", 2)]);
+        state.set_endpoint_snapshot(&remote, Box::new(other));
+
+        assert_eq!(ids(&state), ["M", "P", "A", "N"], "{sort:?}");
+        let marks = state
+            .merged_spaces(false)
+            .rows
+            .iter()
+            .map(|row| row.entry.pin_rank)
+            .collect::<Vec<_>>();
+        assert_eq!(marks, [Some(0), Some(0), None, None], "{sort:?}");
+        assert_eq!(
+            reached(&state.handle_input_bytes(b"\x020")),
+            Some((ClientEndpointId::Local, "M".to_owned())),
+        );
+    }
+}
+
 #[test]
 fn the_zero_key_and_the_navigate_digit_work_with_one_machine() {
     let mut cfg = Config::default();

@@ -52,6 +52,8 @@ First run:
 2. Start an agent, for example `claude` or `codex`. It shows up in the sidebar.
 3. `ctrl+b` then `q` leaves, and everything keeps running. `herdr-max` brings you back.
 
+Around 300 versions have come out since July 2026; every one has a [tag](https://github.com/colangelo/herdr-max/tags) with its day. The source is public from 0.17.10 on.
+
 Or take a file from the [latest release](https://github.com/colangelo/herdr-max/releases/latest). On Linux, [build it from source](#build-from-source). Herdr's own install script installs the normal Herdr, not this one.
 
 ## An icon and a colour for every space
@@ -88,8 +90,8 @@ Herdr's 18 built-in themes work here too, and can follow the light and dark mode
     <td><img src="assets/readme/theme-gruvbox.png" width="100%" alt="Herdr Max in the gruvbox theme"><br>gruvbox</td>
   </tr>
   <tr>
-    <td><img src="assets/readme/theme-rose-pine.png" width="100%" alt="Herdr Max in the rose-pine theme"><br>rose-pine</td>
-    <td><img src="assets/readme/theme-dracula.png" width="100%" alt="Herdr Max in the dracula theme"><br>dracula</td>
+    <td><img src="assets/readme/theme-catppuccin-latte.png" width="100%" alt="Herdr Max in the light catppuccin-latte theme"><br>catppuccin-latte</td>
+    <td><img src="assets/readme/theme-rose-pine-dawn.png" width="100%" alt="Herdr Max in the light rose-pine-dawn theme"><br>rose-pine-dawn</td>
   </tr>
 </table>
 

@@ -355,7 +355,7 @@ release-ac $version: _no-private-push
 # force-push of a replayed patch set can drop that commit — which silently pins
 # every fork binary's update check to an older version, with no failing job to
 # show for it. That is exactly what happened to v0.7.4-ac between 2026-07-18 and
-# 2026-07-27 (see dev/herdr#38).
+# 2026-07-27 (see fork issue 38).
 latest-json-check tag="":
     @set -e; \
     TAG="{{tag}}"; \

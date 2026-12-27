@@ -195,7 +195,7 @@ const KV_OPERATION: &str = "KV-Operation";
 
 /// Headers the server puts on its own answer to a get. A row stored with any
 /// of them is a server answer that a client with no write grant on the bucket
-/// had sent into it as a reply (a security note): never act on it or show it.
+/// had sent into it as a reply: never act on it or show it.
 const REFLECTION_HEADERS: [&str; 6] = [
     "nats-stream",
     "nats-subject",
@@ -264,7 +264,7 @@ fn note_reflected(bucket: &str, key: &str) {
         tracing::warn!(
             bucket,
             key,
-            "dropped a row stored with server headers: a reflected direct-get answer (a security note)"
+            "dropped a row stored with server headers: a reflected direct-get answer"
         );
     }
 }
@@ -691,7 +691,7 @@ mod tests {
         });
     }
 
-    /// a security note: a user with no grant on TASKS or ISSUES stores a row
+    /// A user with no grant on TASKS or ISSUES stores a row
     /// there as the reply to a direct get of its own bucket. herdr never
     /// reads such a row; a genuine row is the control.
     #[test]

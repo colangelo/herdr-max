@@ -21,7 +21,7 @@
 //!
 //! "This repo" is the server's answer: `issue.list {pane}` reads the pane's
 //! git remote and keeps that repo's issues; `w` adds the issues closed in the
-//! last seven days. "Assigned to ac" is the server's `mine` mark, from
+//! last seven days. "Assigned to you" is the server's `mine` mark, from
 //! `[tasks.forge_accounts]`. `d` and `n` on one of the user's own task rows send
 //! `ask.answer_task` (done, not doing, or the answer taken back) with the row's
 //! fingerprint as drawn; the server runs the asks desk's tool and the client only
@@ -147,7 +147,7 @@ fn issue_key_of(issue: &IssueInfo) -> (&str, u64, u64) {
     )
 }
 
-/// Why `issue` needs ac, best reason first (`None`: it does not). Reasons
+/// Why `issue` needs the user, best reason first (`None`: it does not). Reasons
 /// (2) a run on one of its tasks is unknown, (3) an open ask points at it,
 /// (4) it is assigned to the user's account on its forge (the server's `mine`),
 /// (5) it needs a decision or a design and is not marked not mine. Reason (1),
@@ -726,7 +726,7 @@ impl ClientWorkPanelOverlay {
                     ));
                 }
                 if !rows.iter().any(WorkRow::selectable) {
-                    rows.push(WorkRow::Note("nothing is waiting for ac".to_owned()));
+                    rows.push(WorkRow::Note("nothing is waiting for you".to_owned()));
                 }
             }
             WorkView::InFlight => {
@@ -888,7 +888,7 @@ impl ClientWorkPanelOverlay {
             return;
         }
         rows.push(WorkRow::Heading {
-            text: "mine — the user's task rows".to_owned(),
+            text: "mine — your task rows".to_owned(),
             count: mine.len(),
         });
         rows.extend(mine.into_iter().map(WorkRow::Ask));
@@ -1462,7 +1462,7 @@ pub(super) fn render_work_panel(
                 .bg(p.accent)
                 .add_modifier(Modifier::BOLD)
         } else if *view == WorkView::NeedsMe && panel.counts[view.index()] > 0 {
-            // The badge: something waits on ac, whichever view is open.
+            // The badge: something waits on the user, whichever view is open.
             Style::default()
                 .fg(p.yellow)
                 .bg(p.panel_bg)
