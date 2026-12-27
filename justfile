@@ -386,13 +386,13 @@ beta ref="master":
     command gh workflow run beta.yml --repo colangelo/herdr-max --ref {{ref}} -f ref={{ref}}
     @echo "beta build dispatched from {{ref}} — watch: gh run watch --repo colangelo/herdr-max"
 
-# Fork: build the Apple-silicon herdr-max on this Mac (~1-2 min on the always-on Mac, under the
+# Fork: build herdr-max for Apple silicon and Intel on this Mac (~3 min on the always-on Mac, under the
 # shared heavy-build lock) and publish it like `just beta` does: the rolling
 # `beta` prerelease and the herdr-max formula (plus the herdr-beta alias formula). REF must be pushed to the
 # source repo (BETA_LOCAL_SOURCE, default GitHub).
 # `BETA_LOCAL_DRY_RUN=1 just release-local` builds and checks without publishing.
 # (fork issue 235)
-# Build and publish herdr-max on this Mac, Apple silicon only (~2 min); `beta-local` is the old name
+# Build and publish herdr-max for both kinds of Mac on this one (~3 min); `beta-local` is the old name
 release-local ref="master":
     scripts/beta_local.sh {{ref}}
 

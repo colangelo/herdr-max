@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Print a formula for colangelo/homebrew-tap, for both beta builders:
-# .github/workflows/beta.yml (both macOS targets) and scripts/beta_local.sh
-# (Apple silicon only).
+# .github/workflows/beta.yml and scripts/beta_local.sh (both macOS targets).
 #
 #   scripts/beta_formula.sh [--alias[=NAME]] VERSION ARM64_SHA256 [X86_64_SHA256]
 #
@@ -17,9 +16,7 @@
 # "unknown command", so it becomes a link to herdr-max too
 # (fork issue 466).
 #
-# Without an x86_64 checksum the formula is Apple-silicon only: no Intel Mac
-# is left in the fleet, and a local beta builds just the arm64 binary
-# (fork issue 235).
+# Without an x86_64 checksum the formula is Apple-silicon only (fork issue 235).
 set -euo pipefail
 
 ALIAS=

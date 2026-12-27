@@ -143,6 +143,13 @@ class BetaBuildIdTests(unittest.TestCase):
         publish = (ROOT / "scripts" / "beta_publish.sh").read_text()
         self.assertIn('TITLE="Max ${BETA_VERSION}${BUILD_ID:+ (build ${BUILD_ID})}"', publish)
 
+    def test_a_local_build_publishes_a_file_for_each_kind_of_mac(self) -> None:
+        local = LOCAL.read_text()
+        self.assertIn("ARCHS=(aarch64 x86_64)", local)
+        self.assertIn('"$SCRIPTS/beta_publish.sh" "${BINS[@]}"', local)
+        # The formula takes the Apple-silicon checksum first.
+        self.assertEqual(local.count('"$VERSION" "${SHAS[@]}"'), 3)
+
     def test_just_release_local_is_the_recipe_and_beta_local_its_alias(self) -> None:
         justfile = (ROOT / "justfile").read_text()
         self.assertIn("release-local ref=", justfile)
@@ -166,7 +173,7 @@ class BetaFormulaTests(unittest.TestCase):
         self.assertIn("releases/download/beta/herdr-macos-x86_64", out.stdout)
         self.assertNotIn("depends_on arch", out.stdout)
 
-    def test_a_local_beta_is_apple_silicon_only(self) -> None:
+    def test_without_an_intel_checksum_the_formula_is_apple_silicon_only(self) -> None:
         out = self.formula("0.10.1", ARM)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("depends_on arch: :arm64", out.stdout)

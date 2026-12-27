@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Apple-silicon herdr-max on this Mac and publish it as the rolling
+# Build herdr-max for both kinds of Mac on this one and publish it as the rolling
 # `beta` release: the GitHub prerelease (scripts/beta_publish.sh) and the
 # herdr-max formula plus the herdr-beta alias formula in colangelo/homebrew-tap.
 # Run by `just release-local` (alias `beta-local`); `just beta` (GitHub, both
@@ -38,8 +38,11 @@ SOURCE=${BETA_LOCAL_SOURCE:-$PUBLIC_URL}
 LANE=${BETA_LOCAL_LANE:-}
 JOBS=${BETA_LOCAL_JOBS:-6}
 DRY_RUN=${BETA_LOCAL_DRY_RUN:-}
-TARGET=aarch64-apple-darwin
-ASSET=herdr-macos-aarch64
+# Two files, not one universal file: the updater and the remote installer pick their asset by architecture
+# (fork issue 594).
+ARCHS=(aarch64 x86_64)
+# The oldest macOS a binary may ask for; an Intel Mac stops at 26.
+MAX_MINOS=26
 SIGN_ID=dev.herdr.beta
 SCRIPTS=$(cd "$(dirname "$0")" && pwd)
 
@@ -87,7 +90,11 @@ TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
 ids=$(GH_REPO=$REPO "$SCRIPTS/beta_version.sh")
 BUILD_ID=$(sed -n 's/^build_id=//p' <<<"$ids")
 VERSION=$(sed -n 's/^version=//p' <<<"$ids")
-step "2/6 build ${VERSION} at ${SHA:0:8} (${TARGET}, ${JOBS} jobs, waits for the release lane ${LANE:-none})"
+TARGETS=()
+for arch in "${ARCHS[@]}"; do TARGETS+=(--target "${arch}-apple-darwin"); done
+rustup --quiet target add --toolchain "$TOOLCHAIN" "${ARCHS[@]/%/-apple-darwin}" ||
+  die "toolchain ${TOOLCHAIN} has no standard library for ${ARCHS[*]}"
+step "2/6 build ${VERSION} at ${SHA:0:8} (${ARCHS[*]}, ${JOBS} jobs, waits for the release lane ${LANE:-none})"
 started=$(date +%s)
 # Builds carry the kv task store the work panel reads (fork issue 265).
 # With a release lane (BETA_LOCAL_LANE), a publish build takes it: one release at a time on this Mac. Always -k,
@@ -97,13 +104,11 @@ if [ -n "$LANE" ]; then RUNNER=(lockf -k "$LANE" nice -n 15); else RUNNER=(nice 
   CARGO_BUILD_JOBS="$JOBS" CARGO_INCREMENTAL=0 ZIG="$ZIG" \
   LIBGHOSTTY_VT_OPTIMIZE=ReleaseFast LIBGHOSTTY_VT_SIMD=true \
   HERDR_BUILD_CHANNEL=max HERDR_BUILD_ID="$BUILD_ID" \
-  timeout 2400 rustup run "$TOOLCHAIN" cargo build --release --locked --features tasks-kv --target "$TARGET"
+  timeout 2400 rustup run "$TOOLCHAIN" cargo build --release --locked --features tasks-kv "${TARGETS[@]}"
 step "built in $(($(date +%s) - started)) s"
 
-step "3/6 sign and check the binary"
+step "3/6 sign and check the binaries"
 mkdir -p "$STATE/out"
-BIN=$STATE/out/$ASSET
-cp "target/${TARGET}/release/herdr" "$BIN"
 # One identifier and a real certificate keep the code identity the same from
 # build to build, so a macOS privacy (TCC) answer for the beta survives (the identifier stays dev.herdr.beta through the herdr-max rename) an
 # upgrade; an ad-hoc binary is a new app to TCC every build
@@ -111,20 +116,35 @@ cp "target/${TARGET}/release/herdr" "$BIN"
 IDENTITY=${BETA_SIGN_IDENTITY:-$(security find-identity -v -p codesigning |
   sed -n 's/.*"\(Apple Development: .*\)"$/\1/p' | head -1)}
 [ -n "$IDENTITY" ] || die "no Apple Development signing identity in the keychain; set BETA_SIGN_IDENTITY"
-codesign --force --sign "$IDENTITY" --identifier "$SIGN_ID" --timestamp=none "$BIN"
-requirement=$(codesign -d -r- "$BIN" 2>&1)
-case "$requirement" in
-  *"identifier \"${SIGN_ID}\" and anchor apple generic"*) ;;
-  *) die "unexpected signature: ${requirement}" ;;
-esac
-got=$("$BIN" --version)
 want="herdr-max ${VERSION} (build ${BUILD_ID})"
-[ "$got" = "$want" ] || die "the binary says '${got}', expected '${want}'"
-SHA256=$(shasum -a 256 "$BIN" | cut -d' ' -f1)
-echo "$got  sha256 ${SHA256}"
+BINS=()
+SHAS=()
+for arch in "${ARCHS[@]}"; do
+  BIN=$STATE/out/herdr-macos-$arch
+  cp "target/${arch}-apple-darwin/release/herdr" "$BIN"
+  codesign --force --sign "$IDENTITY" --identifier "$SIGN_ID" --timestamp=none "$BIN"
+  requirement=$(codesign -d -r- "$BIN" 2>&1)
+  case "$requirement" in
+    *"identifier \"${SIGN_ID}\" and anchor apple generic"*) ;;
+    *) die "unexpected signature: ${requirement}" ;;
+  esac
+  minos=$(vtool -show-build "$BIN" | awk '$1 == "minos" || $1 == "version" { print int($2); exit }')
+  [ -n "$minos" ] && [ "$minos" -le "$MAX_MINOS" ] || die "${arch} asks for macOS ${minos:-unknown}, over ${MAX_MINOS}"
+  # The Intel one runs here through Rosetta. Without it only the version text is checked.
+  if [ "$arch" = x86_64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+    grep -aqF "$BUILD_ID" "$BIN" || die "the ${arch} binary does not carry build ${BUILD_ID}"
+    echo "warning: no Rosetta here, the ${arch} binary was not run" >&2
+  else
+    got=$("$BIN" --version)
+    [ "$got" = "$want" ] || die "the ${arch} binary says '${got}', expected '${want}'"
+  fi
+  BINS+=("$BIN")
+  SHAS+=("$(shasum -a 256 "$BIN" | cut -d' ' -f1)")
+  echo "$want  ${arch}  macOS ${minos}+  sha256 ${SHAS[${#SHAS[@]}-1]}"
+done
 
 if [ -n "$DRY_RUN" ]; then
-  step "dry run: nothing published (${BIN})"
+  step "dry run: nothing published (${BINS[*]})"
   exit 0
 fi
 
@@ -132,10 +152,10 @@ fi
 PREV_SHA=$(git ls-remote "$SOURCE" refs/tags/beta 2>/dev/null | cut -f1)
 
 step "4/6 publish the beta prerelease"
-BETA_NOTES="herdr-max \`${VERSION}\` (build \`${BUILD_ID}\`) from \`${REF}\` (Apple silicon only)."$'\n\n'"Install: \`brew install colangelo/tap/herdr-max\`"$'\n'"Upgrade: \`brew update && brew upgrade herdr-max\`"
+BETA_NOTES="herdr-max \`${VERSION}\` (build \`${BUILD_ID}\`) from \`${REF}\` for macOS, Apple silicon and Intel."$'\n\n'"Install: \`brew install colangelo/tap/herdr-max\`"$'\n'"Upgrade: \`brew update && brew upgrade herdr-max\`"
 GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=$REPO GITHUB_RUN_ID="local-$(date +%s)" \
   BETA_VERSION=$VERSION BUILD_ID=$BUILD_ID TARGET_SHA=$PUBLIC_SHA SOURCE_REF=$REF BETA_NOTES=$BETA_NOTES \
-  "$SCRIPTS/beta_publish.sh" "$BIN"
+  "$SCRIPTS/beta_publish.sh" "${BINS[@]}"
 
 if [ "$SOURCE" != "$PUBLIC_URL" ]; then
   git -C "$SRC" push --quiet --force origin "${SHA}:refs/tags/beta" ||
@@ -149,9 +169,9 @@ if [ ! -d "$TAPDIR/.git" ]; then
 fi
 git -C "$TAPDIR" fetch --quiet origin
 git -C "$TAPDIR" checkout --quiet --force -B main origin/main
-"$SCRIPTS/beta_formula.sh" "$VERSION" "$SHA256" >"$TAPDIR/Formula/herdr-max.rb"
-"$SCRIPTS/beta_formula.sh" --alias "$VERSION" "$SHA256" >"$TAPDIR/Formula/herdr-beta.rb"
-"$SCRIPTS/beta_formula.sh" --alias=herdr "$VERSION" "$SHA256" >"$TAPDIR/Formula/herdr.rb"
+"$SCRIPTS/beta_formula.sh" "$VERSION" "${SHAS[@]}" >"$TAPDIR/Formula/herdr-max.rb"
+"$SCRIPTS/beta_formula.sh" --alias "$VERSION" "${SHAS[@]}" >"$TAPDIR/Formula/herdr-beta.rb"
+"$SCRIPTS/beta_formula.sh" --alias=herdr "$VERSION" "${SHAS[@]}" >"$TAPDIR/Formula/herdr.rb"
 git -C "$TAPDIR" add Formula/herdr-max.rb Formula/herdr-beta.rb Formula/herdr.rb
 if git -C "$TAPDIR" diff --staged --quiet; then
   echo "formula already at ${VERSION}"
