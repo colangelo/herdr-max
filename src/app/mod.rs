@@ -1396,6 +1396,8 @@ impl App {
             }
         }
 
+        diagnostics.extend(config.superspaces.diagnostics());
+
         if !invalid_section("ui") {
             // Validate sidebar bounds before they reach any `u16::clamp` call.
             // On `min > max`, treat the entire `[ui]` section as invalid: keep

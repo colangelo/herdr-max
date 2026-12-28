@@ -109,7 +109,9 @@ pub(super) fn render_agent_panel(
             lines: &panel.lines,
             empty_message: match search {
                 Some(_) => Some(super::sidebar_search::NO_MATCH),
-                None => agent_view_label.map(|_| " no matching agents"),
+                None => agent_view_label
+                    .map(|_| " no matching agents")
+                    .or(lists.superspace.map(|_| super::superspaces::NO_AGENTS)),
             },
             reveal: match search {
                 Some(search) => rows.iter().position(selected).filter(|_| search.reveals()),
@@ -485,7 +487,9 @@ pub(super) fn agent_rows(
     let unlisted = |endpoint_id: &ClientEndpointId, pane_id: &str| {
         let mut endpoints = lists.endpoints.iter();
         let index = endpoints.position(|endpoint| &endpoint.endpoint_id == endpoint_id)?;
-        agent_row(lists, lists.machine(index)?, pane_id, reserve_space_icon)
+        let running = lists.machine(index);
+        let mut machines = running.into_iter().chain(lists.stopped_machine(index));
+        machines.find_map(|machine| agent_row(lists, machine, pane_id, reserve_space_icon))
     };
     panel.rows = search
         .agents()

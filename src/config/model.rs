@@ -763,6 +763,9 @@ pub struct Config {
     pub agents: AgentsConfig,
     pub palette: PaletteConfig,
     pub tasks: TasksConfig,
+    /// Named filters over the agents of every machine, one `[[superspaces]]` table each.
+    /// They have an effect with `ui.superspaces`.
+    pub superspaces: super::SuperspacesConfig,
 }
 
 #[derive(Debug)]
@@ -1712,6 +1715,10 @@ pub struct UiConfig {
     /// place with the time it is away. "all" is the same as "away" for now.
     /// Default: "off".
     pub ghosts: GhostsConfig,
+    /// Show the superspaces above the spaces: `all`, and each `[[superspaces]]`
+    /// table or without one each machine. The chosen one filters both lists.
+    /// Default: false.
+    pub superspaces: bool,
     /// How priority-sorted lists (spaces, agents panel) apply reorders.
     /// "bubble" holds a row in place for `sort_motion_settle_ms`, then moves
     /// it one position per `sort_motion_step_ms` so the list never teleports
@@ -2341,6 +2348,7 @@ impl Default for UiConfig {
             workspace_order: None,
             spaces_grouping: SpacesGroupingConfig::PerHost,
             ghosts: GhostsConfig::Off,
+            superspaces: false,
             sort_motion: SortMotionConfig::Bubble,
             sort_motion_settle_ms: 2000,
             sort_motion_step_ms: 150,

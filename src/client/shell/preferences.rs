@@ -28,6 +28,12 @@ pub(super) struct ClientChromePreferences {
     /// The line of idle agents is open.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) idle_agents_open: bool,
+    /// The name of the chosen superspace. Without one, `all`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) superspace: Option<String>,
+    /// The superspaces are only one line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) superspaces_folded: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) collapsed_groups: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

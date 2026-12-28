@@ -69,6 +69,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) spaces_grouping: crate::config::SpacesGroupingConfig,
     /// `ui.ghosts`.
     pub(super) ghosts: crate::config::GhostsConfig,
+    /// `ui.superspaces`, with the choice of this window.
+    pub(super) superspaces: super::superspaces::Superspaces,
     /// `ui.workspace_sort`, which the merged spaces list sorts under.
     pub(super) workspace_sort: crate::config::WorkspaceSortConfig,
     pub(super) state_presentation: super::state_presentation::StatePresentation,
@@ -187,6 +189,7 @@ pub(super) struct ShellHitMap {
     pub(super) sidebar_divider: Rect,
     /// The row of the search field on top of the sidebar, when it is drawn.
     pub(super) sidebar_search: Rect,
+    pub(super) superspaces: super::superspaces::HeaderHits,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
     pub(super) new_workspace: Rect,
@@ -1385,6 +1388,9 @@ impl ClientShellState {
             config.agent_panel_sort = sort;
         }
         config.idle_agents_open = preferences.idle_agents_open;
+        config
+            .superspaces
+            .restore(preferences.superspace, preferences.superspaces_folded);
         let mut remote_collapsed_groups = HashMap::<ClientEndpointId, HashSet<String>>::new();
         for saved in preferences.remote_collapsed_groups {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {
@@ -1400,7 +1406,7 @@ impl ClientShellState {
             .as_deref()
             .map(|path| super::search_use::SearchUse::load(&super::search_use::path_beside(path)))
             .unwrap_or_default();
-        Self {
+        let mut state = Self {
             layout_cycle_index: 0,
             machine_diagnostics: Default::default(),
             application_scroll: None,
@@ -1525,7 +1531,9 @@ impl ClientShellState {
             dismissed_product_announcement: None,
             search_use,
             focus_rest: Default::default(),
-        }
+        };
+        state.refresh_superspaces();
+        state
     }
 
     pub(super) fn resume_mobile_switcher_if_ready(&mut self) -> bool {
@@ -1588,7 +1596,16 @@ impl ClientShellState {
         let collapsed = self
             .collapsed_groups_for_endpoint(&self.active_endpoint_id)
             .filter(|_| !self.mobile_layout_active());
-        super::list_order::machine_spaces(snapshot, &self.config, collapsed)
+        let mut endpoints = self.endpoints.iter();
+        let active = endpoints.find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id);
+        let held = active.and_then(|active| active.held(self.shown_superspace()));
+        super::list_order::held_spaces(snapshot, &self.config, collapsed, held)
+    }
+
+    /// The superspace that filters the lists. The narrow layout lists everything.
+    pub(super) fn shown_superspace(&self) -> Option<usize> {
+        let narrow = self.mobile_layout_active();
+        self.config.superspaces.shown(narrow)?.chosen()
     }
 
     pub(super) fn reveal_workspace(&mut self, workspace_id: &str) {

@@ -1,5 +1,5 @@
-use super::list_order::Lists;
 use super::state_presentation::Background;
+use super::superspaces::NO_SPACES;
 use super::*;
 use ratatui::{
     text::Line,
@@ -52,18 +52,21 @@ pub(crate) fn render_collapsed_sidebar(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
-    lists: Lists<'_>,
-    selected_workspace_id: Option<&str>,
+    config: &ClientShellConfig,
+    state: &ShellRenderState<'_>,
     hits: &mut ShellHitMap,
 ) {
-    let config = lists.config;
+    let lists = state.lists(Some(snapshot), config);
+    let selected_workspace_id = state.selected_workspace_id;
+    let selected_workspace_id = selected_workspace_id.map(|target| target.workspace_id.as_str());
     let palette = &config.palette;
     let bar =
         u16::from(config.sidebar_active_border == crate::config::SidebarActiveBorderConfig::Left);
     let selection_background = workspace_selection_background(palette);
     let active_background = workspace_active_background(palette, selected_workspace_id.is_some());
     render_sidebar_background(buffer, area, palette);
-    let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(area);
+    let lists_area = state.render_narrow_superspace(buffer, area, config, hits);
+    let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(lists_area);
     let spaces = lists.spaces().flat_map(|list| list.rows());
     for (index, space) in spaces.take(workspace_area.height as usize).enumerate() {
         let workspace = space.workspace();
@@ -266,6 +269,7 @@ pub(crate) fn render_sidebar(
     let (search_row, lists) = super::sidebar_search::split_sidebar(area, state.search_row);
     hits.sidebar_search = search_row;
     super::sidebar_search::render_field(buffer, search_row, state.search, palette);
+    let lists = state.render_superspaces(buffer, lists, config, hits);
     let (workspace_area, detail_area) =
         crate::ui::expanded_sidebar_sections(lists, state.sidebar_section_split);
     hits.sidebar_section_divider =
@@ -278,11 +282,15 @@ pub(crate) fn render_sidebar(
     };
     let entries = match search {
         Some(search) => search.entries_in(snapshot),
-        None => super::super::list_order::machine_spaces(snapshot, config, Some(collapsed_groups)),
+        None => {
+            let held = state.endpoints[0].held(state.superspace());
+            super::super::list_order::held_spaces(snapshot, config, Some(collapsed_groups), held)
+        }
     };
-    let header_count = match search {
-        Some(_) => entries.len(),
-        None => snapshot.workspaces.len(),
+    let header_count = if search.is_some() || state.superspace().is_some() {
+        entries.len()
+    } else {
+        snapshot.workspaces.len()
     };
     if !config.color_bars() {
         put_text(
@@ -416,6 +424,8 @@ pub(crate) fn render_sidebar(
     }
     if search.is_some() && entries.is_empty() {
         super::sidebar_search::render_no_match(buffer, body, palette);
+    } else if entries.is_empty() && state.superspace().is_some() {
+        super::sidebar_search::render_empty(buffer, body, NO_SPACES, palette);
     }
     let mut visible = Vec::new();
     let mut y = body.y + reserve.top;

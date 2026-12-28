@@ -152,6 +152,7 @@ impl ClientShellState {
             *next_write = now + WRITE_EVERY;
         }
         if recalled {
+            self.refresh_superspaces();
             self.refresh_ghosts(now);
         }
         if due {

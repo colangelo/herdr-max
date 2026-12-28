@@ -87,6 +87,7 @@ impl<'a> Lists<'a> {
         let (agents, view) = agents_in_view(self);
         let mut rows = agents
             .into_iter()
+            .filter(|(machine, agent)| machine.holds_agent(agent))
             .enumerate()
             .map(|(own, (machine, agent))| ListedAgent {
                 machine,

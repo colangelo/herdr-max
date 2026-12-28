@@ -416,6 +416,9 @@ impl ClientShellState {
             changed |= rows;
             lit |= !back.is_empty();
             back.into_iter().for_each(|pane| endpoint.light(pane));
+            if rows {
+                endpoint.refresh_members(&self.config.superspaces);
+            }
         }
         if lit {
             self.refresh_ghosts(now);

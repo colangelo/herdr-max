@@ -14,6 +14,7 @@ const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "remote",
     "server",
     "session",
+    "superspaces",
     "tasks",
     "terminal",
     "theme",
@@ -518,6 +519,14 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
         &mut diagnostics,
         &mut invalid_sections,
         |section| config.tasks = section,
+    );
+    load_live_section(
+        table,
+        "superspaces",
+        "superspaces",
+        &mut diagnostics,
+        &mut invalid_sections,
+        |section| config.superspaces = section,
     );
     if let Err(message) = config.tasks.check() {
         diagnostics.push(format!(

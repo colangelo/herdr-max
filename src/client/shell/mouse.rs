@@ -26,8 +26,9 @@ impl ClientShellState {
         if divider.height == 0 {
             return;
         }
-        // The search field's row is not part of what the two lists share.
-        let taken = self.hits.sidebar_search.height;
+        // The rows of the search field and of the superspaces are not part of what the
+        // two lists share.
+        let taken = self.hits.sidebar_search.height + self.hits.superspaces.area.height;
         let top = divider.y + taken;
         let height = divider.height.saturating_sub(taken).max(1);
         let ratio = row.saturating_sub(top) as f32 / height as f32;
@@ -2157,7 +2158,9 @@ impl ClientShellState {
                     return;
                 }
                 // The toggle is painted over the agent scrollbar's last cell.
-                if super::contains(self.hits.sidebar_toggle, point) {
+                if super::contains(self.hits.sidebar_toggle, point)
+                    || super::contains(self.hits.superspaces.unfold, point)
+                {
                     self.sidebar_collapsed = !self.sidebar_collapsed;
                     self.sidebar_collapsed_manual = true;
                     self.invalidate_pane_surface();
@@ -2238,6 +2241,9 @@ impl ClientShellState {
                             }
                         }
                     }
+                    return;
+                }
+                if self.click_superspaces(point, outcome) {
                     return;
                 }
                 if super::contains(self.hits.agent_header, point) {

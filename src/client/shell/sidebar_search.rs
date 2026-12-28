@@ -459,13 +459,18 @@ pub(super) fn render_state_hint(
 }
 
 pub(super) fn render_no_match(buffer: &mut Buffer, body: Rect, palette: &Palette) {
+    render_empty(buffer, body, NO_MATCH, palette);
+}
+
+/// Says in place of the first row why there is none.
+pub(super) fn render_empty(buffer: &mut Buffer, body: Rect, text: &str, palette: &Palette) {
     if !body.is_empty() {
         put_text(
             buffer,
             body.x,
             body.y,
             body.width,
-            NO_MATCH,
+            text,
             Style::default()
                 .fg(palette.overlay0)
                 .add_modifier(Modifier::DIM),
@@ -665,10 +670,12 @@ impl ClientShellState {
             }
         }
 
-        // The panel's own order first, then what an agent view leaves out.
+        // The panel's own order first, then what an agent view leaves out. A search
+        // also finds what the chosen superspace does not hold.
         let lists = super::list_order::Lists {
             fold: super::agent_fold::Fold::Off,
             stopped: super::agent_fold::Fold::Off,
+            superspace: None,
             ..self.lists()
         };
         let listed = lists.agents().rows.into_iter();

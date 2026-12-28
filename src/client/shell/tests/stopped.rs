@@ -387,6 +387,44 @@ fn a_click_goes_to_the_pane_and_the_menu_removes_the_row() {
 }
 
 #[test]
+fn a_superspace_holds_it_by_the_rules_of_an_agent_that_runs() {
+    let mut config = config(MERGED);
+    config.ui.superspaces = true;
+    let tables = "[[superspaces]]\nname = \"build\"\nfolder = \"/work/builder\"\n";
+    config.superspaces = toml::from_str::<Config>(tables)
+        .expect("tables")
+        .superspaces;
+    let mut clock = Clock::new(&config);
+    clock.wait(RUN);
+    let state = &mut clock.window.state;
+    state.choose_superspace(Some(0), &mut ClientShellInput::default());
+    assert_eq!(clock.window.agent_names(), ["builder"]);
+    clock.sends(lab_of("boot-2", &["waiter", "resting"]));
+    clock.wait(HOLD);
+    let rows = clock.rows();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("builder"));
+    assert_eq!(clock.window.space_names(), ["builder"], "its space is open");
+    let line = clock.window.state.hits.stopped_agents;
+    let frame = clock.window.draw();
+    assert_eq!(text(&frame, line).trim(), "▾ 1 stopped");
+
+    // The search finds the other one too.
+    let state = &mut clock.window.state;
+    state.open_sidebar_search(&mut ClientShellInput::default());
+    state.insert_sidebar_search_text("asker");
+    clock.window.draw();
+    let found = clock.window.agents();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].1.ends_with(":asker"));
+
+    let state = &mut clock.window.state;
+    state.choose_superspace(None, &mut ClientShellInput::default());
+    state.overlay = None;
+    assert_eq!(clock.rows().len(), 2);
+}
+
+#[test]
 fn the_search_finds_it_and_enter_goes_to_its_pane() {
     let mut clock = Clock::new(&config(PER_HOST));
     clock.wait(RUN);

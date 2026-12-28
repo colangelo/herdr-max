@@ -29,6 +29,10 @@ pub(crate) struct ClientShellEndpoint {
     pub(super) remembered: Option<super::remembered::Remembered>,
     /// The agents that stopped here. `None` without `ui.ghosts = "all"`.
     pub(super) stopped: Option<Box<super::stopped::StoppedAgents>>,
+    /// The superspaces that hold what this machine lists.
+    pub(super) members: super::superspaces::Members,
+    /// The same for the agents that stopped.
+    pub(super) stopped_members: super::superspaces::Members,
 }
 
 pub(super) struct MachineHit {
@@ -100,6 +104,8 @@ impl ClientShellState {
                     .unwrap_or_default(),
                 remembered: previous.and_then(|endpoint| endpoint.remembered.clone()),
                 stopped: previous.and_then(|endpoint| endpoint.stopped.clone()),
+                members: Default::default(),
+                stopped_members: Default::default(),
             });
         }
 
@@ -122,6 +128,7 @@ impl ClientShellState {
                 .any(|endpoint| &endpoint.endpoint_id == endpoint_id)
         });
         self.endpoints = next;
+        self.refresh_superspaces();
     }
 
     /// The core machines herdr links, as view endpoints after the saved
@@ -150,6 +157,7 @@ impl ClientShellState {
                 ..local_endpoint()
             });
         }
+        self.refresh_superspaces();
         if !self
             .endpoints
             .iter()
@@ -192,6 +200,7 @@ impl ClientShellState {
             endpoint.remembered = None;
             endpoint.stopped = None;
         }
+        self.refresh_superspaces();
     }
 
     pub(crate) fn set_endpoint_status(
@@ -765,6 +774,7 @@ impl ClientShellState {
         endpoint.change_times = super::change_times::change_times(before, &snapshot, now);
         endpoint.snapshot_generation = generation;
         endpoint.snapshot = Some(snapshot);
+        endpoint.refresh_members(&self.config.superspaces);
         let pending_matches =
             endpoint
                 .pending_agent_view_projection
@@ -888,5 +898,7 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         link: Default::default(),
         remembered: None,
         stopped: None,
+        members: Default::default(),
+        stopped_members: Default::default(),
     }
 }

@@ -66,6 +66,10 @@ impl ClientShellState {
                 _ => None,
             },
             search_row,
+            superspaces: self
+                .config
+                .superspaces
+                .shown(!layout.mobile_header.is_empty()),
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
             active_endpoint_id: &self.active_endpoint_id,
@@ -264,6 +268,10 @@ impl ClientShellState {
                     _ => None,
                 },
                 search_row,
+                superspaces: self
+                    .config
+                    .superspaces
+                    .shown(!layout.mobile_header.is_empty()),
                 machine_diagnostics: &self.machine_diagnostics,
                 endpoints: &self.endpoints,
                 active_endpoint_id: &self.active_endpoint_id,

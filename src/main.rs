@@ -520,6 +520,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # "2 stopped". Reloads live.
 # ghosts = "off"
 
+# Show the superspaces above the spaces: named filters over the spaces and agents of
+# every machine. "all" is always first. They are the [[superspaces]] tables at the end of
+# this file, or without one, each machine. The chosen one decides what both lists, their
+# numbers and their keys have; it starts, stops and moves nothing. Reloads live.
+# superspaces = false
+
 # How priority-sorted lists (spaces, agents panel) apply reorders: "bubble"
 # holds a row in place for sort_motion_settle_ms, then moves it one position
 # per sort_motion_step_ms so the list never teleports under the cursor;
@@ -819,6 +825,19 @@ pane_history = false
 # Maximum scrollback buffer size in bytes retained per pane terminal.
 # Matches Ghostty's default scrollback-limit behavior.
 # scrollback_limit_bytes = 10000000
+
+# Superspaces, shown with ui.superspaces = true. `machine` is the name of a machine in
+# the sidebar. `folder` starts with / or ~/ and holds everything in it, on any machine,
+# and the worktrees of a repository in it. All of them add up, and `not` takes away.
+# One that cannot be read is left out, with a warning. Reloads live.
+# [[superspaces]]
+# name = "laptop"
+# machine = ["laptop"]
+#
+# [[superspaces]]
+# name = "website"
+# folder = ["~/dev/site", "~/dev/site-api"]
+# not = { folder = ["~/dev/site/old"] }
 "##;
 
 // Bundled at build time so the printed skill always matches this binary's release.

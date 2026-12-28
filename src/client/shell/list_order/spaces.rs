@@ -56,6 +56,8 @@ struct Unit<'a> {
     facts: Facts,
     key: String,
     entries: Vec<WorkspaceEntry>,
+    /// The chosen superspace holds one of its spaces.
+    held: bool,
 }
 
 /// A list in sorted order, before its motion and its numbers.
@@ -71,7 +73,17 @@ pub(in crate::client::shell) fn machine_spaces(
     config: &ClientShellConfig,
     collapsed: Option<&HashSet<String>>,
 ) -> Vec<WorkspaceEntry> {
-    let sorted = sorted_machine(Machine::alone(snapshot), config, collapsed);
+    held_spaces(snapshot, config, collapsed, None)
+}
+
+/// Those of them that a superspace holds.
+pub(in crate::client::shell) fn held_spaces(
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    collapsed: Option<&HashSet<String>>,
+    held: Option<Held<'_>>,
+) -> Vec<WorkspaceEntry> {
+    let sorted = sorted_machine(Machine::alone(snapshot, held), config, collapsed);
     let rows = shown(sorted, config).into_iter();
     rows.map(|row| row.entry).collect()
 }
@@ -91,7 +103,7 @@ impl<'a> Lists<'a> {
             let machine = self.machine(index);
             machine.is_some_and(|machine| machine.presence.looks_online())
         };
-        let own = move |index: &usize| !(merged && answers(*index));
+        let own = move |index: &usize| !(merged && answers(*index)) && self.shows(*index);
         let machines = (0..self.endpoints.len()).filter(own).map(Some);
         merged
             .then_some(None)
@@ -101,6 +113,29 @@ impl<'a> Lists<'a> {
                 machine,
                 lists: self,
             })
+    }
+
+    /// Whether the row of a machine shows. One of which the chosen superspace holds
+    /// nothing has none, but for the active one with a space numbered 0: its key
+    /// works from everywhere.
+    fn shows(&self, index: usize) -> bool {
+        let endpoint = &self.endpoints[index];
+        let Some(held) = endpoint.held(self.superspace) else {
+            return true;
+        };
+        let zero = || {
+            let name = self.config.spaces.zero.as_deref();
+            let machine = self.machine(index).filter(|_| !self.merged());
+            name.zip(machine).is_some_and(|(name, machine)| {
+                let mut spaces = machine.snapshot.workspaces.iter();
+                spaces.any(|space| {
+                    let id = &space.workspace_id;
+                    space.label == name
+                        && super::super::pins::workspace_pin(machine.snapshot, id).is_some()
+                })
+            })
+        };
+        held.some() || (&endpoint.endpoint_id == self.active_endpoint_id && zero())
     }
 
     /// The rows of the one list across machines, where the numbers say what a jump
@@ -220,6 +255,7 @@ fn sorted<'a>(
     if let Some(name) = config.spaces.zero.as_deref() {
         choose_zero(&mut units, name);
     }
+    units.retain(|unit| unit.held || unit.facts.zero);
     for (own, unit) in units.iter_mut().enumerate() {
         unit.facts.own = own as u64;
     }
@@ -369,6 +405,7 @@ fn units<'a>(
         let Some(group) = group_of(workspace, &grouped) else {
             units.push(Unit {
                 machine,
+                held: machine.holds_space(workspace),
                 facts: best.facts(&[index]),
                 key: format!("ws:{}", workspace.workspace_id),
                 entries: vec![WorkspaceEntry {
@@ -387,6 +424,10 @@ fn units<'a>(
             worktree.is_some_and(|worktree| worktree.is_linked_worktree)
         };
         let (mut children, mains): (Vec<_>, Vec<_>) = members.iter().copied().partition(linked);
+        // The main checkout stays as the head of the ones that are held.
+        let holds = |index: &usize| machine.holds_space(&snapshot.workspaces[*index]);
+        let held = members.iter().any(holds);
+        children.retain(holds);
         if closed {
             let focused = children
                 .into_iter()
@@ -396,6 +437,7 @@ fn units<'a>(
         for (at, main) in mains.into_iter().enumerate() {
             units.push(Unit {
                 machine,
+                held,
                 facts: best.facts(&members),
                 key: if at == 0 {
                     format!("space:{group}")

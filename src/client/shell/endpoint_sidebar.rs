@@ -1,4 +1,5 @@
 use super::render::{display_width, put_right_text, put_text, ShellRenderState};
+use super::superspaces::NO_SPACES;
 use super::*;
 
 fn collapsed_groups_for_endpoint<'a>(
@@ -63,7 +64,9 @@ pub(super) fn render_collapsed(
 ) {
     let palette = &config.palette;
     super::render::render_sidebar_background(buffer, area, palette);
-    let (workspace_area, divider_y, detail_area) = super::sidebar::collapsed_sidebar_sections(area);
+    let lists_area = state.render_narrow_superspace(buffer, area, config, hits);
+    let (workspace_area, divider_y, detail_area) =
+        super::sidebar::collapsed_sidebar_sections(lists_area);
     let rows = sidebar_rows(state, config);
     let lists = state.lists(None, config);
     let merged = lists.merged();
@@ -313,6 +316,7 @@ pub(super) fn render_expanded(
     let (search_row, lists) = super::sidebar_search::split_sidebar(area, state.search_row);
     hits.sidebar_search = search_row;
     super::sidebar_search::render_field(buffer, search_row, state.search, palette);
+    let lists = state.render_superspaces(buffer, lists, config, hits);
     let (workspace_area, detail_area) =
         crate::ui::expanded_sidebar_sections(lists, state.sidebar_section_split);
     hits.sidebar_section_divider =
@@ -320,8 +324,18 @@ pub(super) fn render_expanded(
     // Results are one list across the machines, under either grouping.
     let merged =
         (search.is_some() && state.endpoints.len() > 1) || state.lists(None, config).merged();
+    let rows = sidebar_rows(state, config);
+    let machines = rows.iter().filter(|row| matches!(row, Row::Endpoint(_)));
+    let machines = machines.count();
     let (header, header_count) = if let Some(search) = search {
         ("spaces", search.spaces().len())
+    } else if state.superspace().is_some() {
+        // The rows are what the superspace holds.
+        if merged {
+            ("spaces", rows.len() - machines)
+        } else {
+            ("machines", machines)
+        }
     } else if merged {
         let snapshots = state.endpoints.iter();
         let snapshots = snapshots.filter_map(|endpoint| endpoint.listed_snapshot());
@@ -354,7 +368,6 @@ pub(super) fn render_expanded(
     let reserve_space_icon = |snapshot: &crate::protocol::ClientShellSnapshot| {
         any_space_appearance || super::sidebar::has_space_appearance(snapshot)
     };
-    let rows = sidebar_rows(state, config);
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -522,6 +535,8 @@ pub(super) fn render_expanded(
     }
     if search.is_some() && rows.is_empty() {
         super::sidebar_search::render_no_match(buffer, body, palette);
+    } else if rows.is_empty() && state.superspace().is_some() {
+        super::sidebar_search::render_empty(buffer, body, NO_SPACES, palette);
     }
     // A space row is nested only under a machine's row. In the merged list the
     // online spaces come before the first one, so they start at the list edge
@@ -553,7 +568,7 @@ pub(super) fn render_expanded(
                 let status_badge = render_endpoint_row(
                     buffer,
                     rect,
-                    marker,
+                    &endpoint_row_label(marker, endpoint, state.superspace()),
                     endpoint,
                     collapsed && &endpoint.endpoint_id == state.active_endpoint_id,
                     state.machine_diagnostics,
@@ -794,21 +809,31 @@ fn active_endpoint_label<'a>(state: &'a ShellRenderState<'_>) -> &'a str {
 
 /// A machine row's text: its name and, once it has sent a snapshot, how many
 /// spaces it has, `▾ Local (13)` (fork issue 259).
-fn endpoint_row_label(marker: &str, endpoint: &ClientShellEndpoint) -> String {
-    match endpoint.listed_snapshot() {
-        Some(snapshot) => format!(
-            " {marker} {} ({})",
-            endpoint.label,
-            snapshot.workspaces.len()
-        ),
-        None => format!(" {marker} {}", endpoint.label),
-    }
+/// The name of a machine and how many of its spaces the list has.
+fn endpoint_row_label(
+    marker: &str,
+    endpoint: &ClientShellEndpoint,
+    superspace: Option<usize>,
+) -> String {
+    let Some(snapshot) = endpoint.listed_snapshot() else {
+        return format!(" {marker} {}", endpoint.label);
+    };
+    let count = match endpoint.held(superspace) {
+        Some(held) => {
+            let spaces = snapshot.workspaces.iter();
+            spaces
+                .filter(|space| held.space(&space.workspace_id))
+                .count()
+        }
+        None => snapshot.workspaces.len(),
+    };
+    format!(" {marker} {} ({count})", endpoint.label)
 }
 
 fn render_endpoint_row(
     buffer: &mut Buffer,
     rect: Rect,
-    marker: &str,
+    label: &str,
     endpoint: &ClientShellEndpoint,
     highlighted: bool,
     auth: &super::machine_diagnostics::MachineDiagnostics,
@@ -839,7 +864,7 @@ fn render_endpoint_row(
         rect.x,
         rect.y,
         rect.width.saturating_sub(signal_width.saturating_add(1)),
-        &endpoint_row_label(marker, endpoint),
+        label,
         Style::default()
             .fg(
                 if matches!(endpoint.status, ClientEndpointStatus::Disabled) {

@@ -8,6 +8,7 @@ mod model;
 mod sidebar;
 mod sound;
 mod status_order;
+mod superspaces;
 mod tab_bar;
 mod theme;
 mod window_title;
@@ -17,6 +18,7 @@ pub(crate) use self::io::{home_env, path_env};
 pub(crate) use self::model::{
     HerdrToastConfig, PaletteBusyPolicy, PaletteSendMode, RemotePrefer, TasksBackend, TasksConfig,
 };
+pub(crate) use self::superspaces::ALL_SUPERSPACE;
 
 pub use self::{
     io::{
@@ -50,6 +52,7 @@ pub use self::{
     },
     sound::SoundConfig,
     status_order::StatusOrder,
+    superspaces::{SuperspaceConfig, SuperspaceRules, SuperspacesConfig},
     tab_bar::{
         TabBarCpuMode, TabBarEntryStyle, TabBarHostStyle, TabBarRightEntryConfig, TabBarRightLook,
     },
@@ -264,6 +267,7 @@ impl Config {
             .chain(self.display_panes_diagnostic())
             .chain(self.sidebar_fog_diagnostics())
             .chain(self.inactive_pane_dim_diagnostics())
+            .chain(self.superspaces.diagnostics())
             .collect()
     }
 

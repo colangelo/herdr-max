@@ -97,6 +97,7 @@ impl ClientShellState {
             })
             .collect::<Vec<_>>();
         remote_collapsed_groups.sort_by(|left, right| left.profile_id.cmp(&right.profile_id));
+        let (superspace, superspaces_folded) = self.config.superspaces.to_save();
         let preferences = preferences::ClientChromePreferences {
             sidebar_width: self.sidebar_width_manual.then_some(self.sidebar_width),
             sidebar_section_split: self
@@ -109,6 +110,8 @@ impl ClientShellState {
                 .agent_panel_sort_manual
                 .then_some(self.config.agent_panel_sort),
             idle_agents_open: self.config.idle_agents_open,
+            superspace,
+            superspaces_folded,
             collapsed_groups,
             remote_collapsed_groups,
         };
@@ -150,6 +153,7 @@ impl ClientShellState {
                 self.set_local_config_diagnostic(self.config.local_config_diagnostic(&diagnostics));
             }
         }
+        self.refresh_superspaces();
         self.refresh_ghosts(std::time::Instant::now());
         self.reconcile_input_source();
     }
@@ -225,6 +229,7 @@ impl ClientShellConfig {
             stopped_agents_open: false,
             spaces_grouping: config.ui.spaces_grouping,
             ghosts: config.ui.ghosts,
+            superspaces: super::superspaces::Superspaces::from_config(config),
             workspace_sort: config.ui.workspace_sort,
             state_presentation: super::state_presentation::StatePresentation::from_config(config),
             status_spinner: config.ui.status_spinner,
@@ -457,6 +462,10 @@ impl ClientShellConfig {
             self.palette_send_default_mode = config.palette.send.default_mode;
             self.palette_send_busy = config.palette.send.busy;
         }
+
+        self.superspaces
+            .apply_live_config(config, !invalid_section("ui"));
+        diagnostics.extend(config.superspaces.diagnostics());
 
         if !invalid_section("ui") {
             if let Some(diagnostic) = config.invalid_sidebar_bounds_diagnostic() {

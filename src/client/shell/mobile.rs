@@ -615,6 +615,7 @@ fn mobile_items(
         fold: super::agent_fold::Fold::Off,
         stopped: super::agent_fold::Fold::Off,
         ghosts: false,
+        superspace: None,
     };
     let agents = lists.agents().rows;
     let agent_view_label = snapshot.agent_view_label.as_deref();

@@ -1,7 +1,9 @@
 //! The order of the spaces and agents lists (fork issue 633).
 //!
 //! Every list goes the same way: the [`Facts`] of a row, [`place`], the sort,
-//! the fold of the idle agents, the [motion](SortMotion), the jump numbers. What
+//! the fold of the idle agents, the [motion](SortMotion), the jump numbers. Before
+//! the sort, what the chosen [superspace](super::superspaces) does not hold is left
+//! out, and so are the stopped agents it does not hold. What
 //! comes out of [`Lists`] is what is drawn. Keys, clicks and the search read the
 //! same rows, so they cannot disagree with the screen.
 //!
@@ -13,6 +15,7 @@ use std::cmp::Reverse;
 use super::agent_fold::{Fold, Folded};
 use super::ghosts::Presence;
 use super::state_presentation::Background;
+use super::superspaces::Held;
 use super::*;
 use crate::api::schema::AgentStatus;
 use crate::config::StatusOrder;
@@ -25,7 +28,7 @@ mod spaces;
 mod tests;
 
 pub(super) use motion::SortMotion;
-pub(super) use spaces::{machine_spaces, CollapsedGroups, ListedSpace};
+pub(super) use spaces::{held_spaces, machine_spaces, CollapsedGroups, ListedSpace};
 
 /// What the lists of a window are made of.
 #[derive(Clone, Copy)]
@@ -44,6 +47,8 @@ pub(super) struct Lists<'a> {
     /// Whether the rows of a machine that is away can be ghosts. The narrow layout
     /// has none.
     pub(super) ghosts: bool,
+    /// The place of the superspace whose members are listed. `None`: everything.
+    pub(super) superspace: Option<usize>,
 }
 
 /// One machine with what it sent.
@@ -56,26 +61,39 @@ pub(super) struct Machine<'a> {
     /// When its agents changed. `None` in a list of this machine alone: there the
     /// numbers of its server say the same.
     times: Option<&'a super::change_times::ChangeTimes>,
+    /// What the chosen superspace holds of it. `None`: everything.
+    held: Option<Held<'a>>,
 }
 
 impl<'a> Machine<'a> {
-    fn alone(snapshot: &'a ClientShellSnapshot) -> Self {
+    fn alone(snapshot: &'a ClientShellSnapshot, held: Option<Held<'a>>) -> Self {
         Self {
             index: 0,
             snapshot,
             presence: Presence::Online,
             times: None,
+            held,
         }
+    }
+
+    fn holds_agent(&self, agent: &ClientShellAgent) -> bool {
+        self.held.is_none_or(|held| held.agent(&agent.pane_id))
+    }
+
+    fn holds_space(&self, workspace: &crate::protocol::ClientShellWorkspace) -> bool {
+        self.held
+            .is_none_or(|held| held.space(&workspace.workspace_id))
     }
 }
 
 impl<'a> Lists<'a> {
     /// The machine at `index`, when there is something to list of it.
     pub(super) fn machine(&self, index: usize) -> Option<Machine<'a>> {
-        if let Some(shown) = self.shown {
-            return Some(Machine::alone(shown));
-        }
         let endpoint = &self.endpoints[index];
+        let held = endpoint.held(self.superspace);
+        if let Some(shown) = self.shown {
+            return Some(Machine::alone(shown, held));
+        }
         let snapshot = if self.ghosts {
             endpoint.listed_snapshot()
         } else {
@@ -86,6 +104,7 @@ impl<'a> Lists<'a> {
             snapshot: snapshot?,
             presence: self.presence(index),
             times: Some(endpoint.listed_change_times()),
+            held,
         })
     }
 
@@ -98,20 +117,29 @@ impl<'a> Lists<'a> {
         }
     }
 
+    /// The machine at `index` with its agents that stopped.
+    pub(super) fn stopped_machine(&self, index: usize) -> Option<Machine<'a>> {
+        let endpoint = &self.endpoints[index];
+        let stopped = endpoint.stopped_rows().filter(|_| self.ghosts)?;
+        Some(Machine {
+            index,
+            snapshot: &stopped.rows.snapshot,
+            presence: Presence::Stopped,
+            times: Some(&stopped.rows.change_times),
+            held: endpoint.held_stopped(self.superspace),
+        })
+    }
+
     /// The agents that stopped, on every machine, the last one first.
     fn stopped_agents(&self) -> Vec<(Machine<'a>, &'a ClientShellAgent)> {
         let endpoints = self.endpoints.iter().enumerate();
         let mut agents = endpoints
-            .filter(|_| self.ghosts)
-            .filter_map(|(index, endpoint)| Some((index, endpoint.stopped_rows()?)))
-            .flat_map(|(index, stopped)| {
-                let machine = Machine {
-                    index,
-                    snapshot: &stopped.rows.snapshot,
-                    presence: Presence::Stopped,
-                    times: Some(&stopped.rows.change_times),
-                };
+            .filter_map(|(index, endpoint)| {
+                Some((self.stopped_machine(index)?, endpoint.stopped_rows()?))
+            })
+            .flat_map(|(machine, stopped)| {
                 let agents = machine.snapshot.agents.iter();
+                let agents = agents.filter(move |agent| machine.holds_agent(agent));
                 agents.map(move |agent| (stopped.since(&agent.pane_id), (machine, agent)))
             })
             .collect::<Vec<_>>();
@@ -328,6 +356,7 @@ impl ClientShellState {
                 self.config.stopped_fold()
             },
             ghosts: !narrow,
+            superspace: self.shown_superspace(),
         }
     }
 

@@ -130,6 +130,21 @@ The open pane while its machine is away, under `ui.ghosts`. Same origin as the g
   an overlay covers it. It takes the place of the `reconnecting` banner.
 - A pane too small for the box is only dim.
 
+## Superspaces
+
+The header above the spaces under `ui.superspaces`. Same origin as the ghosts.
+
+- The title ` ▾ superspaces (3)` looks like a section header, or bold `accent` with colour bars. One line each follows,
+  then a blank row. `all` is always the first line.
+- **A line:** ` › website        2 blocked  4`. The name is `subtext0`, the number of agents dim and right-aligned.
+  What waits is bold in the colour of the blocked state; `3 away` is dim.
+- **Chosen:** `›` and the name in bold `accent`, on the background of an active row.
+- **The open pane** is elsewhere: a dim `◆` in front of the lines that hold it.
+- **Folded:** ` ▸ website 4`, in `accent`, with `2 blocked elsewhere` at the right end, or `+2 blocked` or `+2` when
+  the row is narrow.
+- **Collapsed sidebar:** `›w` in `accent`, only while a superspace filters the lists.
+- The whole row takes the click.
+
 ## Search field
 
 The field on top of the sidebar, under `ui.sidebar_search` or while it is in use. Origin:

@@ -288,6 +288,8 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) search: Option<&'a super::sidebar_search::SidebarSearch>,
     /// The sidebar gives its first row to the search field.
     pub(super) search_row: bool,
+    /// The superspaces, when this window has a header for them.
+    pub(super) superspaces: Option<&'a super::superspaces::Superspaces>,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
     /// The notification the tab bar's `notification` entry shows, if any.
@@ -342,7 +344,50 @@ impl<'a> ShellRenderState<'a> {
                 config.stopped_fold()
             },
             ghosts: true,
+            superspace: self.superspace(),
         }
+    }
+
+    /// Draws the superspaces on top of `sidebar`. Returns what is left for the lists.
+    pub(super) fn render_superspaces(
+        &self,
+        buffer: &mut Buffer,
+        sidebar: Rect,
+        config: &ClientShellConfig,
+        hits: &mut ShellHitMap,
+    ) -> Rect {
+        use super::superspaces::header;
+        let (header, lists) = header::split(sidebar, self.superspaces);
+        if let Some(superspaces) = self.superspaces {
+            let active = self.active_endpoint_id;
+            hits.superspaces =
+                header::render(buffer, header, superspaces, self.endpoints, active, config);
+        }
+        lists
+    }
+
+    /// Draws the row of the collapsed sidebar that says that a superspace filters its
+    /// lists. Returns what is left for them.
+    pub(super) fn render_narrow_superspace(
+        &self,
+        buffer: &mut Buffer,
+        sidebar: Rect,
+        config: &ClientShellConfig,
+        hits: &mut ShellHitMap,
+    ) -> Rect {
+        let superspaces = self.superspaces.filter(|_| self.superspace().is_some());
+        let Some(superspaces) = superspaces.filter(|_| sidebar.height > 1) else {
+            return sidebar;
+        };
+        let row = Rect::new(sidebar.x, sidebar.y, sidebar.width.saturating_sub(1), 1);
+        super::superspaces::header::render_narrow(buffer, row, superspaces, self.endpoints, config);
+        hits.superspaces.unfold = row;
+        Rect::new(sidebar.x, sidebar.y + 1, sidebar.width, sidebar.height - 1)
+    }
+
+    /// The superspace that filters the lists.
+    pub(super) fn superspace(&self) -> Option<usize> {
+        self.superspaces?.chosen()
     }
 
     /// The search field while a query filters the lists: they show its results.
@@ -405,16 +450,7 @@ pub(super) fn render_shell(
                 );
             }
         } else if state.sidebar_collapsed {
-            render_collapsed_sidebar(
-                buffer,
-                layout.sidebar,
-                snapshot,
-                state.lists(Some(snapshot), config),
-                state
-                    .selected_workspace_id
-                    .map(|target| target.workspace_id.as_str()),
-                &mut hits,
-            );
+            render_collapsed_sidebar(buffer, layout.sidebar, snapshot, config, &state, &mut hits);
         } else {
             render_sidebar(
                 buffer,
@@ -464,6 +500,7 @@ pub(super) fn render_shell(
         hits.agent_header = Rect::default();
         hits.idle_agents = Rect::default();
         hits.stopped_agents = Rect::default();
+        hits.superspaces = Default::default();
         hits.new_workspace = Rect::default();
         hits.machines.clear();
         hits.workspaces.clear();

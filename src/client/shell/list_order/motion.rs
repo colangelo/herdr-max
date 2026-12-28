@@ -68,6 +68,12 @@ impl SortMotion {
         }
     }
 
+    /// Shows every list in its sorted order now.
+    pub(in crate::client::shell) fn restart(&mut self) {
+        self.engines.clear();
+        self.deadline = None;
+    }
+
     pub(super) fn is_on(&self) -> bool {
         self.timing.is_some()
     }
