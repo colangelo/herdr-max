@@ -196,6 +196,26 @@ const INTERACTIVE_RENDER_WINDOW: Duration = Duration::from_millis(32);
 // Headless server
 // ---------------------------------------------------------------------------
 
+/// How long after a keystroke or paste a pane counts as used by a person.
+const PERSON_TYPES_WINDOW: Duration = Duration::from_secs(60);
+
+/// A person typed in this pane in the last minute.
+fn person_types_here(
+    terminal: &crate::terminal::TerminalState,
+    runtime: &crate::terminal::TerminalRuntime,
+) -> bool {
+    let Some(typed_at) = crate::terminal::pane_last_human_input_at_ms(terminal, Some(runtime))
+        .and_then(|ms| u64::try_from(ms).ok())
+    else {
+        return false;
+    };
+    let typed_at = std::time::UNIX_EPOCH + Duration::from_millis(typed_at);
+    // A stamp ahead of the clock was set just now.
+    std::time::SystemTime::now()
+        .duration_since(typed_at)
+        .map_or(true, |age| age < PERSON_TYPES_WINDOW)
+}
+
 struct AltScreenReadSpec {
     terminal_id: crate::terminal::TerminalId,
     lines: usize,
@@ -2793,17 +2813,29 @@ impl HeadlessServer {
             .terminals
             .values()
             .find(|terminal| terminal.id.as_str() == target.terminal_id)?;
-        if terminal.effective_known_agent().is_none()
-            || terminal.state == crate::detect::AgentState::Idle
+        terminal.effective_known_agent()?;
+        let runtime = self.app.terminal_runtimes.get(&terminal.id)?;
+        let idle = terminal.state == crate::detect::AgentState::Idle;
+        if idle
+            && (runtime.wheel_routing() != Some(crate::pane::WheelRouting::MouseReport)
+                || !person_types_here(terminal, runtime))
         {
             return None;
         }
-        let runtime = self.app.terminal_runtimes.get(&terminal.id)?;
         let (screen, snapshot) = runtime.screen_text_snapshot()?;
         if screen != crate::ghostty::ActiveScreen::Alternate
             || snapshot.rows.len() >= requested.min(1000) as usize
         {
             return None;
+        }
+        if idle {
+            return Some(api::schema::ErrorBody {
+                code: "agent_in_use".into(),
+                message: format!(
+                    "cannot read {requested} lines from {} now: a person typed there in the last minute, and its alternate-screen history can only be captured by scrolling the view. Wait and retry, or use --source visible",
+                    params.target
+                ),
+            });
         }
         let status = crate::detect::manifest::agent_state_label(terminal.state);
         Some(api::schema::ErrorBody {
@@ -2815,6 +2847,9 @@ impl HeadlessServer {
         })
     }
 
+    /// A read may scroll an idle agent to collect older rows only when the
+    /// caller asked for a number of lines, and nobody typed there lately: the
+    /// scroll moves the view of whoever looks at the pane (fork issue 641).
     fn alt_screen_read_spec(&self, request: &api::schema::Request) -> Option<AltScreenReadSpec> {
         use api::schema::{Method, ReadFormat, ReadIntent, ReadSource};
 
@@ -2838,7 +2873,7 @@ impl HeadlessServer {
         {
             return None;
         }
-        let lines = lines.unwrap_or(80).min(1000) as usize;
+        let lines = lines?.min(1000) as usize;
         if lines == 0
             || self
                 .terminal_attach_owners
@@ -2863,7 +2898,9 @@ impl HeadlessServer {
             return None;
         }
         let runtime = self.app.terminal_runtimes.get(&terminal.id)?;
-        if runtime.wheel_routing() != Some(crate::pane::WheelRouting::MouseReport) {
+        if runtime.wheel_routing() != Some(crate::pane::WheelRouting::MouseReport)
+            || person_types_here(terminal, runtime)
+        {
             return None;
         }
         let (screen, initial, content_seq) = runtime.screen_text_snapshot_with_seq()?;

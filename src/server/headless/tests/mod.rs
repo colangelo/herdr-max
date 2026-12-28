@@ -4653,6 +4653,104 @@ fn explicit_agent_history_read_requires_idle_on_alternate_screen() {
 }
 
 #[test]
+fn only_a_read_that_asks_for_lines_scrolls_an_idle_agent_and_never_under_a_typing_person() {
+    use api::schema::{Method, ReadFormat, ReadIntent, ReadSource};
+
+    with_terminal_session_test_server(|server, terminal_id, _, public_pane_id| {
+        let terminal = server
+            .app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("terminal");
+        terminal.detected_agent = Some(crate::detect::Agent::Claude);
+        terminal.state = crate::detect::AgentState::Idle;
+        server.app.terminal_runtimes.insert(
+            terminal_id.clone(),
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(
+                80,
+                24,
+                b"\x1b[?1049h\x1b[?1000h\x1b[?1006hidle",
+            ),
+        );
+        let agent_read = |lines| api::schema::Request {
+            id: "read".into(),
+            method: Method::AgentRead(api::schema::AgentReadParams {
+                target: public_pane_id.clone(),
+                source: ReadSource::Recent,
+                lines,
+                format: ReadFormat::Text,
+                strip_ansi: true,
+                strip_dim: false,
+            }),
+        };
+        let pane_read = |lines| api::schema::Request {
+            id: "read".into(),
+            method: Method::PaneRead(api::schema::PaneReadParams {
+                pane_id: public_pane_id.clone(),
+                source: ReadSource::Recent,
+                lines,
+                format: ReadFormat::Text,
+                strip_ansi: true,
+                strip_dim: false,
+                intent: ReadIntent::Interactive,
+            }),
+        };
+
+        for (request, scrolls) in [
+            (agent_read(None), false),
+            (pane_read(None), false),
+            (agent_read(Some(20)), false),
+            (agent_read(Some(200)), true),
+            (pane_read(Some(200)), true),
+        ] {
+            assert_eq!(server.alt_screen_read_spec(&request).is_some(), scrolls);
+            assert_eq!(server.agent_read_not_idle_error(&request), None);
+        }
+
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_millis(),
+        )
+        .expect("time in range");
+        let typed_at = |server: &mut HeadlessServer, ms| {
+            server
+                .app
+                .state
+                .terminals
+                .get_mut(&terminal_id)
+                .expect("terminal")
+                .restored_last_human_input_at_ms = Some(ms);
+        };
+
+        typed_at(server, now - 5_000);
+        for request in [agent_read(Some(200)), pane_read(Some(200))] {
+            assert!(server.alt_screen_read_spec(&request).is_none());
+        }
+        let error = server
+            .agent_read_not_idle_error(&agent_read(Some(200)))
+            .expect("a read that cannot get its lines says so");
+        assert_eq!(error.code, "agent_in_use");
+        assert_eq!(server.agent_read_not_idle_error(&agent_read(None)), None);
+        assert_eq!(
+            server.agent_read_not_idle_error(&agent_read(Some(20))),
+            None
+        );
+
+        typed_at(server, now - 120_000);
+        assert!(server
+            .alt_screen_read_spec(&agent_read(Some(200)))
+            .is_some());
+        assert_eq!(
+            server.agent_read_not_idle_error(&agent_read(Some(200))),
+            None
+        );
+    });
+}
+
+#[test]
 fn terminal_attach_disconnect_restores_client_shell_pane_size() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
