@@ -480,6 +480,8 @@ impl ClientShellState {
         } else if let Some((_, page)) = more {
             self.config.superspaces.page = Some(page);
             outcome.repaint = true;
+        } else if contains(hits.add, point) {
+            self.open_add_machine(outcome);
         } else if contains(hits.fold, point) {
             self.toggle_superspaces(outcome);
         } else {

@@ -33,6 +33,7 @@ mod handshake;
 mod image_files;
 mod input;
 mod loop_config;
+mod machine_setup;
 mod notifications;
 mod own_config;
 mod quiet_reconnect;
@@ -931,6 +932,9 @@ async fn run_client_loop(
     #[cfg(windows)]
     let mut stdin_open = true;
     while !should_quit.load(Ordering::Acquire) {
+        if let Some(shell) = state.shell.as_mut() {
+            machine_setup::start(shell.take_machine_requests(), &event_tx);
+        }
         if pending_activation.is_none() {
             if let Some(reload) = pending_catalog.take() {
                 match reload {
@@ -1107,6 +1111,28 @@ async fn run_client_loop(
                 }
             }
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
+            ClientLoopEvent::Machine(event) => {
+                let Some(shell) = state.shell.as_mut() else {
+                    continue;
+                };
+                let outcome = shell.handle_machine_event(event);
+                let frame = outcome
+                    .repaint
+                    .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
+                    .flatten();
+                if finish_client_shell_input(
+                    &mut state,
+                    outcome,
+                    frame,
+                    &mut write_stream,
+                    &mut pending_activation,
+                    &mut endpoint_commands,
+                    &mut prefix_input_source,
+                    &mut scheduled_activation,
+                )? {
+                    return Ok(());
+                }
+            }
             // A core machine listed after the client started, or one no
             // longer listed (PR D's second read, item 3).
             #[cfg(unix)]

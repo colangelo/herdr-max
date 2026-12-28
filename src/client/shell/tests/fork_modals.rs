@@ -815,10 +815,19 @@ fn snapshot_global_menu_highlights_only_the_label() {
     let frame = state.compose(106, 30).expect("frame");
     let rows = frame_rows(&frame);
     let x = launcher.right().saturating_sub(17).min(106 - 17);
-    let y = launcher.y.saturating_sub(6);
+    let y = launcher.y.saturating_sub(7);
     assert_eq!(
-        region(&rows, Rect::new(x, y, 17, 6)),
-        framed(15, &[" settings", " keybinds", " reload config", " detach"])
+        region(&rows, Rect::new(x, y, 17, 7)),
+        framed(
+            15,
+            &[
+                " settings",
+                " keybinds",
+                " reload config",
+                " add machine",
+                " detach"
+            ]
+        )
     );
     let p = &state.config.palette;
     let color = crate::protocol::color_to_u32;
@@ -842,12 +851,12 @@ fn global_menu_moves_on_every_shared_chord() {
     let ctrl = KeyModifiers::CONTROL;
     let none = KeyModifiers::empty();
     for (code, modifiers, expected) in [
-        (KeyCode::End, none, 3),
-        (KeyCode::Char('u'), ctrl, 1),
-        (KeyCode::Char('d'), ctrl, 3),
-        (KeyCode::Char('p'), ctrl, 2),
-        (KeyCode::Char('k'), none, 1),
-        (KeyCode::Char('n'), ctrl, 2),
+        (KeyCode::End, none, 4),
+        (KeyCode::Char('u'), ctrl, 2),
+        (KeyCode::Char('d'), ctrl, 4),
+        (KeyCode::Char('p'), ctrl, 3),
+        (KeyCode::Char('k'), none, 2),
+        (KeyCode::Char('n'), ctrl, 3),
         (KeyCode::Home, none, 0),
     ] {
         key(&mut state, code, modifiers);

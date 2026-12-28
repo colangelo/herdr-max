@@ -664,6 +664,7 @@ impl ClientShellState {
                 | Some(ClientShellOverlay::Palette(_))
                 | Some(ClientShellOverlay::SidebarSearch(_))
                 | Some(ClientShellOverlay::SuperspacePicker(_))
+                | Some(ClientShellOverlay::AddMachine(_))
                 | Some(ClientShellOverlay::TodoEdit(_))
                 | Some(ClientShellOverlay::WorktreeCreate(
                     ClientWorktreeCreateOverlay {

@@ -275,6 +275,10 @@ impl ClientShellState {
                 if self.superspace_action(action, outcome) {
                     return;
                 }
+                if action == crate::input::KeybindAction::AddMachine {
+                    self.open_add_machine(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::SidebarSearch {
                     self.open_sidebar_search(outcome);
                     return;

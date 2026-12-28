@@ -16,6 +16,8 @@ const OPEN_ROWS: u16 = 10;
 const CHOSEN: &str = "›";
 /// The open pane is here, and not in the chosen superspace.
 const PANE_HERE: &str = "◆";
+/// What adds a machine, at the right end of the title: the first that fits.
+const ADD: [&str; 2] = ["+ machine", "+"];
 /// What a name keeps of its cells when there is little room.
 const NAME: u16 = 8;
 
@@ -30,6 +32,8 @@ pub(in crate::client::shell) struct HeaderHits {
     pub(in crate::client::shell) lines: Vec<(Rect, Option<usize>)>,
     /// Turns to this page.
     pub(in crate::client::shell) more: Option<(Rect, usize)>,
+    /// Opens the form that adds a machine.
+    pub(in crate::client::shell) add: Rect,
     /// Opens the collapsed sidebar, where the header is.
     pub(in crate::client::shell) unfold: Rect,
 }
@@ -299,6 +303,18 @@ pub(in crate::client::shell) fn render(
         &label,
         accent,
     );
+    if search.is_none() && config.has_saved_machines() {
+        // Not without a blank between it and the title.
+        let room = area.width.saturating_sub(2 + display_width(&label) + 1);
+        let fits = ADD.into_iter().find(|add| display_width(add) <= room);
+        if let Some(add) = fits {
+            let width = display_width(add);
+            hits.add = Rect::new(area.right() - width, area.y, width, 1);
+            let green = Style::default().fg(palette.green);
+            let green = green.add_modifier(Modifier::BOLD);
+            put_text(buffer, hits.add.x, area.y, width, add, green);
+        }
+    }
     let mut at = 1;
     for place in page.lines {
         let rect = row(at);

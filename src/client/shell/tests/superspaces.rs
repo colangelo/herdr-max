@@ -300,7 +300,7 @@ fn a_line_says_how_many_agents_there_are_and_who_waits() {
     assert_eq!(
         header(&mut window),
         [
-            " ▾ superspaces (2)",
+            " ▾ superspaces (2)        + machine",
             " › all                 1 blocked  7",
             "   site                           2",
             "   lab                 1 blocked  4",
@@ -311,7 +311,7 @@ fn a_line_says_how_many_agents_there_are_and_who_waits() {
     assert_eq!(
         header(&mut window),
         [
-            " ▾ superspaces (2)",
+            " ▾ superspaces (2)        + machine",
             " ◆ all                 1 blocked  7",
             " › site                           2",
             "   lab                 1 blocked  4",

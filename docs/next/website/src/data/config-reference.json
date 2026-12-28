@@ -770,6 +770,12 @@
           "description": "Choose `all`, so that the lists show everything, e.g. \"alt+0\". Unset by default."
         },
         {
+          "key": "keys.add_machine",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Open the form that adds another computer to this window over SSH. A window started with `--remote` shows a notice instead. Unset by default."
+        },
+        {
           "key": "keys.remote_image_paste",
           "type": "string",
           "default": "\"ctrl+v\"",

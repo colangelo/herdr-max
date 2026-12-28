@@ -51,6 +51,21 @@ A key without the prefix can open it too, next to the default: `sidebar_search =
 
 A result on a machine that is not connected comes last. The selection skips it, and a click on it shows the state of the machine instead of going there. The panes stay on screen and up to date while you search. When the sidebar is collapsed or hidden, or on a narrow screen, the key opens the session navigator (`prefix+g`) instead. To keep the field on screen, see [Sidebar search](/docs/configuration/#sidebar-search).
 
+### Add a machine
+
+`add_machine` opens the form that adds another computer to this window. It is unset by default:
+
+```toml
+[keys]
+add_machine = "prefix+ctrl+a"
+```
+
+- `Tab`/`Shift+Tab` move between the fields. `Enter` goes to the next one, and in the last one it adds the machine.
+- In the address `Up`/`Down` or `ctrl+p`/`ctrl+n` move through the hosts of your SSH config, and `Enter` takes the marked one.
+- `Esc` stops a connection that is being made, goes back from a result, and closes the form.
+
+See [Add a machine](/docs/connecting-machines/#in-the-window) for what it does. In a window started with `--remote` the key shows a notice.
+
 ### Superspaces
 
 With [`ui.superspaces`](/docs/configuration/#superspaces) on, these keys choose a superspace. All of them are unset by default:

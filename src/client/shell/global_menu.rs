@@ -22,6 +22,7 @@ pub(super) fn global_menu_item_has_badge(
 
 pub(super) fn global_menu_items(
     snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
 ) -> Vec<(&'static str, ClientGlobalMenuAction)> {
     let mut items = vec![
         (
@@ -39,6 +40,12 @@ pub(super) fn global_menu_items(
     ];
     if snapshot.update_available.is_some() {
         items.push(("update ready", ClientGlobalMenuAction::Update));
+    }
+    if config.has_saved_machines() {
+        items.push((
+            "add machine",
+            ClientGlobalMenuAction::Binding(crate::input::KeybindAction::AddMachine),
+        ));
     }
     items.push((
         "detach",
@@ -63,7 +70,7 @@ impl ClientShellState {
         let item_count = self
             .snapshot
             .as_deref()
-            .map(global_menu_items)
+            .map(|snapshot| global_menu_items(snapshot, &self.config))
             .map_or(0, |items| items.len());
         let Some(ClientShellOverlay::GlobalMenu(menu)) = self.overlay.as_mut() else {
             return;
@@ -80,7 +87,7 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         let Some(action) = self.snapshot.as_deref().and_then(|snapshot| {
-            global_menu_items(snapshot)
+            global_menu_items(snapshot, &self.config)
                 .get(index)
                 .map(|(_, action)| *action)
         }) else {

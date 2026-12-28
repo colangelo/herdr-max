@@ -829,6 +829,9 @@ impl ClientShellState {
             Some(ClientShellOverlay::SuperspacePicker(_)) => {
                 return self.route_superspace_picker_mouse(mouse, outcome);
             }
+            Some(ClientShellOverlay::AddMachine(_)) => {
+                return self.route_add_machine_mouse(mouse, outcome);
+            }
             _ => {}
         }
         if matches!(

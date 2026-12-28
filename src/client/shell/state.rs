@@ -211,6 +211,7 @@ pub(super) struct ShellHitMap {
     pub(super) todo_edit: Option<super::todo_edit::TodoEditLayout>,
     pub(super) move_picker: Option<super::move_picker::MovePickerLayout>,
     pub(super) superspace_picker: super::superspaces::picker::PickerHits,
+    pub(super) add_machine: super::add_machine::AddMachineHits,
     pub(super) palette: Option<super::palette::PaletteLayout>,
     pub(super) todo_board_layout: Option<super::todo_board::TodoBoardLayout>,
     pub(super) work_panel: Option<super::work_panel::WorkPanelLayout>,
@@ -422,6 +423,7 @@ pub(super) enum ClientShellOverlayKind {
     SpaceAppearance,
     SidebarSearch,
     SuperspacePicker,
+    AddMachine,
 }
 
 #[derive(Debug)]
@@ -847,6 +849,8 @@ pub(super) enum ClientShellOverlay {
     /// The search field on top of the sidebar, in use (fork issue 547).
     SidebarSearch(super::sidebar_search::SidebarSearch),
     SuperspacePicker(super::superspaces::picker::SuperspacePicker),
+    /// The form that adds a machine to this window (fork issue 653).
+    AddMachine(Box<super::add_machine::AddMachineOverlay>),
 }
 
 impl ClientShellOverlay {
@@ -875,6 +879,7 @@ impl ClientShellOverlay {
             Self::SpaceAppearance(_) => ClientShellOverlayKind::SpaceAppearance,
             Self::SidebarSearch(_) => ClientShellOverlayKind::SidebarSearch,
             Self::SuperspacePicker(_) => ClientShellOverlayKind::SuperspacePicker,
+            Self::AddMachine(_) => ClientShellOverlayKind::AddMachine,
         }
     }
 }
@@ -1246,6 +1251,8 @@ pub(crate) struct ClientShellState {
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
     pub(super) reveal_navigation_workspace: bool,
     pub(super) overlay: Option<ClientShellOverlay>,
+    /// What the add-machine form asks the client loop to do.
+    pub(super) machine_requests: Vec<crate::client::machine_setup::MachineRequest>,
     pub(super) shown_panes: super::last_pane::ShownPanes,
     pub(super) superspace_panes: super::superspaces::panes::SuperspacePanes,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
@@ -1483,6 +1490,7 @@ impl ClientShellState {
             pending_workspace_highlight: None,
             reveal_navigation_workspace: false,
             overlay,
+            machine_requests: Vec::new(),
             shown_panes: Default::default(),
             superspace_panes: Default::default(),
             pane_mouse_gesture: None,
@@ -1705,10 +1713,12 @@ impl ClientShellState {
         self.endpoint_error_deadline = None;
         self.navigate_workspace_id = None;
         self.pending_workspace_highlight = None;
-        self.overlay = self
-            .config
-            .startup_onboarding
-            .then_some(ClientShellOverlay::Onboarding);
+        // The add-machine form is about the window, not about the machine it shows.
+        self.overlay = match self.config.startup_onboarding {
+            true => Some(ClientShellOverlay::Onboarding),
+            false => (self.overlay.take())
+                .filter(|overlay| matches!(overlay, ClientShellOverlay::AddMachine(_))),
+        };
         self.pane_mouse_gesture = None;
         self.link_hover = None;
         self.url_click_consumes_until_up = false;

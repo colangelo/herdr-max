@@ -334,6 +334,11 @@ pub(crate) fn command_table(
                     "switch to superspace all",
                 ),
                 act(
+                    KeybindAction::AddMachine,
+                    binding_label(&keybinds.add_machine),
+                    "add a machine",
+                ),
+                act(
                     KeybindAction::NewTab,
                     binding_label(&keybinds.new_tab),
                     "new tab",

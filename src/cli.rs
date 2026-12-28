@@ -38,6 +38,7 @@ mod completion;
 pub(crate) mod fork_help;
 mod integration;
 mod machine;
+pub(crate) use machine::{interactive_arguments, open_add_machine_tab};
 pub(crate) mod notification;
 pub(crate) mod pane;
 pub(crate) mod plugin;

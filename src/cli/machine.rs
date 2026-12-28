@@ -6,7 +6,13 @@ use crossterm::style::{Attribute, SetAttribute};
 use crossterm::{cursor, execute, terminal};
 use serde::Serialize;
 
-use crate::client::endpoint::{EndpointCatalog, ProfileId, MAX_LABEL_BYTES};
+use crate::client::endpoint::{
+    default_label, EndpointCatalog, NewMachine, ProfileId, SaveError, MAX_LABEL_BYTES,
+};
+
+mod add_tab;
+use add_tab::ADD_MACHINE_TAB_ENV_VAR;
+pub(crate) use add_tab::{interactive_arguments, open_add_machine_tab};
 
 const HELP: &str = "Usage:
   herdr machine list [--json]
@@ -60,7 +66,7 @@ pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
         Some("list") => list(&args[1..]),
         Some("status") => status(&args[1..]),
         Some("reconnect") => reconnect(&args[1..]),
-        Some("add") => add(&args[1..]),
+        Some("add") => add_and_wait(&args[1..]),
         Some("rename") => rename(&args[1..]),
         Some("remove") => remove(&args[1..]),
         Some("enable") => set_enabled(&args[1..], true),
@@ -306,27 +312,6 @@ fn parse_add_args(args: &[String]) -> Result<AddArgs, String> {
     })
 }
 
-/// Names the machine after the SSH host, plus the session when it is not the default.
-fn default_label(target: &str, session: &str) -> String {
-    let url = target
-        .strip_prefix("ssh://")
-        .map(|authority| authority.trim_end_matches('/'));
-    let authority = url.unwrap_or(target);
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = match (url, host.strip_prefix('[')) {
-        (Some(_), Some(bracketed)) => bracketed.split_once(']').map_or(host, |(ip, _)| ip),
-        (Some(_), None) => host.split_once(':').map_or(host, |(host, _)| host),
-        (None, _) => host,
-    };
-    if session == crate::session::DEFAULT_SESSION_NAME {
-        host.to_owned()
-    } else {
-        format!("{host}/{session}")
-    }
-}
-
 fn check_default_label(catalog: &EndpointCatalog, label: &str) -> Result<(), String> {
     if label.len() > MAX_LABEL_BYTES {
         return Err(format!(
@@ -339,6 +324,21 @@ fn check_default_label(catalog: &EndpointCatalog, label: &str) -> Result<(), Str
         ));
     }
     Ok(())
+}
+
+/// `add`, and in the tab that the add-machine form opened for it, a last line that
+/// waits: the tab closes with this program, and what it said with it.
+fn add_and_wait(args: &[String]) -> std::io::Result<i32> {
+    if std::env::var_os(ADD_MACHINE_TAB_ENV_VAR).is_none() || !std::io::stdin().is_terminal() {
+        return add(args);
+    }
+    let status = add(args).unwrap_or_else(|error| {
+        named_eprintln!("error: {error}");
+        1
+    });
+    eprint!("\nPress Enter to close this tab. ");
+    let _ = std::io::stdin().read_line(&mut String::new());
+    Ok(status)
 }
 
 fn add(args: &[String]) -> std::io::Result<i32> {
@@ -376,60 +376,40 @@ fn add(args: &[String]) -> std::io::Result<i32> {
         };
     let label_is_default = label.is_none();
     let label = label.unwrap_or_else(|| default_label(&target, &session));
-    let mut catalog = load_catalog()?;
-    if label_is_default {
-        if let Err(error) = check_default_label(&catalog, &label) {
-            named_eprintln!("error: {error}");
-            return Ok(2);
-        }
-    }
-    match catalog.add_ssh(label.clone(), &target, session.clone()) {
-        Ok(_) => {}
-        Err(error) => {
-            named_eprintln!("error: {error}");
-            return Ok(2);
-        }
+    let machine = NewMachine {
+        target,
+        label,
+        session,
+    };
+    let accept = |catalog: &EndpointCatalog| match label_is_default {
+        true => check_default_label(catalog, &machine.label),
+        false => Ok(()),
+    };
+    let catalog = load_catalog()?;
+    if let Err(error) = accept(&catalog).and_then(|()| machine.fits(&catalog)) {
+        named_eprintln!("error: {error}");
+        return Ok(2);
     }
     let metadata = match setup
         .map(Ok)
-        .unwrap_or_else(|| crate::remote::SavedSshSetup::connect(&target))
-        .and_then(|setup| setup.prepare(&session))
+        .unwrap_or_else(|| crate::remote::SavedSshSetup::connect(&machine.target))
+        .and_then(|setup| setup.prepare(&machine.session))
     {
         Ok(metadata) => metadata,
         Err(error) => {
             named_eprintln!("error: {error}; machine was not saved");
-            crate::remote::print_saved_ssh_error_hint(&error, &target);
+            crate::remote::print_saved_ssh_error_hint(&error, &machine.target);
             return Ok(1);
         }
     };
-    // Setup can wait for human approval. Do not overwrite catalog edits made meanwhile.
-    let mut catalog = load_catalog().map_err(|error| {
-        std::io::Error::other(format!(
-            "remote prepared, but machine was not saved: {error}"
-        ))
-    })?;
-    if label_is_default {
-        if let Err(error) = check_default_label(&catalog, &label) {
+    let id = match machine.save(metadata, accept) {
+        Ok(id) => id,
+        Err(SaveError::Refused(error)) => {
             named_eprintln!("error: {error}; machine was not saved");
             return Ok(2);
         }
-    }
-    let id = match catalog.add_ssh(label, &target, &session) {
-        Ok(id) => id,
-        Err(error) => {
-            named_eprintln!("error: {error}");
-            return Ok(2);
-        }
+        Err(SaveError::Failed(error)) => return Err(error),
     };
-    store_catalog(&catalog).map_err(|error| {
-        std::io::Error::other(format!(
-            "remote prepared, but machine was not saved: {error}"
-        ))
-    })?;
-    if let Some(metadata) = metadata {
-        crate::client::endpoint::SshMetadataCache::new(id.as_str(), &target, &session)?
-            .store(&metadata);
-    }
     named_println!("Saved SSH machine {id}. Remote server is ready.");
     named_println!("Open Herdr clients connect automatically.");
     Ok(0)

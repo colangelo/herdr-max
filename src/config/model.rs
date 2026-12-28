@@ -887,6 +887,8 @@ pub struct KeysConfig {
     pub switch_superspace: BindingConfig,
     /// Choose `all`, so that the lists show everything. Unset by default.
     pub switch_superspace_all: BindingConfig,
+    /// Open the form that adds a machine to this window. Unset by default.
+    pub add_machine: BindingConfig,
     /// Sends a clipboard image to the open pane when that pane is on another machine. Default: "ctrl+v".
     pub remote_image_paste: String,
     /// Create a new tab in the active workspace. Default: "prefix+c"
@@ -1110,6 +1112,8 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     switch_superspace_all: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    add_machine: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     remote_image_paste: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     new_tab: Option<BindingConfig>,
@@ -1310,6 +1314,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(next_superspace);
         apply_field!(switch_superspace);
         apply_field!(switch_superspace_all);
+        apply_field!(add_machine);
         apply_field!(remote_image_paste);
         apply_field!(new_tab);
         apply_field!(rename_tab);
@@ -1455,6 +1460,7 @@ impl KeysConfig {
         copy_effective_action_field!(next_superspace, keybinds.next_superspace);
         copy_effective_indexed_field!(switch_superspace, keybinds.switch_superspace);
         copy_effective_action_field!(switch_superspace_all, keybinds.switch_superspace_all);
+        copy_effective_action_field!(add_machine, keybinds.add_machine);
         copy_user_field!(remote_image_paste);
         copy_effective_action_field!(new_tab, keybinds.new_tab);
         copy_effective_action_field!(rename_tab, keybinds.rename_tab);
@@ -2271,6 +2277,7 @@ impl Default for KeysConfig {
             next_superspace: BindingConfig::empty(),
             switch_superspace: BindingConfig::empty(),
             switch_superspace_all: BindingConfig::empty(),
+            add_machine: BindingConfig::empty(),
             remote_image_paste: "ctrl+v".into(),
             new_tab: BindingConfig::one("prefix+c"),
             rename_tab: BindingConfig::one("prefix+shift+t"),

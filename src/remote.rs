@@ -8,6 +8,7 @@ mod restart_policy;
 mod saved;
 #[cfg(unix)]
 mod ssh_agent;
+mod ssh_hosts;
 
 pub(crate) use args::*;
 pub(crate) use attach::*;
@@ -18,6 +19,7 @@ pub(crate) use far_text::{far_line, far_text};
 pub(crate) use far_text::{json_line, json_pretty, visible_line};
 pub(crate) use host::run_remote_client_bridge;
 pub(crate) use saved::*;
+pub(crate) use ssh_hosts::configured_ssh_hosts;
 
 pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {
     match args {
@@ -169,7 +171,7 @@ fn ssh_check_command(target: &str) -> String {
     format!("ssh {}", shell_quote(target))
 }
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     if !value.is_empty()
         && value.chars().all(|ch| {
             ch.is_ascii_alphanumeric()

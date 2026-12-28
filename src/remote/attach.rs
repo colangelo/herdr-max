@@ -29,6 +29,9 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+mod unattended;
+pub(crate) use unattended::{prepare_saved_ssh_unattended, PersonNeeded, UnattendedError};
+
 const BRIDGE_ACCEPT_POLL: Duration = Duration::from_millis(50);
 const BRIDGE_IO_POLL: Duration = Duration::from_millis(1);
 const BRIDGE_SOCKET_PERMISSION_MODE: u32 = 0o600;
@@ -243,44 +246,51 @@ impl SavedSshSetup {
             true,
         )?;
 
-        // The bridge already owns daemon startup. EOF closes only this temporary attachment,
-        // leaving the named server running even when no local TUI is open yet.
-        let command = prepared
-            .remote_herdr
-            .executable
-            .saved_bridge_command(session_name);
-        let output = ssh.shell_output(&prepared.remote_herdr.platform, &command)?;
-        if !output.status.success() {
-            return Err(command_failed("remote server startup failed", &output));
+        start_saved_server(&ssh, &prepared.remote_herdr, session_name)
+    }
+}
+
+/// Starts the server of a session when it does not run, and checks that it can serve a
+/// saved machine.
+fn start_saved_server(
+    ssh: &RemoteSsh,
+    remote_herdr: &RemoteHerdr,
+    session_name: &str,
+) -> io::Result<Option<crate::client::endpoint::SshMachineMetadata>> {
+    // The bridge already owns daemon startup. EOF closes only this temporary attachment,
+    // leaving the named server running even when no local TUI is open yet.
+    let command = remote_herdr.executable.saved_bridge_command(session_name);
+    let output = ssh.shell_output(&remote_herdr.platform, &command)?;
+    if !output.status.success() {
+        return Err(command_failed("remote server startup failed", &output));
+    }
+    match remote_server_status(ssh, remote_herdr, true)? {
+        RemoteServerStatus::Running {
+            endpoint_protocol_generation,
+            surface_interest,
+            health_check,
+            detached_server_daemon,
+            ..
+        } if remote_server_restart_reason(
+            endpoint_protocol_generation,
+            detached_server_daemon,
+            true,
+            surface_interest,
+            health_check,
+        )
+        .is_none() =>
+        {
+            Ok(remote_herdr.machine_metadata().or_else(|| {
+                discover_remote_api_metadata(ssh, session_name)
+                    .inspect_err(
+                        |error| tracing::debug!(%error, "could not capture SSH setup metadata"),
+                    )
+                    .ok()
+            }))
         }
-        match remote_server_status(&ssh, &prepared.remote_herdr, true)? {
-            RemoteServerStatus::Running {
-                endpoint_protocol_generation,
-                surface_interest,
-                health_check,
-                detached_server_daemon,
-                ..
-            } if remote_server_restart_reason(
-                endpoint_protocol_generation,
-                detached_server_daemon,
-                true,
-                surface_interest,
-                health_check,
-            )
-            .is_none() =>
-            {
-                Ok(prepared.remote_herdr.machine_metadata().or_else(|| {
-                    discover_remote_api_metadata(&ssh, session_name)
-                        .inspect_err(
-                            |error| tracing::debug!(%error, "could not capture SSH setup metadata"),
-                        )
-                        .ok()
-                }))
-            }
-            _ => Err(io::Error::other(
-                "remote server is not ready for saved machines",
-            )),
-        }
+        _ => Err(io::Error::other(
+            "remote server is not ready for saved machines",
+        )),
     }
 }
 
@@ -1643,13 +1653,8 @@ pub(super) fn find_installed_remote_herdr(ssh: &RemoteSsh) -> io::Result<RemoteH
     let platform = detect_remote_platform(ssh)?.platform;
     let remote_herdr = RemoteHerdr::for_platform(platform);
     let candidates = remote_binary_candidates(ssh, &remote_herdr)?;
-    for mut candidate in candidates {
-        if let Some(status) = remote_client_status(ssh, &candidate)? {
-            if status.supports_endpoint_requirement(&candidate.platform, true) {
-                candidate.bridge_idle_timeout = status.remote_bridge_idle_timeout;
-                return Ok(candidate);
-            }
-        }
+    if let Some(found) = first_fitting_remote_herdr(ssh, candidates)? {
+        return Ok(found);
     }
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -1659,6 +1664,22 @@ pub(super) fn find_installed_remote_herdr(ssh: &RemoteSsh) -> io::Result<RemoteH
             ssh.target()
         ),
     ))
+}
+
+/// The first of `candidates` that can serve a saved machine.
+fn first_fitting_remote_herdr(
+    ssh: &RemoteSsh,
+    candidates: Vec<RemoteHerdr>,
+) -> io::Result<Option<RemoteHerdr>> {
+    for mut candidate in candidates {
+        if let Some(status) = remote_client_status(ssh, &candidate)? {
+            if status.supports_endpoint_requirement(&candidate.platform, true) {
+                candidate.bridge_idle_timeout = status.remote_bridge_idle_timeout;
+                return Ok(Some(candidate));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn prepare_windows_remote_herdr(
@@ -2468,6 +2489,7 @@ fn probe_remote_endpoint(
         ssh.session_name.clone(),
         ssh.options(),
         true,
+        // Its own: the end of the bridge sets it, and `ssh` goes on.
         Arc::new(AtomicBool::new(false)),
     )?;
     let mut stream = crate::ipc::connect_local_stream(&path)?;

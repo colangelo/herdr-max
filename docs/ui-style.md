@@ -144,6 +144,8 @@ The header above the spaces under `ui.superspaces`. Same origin as the ghosts.
   the row is narrow.
 - **Collapsed sidebar:** `›w` in `red`, only while a superspace filters the lists.
 - The whole row takes the click.
+- **`+ machine`** at the right end of the open title is bold `green`, as `+ new`, and takes its own click. It is not there without a
+  blank cell before it, in the folded line, and while a search filters the lists.
 - **Colour and icon** (`color`, `icon`, or the right-click menu): the name, the icon before it, `›` and the folded line
   have that colour in place of `red`; the title does not. Chosen is still bold, with `›` and the background. If one line
   has an icon, all names start after the widest one. In a narrow row first the note gets short, then the icon goes, then
@@ -153,6 +155,18 @@ The header above the spaces under `ui.superspaces`. Same origin as the ghosts.
 - **Picker** (`keys.superspace_picker`): the box, the search row and the key bar of the command palette, 64 columns wide.
   Its rows are the lines of the header; the selected one is bold on an `accent` bar. The key bar ends with the key of
   the picker and `back to website`.
+
+## Add-machine form
+
+`add machine`, a dialog of 68 by 20 cells. Origin: `openspec/changes/superspaces` and fork issue 653.
+
+- **Fields:** a dim label, then a row on `surface0`. What an empty field stands for is `overlay0` in it.
+- **Hosts** under the address, inset three cells, four rows at most, only while the address has the focus. The picked one is a
+  primary list's bar.
+- **Steps**, once it runs: one row each with its mark in front. `✓` done is green, `◐` running and `!` waiting for a person are
+  yellow, `×` failed is red, and a later one is all dim behind `·`. What there is to say follows after a blank row.
+- **Buttons:** `↵ next`, or `↵ add` in the last field, `↵ open a tab`, `↵ try again`; `esc cancel` while something can be
+  stopped, else `esc back`.
 
 ## Search field
 

@@ -10,6 +10,7 @@ mod control;
 mod dormancy;
 mod health;
 mod message_policy;
+mod new_machine;
 mod quiet_links;
 mod registry;
 mod ssh_metadata;
@@ -22,6 +23,7 @@ pub(crate) use control::*;
 #[cfg(unix)]
 pub(crate) use dormancy::{Dormancy, InputClock, REMOTE_DORMANT_AFTER};
 pub(crate) use message_policy::*;
+pub(crate) use new_machine::*;
 pub(crate) use quiet_links::{InputTarget, QuietLinks, Rejoin};
 pub(crate) use registry::*;
 pub(crate) use ssh_metadata::{SshMachineMetadata, SshMetadataCache};

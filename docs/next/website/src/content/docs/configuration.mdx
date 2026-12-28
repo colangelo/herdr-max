@@ -900,7 +900,7 @@ not = { folder = ["~/dev/site/old"] }
 They show above the spaces, with `all` first:
 
 ```text
- ▾ superspaces (2)
+ ▾ superspaces (2)   + machine
  ◆ all             1 blocked  9
    laptop          1 blocked  5
  › website                    4
@@ -910,6 +910,7 @@ They show above the spaces, with `all` first:
 - **It is only a filter.** It starts, stops, moves and focuses nothing. The open pane stays open; while the chosen superspace does not hold it, `◆` marks the ones that do. Notifications, scripts and the API do not change. An agent can be in several superspaces.
 - **The numbers** on a line are how many agents it holds on all machines, and how many of them are blocked. If none is, it says how many are `away`, on a machine that does not answer. Agents that [stopped](#machines-that-are-away) follow the same rules but are not counted.
 - **Click the title** to fold the header into one line with the chosen name. That line still says how many agents are blocked outside of the chosen superspace. With many superspaces the header takes a third of the sidebar, and its last line, `↓ 4 more`, turns the page.
+- **Click `+ machine`** to [add another computer](/docs/connecting-machines/#in-the-window) to this window. The menu at the bottom of the sidebar and `keys.add_machine` do the same.
 - **The collapsed sidebar** has one row for it while a superspace filters its lists: `›` with the first letter, and the blocked icon when somebody outside of it is blocked. A click opens the sidebar. The switcher on a narrow screen always lists everything, and so does the [sidebar search](#sidebar-search), which also finds superspaces by name.
 - **Keys** are unset by default, see [Superspaces](/docs/keyboard/#superspaces). A key also goes to the pane you last had open in the superspace; a click on a line does not move you.
 

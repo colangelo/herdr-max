@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 mod actions;
 mod activity;
+mod add_machine;
 mod agent_fold;
 mod agent_identity;
 mod agent_sidebar;

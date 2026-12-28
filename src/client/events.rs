@@ -42,6 +42,8 @@ pub(super) enum ClientLoopEvent {
     /// D6, PR D's second read, item 3).
     #[cfg(unix)]
     CoreMachines(Vec<crate::core_machine::command::LinkedMachine>),
+    /// An answer to the add-machine form (fork issue 653).
+    Machine(machine_setup::MachineEvent),
     HostPower(crate::platform::HostPowerEvent),
     ActivateEndpoint {
         endpoint_id: endpoint::ClientEndpointId,

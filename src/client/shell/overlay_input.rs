@@ -580,7 +580,7 @@ impl ClientShellState {
         if self.insert_sidebar_search_text(text) {
             return true;
         }
-        if self.insert_superspace_picker_text(text) {
+        if self.insert_superspace_picker_text(text) || self.insert_add_machine_text(text) {
             return true;
         }
         if self.insert_todo_board_text(text) {
@@ -638,6 +638,9 @@ impl ClientShellState {
             }
             Some(ClientShellOverlay::SuperspacePicker(_)) => {
                 return self.route_superspace_picker_key(key, outcome)
+            }
+            Some(ClientShellOverlay::AddMachine(_)) => {
+                return self.route_add_machine_key(key, outcome)
             }
             Some(ClientShellOverlay::WorkPanel(_)) => {
                 return self.route_work_panel_key(key, outcome)

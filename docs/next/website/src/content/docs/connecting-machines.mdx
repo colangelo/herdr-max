@@ -31,6 +31,47 @@ Multi-machine connections support Linux, macOS, and Windows clients connecting t
 
 ## Add a machine
 
+### In the window
+
+Three places open the form:
+
+- **`+ machine`** at the right end of the superspaces title in the sidebar, with [`ui.superspaces`](/docs/configuration/#superspaces) on. In a narrow sidebar it is only `+`. It is not there while the header is folded.
+- **`add machine`** in the menu at the bottom of the sidebar.
+- **`keys.add_machine`**, unset by default. The command palette lists it too.
+
+```text
+ add machine
+
+ address                                 3 hosts in ~/.ssh/config
+ stu
+   studio
+   studio-old
+
+
+ name
+ studio
+ session
+ default
+
+                       ↵ next    esc cancel
+```
+
+- **Address:** a host of your SSH config, or `user@host`. Under it are the plain `Host` names of `~/.ssh/config` and of the files it includes, without the ones you have saved. Type a part of a name, choose with `Up`/`Down` and `Enter`, or click one.
+- **Name:** how the sidebar shows the machine. Left empty, it is the host.
+- **Session:** the Herdr session over there. Left empty, it is `default`. The form does not look for running sessions, as the command does.
+
+`Tab` and `Shift+Tab` move between the fields. `Enter` goes to the next one, and in the last one it adds the machine. A wrong address, or a name that you use already, is said in the form before anything runs.
+
+Herdr then connects in the background, checks the Herdr over there, starts its server when none runs, and saves the machine. `Esc` stops that. After a failure or a stop nothing is saved. The machine shows in the sidebar about a second after it is saved.
+
+**The form asks nothing over SSH and never installs, replaces or restarts anything.** When a password, a passphrase or a new host key needs you, or Herdr has to be installed or updated on the other machine, the form says so. `Enter` then opens a tab on this computer with the command below, which asks you there. The tab stays until you press `Enter` in it, so you can read how it went.
+
+If a machine always needs a password or a passphrase, it asks again when the shared connection ends. Load the key into your SSH agent to avoid that, see [Recovering SSH authentication](#recovering-ssh-authentication).
+
+A window started with `herdr --remote` shows one machine and has no form. Its key shows a notice.
+
+### In a terminal
+
 Run setup in an interactive terminal so Herdr can ask before installing or replacing anything:
 
 ```bash
