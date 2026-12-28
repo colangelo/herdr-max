@@ -157,6 +157,8 @@ When Herdr Core may have started a program but did not answer, Herdr does not st
 
 When the core's socket has been missing or refusing connections for at least 3 seconds, Herdr starts its core again. This happens when the core server was killed. Its programs keep running, and the panes attach to them again. A planned core restart or update is shorter than 3 seconds, so Herdr does not start a core during one.
 
+After a restart of the computer, Herdr can come up before its core does. Saved core panes then wait, and the core's own login start goes first. When the core's socket is still missing or refuses connections after about 30 seconds, Herdr starts the core once. If that start fails, one notice, `Herdr Core does not start`, says why and gives the command to run: `hc server start`, or `HC_SESSION=herdr-work hc server start` for the named session `work`. A Herdr server that was started over SSH does not start the core for saved panes, because the core would then run outside the desktop session. The notice asks you to run the command in a terminal on the computer itself. The panes attach, or start again, within about 10 seconds after the core runs.
+
 If you stop the core with `hc server stop`, the core panes wait for it, and Herdr does not start it. The panes start again after you run `hc server start`, or at the next Herdr start.
 
 If Herdr Core ends panes three times within ten minutes, Herdr stops using it. Panes then start again on the PTY, new panes also use the PTY, and `herdr status server` shows `core: gave_up`. Run `herdr server reload-config` to use Herdr Core again. A live handoff or a server restart starts a new server, which uses Herdr Core again.

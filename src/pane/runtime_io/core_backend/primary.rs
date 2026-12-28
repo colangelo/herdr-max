@@ -8,6 +8,11 @@ use std::time::{Duration, Instant};
 /// terminals and never refusing (design.md § Context), so restarts and
 /// updates never get a start added.
 pub(crate) const DOWN_BEFORE_START: Duration = Duration::from_secs(3);
+/// How long the socket must stay missing or refusing before a core that never
+/// ran for this server is started for the saved panes that wait for it (fork
+/// issue 639): after a restart of the computer the core's own login start goes
+/// first.
+pub(crate) const DOWN_BEFORE_SAVED_START: Duration = Duration::from_secs(30);
 /// Loss events this close together are one burst.
 const BURST_WINDOW: Duration = Duration::from_secs(2);
 const GIVE_UP_BURSTS: usize = 3;
@@ -23,12 +28,38 @@ pub(crate) enum SocketDown {
     Refused,
 }
 
+/// Whether a connect may start a core that never ran for this server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FirstStart {
+    /// The server's own connector, for a new pane: at once, as phase 2 did.
+    AtOnce,
+    /// Saved panes wait for the core: once, after `DOWN_BEFORE_SAVED_START`
+    /// (fork issue 639).
+    ForSavedPanes,
+    /// Any other caller: one that is not running holds nothing to reattach
+    /// to (D10).
+    Never,
+}
+
+/// Why the primary core is started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartReason {
+    /// Before the server's first connection.
+    First,
+    /// It ran for this server and went down (D3).
+    AfterLoss,
+    /// Saved panes waited for it (fork issue 639).
+    SavedPanes,
+}
+
 /// Whether the primary core may be started now (D3, D3b).
 #[derive(Debug, Default)]
 pub(crate) struct StartRule {
     ever_connected: bool,
     down_since: Option<Instant>,
     last_start: Option<Instant>,
+    /// The one start for saved panes was given.
+    saved_panes_start: bool,
     /// Terminals finished with `server_stop`: a person stopped the core,
     /// so herdr does not start it while this stands (D3b).
     stopped_by_person: bool,
@@ -40,6 +71,7 @@ impl StartRule {
             ever_connected: false,
             down_since: None,
             last_start: None,
+            saved_panes_start: false,
             stopped_by_person: false,
         }
     }
@@ -59,46 +91,46 @@ impl StartRule {
         self.stopped_by_person
     }
 
-    /// Whether this start, if made, follows a loss: the core ran for this
-    /// server before.
-    pub(crate) fn after_loss(&self) -> bool {
-        self.ever_connected
-    }
-
     /// A connect failed with `down` (`None`: the core runs but did not
-    /// answer). `first_start` lets the server's own connector start a core
-    /// before its first connection, as phase 2 did. Any other caller starts
-    /// only a core that ran for this server and went down (D10, D3).
+    /// answer). Why to start the core now, or `None` not to. `first` says
+    /// what the caller may start before the first connection; a core that ran
+    /// for this server and went down is started for every caller (D10, D3).
     pub(crate) fn should_start(
         &mut self,
         now: Instant,
         down: Option<SocketDown>,
-        first_start: bool,
+        first: FirstStart,
         gave_up: bool,
-    ) -> bool {
+    ) -> Option<StartReason> {
         if down.is_none() {
             self.down_since = None;
-            return false;
+            return None;
         }
         let since = *self.down_since.get_or_insert(now);
         if self.stopped_by_person || gave_up {
-            return false;
+            return None;
         }
         if self
             .last_start
             .is_some_and(|last| now.saturating_duration_since(last) < DOWN_BEFORE_START)
         {
-            return false;
+            return None;
         }
-        let start = if self.ever_connected {
-            now.saturating_duration_since(since) >= DOWN_BEFORE_START
+        let down_for = now.saturating_duration_since(since);
+        let reason = if self.ever_connected {
+            (down_for >= DOWN_BEFORE_START).then_some(StartReason::AfterLoss)
         } else {
-            first_start
-        };
-        if start {
-            self.last_start = Some(now);
-        }
-        start
+            match first {
+                FirstStart::AtOnce => Some(StartReason::First),
+                FirstStart::ForSavedPanes => (!self.saved_panes_start
+                    && down_for >= DOWN_BEFORE_SAVED_START)
+                    .then_some(StartReason::SavedPanes),
+                FirstStart::Never => None,
+            }
+        }?;
+        self.last_start = Some(now);
+        self.saved_panes_start |= reason == StartReason::SavedPanes;
+        Some(reason)
     }
 }
 
@@ -157,31 +189,75 @@ mod tests {
         for down in [SocketDown::Missing, SocketDown::Refused] {
             let mut rule = StartRule::default();
             rule.connected();
-            assert!(!rule.should_start(start, Some(down), true, false));
-            assert!(!rule.should_start(at(start, 2_999), Some(down), true, false));
-            assert!(rule.should_start(at(start, 3_000), Some(down), true, false));
-            assert!(rule.after_loss());
+            assert!(rule
+                .should_start(start, Some(down), FirstStart::AtOnce, false)
+                .is_none());
+            assert!(rule
+                .should_start(at(start, 2_999), Some(down), FirstStart::AtOnce, false)
+                .is_none());
+            assert_eq!(
+                rule.should_start(at(start, 3_000), Some(down), FirstStart::AtOnce, false),
+                Some(StartReason::AfterLoss)
+            );
         }
-        assert!(!rule.should_start(start, None, true, false));
-        assert!(!rule.should_start(at(start, 10_000), None, true, false));
+        assert!(rule
+            .should_start(start, None, FirstStart::AtOnce, false)
+            .is_none());
+        assert!(rule
+            .should_start(at(start, 10_000), None, FirstStart::AtOnce, false)
+            .is_none());
 
         // A planned restart: missing 0.4 s, then back.
-        assert!(!rule.should_start(start, Some(SocketDown::Missing), true, false));
-        assert!(!rule.should_start(at(start, 400), Some(SocketDown::Missing), true, false));
+        assert!(rule
+            .should_start(start, Some(SocketDown::Missing), FirstStart::AtOnce, false)
+            .is_none());
+        assert!(rule
+            .should_start(
+                at(start, 400),
+                Some(SocketDown::Missing),
+                FirstStart::AtOnce,
+                false
+            )
+            .is_none());
         rule.connected();
-        assert!(!rule.should_start(at(start, 3_500), Some(SocketDown::Missing), true, false));
+        assert!(rule
+            .should_start(
+                at(start, 3_500),
+                Some(SocketDown::Missing),
+                FirstStart::AtOnce,
+                false
+            )
+            .is_none());
     }
 
     #[test]
     fn the_first_connection_may_start_a_core_at_once_and_starts_are_spaced() {
         let start = Instant::now();
         let mut rule = StartRule::default();
-        assert!(!rule.should_start(start, Some(SocketDown::Missing), false, false));
+        assert!(rule
+            .should_start(start, Some(SocketDown::Missing), FirstStart::Never, false)
+            .is_none());
         let mut first = StartRule::default();
-        assert!(first.should_start(start, Some(SocketDown::Missing), true, false));
-        assert!(!first.after_loss());
-        assert!(!first.should_start(at(start, 1_000), Some(SocketDown::Missing), true, false));
-        assert!(first.should_start(at(start, 3_000), Some(SocketDown::Missing), true, false));
+        assert_eq!(
+            first.should_start(start, Some(SocketDown::Missing), FirstStart::AtOnce, false),
+            Some(StartReason::First)
+        );
+        assert!(first
+            .should_start(
+                at(start, 1_000),
+                Some(SocketDown::Missing),
+                FirstStart::AtOnce,
+                false
+            )
+            .is_none());
+        assert!(first
+            .should_start(
+                at(start, 3_000),
+                Some(SocketDown::Missing),
+                FirstStart::AtOnce,
+                false
+            )
+            .is_some());
     }
 
     // Fork issue 371 (D10): a caller that is not the server's own connector
@@ -193,16 +269,117 @@ mod tests {
         let mut rule = StartRule::default();
         for millis in [0, 3_000, 5_000, 60_000] {
             assert!(
-                !rule.should_start(at(start, millis), Some(SocketDown::Missing), false, false),
+                rule.should_start(
+                    at(start, millis),
+                    Some(SocketDown::Missing),
+                    FirstStart::Never,
+                    false
+                )
+                .is_none(),
                 "{millis} ms"
             );
         }
 
         rule.connected();
         let lost = at(start, 70_000);
-        assert!(!rule.should_start(lost, Some(SocketDown::Missing), false, false));
-        assert!(rule.should_start(at(lost, 3_000), Some(SocketDown::Missing), false, false));
-        assert!(rule.after_loss());
+        assert!(rule
+            .should_start(lost, Some(SocketDown::Missing), FirstStart::Never, false)
+            .is_none());
+        assert_eq!(
+            rule.should_start(
+                at(lost, 3_000),
+                Some(SocketDown::Missing),
+                FirstStart::Never,
+                false
+            ),
+            Some(StartReason::AfterLoss)
+        );
+    }
+
+    // Fork issue 639: saved panes that wait start a core that never ran for
+    // this server after 30 s down, and only once.
+    #[test]
+    fn saved_panes_start_a_core_that_never_ran_once_after_thirty_seconds() {
+        let start = Instant::now();
+        for down in [SocketDown::Missing, SocketDown::Refused] {
+            let mut rule = StartRule::default();
+            let mut ask =
+                |millis, first| rule.should_start(at(start, millis), Some(down), first, false);
+            for millis in [0, 10_000, 29_999] {
+                assert_eq!(ask(millis, FirstStart::ForSavedPanes), None, "{millis} ms");
+            }
+            assert_eq!(ask(30_000, FirstStart::Never), None, "no pane waits");
+            assert_eq!(
+                ask(30_000, FirstStart::ForSavedPanes),
+                Some(StartReason::SavedPanes)
+            );
+            for millis in [33_000, 60_000, 600_000] {
+                assert_eq!(ask(millis, FirstStart::ForSavedPanes), None, "{millis} ms");
+            }
+            assert_eq!(
+                ask(700_000, FirstStart::AtOnce),
+                Some(StartReason::First),
+                "a new pane still starts it"
+            );
+        }
+    }
+
+    // Fork issue 639: not a core a person stopped, not once the guard gave
+    // up, and never one that runs but does not answer, which also starts the
+    // wait again.
+    #[test]
+    fn saved_panes_start_no_core_that_was_stopped_given_up_or_only_silent() {
+        let start = Instant::now();
+        let missing = Some(SocketDown::Missing);
+        let saved = FirstStart::ForSavedPanes;
+
+        let mut stopped = StartRule::default();
+        stopped.stopped_by_person();
+        assert_eq!(stopped.should_start(start, missing, saved, false), None);
+        assert_eq!(
+            stopped.should_start(at(start, 60_000), missing, saved, false),
+            None
+        );
+
+        let mut gave_up = StartRule::default();
+        assert_eq!(gave_up.should_start(start, missing, saved, true), None);
+        assert_eq!(
+            gave_up.should_start(at(start, 60_000), missing, saved, true),
+            None
+        );
+
+        let mut silent = StartRule::default();
+        assert_eq!(silent.should_start(start, missing, saved, false), None);
+        for millis in [20_000, 40_000] {
+            assert_eq!(
+                silent.should_start(at(start, millis), None, saved, false),
+                None
+            );
+        }
+        assert_eq!(
+            silent.should_start(at(start, 50_000), missing, saved, false),
+            None
+        );
+        assert_eq!(
+            silent.should_start(at(start, 80_000), missing, saved, false),
+            Some(StartReason::SavedPanes)
+        );
+    }
+
+    // Fork issue 639: once the core has answered, saved panes that still
+    // wait follow the rule of a loss.
+    #[test]
+    fn a_core_that_answered_is_started_for_saved_panes_as_after_a_loss() {
+        let start = Instant::now();
+        let mut rule = StartRule::default();
+        rule.connected();
+        let missing = Some(SocketDown::Missing);
+        let saved = FirstStart::ForSavedPanes;
+        assert_eq!(rule.should_start(start, missing, saved, false), None);
+        assert_eq!(
+            rule.should_start(at(start, 3_000), missing, saved, false),
+            Some(StartReason::AfterLoss)
+        );
     }
 
     // V37 (D3b): a core a person stopped is not started until it answers.
@@ -212,11 +389,34 @@ mod tests {
         let mut rule = StartRule::default();
         rule.connected();
         rule.stopped_by_person();
-        assert!(!rule.should_start(start, Some(SocketDown::Missing), true, false));
-        assert!(!rule.should_start(at(start, 60_000), Some(SocketDown::Missing), true, false));
+        assert!(rule
+            .should_start(start, Some(SocketDown::Missing), FirstStart::AtOnce, false)
+            .is_none());
+        assert!(rule
+            .should_start(
+                at(start, 60_000),
+                Some(SocketDown::Missing),
+                FirstStart::AtOnce,
+                false
+            )
+            .is_none());
         rule.connected();
-        assert!(!rule.should_start(at(start, 61_000), Some(SocketDown::Missing), true, false));
-        assert!(rule.should_start(at(start, 64_000), Some(SocketDown::Missing), true, false));
+        assert!(rule
+            .should_start(
+                at(start, 61_000),
+                Some(SocketDown::Missing),
+                FirstStart::AtOnce,
+                false
+            )
+            .is_none());
+        assert!(rule
+            .should_start(
+                at(start, 64_000),
+                Some(SocketDown::Missing),
+                FirstStart::AtOnce,
+                false
+            )
+            .is_some());
     }
 
     #[test]
@@ -224,8 +424,17 @@ mod tests {
         let start = Instant::now();
         let mut rule = StartRule::default();
         rule.connected();
-        assert!(!rule.should_start(start, Some(SocketDown::Refused), true, true));
-        assert!(!rule.should_start(at(start, 9_000), Some(SocketDown::Refused), true, true));
+        assert!(rule
+            .should_start(start, Some(SocketDown::Refused), FirstStart::AtOnce, true)
+            .is_none());
+        assert!(rule
+            .should_start(
+                at(start, 9_000),
+                Some(SocketDown::Refused),
+                FirstStart::AtOnce,
+                true
+            )
+            .is_none());
     }
 
     // V4 (D3a): three bursts in ten minutes give up; events within 2 s are

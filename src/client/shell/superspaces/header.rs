@@ -206,9 +206,9 @@ pub(in crate::client::shell) fn render(
     }
     let palette = &config.palette;
     let dim = Style::default().fg(palette.overlay0);
-    let accent = Style::default()
-        .fg(palette.accent)
-        .add_modifier(Modifier::BOLD);
+    // A colour of its own: these lines are no spaces.
+    let red = Style::default().fg(palette.red);
+    let accent = red.add_modifier(Modifier::BOLD);
     let blocked = Style::default()
         .fg(config.state_color(AgentStatus::Blocked))
         .add_modifier(Modifier::BOLD);
@@ -250,19 +250,14 @@ pub(in crate::client::shell) fn render(
     };
 
     let label = sidebar_chrome::header_label(config, "superspaces", superspaces.list.len());
-    let title = if config.color_bars() {
-        accent
-    } else {
-        sidebar_chrome::header_style(config)
-    };
-    put_text(buffer, area.x, area.y, area.width, " ▾", title);
+    put_text(buffer, area.x, area.y, area.width, " ▾", accent);
     put_text(
         buffer,
         area.x + 2,
         area.y,
         area.width.saturating_sub(2),
         &label,
-        title,
+        accent,
     );
     let width = display_width(&counts.all.agents.to_string());
     let places = std::iter::once(None).chain(page.places().map(Some));
@@ -301,14 +296,7 @@ pub(in crate::client::shell) fn render(
                 (false, true) => (PANE_HERE, dim),
                 (false, false) => (" ", dim),
             },
-            name: (
-                name,
-                if chosen {
-                    accent
-                } else {
-                    Style::default().fg(palette.subtext0)
-                },
-            ),
+            name: (name, if chosen { accent } else { red }),
             notes,
             count: Some((count.agents, width, dim)),
         }
@@ -371,7 +359,7 @@ pub(in crate::client::shell) fn render_narrow(
     let initial = superspaces.list[chosen].name.chars().next();
     let text = format!("{CHOSEN}{}", initial.unwrap_or(' '));
     let style = Style::default()
-        .fg(config.palette.accent)
+        .fg(config.palette.red)
         .add_modifier(Modifier::BOLD);
     put_text(buffer, area.x, area.y, area.width, &text, style);
     if Counts::of(superspaces, endpoints).elsewhere > 0 {

@@ -26,7 +26,11 @@ pub use input_activity::InputSource;
 #[cfg(unix)]
 pub(crate) use runtime_io::core_machines;
 pub(crate) use runtime_io::core_session_name;
+#[cfg(all(test, unix))]
+pub(crate) use runtime_io::core_start_hooks;
 pub(crate) use runtime_io::set_preferred_runtime;
+#[cfg(unix)]
+pub(crate) use runtime_io::waited_core_session_answers;
 pub(crate) use runtime_io::CoreProgramRun;
 pub(crate) use runtime_io::CoreRunCheck;
 pub(crate) use runtime_io::CoreTerminalLink;

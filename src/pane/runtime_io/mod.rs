@@ -31,6 +31,8 @@ pub(crate) use choice::{set_core_pty_panes, stable_name, RuntimeChoice};
 pub(crate) use core_backend::fake::{FakeConfig, FakeCore, FAKE_CORE_PID};
 #[cfg(unix)]
 pub(crate) use core_backend::machines as core_machines;
+#[cfg(all(test, unix))]
+pub(crate) use core_backend::start_hooks as core_start_hooks;
 #[cfg(unix)]
 pub(crate) use core_backend::view_link;
 #[cfg(unix)]
@@ -492,6 +494,14 @@ pub(crate) fn core_session_answers(session: &str) -> bool {
         let _ = session;
         false
     }
+}
+
+/// Whether the core session `session`, which saved panes wait for, answers
+/// now. The primary is started once when it stays down (fork issue 639);
+/// blocks as `primary_core_answers` does.
+#[cfg(unix)]
+pub(crate) fn waited_core_session_answers(session: &str) -> bool {
+    core_backend::waited_session_connector(session)().is_ok()
 }
 
 pub(in crate::pane) struct PaneIoSink {

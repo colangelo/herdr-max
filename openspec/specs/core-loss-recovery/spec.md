@@ -128,6 +128,28 @@ other core session, and SHALL NOT run `hc server stop`, `hc server restart` or `
 - **WHEN** `hc server restart` leaves the socket missing for under 3 s
 - **THEN** the server does not start a core and the panes reattach to the restarted one
 
+### Requirement: Saved panes that wait start the core once
+
+When saved panes wait for the primary core session, that session never answered this server, and its socket has
+been missing or refusing connections for at least 30 s without a break, the server SHALL start it once, with the
+environment of the first start and under the loss guard. It SHALL NOT do so for a core a person stopped, for one
+that accepts connections but does not answer, or for another core session. A server that was started over SSH SHALL
+NOT start the core this way. When the start fails, or the server does not make it because of SSH, one notice SHALL
+say so and name the command that starts the core.
+
+#### Scenario: The core's own login start failed
+- **WHEN** the computer restarts, herdr restores core panes, and the core's socket file still refuses after 30 s
+- **THEN** the server starts the core once, and the panes attach or start again
+
+#### Scenario: The start fails
+- **WHEN** that start fails
+- **THEN** one notice says that Herdr Core does not start and names `hc server start`, no second start is made, and
+  the panes keep waiting and attach once the core answers
+
+#### Scenario: The server was started over SSH
+- **WHEN** the wait is over and the server was started over SSH
+- **THEN** no core is started, and one notice says to run the command in a terminal on the computer itself
+
 ### Requirement: The loss guard counts loss bursts
 
 The server SHALL count loss bursts: core-pane suspensions and core starts after a loss, with events within 2 s

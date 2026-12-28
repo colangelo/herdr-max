@@ -105,6 +105,38 @@ impl std::fmt::Debug for ResumeOutcome {
     }
 }
 
+/// Why a core that saved panes wait for was not brought up (fork issue 639).
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreNotStarted {
+    /// The one start failed, with its reason.
+    Failed(String),
+    /// This server was started over SSH: a core it starts would run outside
+    /// the desktop session.
+    OverSsh,
+}
+
+#[cfg(unix)]
+impl CoreNotStarted {
+    /// The notice for the core of `session`, the command first.
+    pub(crate) fn notice(&self, session: &str) -> String {
+        // `default` is the session `hc` takes when none is named.
+        let command = if session == "default" {
+            "hc server start".to_string()
+        } else {
+            format!("HC_SESSION={session} hc server start")
+        };
+        match self {
+            Self::Failed(reason) => format!(
+                "Run `{command}`. Saved panes wait for Herdr Core (session {session}) and attach once it runs. Herdr could not start it: {reason}"
+            ),
+            Self::OverSsh => format!(
+                "Run `{command}` in a terminal on the computer itself, not over SSH. Saved panes wait for Herdr Core (session {session}) and attach once it runs. This Herdr server was started over SSH, so it does not start the core."
+            ),
+        }
+    }
+}
+
 /// An event from a background task to the main loop.
 #[derive(Debug)]
 pub enum AppEvent {
@@ -278,6 +310,13 @@ pub enum AppEvent {
     /// (core-phase3 D7). Sent once per core process.
     #[cfg(unix)]
     CoreStartedOverSsh { session: String },
+    /// Saved panes wait for the core of `session`, which is down, and this
+    /// server did not get it to run (fork issue 639). Sent once per server.
+    #[cfg(unix)]
+    CoreNotStarted {
+        session: String,
+        why: CoreNotStarted,
+    },
     /// The resume worker's answer for one suspended pane (core-phase3 D2).
     PaneResumed {
         pane_id: PaneId,

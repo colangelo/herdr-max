@@ -7,7 +7,12 @@ use std::sync::{Arc, Mutex};
 use tracing::warn;
 
 use super::client::{self, CoreClient};
-use super::{check_ssh_start, gave_up, lock, note_core_loss, primary, Connector};
+use super::primary::{FirstStart, StartReason};
+use super::{
+    check_ssh_start, gave_up, lock, note_core_loss, note_core_not_started, primary, ssh_start,
+    Connector,
+};
+use crate::events::CoreNotStarted;
 
 /// One connection per core session (D6). The primary, where new panes go,
 /// is the only session herdr ever starts (D3). A secondary is a session a
@@ -83,7 +88,7 @@ fn session_name_for(herdr_session: Option<&str>, debug_build: bool) -> String {
 /// primary core before the server's first connection, and later when its
 /// socket has been missing or refusing for 3 s (core-phase3 D3).
 pub(crate) fn server_connector() -> Connector {
-    connector(true)
+    connector(FirstStart::AtOnce)
 }
 
 /// Like `server_connector`, but never starts a core before the server's
@@ -91,7 +96,19 @@ pub(crate) fn server_connector() -> Connector {
 /// reattach to (D10). A primary that went down is started by the same 3 s
 /// rule, so a pane reattached by a restore also comes back (core-phase3 D3).
 pub(crate) fn existing_core_connector() -> Connector {
-    connector(false)
+    connector(FirstStart::Never)
+}
+
+/// A connector to `session` for saved panes that wait for it (fork issue
+/// 639): as `existing_session_connector`, but the primary is started once
+/// when it never ran for this server and has been down for 30 s. Without
+/// this, a server that comes up with core panes after a restart of the
+/// computer waits for ever when the core's own login start failed.
+pub(crate) fn waited_session_connector(session: &str) -> Connector {
+    if session == core_session_name() {
+        return connector(FirstStart::ForSavedPanes);
+    }
+    existing_session_connector(session)
 }
 
 /// A connector to `session` that never starts a core: the primary's
@@ -174,7 +191,18 @@ fn known_sessions_for<'a>(
     sessions
 }
 
-fn connector(first_start: bool) -> Connector {
+/// The clock the start rule reads.
+#[cfg(not(test))]
+fn rule_now() -> std::time::Instant {
+    std::time::Instant::now()
+}
+
+#[cfg(test)]
+fn rule_now() -> std::time::Instant {
+    super::start_hooks::now()
+}
+
+fn connector(first: FirstStart) -> Connector {
     Arc::new(move || {
         let mut primary = lock(&SESSIONS.primary);
         if let Some(client) = primary.client.as_ref() {
@@ -191,23 +219,30 @@ fn connector(first_start: bool) -> Connector {
             Ok((client, status)) => return Ok(primary.connected(&session, client, &status)),
             Err(err) => err,
         };
-        let now = std::time::Instant::now();
+        let now = rule_now();
         let down = client::socket_down(&socket);
-        if !primary.rule.should_start(now, down, first_start, gave_up()) {
+        let Some(reason) = primary.rule.should_start(now, down, first, gave_up()) else {
+            return Err(err);
+        };
+        let for_saved_panes = reason == StartReason::SavedPanes;
+        if for_saved_panes && ssh_start::this_server_over_ssh() {
+            // A core started from here would run outside the desktop session.
+            note_core_not_started(&session, CoreNotStarted::OverSsh);
             return Err(err);
         }
-        if primary.rule.after_loss() {
+        if reason != StartReason::First {
             if note_core_loss(now) {
                 return Err(err);
             }
-            warn!(
-                %session,
-                ?down,
-                "herdr-core has been down for 3 s or more; starting it again"
-            );
+            warn!(%session, ?down, ?reason, "herdr-core is down; starting it");
         }
         client::start_and_connect(&session, &socket)
             .map(|(client, status)| primary.connected(&session, client, &status))
+            .inspect_err(|err| {
+                if for_saved_panes {
+                    note_core_not_started(&session, CoreNotStarted::Failed(err.to_string()));
+                }
+            })
     })
 }
 

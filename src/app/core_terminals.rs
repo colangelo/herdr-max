@@ -268,7 +268,8 @@ impl App {
 
     /// When it is time, asks on a thread of its own whether the cores that
     /// waiting panes need answer, so a hung core never holds the server
-    /// loop; `CoreSessionsAnswered` brings the answer back.
+    /// loop; `CoreSessionsAnswered` brings the answer back. A primary core
+    /// that stays down is started once from there (fork issue 639).
     #[cfg(unix)]
     pub(crate) fn retry_core_waiting_panes_if_due(&mut self, now: Instant) -> bool {
         if self.core_waiting_retry_at.is_none_or(|at| now < at) {
@@ -291,7 +292,7 @@ impl App {
             .spawn(move || {
                 let sessions = sessions
                     .into_iter()
-                    .filter(|session| crate::pane::core_session_answers(session))
+                    .filter(|session| crate::pane::waited_core_session_answers(session))
                     .collect();
                 let _ = events
                     .blocking_send(crate::events::AppEvent::CoreSessionsAnswered { sessions });
@@ -504,5 +505,225 @@ mod tests {
              HC_SESSION=default hc ls --label herdr.session=herdr. \
              Adopt or end one: herdr pane orphans"
         );
+    }
+}
+
+/// A server that comes up with saved core panes while its core is down (fork
+/// issue 639): what the panes' retries do about it. The core is a fake.
+#[cfg(all(test, unix))]
+mod start_for_saved_panes_tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::events::AppEvent;
+    use crate::pane::{core_start_hooks as hooks, FakeCore};
+    use crate::terminal::state::{CoreWaitReason, CoreWaiting, PaneHold};
+
+    static STARTS: AtomicUsize = AtomicUsize::new(0);
+    static STARTED: Mutex<Option<FakeCore>> = Mutex::new(None);
+
+    fn starts() -> usize {
+        STARTS.load(Ordering::Acquire)
+    }
+
+    fn socket() -> PathBuf {
+        std::env::temp_dir().join(format!("hcw-{}/p.sock", std::process::id()))
+    }
+
+    /// A core comes up at the primary's socket; it has the pane's terminal.
+    fn core_comes_up() {
+        let socket = socket();
+        let _ = std::fs::remove_file(&socket);
+        let dir = socket.parent().expect("dir").to_path_buf();
+        *STARTED.lock().expect("lock") = Some(FakeCore::start_in(dir, "p.sock", |_| {}));
+    }
+
+    fn start_works(_session: &str) -> Result<(), hooks::CoreError> {
+        STARTS.fetch_add(1, Ordering::AcqRel);
+        core_comes_up();
+        Ok(())
+    }
+
+    fn start_fails(_session: &str) -> Result<(), hooks::CoreError> {
+        STARTS.fetch_add(1, Ordering::AcqRel);
+        Err(hooks::failed_start())
+    }
+
+    /// An app with one saved pane that waits for the primary core, whose
+    /// socket file is there and refuses, as after a restart of the computer.
+    fn app_with_a_waiting_pane() -> (App, PaneId) {
+        let socket = socket();
+        let dir = socket.parent().expect("dir");
+        std::fs::create_dir_all(dir).expect("dir");
+        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("mode");
+        drop(std::os::unix::net::UnixListener::bind(&socket).expect("bind"));
+        std::env::set_var("HC_SOCKET", &socket);
+
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("saved")];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+        let pane = app.state.workspaces[0].tabs[0].root_pane;
+        app.state.pane_terminal_mut(pane).expect("terminal").hold =
+            Some(PaneHold::CoreWaiting(CoreWaiting {
+                link: crate::pane::CoreTerminalLink {
+                    agent: None,
+                    session: crate::pane::core_session_name(),
+                    address: "t7".into(),
+                    program: None,
+                    launch: None,
+                    far_pid: None,
+                    machine_cwd: None,
+                },
+                public_pane_id: Some("w1-p2".into()),
+                why: CoreWaitReason::Unreachable,
+            }));
+        (app, pane)
+    }
+
+    /// The panes' retry `seconds` after the first, with everything it sent
+    /// handled.
+    async fn retry(app: &mut App, seconds: u64) {
+        hooks::set_clock_ahead(Duration::from_secs(seconds));
+        let now = Instant::now();
+        app.core_waiting_retry_at = Some(now);
+        app.retry_core_waiting_panes_if_due(now);
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(10), app.event_rx.recv())
+                .await
+                .expect("the probe answers")
+                .expect("an event");
+            let answered = matches!(event, AppEvent::CoreSessionsAnswered { .. });
+            app.handle_internal_event(event);
+            if answered {
+                return;
+            }
+        }
+    }
+
+    fn waits(app: &App, pane: PaneId) -> bool {
+        app.state
+            .pane_terminal(pane)
+            .is_some_and(|terminal| terminal.core_waiting().is_some())
+    }
+
+    fn notices(app: &App) -> Vec<String> {
+        app.state
+            .toast
+            .iter()
+            .map(|toast| format!("{}: {}", toast.title, toast.context))
+            .collect()
+    }
+
+    fn clean_up() {
+        *STARTED.lock().expect("lock") = None;
+        let _ = std::fs::remove_dir_all(socket().parent().expect("dir"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_core_is_started_after_the_wait_and_the_pane_attaches() {
+        let (mut app, pane) = app_with_a_waiting_pane();
+        hooks::on_start(start_works);
+        for seconds in [0, 10, 20, 29] {
+            retry(&mut app, seconds).await;
+            assert_eq!(starts(), 0, "{seconds} s");
+            assert!(waits(&app, pane));
+        }
+        retry(&mut app, 31).await;
+        assert_eq!(starts(), 1);
+        assert!(!waits(&app, pane), "attached");
+        assert_eq!(notices(&app), Vec::<String>::new());
+        clean_up();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_start_is_not_tried_again_and_raises_one_notice() {
+        let (mut app, pane) = app_with_a_waiting_pane();
+        hooks::on_start(start_fails);
+        retry(&mut app, 0).await;
+        retry(&mut app, 31).await;
+        assert_eq!(starts(), 1);
+        let session = crate::pane::core_session_name();
+        assert_eq!(
+            notices(&app),
+            [format!(
+                "Herdr Core does not start: Run `HC_SESSION={session} hc server start`. Saved panes \
+                 wait for Herdr Core (session {session}) and attach once it runs. Herdr could not \
+                 start it: herdr-core unavailable: hc server start exited with exit status: 1"
+            )]
+        );
+        app.state.toast = None;
+        for seconds in [41, 120, 3_600] {
+            retry(&mut app, seconds).await;
+        }
+        assert_eq!(starts(), 1, "once");
+        assert_eq!(notices(&app), Vec::<String>::new(), "said once");
+        assert!(waits(&app, pane), "still waits, and nothing started");
+
+        // A person starts it: the pane attaches at the next look.
+        core_comes_up();
+        retry(&mut app, 3_610).await;
+        assert!(!waits(&app, pane));
+        clean_up();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_over_ssh_starts_no_core_and_says_where_to() {
+        let (mut app, pane) = app_with_a_waiting_pane();
+        hooks::on_start(start_works);
+        hooks::set_over_ssh(true);
+        for seconds in [0, 31, 41] {
+            retry(&mut app, seconds).await;
+        }
+        assert_eq!(starts(), 0);
+        assert!(waits(&app, pane));
+        let notices = notices(&app);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("not over SSH"), "{notices:?}");
+        clean_up();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_core_a_person_stopped_is_not_started_for_saved_panes() {
+        let (mut app, pane) = app_with_a_waiting_pane();
+        hooks::on_start(start_works);
+        hooks::stopped_by_person();
+        for seconds in [0, 31, 120] {
+            retry(&mut app, seconds).await;
+        }
+        assert_eq!(starts(), 0);
+        assert!(waits(&app, pane));
+        assert_eq!(notices(&app), Vec::<String>::new());
+        clean_up();
+    }
+
+    // A pane of another core session never starts one, nor the primary.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pane_of_another_session_starts_nothing() {
+        let (mut app, pane) = app_with_a_waiting_pane();
+        hooks::on_start(start_works);
+        let dir = socket().parent().expect("dir").to_path_buf();
+        std::env::set_var("XDG_RUNTIME_DIR", &dir);
+        let terminal = app.state.pane_terminal_mut(pane).expect("terminal");
+        let Some(PaneHold::CoreWaiting(waiting)) = terminal.hold.as_mut() else {
+            panic!("the pane waits");
+        };
+        waiting.link.session = "herdrdev-old".into();
+        for seconds in [0, 31, 120] {
+            retry(&mut app, seconds).await;
+        }
+        assert_eq!(starts(), 0);
+        assert!(waits(&app, pane));
+        clean_up();
     }
 }

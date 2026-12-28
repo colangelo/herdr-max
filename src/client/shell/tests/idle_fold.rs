@@ -228,7 +228,7 @@ fn idle_agents_are_one_last_line_that_a_click_opens_and_closes() {
 }
 
 #[test]
-fn the_line_is_dim_and_the_coloured_header_counts_what_it_hides() {
+fn the_line_is_bright_and_the_coloured_header_counts_what_it_hides() {
     let mut config = config(SPACES);
     config.ui.bar_style = BarStyleConfig::Color;
     let (mut state, _) = state_of(&config);
@@ -239,7 +239,7 @@ fn the_line_is_dim_and_the_coloured_header_counts_what_it_hides() {
     assert_eq!(cell.symbol, "▸");
     assert_eq!(
         cell.fg,
-        crate::protocol::color_to_u32(state.config.palette.overlay0)
+        crate::protocol::color_to_u32(state.config.palette.text)
     );
     let header = header(&mut state);
     assert!(header.contains("agents 8"), "{header}");

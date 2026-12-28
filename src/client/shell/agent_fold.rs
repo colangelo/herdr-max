@@ -100,6 +100,13 @@ pub(super) fn line_entries(lines: &[FoldLine]) -> impl Iterator<Item = (usize, F
     lines.map(|(before, line)| (line.at + before, line))
 }
 
+/// Bright: agents are behind it, and it answers a click.
+fn line_style(config: &ClientShellConfig) -> Style {
+    Style::default()
+        .fg(config.palette.text)
+        .add_modifier(Modifier::BOLD)
+}
+
 impl FoldLine {
     fn name(self) -> &'static str {
         match self.kind {
@@ -140,7 +147,7 @@ impl FoldLine {
             rect.y,
             rect.width.saturating_sub(indent),
             &format!("{} {} {}", self.mark(), self.count, self.name()),
-            Style::default().fg(config.palette.overlay0),
+            line_style(config),
         );
         self.set_hit(rect, hits);
     }
@@ -159,7 +166,7 @@ impl FoldLine {
             rect.y,
             rect.width,
             &self.narrow_text(rect.width),
-            Style::default().fg(config.palette.overlay0),
+            line_style(config),
         );
         self.set_hit(rect, hits);
     }

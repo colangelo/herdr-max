@@ -103,8 +103,8 @@ The look of the bars under `ui.bar_style = "color"`: coloured text and thin rule
 The last line of the agent panel under `ui.agent_panel_fold_idle`. Origin: `openspec/changes/fold-idle-agents`
 and fork issue 631.
 
-- `▸ 31 idle` closed, `▾ 31 idle` open with the idle rows under it. All of it is `overlay0`, inset like the
-  rows. In the collapsed sidebar it is `▸31`.
+- `▸ 31 idle` closed, `▾ 31 idle` open with the idle rows under it. All of it is bold `text`, inset like the
+  rows; `2 stopped` looks the same. In the collapsed sidebar it is `▸31`.
 - The whole row takes the click.
 
 ## Ghosts
@@ -134,15 +134,15 @@ The open pane while its machine is away, under `ui.ghosts`. Same origin as the g
 
 The header above the spaces under `ui.superspaces`. Same origin as the ghosts.
 
-- The title ` ▾ superspaces (3)` looks like a section header, or bold `accent` with colour bars. One line each follows,
-  then a blank row. `all` is always the first line.
-- **A line:** ` › website        2 blocked  4`. The name is `subtext0`, the number of agents dim and right-aligned.
+- The title ` ▾ superspaces (3)` is bold `red`, and so is the chosen line: the section has a colour of its own.
+  One line each follows, then a blank row. `all` is always the first line.
+- **A line:** ` › website        2 blocked  4`. The name is `red`, the number of agents dim and right-aligned.
   What waits is bold in the colour of the blocked state; `3 away` is dim.
-- **Chosen:** `›` and the name in bold `accent`, on the background of an active row.
+- **Chosen:** `›` and the name in bold `red`, on the background of an active row.
 - **The open pane** is elsewhere: a dim `◆` in front of the lines that hold it.
-- **Folded:** ` ▸ website 4`, in `accent`, with `2 blocked elsewhere` at the right end, or `+2 blocked` or `+2` when
+- **Folded:** ` ▸ website 4`, in `red`, with `2 blocked elsewhere` at the right end, or `+2 blocked` or `+2` when
   the row is narrow.
-- **Collapsed sidebar:** `›w` in `accent`, only while a superspace filters the lists.
+- **Collapsed sidebar:** `›w` in `red`, only while a superspace filters the lists.
 - The whole row takes the click.
 
 ## Search field

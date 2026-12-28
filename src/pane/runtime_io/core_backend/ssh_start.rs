@@ -57,6 +57,21 @@ pub(crate) fn started_over_ssh(core_pid: u32, table: &impl ProcessTable) -> bool
     false
 }
 
+/// Whether this server was started over SSH: its environment says so, as for
+/// pane jobs, or its process does. A core it starts would run outside the
+/// desktop session (fork issue 639).
+#[cfg(not(test))]
+pub(crate) fn this_server_over_ssh() -> bool {
+    std::env::var_os("SSH_CONNECTION").is_some()
+        || started_over_ssh(std::process::id(), &LiveProcesses)
+}
+
+/// The tests themselves may run over SSH, so each says which it wants.
+#[cfg(test)]
+pub(crate) fn this_server_over_ssh() -> bool {
+    super::start_hooks::over_ssh()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

@@ -14,6 +14,8 @@ mod primary;
 mod sessions;
 pub(crate) mod spaces_doc;
 mod ssh_start;
+#[cfg(test)]
+pub(crate) mod start_hooks;
 mod status_mirror;
 pub(crate) mod view_link;
 mod viewer_follow;
@@ -34,6 +36,7 @@ pub(crate) use pane_io::{
 pub(crate) use sessions::{
     core_session_name, existing_core_connector, existing_session_connector, herdr_session_label,
     known_sessions, note_stopped_by_person, release_secondary, server_connector, view_connector,
+    waited_session_connector,
 };
 
 use super::{CoreRunCheck, GuardedEndRefusal, UnclaimedCoreTerminal, UnendedCoreProgram};
@@ -153,6 +156,20 @@ fn check_ssh_start(session: &str, core_pid: u32) {
     );
     tell_server(crate::events::AppEvent::CoreStartedOverSsh {
         session: session.to_string(),
+    });
+}
+
+/// Raises the one notice when saved panes wait for the core of `session` and
+/// this server did not get it to run (fork issue 639).
+fn note_core_not_started(session: &str, why: crate::events::CoreNotStarted) {
+    warn!(
+        session,
+        ?why,
+        "herdr-core is down and was not started; saved panes keep waiting"
+    );
+    tell_server(crate::events::AppEvent::CoreNotStarted {
+        session: session.to_string(),
+        why,
     });
 }
 

@@ -1517,6 +1517,18 @@ impl AppState {
                 });
                 Vec::new()
             }
+            #[cfg(unix)]
+            AppEvent::CoreNotStarted { session, why } => {
+                self.post_notification(ToastNotification {
+                    kind: ToastKind::NeedsAttention,
+                    title: "Herdr Core does not start".into(),
+                    context: why.notice(&session),
+                    position: None,
+                    target: None,
+                    anchor_pane: None,
+                });
+                Vec::new()
+            }
             AppEvent::CoreGridSized { pane_id } => {
                 if let Some(terminal) = self.pane_terminal_mut(pane_id) {
                     terminal.revision = terminal.revision.saturating_add(1);
@@ -2542,6 +2554,39 @@ mod tests {
         assert_eq!(
             toast.context,
             "Herdr Core in session default was started over SSH; restart it from a desktop terminal."
+        );
+    }
+
+    // Fork issue 639: the notice says how to start the core, in the session
+    // the panes wait for, and where when this server runs over SSH.
+    #[cfg(unix)]
+    #[test]
+    fn a_core_that_does_not_start_raises_a_notice_with_the_command() {
+        use crate::events::CoreNotStarted;
+        let notice = |session: &str, why| {
+            let mut state = app_with_workspaces(&["one"]);
+            state.handle_app_event(AppEvent::CoreNotStarted {
+                session: session.into(),
+                why,
+            });
+            let toast = state.toast.expect("a notice");
+            assert_eq!(toast.kind, ToastKind::NeedsAttention);
+            assert_eq!(toast.title, "Herdr Core does not start");
+            toast.context
+        };
+        assert_eq!(
+            notice(
+                "default",
+                CoreNotStarted::Failed("hc server start exited with 1".into())
+            ),
+            "Run `hc server start`. Saved panes wait for Herdr Core (session default) and attach \
+             once it runs. Herdr could not start it: hc server start exited with 1"
+        );
+        assert_eq!(
+            notice("herdr-work", CoreNotStarted::OverSsh),
+            "Run `HC_SESSION=herdr-work hc server start` in a terminal on the computer itself, \
+             not over SSH. Saved panes wait for Herdr Core (session herdr-work) and attach once \
+             it runs. This Herdr server was started over SSH, so it does not start the core."
         );
     }
 
