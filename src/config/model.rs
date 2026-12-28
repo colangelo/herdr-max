@@ -844,6 +844,9 @@ pub struct KeysConfig {
     pub previous_agent: BindingConfig,
     /// Focus the next agent shown in the agent panel. Unset by default.
     pub next_agent: BindingConfig,
+    /// Open or close the line that folds the idle agents (`ui.agent_panel_fold_idle`).
+    /// Unset by default.
+    pub toggle_idle_agents: BindingConfig,
     /// Focus an agent by index 1-9. Unset by default.
     pub focus_agent: BindingConfig,
     /// Local-client shortcut that sends a clipboard image to a remote Herdr session. Default: "ctrl+v".
@@ -1055,6 +1058,8 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     next_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    toggle_idle_agents: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     focus_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     remote_image_paste: Option<String>,
@@ -1250,6 +1255,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(next_workspace);
         apply_field!(previous_agent);
         apply_field!(next_agent);
+        apply_field!(toggle_idle_agents);
         apply_field!(focus_agent);
         apply_field!(remote_image_paste);
         apply_field!(new_tab);
@@ -1389,6 +1395,7 @@ impl KeysConfig {
         copy_effective_action_field!(next_workspace, keybinds.next_workspace);
         copy_effective_action_field!(previous_agent, keybinds.previous_agent);
         copy_effective_action_field!(next_agent, keybinds.next_agent);
+        copy_effective_action_field!(toggle_idle_agents, keybinds.toggle_idle_agents);
         copy_effective_indexed_field!(focus_agent, keybinds.focus_agent);
         copy_user_field!(remote_image_paste);
         copy_effective_action_field!(new_tab, keybinds.new_tab);
@@ -1655,6 +1662,10 @@ pub struct UiConfig {
     /// its own background work takes the background slot when the list names it. Unset
     /// keeps the built-in order.
     pub agent_panel_order: Option<String>,
+    /// Fold the idle agents of the agent panel into one last line that a click or
+    /// `keys.toggle_idle_agents` opens. The focused agent and pinned agents stay
+    /// out of it. Default: false.
+    pub agent_panel_fold_idle: bool,
     /// Retired setting that Herdr wrote before the workspace filter was removed.
     #[serde(rename = "agent_panel_scope")]
     _legacy_agent_panel_scope: Option<LegacyAgentPanelScopeConfig>,
@@ -2186,6 +2197,7 @@ impl Default for KeysConfig {
             next_workspace: BindingConfig::empty(),
             previous_agent: BindingConfig::empty(),
             next_agent: BindingConfig::empty(),
+            toggle_idle_agents: BindingConfig::empty(),
             focus_agent: BindingConfig::empty(),
             remote_image_paste: "ctrl+v".into(),
             new_tab: BindingConfig::one("prefix+c"),
@@ -2292,6 +2304,7 @@ impl Default for UiConfig {
             show_host: true,
             agent_panel_sort: AgentPanelSortConfig::Spaces,
             agent_panel_order: None,
+            agent_panel_fold_idle: false,
             _legacy_agent_panel_scope: None,
             status_indicators: StatusIndicatorStyle::Dots,
             sidebar: SidebarConfig::default(),

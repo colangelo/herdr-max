@@ -1,0 +1,57 @@
+| spaces (7)                        │ +                                                              |
+|                                   │LIVE                                                            |
+| ○ Local · website                ▕│PANE                                                            |
+|   main                           ▕│                                                                |
+| ⣾ Local · reviewer               ▕│                                                                |
+|   main                           ▕│                                                                |
+| ↓ 6 more · ● 2 blocked           ▕│                                                                |
+| new · Local                   menu│                                                                |
+|───────────────────────────────────│                                                                |
+| agents (7)                 grouped│                                                                |
+|                                   │                                                                |
+| ○ Local · website                ▕│                                                                |
+|   website                        ▕│                                                                |
+| ⢲ Local · reviewer               ▕│                                                                |
+|   reviewer                       ▕│                                                                |
+| ↓ 5 more · ● 2 blocked           «│                                                                |
+
+|AAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBCDDDEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|FGHIIIIIHHHJJJJJJJFFFFFFFFFFFFFFFFKCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|FFFIIIIFFFFFFFFFFFFFFFFFFFFFFFFFFFCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|LMNNNNNNNNNOPQRRRRRLLLLLLLLLLLLLLLCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|LLLNNNNLLLLLLLLLLLLLLLLLLLLLLLLLLLCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BKKKKKKKKKKKSKKKKKKKKKKBBBBBBBBBBBCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|KKKKKKKKKKKKBBBBBBBBBBBBBBBBBBBKKKKCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|AAAAAAAAAAABBBBBBBBBBBBBBBBBAAAAAAACBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|TUVVVVVVVVVWWWWWWWTTTTTTTTTTTTTTTTKCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|TTTVVVVVVVTTTTTTTTTTTTTTTTTTTTTTTTCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|LMNNNNNNNNNRRRRRRRRLLLLLLLLLLLLLLLCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|LLLNNNNNNNNLLLLLLLLLLLLLLLLLLLLLLLCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BKKKKKKKKKKKSKKKKKKKKKKBBBBBBBBBBBKCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+
+A fg 026c7086 bg 00000000 mod 0001
+B fg 00000000 bg 00000000 mod 0000
+C fg 021e1e2e bg 00000000 mod 0000
+D fg 027f849c bg 02181825 mod 0000
+E fg 00000000 bg 02181825 mod 0000
+F fg 00000000 bg 021e1e2e mod 0000
+G fg 02a6e3a1 bg 021e1e2e mod 0000
+H fg 026c7086 bg 021e1e2e mod 0000
+I fg 02cba6f7 bg 021e1e2e mod 0000
+J fg 02cdd6f4 bg 021e1e2e mod 0001
+K fg 026c7086 bg 00000000 mod 0000
+L fg 00000000 bg 023b2f3f mod 0000
+M fg 02f9e2af bg 023b2f3f mod 0000
+N fg 026c7086 bg 023b2f3f mod 0000
+O fg 02f9e2af bg 023b2f3f mod 0001
+P fg 02d6cbba bg 023b2f3f mod 0001
+Q fg 02b3b5c4 bg 023b2f3f mod 0001
+R fg 02a6adc8 bg 023b2f3f mod 0001
+S fg 02f38ba8 bg 00000000 mod 0000
+T fg 00000000 bg 0226212f mod 0000
+U fg 02a6e3a1 bg 0226212f mod 0000
+V fg 026c7086 bg 0226212f mod 0000
+W fg 02a6adc8 bg 0226212f mod 0001

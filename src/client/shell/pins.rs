@@ -636,6 +636,7 @@ mod tests {
                 super::super::agent_sidebar::AgentSort {
                     mode: crate::config::AgentPanelSortConfig::Priority,
                     order: order_of(line),
+                    fold: Default::default(),
                 },
                 None,
             )

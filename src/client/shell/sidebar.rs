@@ -146,12 +146,22 @@ pub(crate) fn render_collapsed_sidebar(
         detail_area.width,
         detail_area.height.saturating_sub(1),
     );
-    for (index, pane_id) in
-        super::ordered_agent_pane_ids(snapshot, config.agent_sort(), Some(&config.sort_motion))
-            .into_iter()
-            .take(detail_content.height as usize)
-            .enumerate()
-    {
+    let panel = super::panel_agent_ids(snapshot, config.agent_sort(), Some(&config.sort_motion));
+    let line = panel.line;
+    if let Some(line) = line.filter(|line| line.at < usize::from(detail_content.height)) {
+        let rect = Rect::new(
+            detail_content.x,
+            detail_content.y + line.at as u16,
+            detail_content.width,
+            1,
+        );
+        line.draw_narrow(buffer, rect, config, hits);
+    }
+    for (index, pane_id) in panel.rows.into_iter().enumerate() {
+        let entry = super::super::agent_fold::entry_of(line, index);
+        if entry >= usize::from(detail_content.height) {
+            break;
+        }
         let Some(agent) = snapshot
             .agents
             .iter()
@@ -161,7 +171,7 @@ pub(crate) fn render_collapsed_sidebar(
         };
         let rect = Rect::new(
             detail_content.x,
-            detail_content.y + index as u16,
+            detail_content.y + entry as u16,
             detail_content.width,
             1,
         );

@@ -2370,6 +2370,10 @@ impl ClientShellState {
                     self.tab_press = Some(tab_press);
                     return;
                 }
+                if super::contains(self.hits.idle_agents, point) {
+                    self.toggle_idle_agents(outcome);
+                    return;
+                }
                 if self.handle_endpoint_agent_click(point, outcome) {
                     return;
                 }

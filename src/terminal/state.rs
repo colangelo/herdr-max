@@ -2014,6 +2014,21 @@ impl TerminalState {
         }
     }
 
+    /// The conversation the pane's agent is in: its program and its own
+    /// reference to it.
+    pub(crate) fn conversation(&self) -> Option<(&str, &str)> {
+        self.hook_authority
+            .as_ref()
+            .and_then(|authority| {
+                let session_ref = authority.session_ref.as_ref()?;
+                Some((authority.agent_label.as_str(), session_ref.value.as_str()))
+            })
+            .or_else(|| {
+                let session = self.persisted_agent_session.as_ref()?;
+                Some((session.agent.as_str(), session.session_ref.value.as_str()))
+            })
+    }
+
     fn current_session_identity_for_persistence(
         &self,
     ) -> Option<(

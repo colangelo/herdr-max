@@ -728,6 +728,12 @@
           "description": "Focus the next agent shown in the agent panel. Unset by default."
         },
         {
+          "key": "keys.toggle_idle_agents",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Open or close the line that folds the idle agents of the agent panel. Works with ui.agent_panel_fold_idle on. Unset by default."
+        },
+        {
           "key": "keys.focus_agent",
           "type": "keybinding",
           "default": "unset",
@@ -1379,6 +1385,12 @@
           "type": "string",
           "default": "unset",
           "description": "Slot order of the agent panel under agent_panel_sort = \"priority\": a comma list of blocked, working, background, done and idle. An agent takes the slot of the first token it matches; background matches an agent with work it left running, also while only that work keeps it working; an agent working in a turn of its own stays in working. Tokens left out follow in the usual order (a left-out background matches nothing); unknown and repeated tokens are skipped with a warning."
+        },
+        {
+          "key": "ui.agent_panel_fold_idle",
+          "type": "boolean",
+          "default": "false",
+          "description": "Fold the agents that are idle and seen into one last line of the agent panel, such as \"▸ 31 idle\". A click on the line or keys.toggle_idle_agents opens and closes it. The focused agent, pinned agents and the agents of a machine that is not online stay out of the fold."
         },
         {
           "key": "ui.status_indicators",

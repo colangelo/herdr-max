@@ -661,7 +661,7 @@ fn mobile_items(
     let agents = super::aggregate_navigation::aggregate_agent_rows(
         endpoints,
         active_endpoint_id,
-        config.agent_sort(),
+        config.agent_sort().unfolded(),
         Some(&config.sort_motion),
     );
     let agent_view_label = snapshot.agent_view_label.as_deref();

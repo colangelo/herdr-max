@@ -63,25 +63,42 @@ pub(super) struct AggregateAgentTarget {
     pub(super) pane_id: String,
 }
 
-/// The federated agent list in drawn order. `motion` applies the
-/// bubble-motion projection to a priority sort; pass `None` only for the
-/// sorted target itself.
+/// The agents that show in the federated list, in drawn order: see
+/// [`aggregate_agent_panel`].
 pub(super) fn aggregate_agent_rows<'a>(
     endpoints: &'a [ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     sort: impl Into<super::agent_sidebar::AgentSort>,
     motion: Option<&super::sort_motion::SortMotion>,
 ) -> Vec<AggregateAgentRow<'a>> {
-    let sort = sort.into();
-    let rows = sorted_aggregate_agent_rows(endpoints, active_endpoint_id, sort);
-    match motion {
-        Some(motion) if sort.mode == crate::config::AgentPanelSortConfig::Priority => {
-            motion.project_aggregate(rows)
-        }
-        _ => rows,
-    }
+    aggregate_agent_panel(endpoints, active_endpoint_id, sort, motion).rows
 }
 
+/// The federated agent list as it is drawn. `motion` applies the bubble-motion
+/// projection to a priority sort; pass `None` only for the sorted target itself.
+/// The rows of a machine that is not online are never folded.
+pub(super) fn aggregate_agent_panel<'a>(
+    endpoints: &'a [ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    sort: impl Into<super::agent_sidebar::AgentSort>,
+    motion: Option<&super::sort_motion::SortMotion>,
+) -> super::agent_fold::PanelRows<AggregateAgentRow<'a>> {
+    let sort = sort.into();
+    super::agent_fold::visible_rows(
+        sorted_aggregate_agent_rows(endpoints, active_endpoint_id, sort),
+        sort.fold,
+        |row| !row.endpoint.stale() && super::agent_fold::is_idle(row.endpoint.snapshot, row.agent),
+        |row| row.agent.focused && row.endpoint.endpoint_id == active_endpoint_id,
+        |rows| match motion {
+            Some(motion) if sort.mode == crate::config::AgentPanelSortConfig::Priority => {
+                motion.project_aggregate(rows)
+            }
+            _ => rows,
+        },
+    )
+}
+
+/// Every agent in sorted order: the fold is decided once, over the whole list.
 fn sorted_aggregate_agent_rows<'a>(
     endpoints: &'a [ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
@@ -163,7 +180,7 @@ fn sorted_aggregate_agent_rows<'a>(
 
     let mut rows = cached_endpoint_snapshots(endpoints)
         .flat_map(|endpoint| {
-            super::agent_sidebar::ordered_agent_pane_ids(endpoint.snapshot, sort, None)
+            super::agent_sidebar::ordered_agent_pane_ids(endpoint.snapshot, sort.unfolded(), None)
                 .into_iter()
                 .filter_map(move |pane_id| {
                     let agent = endpoint

@@ -13,6 +13,7 @@ mod port_navigate;
 mod port_scroll;
 mod port_sync;
 mod text_editing;
+mod todays_window;
 
 pub(super) fn snapshot() -> ClientShellSnapshot {
     ClientShellSnapshot {
@@ -289,6 +290,7 @@ mod endpoints;
 mod force_confirm;
 mod fork_modals;
 mod graphics;
+mod idle_fold;
 mod indicator_clicks;
 mod info_resize;
 mod input_conformance;

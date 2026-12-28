@@ -8,6 +8,7 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 
+use super::agent_fold::{IdleFold, IdleLine, PanelRows};
 use super::state_presentation::Background;
 use super::*;
 
@@ -37,12 +38,23 @@ impl AgentRow {
     }
 }
 
-/// How the agent panel sorts: the mode, and under `priority` the slot order of
-/// `ui.agent_panel_order`.
+/// How the agent panel sorts: the mode, under `priority` the slot order of
+/// `ui.agent_panel_order`, and what it does with idle agents.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct AgentSort {
     pub(super) mode: crate::config::AgentPanelSortConfig,
     pub(super) order: crate::config::StatusOrder,
+    pub(super) fold: IdleFold,
+}
+
+impl AgentSort {
+    /// The same order with every agent in the list.
+    pub(super) fn unfolded(self) -> Self {
+        Self {
+            fold: IdleFold::Off,
+            ..self
+        }
+    }
 }
 
 impl From<crate::config::AgentPanelSortConfig> for AgentSort {
@@ -50,6 +62,7 @@ impl From<crate::config::AgentPanelSortConfig> for AgentSort {
         Self {
             mode,
             order: crate::config::StatusOrder::default(),
+            fold: IdleFold::Off,
         }
     }
 }
@@ -59,6 +72,7 @@ impl ClientShellConfig {
         AgentSort {
             mode: self.agent_panel_sort,
             order: self.agent_panel_order,
+            fold: self.idle_fold(),
         }
     }
 }
@@ -82,14 +96,24 @@ pub(super) fn agent_edge_item(
     item
 }
 
-/// The agent panel in drawn order. `motion` applies the bubble-motion
-/// projection to a priority sort; pass `None` only for the sorted target
-/// itself.
+/// The agents that show in the panel of one machine, in drawn order: see
+/// [`panel_agent_ids`].
 pub(super) fn ordered_agent_pane_ids(
     snapshot: &ClientShellSnapshot,
     sort: impl Into<AgentSort>,
     motion: Option<&super::sort_motion::SortMotion>,
 ) -> Vec<String> {
+    panel_agent_ids(snapshot, sort, motion).rows
+}
+
+/// The agent panel of one machine as it is drawn. `motion` applies the
+/// bubble-motion projection to a priority sort; pass `None` only for the sorted
+/// target itself.
+pub(super) fn panel_agent_ids(
+    snapshot: &ClientShellSnapshot,
+    sort: impl Into<AgentSort>,
+    motion: Option<&super::sort_motion::SortMotion>,
+) -> PanelRows<String> {
     let sort = sort.into();
     let mut ids = if snapshot.agent_view_label.is_some() {
         snapshot
@@ -124,12 +148,19 @@ pub(super) fn ordered_agent_pane_ids(
             (pin.is_none(), pin.unwrap_or(u64::MAX))
         });
     }
-    match motion {
-        Some(motion) if sort.mode == crate::config::AgentPanelSortConfig::Priority => {
-            motion.project_agents(&snapshot.boot_id, ids)
-        }
-        _ => ids,
-    }
+    let agent = |id: &String| snapshot.agents.iter().find(|agent| &agent.pane_id == id);
+    super::agent_fold::visible_rows(
+        ids,
+        sort.fold,
+        |id| agent(id).is_some_and(|agent| super::agent_fold::is_idle(snapshot, agent)),
+        |id| agent(id).is_some_and(|agent| agent.focused),
+        |ids| match motion {
+            Some(motion) if sort.mode == crate::config::AgentPanelSortConfig::Priority => {
+                motion.project_agents(&snapshot.boot_id, ids)
+            }
+            _ => ids,
+        },
+    )
 }
 
 pub(super) fn render_agent_panel(
@@ -145,14 +176,24 @@ pub(super) fn render_agent_panel(
     let selected = |row: &AgentRow| {
         search.is_some_and(|search| search.selects_pane(active_endpoint_id, &row.pane_id))
     };
-    let mut rows = agent_rows(snapshot, config, None);
+    let sort = config.agent_sort();
+    let mut panel = agent_rows(
+        snapshot,
+        config,
+        if search.is_some() {
+            sort.unfolded()
+        } else {
+            sort
+        },
+    );
     if let Some(search) = search {
         let reserve_space_icon = super::sidebar::has_space_appearance(snapshot);
-        let mut listed = rows
+        let mut listed = panel
+            .rows
             .into_iter()
             .map(|row| (row.pane_id.clone(), row))
             .collect::<HashMap<_, _>>();
-        rows = search
+        panel.rows = search
             .agents()
             .filter_map(|(_, pane_id)| {
                 listed.remove(pane_id).or_else(|| {
@@ -166,18 +207,20 @@ pub(super) fn render_agent_panel(
         buffer,
         area,
         snapshot.agent_view_label.as_deref(),
-        rows.iter().map(AgentRow::bar_state),
+        AgentCounts::of(&panel, AgentRow::bar_state),
         config,
         hits,
     ) {
         return;
     }
 
+    let rows = &panel.rows;
     render_agent_list(
         buffer,
         area,
-        &rows,
+        rows,
         AgentListView {
+            idle_line: panel.line,
             empty_message: match search {
                 Some(_) => Some(super::sidebar_search::NO_MATCH),
                 None => snapshot
@@ -226,12 +269,30 @@ pub(super) fn render_agent_panel(
     );
 }
 
-/// `states` is the state of each row of the panel.
+/// The agents of the panel by state, the ones the idle line hides too.
+pub(super) struct AgentCounts {
+    total: usize,
+    states: super::sidebar_bars::StateCounts,
+}
+
+impl AgentCounts {
+    pub(super) fn of<T>(
+        panel: &PanelRows<T>,
+        state: impl Fn(&T) -> Option<super::sidebar_bars::BarState>,
+    ) -> Self {
+        let hidden = std::iter::repeat_n(Some(super::sidebar_bars::BarState::Idle), panel.hidden());
+        Self {
+            total: panel.rows.len() + panel.hidden(),
+            states: panel.rows.iter().map(state).chain(hidden).collect(),
+        }
+    }
+}
+
 pub(super) fn render_agent_panel_header(
     buffer: &mut Buffer,
     area: Rect,
     agent_view_label: Option<&str>,
-    states: impl ExactSizeIterator<Item = Option<super::sidebar_bars::BarState>>,
+    counts: AgentCounts,
     config: &ClientShellConfig,
     hits: &mut ShellHitMap,
 ) -> bool {
@@ -248,13 +309,12 @@ pub(super) fn render_agent_panel_header(
         if area.height < 2 {
             return false;
         }
-        let count = states.len();
         let rects = super::sidebar_bars::draw_header(
             buffer,
             Rect::new(area.x, area.y + 1, area.width, area.height - 1),
             ("agents", config.palette.mauve),
-            count,
-            &states.collect(),
+            counts.total,
+            &counts.states,
             Some(super::sidebar_bars::HeaderEnd {
                 text: sort_label,
                 style: Style::default().fg(if agent_view_label.is_some() {
@@ -287,7 +347,7 @@ pub(super) fn render_agent_panel_header(
     if area.height < 2 {
         return false;
     }
-    let label = super::sidebar_chrome::header_label(config, "agents", states.len());
+    let label = super::sidebar_chrome::header_label(config, "agents", counts.total);
     put_text(
         buffer,
         area.x,
@@ -336,9 +396,16 @@ pub(super) fn render_agent_panel_header(
 
 /// What a draw of the agent list depends on besides its rows.
 pub(super) struct AgentListView<'a> {
+    pub(super) idle_line: Option<IdleLine>,
     pub(super) empty_message: Option<&'a str>,
     /// The row to scroll into view.
     pub(super) reveal: Option<usize>,
+}
+
+/// One entry of the agent list.
+enum PanelEntry<'a, T> {
+    Agent(&'a T),
+    Idle(IdleLine),
 }
 
 pub(super) fn render_agent_list<T>(
@@ -361,7 +428,11 @@ pub(super) fn render_agent_list<T>(
         area.height.saturating_sub(3),
     );
     hits.agent_body = body;
-    if body.is_empty() || rows.is_empty() {
+    let mut entries = rows.iter().map(PanelEntry::Agent).collect::<Vec<_>>();
+    if let Some(line) = view.idle_line {
+        entries.insert(line.at, PanelEntry::Idle(line));
+    }
+    if body.is_empty() || entries.is_empty() {
         *agent_scroll = 0;
         if let Some(message) = view.empty_message.filter(|_| !body.is_empty()) {
             put_text(
@@ -378,15 +449,18 @@ pub(super) fn render_agent_list<T>(
         return;
     }
 
-    let row_heights = rows
+    let row_heights = entries
         .iter()
-        .map(|row| row_lines(row).max(1).min(u16::MAX as usize) as u16)
+        .map(|entry| match entry {
+            PanelEntry::Agent(row) => row_lines(row).max(1).min(u16::MAX as usize) as u16,
+            PanelEntry::Idle(_) => 1,
+        })
         .collect::<Vec<_>>();
-    let gaps = rows
+    let gaps = entries
         .iter()
         .enumerate()
         .map(|(index, _)| {
-            if index + 1 < rows.len() {
+            if index + 1 < entries.len() {
                 config.agents.row_gap
             } else {
                 0
@@ -399,7 +473,7 @@ pub(super) fn render_agent_list<T>(
             &gaps,
             body.height,
             *agent_scroll,
-            target,
+            super::agent_fold::entry_of(view.idle_line, target),
             config.sidebar_overflow.edge_rows(),
         );
     }
@@ -417,11 +491,19 @@ pub(super) fn render_agent_list<T>(
         .saturating_sub(metrics.offset_from_bottom);
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
-    let items = rows.iter().map(edge_item).collect::<Vec<_>>();
+    let items = entries
+        .iter()
+        .map(|entry| match entry {
+            PanelEntry::Agent(row) => edge_item(row),
+            PanelEntry::Idle(_) => {
+                super::sidebar_overflow::item(crate::api::schema::AgentStatus::Idle, None)
+            }
+        })
+        .collect::<Vec<_>>();
     let mut visible = Vec::new();
     let mut y = body.y + reserve.top;
     let bottom = body.bottom().saturating_sub(reserve.bottom);
-    for (index, row) in rows.iter().enumerate().skip(*agent_scroll).take(count) {
+    for (index, entry) in entries.iter().enumerate().skip(*agent_scroll).take(count) {
         let height =
             row_heights[index].min(body.height.saturating_sub(reserve.top + reserve.bottom));
         if y.saturating_add(height) > bottom {
@@ -431,12 +513,15 @@ pub(super) fn render_agent_list<T>(
         visible.push(super::sidebar_overflow::VisibleItem {
             index,
             rect,
-            exempt: exempt(row),
+            exempt: matches!(entry, PanelEntry::Agent(row) if exempt(row)),
         });
-        render_row(buffer, rect, row, hits);
+        match entry {
+            PanelEntry::Agent(row) => render_row(buffer, rect, row, hits),
+            PanelEntry::Idle(line) => line.draw(buffer, rect, config, hits),
+        }
         y = y
             .saturating_add(height)
-            .saturating_add(if index + 1 < rows.len() {
+            .saturating_add(if index + 1 < entries.len() {
                 config.agents.row_gap
             } else {
                 0
@@ -462,23 +547,21 @@ pub(super) fn render_agent_list<T>(
 pub(super) fn agent_rows(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
-    machine: Option<&str>,
-) -> Vec<AgentRow> {
+    sort: AgentSort,
+) -> PanelRows<AgentRow> {
     let mut pin_rank = 0;
+    let mut jump_indices = 0..;
     let reserve_space_icon = super::sidebar::has_space_appearance(snapshot);
-    ordered_agent_pane_ids(snapshot, config.agent_sort(), Some(&config.sort_motion))
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, pane_id)| {
-            let mut row = agent_row(snapshot, &pane_id, config, machine, reserve_space_icon)?;
-            row.jump_index = index;
-            if super::pins::pane_pin(snapshot, &row.pane_id).is_some() {
-                row.pin_rank = Some(pin_rank);
-                pin_rank += 1;
-            }
-            Some(row)
-        })
-        .collect()
+    panel_agent_ids(snapshot, sort, Some(&config.sort_motion)).filter_map(|pane_id| {
+        let jump_index = jump_indices.next()?;
+        let mut row = agent_row(snapshot, &pane_id, config, None, reserve_space_icon)?;
+        row.jump_index = jump_index;
+        if super::pins::pane_pin(snapshot, &row.pane_id).is_some() {
+            row.pin_rank = Some(pin_rank);
+            pin_rank += 1;
+        }
+        Some(row)
+    })
 }
 
 /// `reserve_space_icon`: some space of the list this row is in has an icon

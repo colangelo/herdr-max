@@ -1134,7 +1134,7 @@ impl ClientShellState {
                 let entries = super::aggregate_navigation::online_agent_targets(
                     &self.endpoints,
                     &self.active_endpoint_id,
-                    self.config.agent_sort(),
+                    self.agent_sort(),
                     Some(&self.config.sort_motion),
                 );
                 let exists = entries.get(*index).is_some();

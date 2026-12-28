@@ -195,6 +195,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # next_workspace = ""     # optional, unset by default
 # previous_agent = ""     # optional, unset by default
 # next_agent = ""         # optional, unset by default
+# toggle_idle_agents = "" # optional, unset by default; open or close the line of idle agents (ui.agent_panel_fold_idle)
 # focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9";
 #                          # add an "a..z" range for entries 10-35, e.g.
 #                          # ["prefix+alt+1..9", "prefix+alt+a..z"]
@@ -429,6 +430,11 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # unknown and repeated tokens are skipped with a warning. Unset keeps the built-in
 # order. Reloads live.
 # agent_panel_order = "blocked, working, background, done, idle"
+
+# Fold the idle agents you have seen into one last line of the agent panel, "▸ 31 idle".
+# A click on the line, or keys.toggle_idle_agents, opens and closes it. The focused agent
+# and pinned agents stay out of the fold, and a sidebar search looks inside it.
+# agent_panel_fold_idle = false
 
 # Agent status indicators: "dots" preserves the compact color marks; "symbols" uses
 # distinct static glyphs for blocked, working, done, idle, and unknown states.

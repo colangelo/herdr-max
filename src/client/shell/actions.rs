@@ -19,6 +19,9 @@ impl ClientShellState {
                 outcome.resize = true;
                 self.persist_chrome_preferences(outcome);
             }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleIdleAgents) => {
+                self.toggle_idle_agents(outcome);
+            }
             crate::input::KeybindMatch::Action(action) => {
                 if matches!(action, crate::input::KeybindAction::FocusAgent(_))
                     && !self.indexed_navigation_target_exists(&crate::input::KeybindMatch::Action(
@@ -1243,7 +1246,7 @@ impl ClientShellState {
             KeybindAction::FocusAgent(index) => {
                 let agents = super::agent_sidebar::ordered_agent_pane_ids(
                     snapshot,
-                    self.config.agent_sort(),
+                    self.agent_sort(),
                     Some(&self.config.sort_motion),
                 );
                 Some(Method::PaneFocus(PaneTarget {
@@ -1251,11 +1254,12 @@ impl ClientShellState {
                 }))
             }
             KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
+                let panel = super::agent_sidebar::panel_agent_ids(
                     snapshot,
-                    self.config.agent_sort(),
+                    self.agent_sort(),
                     Some(&self.config.sort_motion),
                 );
+                let agents = &panel.rows;
                 if agents.is_empty() {
                     return None;
                 }
@@ -1278,7 +1282,7 @@ impl ClientShellState {
                     .iter()
                     .any(|(_, visible_pane_id)| visible_pane_id == &pane_id)
                 {
-                    self.agent_scroll = next.min(self.hits.agent_max_scroll);
+                    self.agent_scroll = panel.entry_of(next).min(self.hits.agent_max_scroll);
                 }
                 Some(Method::PaneFocus(PaneTarget { pane_id }))
             }

@@ -391,6 +391,12 @@ fn resource_facts(
     let mut background_count = BTreeMap::new();
     let mut pane_process = BTreeMap::new();
     let mut pane_terminals = BTreeMap::new();
+    let agent_panes: std::collections::HashSet<&str> = snapshot
+        .agents
+        .iter()
+        .map(|agent| agent.pane_id.as_str())
+        .collect();
+    let mut agent_identities = BTreeMap::new();
     for public in &snapshot.panes {
         let Some((ws_idx, pane_id)) = app.parse_pane_id(&public.pane_id) else {
             continue;
@@ -403,6 +409,20 @@ fn resource_facts(
             continue;
         };
         pane_terminals.insert(public.pane_id.clone(), terminal.id.as_str().to_owned());
+        if agent_panes.contains(public.pane_id.as_str()) {
+            agent_identities.insert(
+                public.pane_id.clone(),
+                protocol::ClientAgentIdentity {
+                    pane_key: Some(terminal.pane_key.clone()),
+                    conversation: terminal.conversation().map(|(agent, reference)| {
+                        protocol::ClientAgentConversation {
+                            agent: agent.to_owned(),
+                            reference: reference.to_owned(),
+                        }
+                    }),
+                },
+            );
+        }
         if let Some(order) = terminal.pin_order {
             pane_pins.insert(public.pane_id.clone(), order);
         }
@@ -505,6 +525,7 @@ fn resource_facts(
         macos_services_lost: app.macos_services_lost().then_some(true),
         pane_process: (!pane_process.is_empty()).then_some(pane_process),
         pane_terminals: Some(pane_terminals),
+        agent_identities: Some(agent_identities),
         tab_bar_styles: None,
         tab_bar_look: None,
         tab_bar_notification: None,
@@ -925,6 +946,60 @@ mod tests {
                 protocol::ClientWorkspaceAppearance {
                     glyph: Some("\u{f489}".into()),
                     color: Some("mauve".into()),
+                },
+            )]))
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn agent_identities_name_the_panes_that_run_an_agent_and_no_other() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![
+            crate::workspace::Workspace::test_new("one"),
+            crate::workspace::Workspace::test_new("two"),
+        ];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+
+        let (shell, _) = snapshot_with_completions(&app, "boot", 1, None, None);
+        assert_eq!(
+            shell.resource_facts.unwrap().agent_identities,
+            Some(std::collections::BTreeMap::new())
+        );
+
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let public = app.public_pane_id(0, pane_id).unwrap();
+        let terminal_id = app.state.pane_terminal(pane_id).unwrap().id.clone();
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_hook_authority_with_session_ref(
+            "test".into(),
+            "pi".into(),
+            crate::detect::AgentState::Idle,
+            None,
+            crate::agent_resume::AgentSessionRef::id("talk-1"),
+            None,
+        );
+        let pane_key = terminal.pane_key.clone();
+        assert!(!pane_key.is_empty());
+
+        let (shell, _) = snapshot_with_completions(&app, "boot", 2, None, None);
+        assert_eq!(
+            shell.resource_facts.unwrap().agent_identities,
+            Some(std::collections::BTreeMap::from([(
+                public,
+                protocol::ClientAgentIdentity {
+                    pane_key: Some(pane_key),
+                    conversation: Some(protocol::ClientAgentConversation {
+                        agent: "pi".into(),
+                        reference: "talk-1".into(),
+                    }),
                 },
             )]))
         );

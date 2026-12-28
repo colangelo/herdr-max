@@ -108,6 +108,7 @@ impl ClientShellState {
             agent_panel_sort: self
                 .agent_panel_sort_manual
                 .then_some(self.config.agent_panel_sort),
+            idle_agents_open: self.config.idle_agents_open,
             collapsed_groups,
             remote_collapsed_groups,
         };
@@ -218,6 +219,8 @@ impl ClientShellConfig {
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
             agent_panel_order: config.ui.agent_panel_status_order(),
+            agent_panel_fold_idle: config.ui.agent_panel_fold_idle,
+            idle_agents_open: false,
             spaces_grouping: config.ui.spaces_grouping,
             workspace_sort: config.ui.workspace_sort,
             state_presentation: super::state_presentation::StatePresentation::from_config(config),
@@ -513,6 +516,7 @@ impl ClientShellConfig {
                 self.agents = ui.sidebar.agents.clone();
                 self.agent_panel_sort = ui.agent_panel_sort;
                 self.agent_panel_order = ui.agent_panel_status_order();
+                self.agent_panel_fold_idle = ui.agent_panel_fold_idle;
                 self.spaces_grouping = ui.spaces_grouping;
                 self.workspace_sort = ui.workspace_sort;
                 diagnostics.extend(ui.status_order_diagnostics());

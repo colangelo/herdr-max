@@ -667,7 +667,7 @@ impl ClientShellState {
         let listed = super::aggregate_navigation::aggregate_agent_rows(
             &self.endpoints,
             &self.active_endpoint_id,
-            self.config.agent_sort(),
+            self.config.agent_sort().unfolded(),
             Some(&self.config.sort_motion),
         )
         .into_iter()

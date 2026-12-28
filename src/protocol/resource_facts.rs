@@ -69,6 +69,32 @@ pub struct ClientShellResourceFacts {
     /// ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_appearance: Option<BTreeMap<String, ClientWorkspaceAppearance>>,
+    /// Which agent runs in a pane, by pane id, in terms that outlive the pane
+    /// id (fork issue 630). Only panes with an agent. A client that does not
+    /// know the fact ignores it; one that misses it has the pane id, the name
+    /// and the folder to go by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_identities: Option<BTreeMap<String, ClientAgentIdentity>>,
+}
+
+/// What tells an agent apart after a restart or in another pane.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientAgentIdentity {
+    /// The pane's stable key: the same after a server restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_key: Option<String>,
+    /// The conversation the agent is in: the same when it is resumed in
+    /// another pane. Absent while the agent has not reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<ClientAgentConversation>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientAgentConversation {
+    /// The agent program it belongs to (`claude`, `codex`, ...).
+    pub agent: String,
+    /// The agent's own reference to it.
+    pub reference: String,
 }
 
 /// A space's icon and colour as the server holds them: the glyph, and the
@@ -246,6 +272,7 @@ impl ClientShellResourceFacts {
             tab_bar_notification: get("tab_bar_notification")
                 .and_then(|v| serde_json::from_value(v).ok()),
             workspace_appearance: map(get("workspace_appearance")),
+            agent_identities: map(get("agent_identities")),
         })
     }
 }
@@ -479,5 +506,56 @@ mod tests {
         }))
         .unwrap();
         assert!(old.background_count.is_none());
+    }
+
+    #[test]
+    fn agent_identities_are_optional_in_both_directions() {
+        let identity = ClientAgentIdentity {
+            pane_key: Some("key".into()),
+            conversation: Some(ClientAgentConversation {
+                agent: "claude".into(),
+                reference: "talk".into(),
+            }),
+        };
+        let sent = serde_json::to_value(ClientShellResourceFacts {
+            pane_names: Some([("pane".to_owned(), "name".to_owned())].into()),
+            agent_identities: Some([("pane".to_owned(), identity.clone())].into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let read = ClientShellResourceFacts::decode(&sent).unwrap();
+        assert_eq!(read.agent_identities.unwrap()["pane"], identity);
+
+        // A client from before the fact reads the rest of what a new server sends.
+        #[derive(Deserialize)]
+        struct BeforeIdentities {
+            pane_names: Option<BTreeMap<String, String>>,
+        }
+        let old: BeforeIdentities = serde_json::from_value(sent).unwrap();
+        assert_eq!(old.pane_names.unwrap()["pane"], "name");
+
+        // A server from before it, and a damaged entry, cost nothing else.
+        let facts = ClientShellResourceFacts::decode(&serde_json::json!({
+            "pane_names": {"pane": "name"},
+        }))
+        .unwrap();
+        assert!(facts.agent_identities.is_none());
+        let facts = ClientShellResourceFacts::decode(&serde_json::json!({
+            "agent_identities": {
+                "bad": 7,
+                "half": {"pane_key": "key", "future": true},
+            },
+        }))
+        .unwrap();
+        assert_eq!(
+            facts.agent_identities.unwrap(),
+            BTreeMap::from([(
+                "half".to_owned(),
+                ClientAgentIdentity {
+                    pane_key: Some("key".into()),
+                    conversation: None,
+                }
+            )])
+        );
     }
 }

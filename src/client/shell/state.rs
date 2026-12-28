@@ -58,6 +58,11 @@ pub(crate) struct ClientShellConfig {
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
     pub(super) agent_panel_order: crate::config::StatusOrder,
+    /// `ui.agent_panel_fold_idle`.
+    pub(super) agent_panel_fold_idle: bool,
+    /// The user opened the line of idle agents. Not a setting: it is saved with the
+    /// client's chrome preferences.
+    pub(super) idle_agents_open: bool,
     /// `ui.spaces_grouping`: one group per machine or one merged list (fork issue 420).
     pub(super) spaces_grouping: crate::config::SpacesGroupingConfig,
     /// `ui.workspace_sort`, which the merged spaces list sorts under.
@@ -167,6 +172,8 @@ pub(super) struct ShellHitMap {
     pub(super) agent_sort_toggle: Rect,
     /// The `AGENTS (n)` label: held down, it shows the pane labels.
     pub(super) agent_header: Rect,
+    /// The line that folds the idle agents, when it is drawn.
+    pub(super) idle_agents: Rect,
     pub(super) sidebar_divider: Rect,
     /// The row of the search field on top of the sidebar, when it is drawn.
     pub(super) sidebar_search: Rect,
@@ -1351,6 +1358,7 @@ impl ClientShellState {
         if let Some(sort) = preferences.agent_panel_sort {
             config.agent_panel_sort = sort;
         }
+        config.idle_agents_open = preferences.idle_agents_open;
         let mut remote_collapsed_groups = HashMap::<ClientEndpointId, HashSet<String>>::new();
         for saved in preferences.remote_collapsed_groups {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {

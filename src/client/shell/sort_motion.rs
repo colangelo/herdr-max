@@ -246,23 +246,21 @@ impl ClientShellState {
             if agent_priority {
                 agent_targets.push((
                     snapshot.boot_id.clone(),
-                    super::agent_sidebar::ordered_agent_pane_ids(
-                        snapshot,
-                        self.config.agent_sort(),
-                        None,
-                    ),
+                    super::agent_sidebar::panel_agent_ids(snapshot, self.agent_sort(), None)
+                        .into_unfolded(),
                 ));
             }
         }
         let aggregate_target = (agent_priority
             && (self.endpoints.len() > 1 || self.mobile_layout_active()))
         .then(|| {
-            aggregate_keys(&super::aggregate_navigation::aggregate_agent_rows(
+            let panel = super::aggregate_navigation::aggregate_agent_panel(
                 &self.endpoints,
                 &self.active_endpoint_id,
-                self.config.agent_sort(),
+                self.agent_sort(),
                 None,
-            ))
+            );
+            aggregate_keys(&panel.into_unfolded())
         });
 
         let merged_target = (self.merged_spaces_active()
@@ -491,8 +489,9 @@ mod tests {
         let rows = super::super::agent_sidebar::agent_rows(
             state.snapshot.as_deref().unwrap(),
             &state.config,
-            None,
-        );
+            state.config.agent_sort(),
+        )
+        .rows;
         assert_eq!(
             rows.iter()
                 .map(|row| (row.pane_id.as_str(), row.jump_index))

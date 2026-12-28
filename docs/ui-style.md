@@ -98,6 +98,15 @@ The look of the bars under `ui.bar_style = "color"`: coloured text and thin rule
 - **Icons:** a Nerd Font icon counts as one cell but is drawn wider, so leave a space after it.
 - A click area is exactly the text that is drawn.
 
+## Idle line
+
+The last line of the agent panel under `ui.agent_panel_fold_idle`. Origin: `openspec/changes/fold-idle-agents`
+and fork issue 631.
+
+- `▸ 31 idle` closed, `▾ 31 idle` open with the idle rows under it. All of it is `overlay0`, inset like the
+  rows. In the collapsed sidebar it is `▸31`.
+- The whole row takes the click.
+
 ## Search field
 
 The field on top of the sidebar, under `ui.sidebar_search` or while it is in use. Origin:

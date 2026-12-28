@@ -298,6 +298,11 @@ pub(crate) fn command_table(
                     binding_label(&keybinds.next_agent),
                     "next agent",
                 ),
+                act(
+                    KeybindAction::ToggleIdleAgents,
+                    binding_label(&keybinds.toggle_idle_agents),
+                    "show or fold idle agents",
+                ),
                 indexed(
                     KeybindAction::FocusAgent,
                     indexed_label(&keybinds.focus_agent),

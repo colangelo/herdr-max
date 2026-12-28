@@ -1,0 +1,103 @@
+| machines (3)                      │ +                                                              |
+|                                   │LIVE                                                            |
+| ▾ Local (3)                       │PANE                                                            |
+|   ● notes                         │                                                                |
+|     main                          │                                                                |
+|   ⣾ reviewer                      │                                                                |
+|     main                          │                                                                |
+|   ○ website                       │                                                                |
+|     main                          │                                                                |
+| ▾ Build (2)                      ●│                                                                |
+|   ⣾ compiler                      │                                                                |
+|     main                          │                                                                |
+|   ○ website                       │                                                                |
+|     main                          │                                                                |
+| ▾ Lab (2)           ◐ reconnecting│                                                                |
+|   ● sensors                       │                                                                |
+|     main                          │                                                                |
+|   ○ backup                        │                                                                |
+|     main                          │                                                                |
+| new · Local                   menu│                                                                |
+|───────────────────────────────────│                                                                |
+| agents (7)                 grouped│                                                                |
+|                                   │                                                                |
+| ○ Local · website                 │                                                                |
+|   website                         │                                                                |
+| ⢲ Local · reviewer                │                                                                |
+|   reviewer                        │                                                                |
+| ● Local · notes                   │                                                                |
+|   notes                           │                                                                |
+| ⠲ Build · compiler                │                                                                |
+|   compiler                        │                                                                |
+| ○ Build · website                 │                                                                |
+|   website                         │                                                                |
+| ● Lab · sensors                   │                                                                |
+|   sensors                         │                                                                |
+| ○ Lab · backup                    │                                                                |
+|   backup                          │                                                                |
+|                                   │                                                                |
+|                                   │                                                                |
+|                                  «│                                                                |
+
+|AAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBCDDDEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|FFFFFFFFFFFFBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBGHIIIIIBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBHHHHBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBJHKLMIIIIIBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBHHHHBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBNOPQQQQQQQNNNNNNNNNNNNNNNNNNNNNNNCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBNNNRRRRNNNNNNNNNNNNNNNNNNNNNNNNNNCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|FFFFFFFFFFFFBBBBBBBBBBBBBBBBBBBBBBSCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBJHKLMIIIIIBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBHHHHBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBSHIIIIIIIBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBHHHHBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|FFFFFFFFFFBBBBBBBBBBBJJJJJJJJJJJJJJCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|TTTTTUUUUUUUTTTTTTTTTTTTTTTTTTTTTTTCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|TTTTTUUUUUUTTTTTTTTTTTTTTTTTTTTTTTTCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|HHHHHHHHHHHHBBBBBBBBBBBBBBBBBBBHHHHCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|AAAAAAAAAAABBBBBBBBBBBBBBBBBAAAAAAACBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BSHHHHHHHHHIIIIIIIBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBHHHHHHHBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BJHHHHHHHHHIIIIIIIIBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBHHHHHHHHBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BGHHHHHHHHHIIIIIBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBHHHHHBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BJHHHHHHHHHIIIIIIIIBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBHHHHHHHHBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BSHHHHHHHHHIIIIIIIBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBHHHHHHHBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|TTTTTTTTTUUUUUUUTTTTTTTTTTTTTTTTTTTCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|TTTTTTTTTUUUUUUTTTTTTTTTTTTTTTTTTTTCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBHCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+
+A fg 026c7086 bg 00000000 mod 0001
+B fg 00000000 bg 00000000 mod 0000
+C fg 021e1e2e bg 00000000 mod 0000
+D fg 027f849c bg 02181825 mod 0000
+E fg 00000000 bg 02181825 mod 0000
+F fg 02cdd6f4 bg 00000000 mod 0001
+G fg 02f38ba8 bg 00000000 mod 0000
+H fg 026c7086 bg 00000000 mod 0000
+I fg 02a6adc8 bg 00000000 mod 0001
+J fg 02f9e2af bg 00000000 mod 0000
+K fg 02f9e2af bg 00000000 mod 0001
+L fg 02d6cbba bg 00000000 mod 0001
+M fg 02b3b5c4 bg 00000000 mod 0001
+N fg 00000000 bg 021e1e2e mod 0000
+O fg 02a6e3a1 bg 021e1e2e mod 0000
+P fg 026c7086 bg 021e1e2e mod 0000
+Q fg 02cdd6f4 bg 021e1e2e mod 0001
+R fg 02cba6f7 bg 021e1e2e mod 0000
+S fg 02a6e3a1 bg 00000000 mod 0000
+T fg 026c7086 bg 00000000 mod 0002
+U fg 026c7086 bg 00000000 mod 0003

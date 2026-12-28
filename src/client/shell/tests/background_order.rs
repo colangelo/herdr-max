@@ -89,7 +89,8 @@ fn one_machine() -> ClientShellSnapshot {
 
 fn agents_of_one_machine(line: &str) -> Vec<String> {
     let config = ClientShellConfig::from_config(&config(line));
-    agent_rows(&one_machine(), &config, None)
+    agent_rows(&one_machine(), &config, config.agent_sort())
+        .rows
         .into_iter()
         .map(|row| row.pane_id)
         .collect()
@@ -180,7 +181,8 @@ fn background_held_agents_sort_below_foreground_work() {
 #[test]
 fn an_edge_row_uses_the_slot_the_list_sorts_by() {
     let config = ClientShellConfig::from_config(&config(NAMED));
-    let slots = agent_rows(&one_machine(), &config, None)
+    let slots = agent_rows(&one_machine(), &config, config.agent_sort())
+        .rows
         .iter()
         .map(|row| (row.pane_id.clone(), agent_edge_item(row, &config).slot))
         .collect::<Vec<_>>();
