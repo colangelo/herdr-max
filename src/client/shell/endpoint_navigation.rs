@@ -136,7 +136,7 @@ impl ClientShellState {
         };
         if let (KeybindAction::SwitchWorkspace(index), true) = (action, lists.merged()) {
             // The merged list's own numbers, across machines (fork issue 420).
-            let mut rows = lists.reachable_spaces().into_iter();
+            let mut rows = lists.merged_spaces().into_iter().flatten();
             let Some((endpoint_id, workspace_id)) = rows
                 .find(|row| row.entry.visible_index == index)
                 .map(target)
@@ -194,7 +194,11 @@ impl ClientShellState {
             action,
             KeybindAction::PreviousAgent | KeybindAction::NextAgent | KeybindAction::FocusAgent(_)
         ) {
-            let agents = self.lists().reachable_agents();
+            let agents = if matches!(action, KeybindAction::FocusAgent(_)) {
+                self.lists().numbered_agents()
+            } else {
+                self.lists().reachable_agents()
+            };
             if agents.is_empty() {
                 return true;
             }

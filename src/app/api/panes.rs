@@ -4805,6 +4805,112 @@ mod tests {
         assert!(restored_keys.contains(&key.as_str()), "{restored_keys:?}");
     }
 
+    /// Fork issue 633: a restart reads the session from disk, a live handoff
+    /// gets the same snapshot.
+    #[tokio::test]
+    async fn the_last_change_of_an_agent_survives_a_restart_with_its_state() {
+        let seen = |app: &mut App, pane_id, state| {
+            app.state
+                .handle_app_event(crate::events::AppEvent::StateChanged {
+                    pane_id,
+                    agent: Some(crate::detect::Agent::Claude),
+                    state,
+                    visible_blocker: false,
+                    visible_working: state == AgentState::Working,
+                    background_work: false,
+                    blocked_reason: None,
+                    process_exited: false,
+                    observed_at: std::time::Instant::now(),
+                });
+        };
+        let last_changes = |app: &App| {
+            let panes = app.state.workspaces.iter().map(|ws| ws.tabs[0].root_pane);
+            let terminals = panes.map(|pane| app.state.pane_terminal(pane).unwrap());
+            terminals
+                .map(|terminal| {
+                    terminal
+                        .last_agent_state_change_seq
+                        .zip(terminal.last_agent_state_change_at_ms)
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut app = app_with_linked_worktree();
+        app.state.workspaces = ["one", "two", "three"].map(Workspace::test_new).into();
+        app.state.terminals.clear();
+        seed_terminal_states(&mut app);
+        let panes = |app: &App| {
+            let panes = app.state.workspaces.iter().map(|ws| ws.tabs[0].root_pane);
+            panes.collect::<Vec<_>>()
+        };
+        let [one, two, three] = panes(&app)[..] else {
+            panic!("three panes");
+        };
+        for (pane, state) in [
+            (two, AgentState::Idle),
+            (one, AgentState::Working),
+            (three, AgentState::Working),
+        ] {
+            seen(&mut app, pane, state);
+        }
+        for terminal in app.state.terminals.values_mut() {
+            // Long ago, so that a new time cannot be taken for the old one.
+            *terminal.last_agent_state_change_at_ms.as_mut().unwrap() -= 3_600_000;
+        }
+        let before = last_changes(&app);
+        assert_eq!(before.iter().flatten().count(), 3);
+
+        let snapshot = crate::persist::capture(
+            &app.state.workspaces,
+            &app.state.terminals,
+            &app.terminal_runtimes,
+            app.state.active,
+            app.state.selected,
+            app.state.last_client_size,
+        );
+        let snapshot: crate::persist::SessionSnapshot =
+            serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+        let (events, _event_rx) = tokio::sync::mpsc::channel(4);
+        let (workspaces, terminals, _runtimes) = crate::persist::restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            if cfg!(windows) {
+                "C:\\Windows\\System32\\whoami.exe"
+            } else {
+                "/bin/sh"
+            },
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            std::sync::Arc::new(crate::render_signal::RenderSignal::new()),
+        );
+        let mut app = app_with_linked_worktree();
+        app.state.workspaces = workspaces;
+        app.state.terminals = terminals;
+        app.state.restore_state_changes(std::time::Instant::now());
+        assert_eq!(last_changes(&app), [None; 3], "nobody has seen them yet");
+
+        // The programs of the first two went on, the third one starts again idle.
+        let [one, two, three] = panes(&app)[..] else {
+            panic!("three panes");
+        };
+        seen(&mut app, one, AgentState::Working);
+        seen(&mut app, two, AgentState::Idle);
+        seen(&mut app, three, AgentState::Idle);
+        let after = last_changes(&app);
+        assert_eq!(after[..2], before[..2]);
+        let (seq, at) = after[2].expect("a change of its own");
+        assert_eq!(seq, 4, "the numbers go on");
+        assert!(at > before[2].expect("change").1);
+
+        // From here on every change is a new one.
+        seen(&mut app, two, AgentState::Working);
+        assert_eq!(last_changes(&app)[1].expect("change").0, 5);
+    }
+
     #[tokio::test]
     async fn run_id_from_env_is_kept_across_restore() {
         let mut app = app_with_linked_worktree();

@@ -851,6 +851,28 @@ The setting applies on `reload config` and needs no restart. It has an effect on
 - **Numbers and keys.** One sequence numbers the online rows in the order they are drawn. `switch_workspace`, the digits in navigate mode, `previous_workspace`, `next_workspace` and navigate up and down all follow it, across machines.
 - **Unchanged.** A new space is created on the active machine. A space can be dragged only within its own machine. Each machine keeps its own worktree-group collapse.
 
+### Machines that are away
+
+When the connection to a machine is lost, its rows go dim at once and often move, also when it is back two seconds later. `ghosts = "away"` keeps them calm:
+
+```toml
+[ui]
+ghosts = "away"   # "off" (default), "away" or "all"
+```
+
+- **The first ten seconds** nothing changes on screen. Input to that machine is refused, as it always is without a connection.
+- **After that** the rows dim in their place and say `away`, from one minute on with the time: `away 3m`. The icon shows the last known state and stands still. The header still counts the row, but no longer its state, and the row has no jump number.
+- **After one minute**, a list with a priority sort (`agent_panel_sort`, `workspace_sort`) puts them below its other rows. A list in another order leaves them where they are.
+- **When the machine is back**, its rows take their places again and their icons are lit for five seconds. An agent that finished in the meantime shows as done and not looked at yet. If the server of that machine started again, this goes for the agents it finds in the first minute.
+- In the merged spaces list the machine keeps its status row at the end, so you can still click it to connect now. The spaces are under it only once they moved below the others.
+- The rows are never part of the line of [idle agents](#idle-agents). The switcher on a narrow screen does not change.
+
+A connection that Herdr lets sleep because nobody uses the window is not lost, so its rows stay as they are. A machine that has not answered since you opened the window shows as with `"off"`.
+
+`"all"` is the same as `"away"` for now. It will also keep agents that stopped.
+
+`herdr server reload-config` applies a change live.
+
 ## Notifications
 
 Herdr can notify you when a background agent finishes or needs input:

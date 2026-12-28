@@ -20,6 +20,7 @@ use crate::client::quiet_reconnect::{
     handle_endpoint_status, handle_transport_failures, hold_activation_for_quiet_link,
     settle_quiet_links, tick_remote_dormancy, wake_remotes, DormantLinkPolicy,
 };
+use crate::client::shell::ghosts::{Presence, HOLD};
 use crate::client::shell::ClientEndpointFocusTarget;
 use crate::client::shell_runtime::{finish_client_shell_input, selected_endpoint_activation};
 use crate::client::state::ClientState;
@@ -493,6 +494,54 @@ fn a_dormant_link_the_far_bridge_closed_comes_back_without_a_visible_drop() {
     client.type_keys("\n");
     assert_eq!(typed_text(&far.received()), "ls\n", "the tab works");
     client.assert_no_drop_shown();
+}
+
+/// Fork issue 630: a link that sleeps because nobody uses the window is no loss,
+/// so nothing of it is a ghost and no clock runs. A reconnect that fails is one.
+#[test]
+fn a_sleeping_link_makes_no_ghost() {
+    let mut client = Client::showing_a_saved_machine();
+    let shell = client.state.shell.as_mut().unwrap();
+    shell.config.ghosts = crate::config::GhostsConfig::Away;
+    let quiet = |client: &mut Client| {
+        let now = client.now();
+        let shell = client.state.shell.as_mut().unwrap();
+        assert_eq!(shell.ghost_deadline, None);
+        assert!(!shell.tick_ghosts(now));
+        let mut machines = shell.endpoints.iter();
+        assert!(machines.all(|machine| machine.presence() == Presence::Online));
+        client.assert_no_drop_shown();
+    };
+    client.wait(REMOTE_DORMANT_AFTER).unwrap();
+    for _ in 0..4 {
+        client.wait(REMOTE_BRIDGE_IDLE_TIMEOUT).unwrap();
+        quiet(&mut client);
+    }
+    assert!(client.state.quiet_links.is_lost(&client.remote));
+    client.type_keys("l");
+    client.reconnected();
+    quiet(&mut client);
+
+    client
+        .wait(REMOTE_DORMANT_AFTER + 2 * REMOTE_BRIDGE_IDLE_TIMEOUT)
+        .unwrap();
+    quiet(&mut client);
+    client.type_keys("l");
+    let now = client.now();
+    handle_endpoint_status(
+        &mut client.state,
+        &mut client.supervisors,
+        client.remote.clone(),
+        client.generation,
+        ClientEndpointStatus::Reconnecting,
+        "connection refused".into(),
+        now,
+        true,
+        false,
+    )
+    .expect("a federated client keeps the tab");
+    let shell = client.state.shell.as_ref().unwrap();
+    assert_eq!(shell.ghost_deadline, Some(now + HOLD));
 }
 
 // Issue 337 row 2 (#260 kept): a dormant client sends its remotes nothing.

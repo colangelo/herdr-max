@@ -75,6 +75,12 @@ pub struct ClientShellResourceFacts {
     /// and the folder to go by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_identities: Option<BTreeMap<String, ClientAgentIdentity>>,
+    /// When each agent changed its state last, by pane id, in unix ms of the
+    /// server's clock (fork issue 633): the time of `state_change_seq`. An agent
+    /// that never changed has none. A client that does not know the fact ignores
+    /// it; one that misses it goes by when it saw the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_changed_at: Option<BTreeMap<String, i64>>,
 }
 
 /// What tells an agent apart after a restart or in another pane.
@@ -273,6 +279,7 @@ impl ClientShellResourceFacts {
                 .and_then(|v| serde_json::from_value(v).ok()),
             workspace_appearance: map(get("workspace_appearance")),
             agent_identities: map(get("agent_identities")),
+            agent_changed_at: map(get("agent_changed_at")),
         })
     }
 }
@@ -556,6 +563,41 @@ mod tests {
                     conversation: None,
                 }
             )])
+        );
+    }
+
+    #[test]
+    fn the_time_of_a_change_is_optional_in_both_directions() {
+        let sent = serde_json::to_value(ClientShellResourceFacts {
+            pane_names: Some([("pane".to_owned(), "name".to_owned())].into()),
+            agent_changed_at: Some([("pane".to_owned(), 1_790_000_000_123)].into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let read = ClientShellResourceFacts::decode(&sent).unwrap();
+        assert_eq!(read.agent_changed_at.unwrap()["pane"], 1_790_000_000_123);
+
+        // A client from before the fact reads the rest of what a new server sends.
+        #[derive(Deserialize)]
+        struct BeforeTimes {
+            pane_names: Option<BTreeMap<String, String>>,
+        }
+        let old: BeforeTimes = serde_json::from_value(sent).unwrap();
+        assert_eq!(old.pane_names.unwrap()["pane"], "name");
+
+        // A server from before it, and a damaged entry, cost nothing else.
+        let facts = ClientShellResourceFacts::decode(&serde_json::json!({
+            "pane_names": {"pane": "name"},
+        }))
+        .unwrap();
+        assert!(facts.agent_changed_at.is_none());
+        let facts = ClientShellResourceFacts::decode(&serde_json::json!({
+            "agent_changed_at": {"bad": "yesterday", "good": 5},
+        }))
+        .unwrap();
+        assert_eq!(
+            facts.agent_changed_at.unwrap(),
+            BTreeMap::from([("good".to_owned(), 5)])
         );
     }
 }

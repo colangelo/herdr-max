@@ -1,6 +1,7 @@
 //! The spaces lists: one per machine, or with `ui.spaces_grouping = "merged"`
 //! one across the machines that are online (fork issue 420) and one for each
-//! machine that is not.
+//! machine that is not. A machine that is away can have its spaces in the first
+//! one and its own row without them.
 
 use super::motion::{ListKey, RowKey, Target};
 use super::*;
@@ -86,9 +87,11 @@ impl<'a> Lists<'a> {
     /// across machines, then one without numbers per machine that is not online.
     pub(in crate::client::shell) fn spaces(self) -> impl Iterator<Item = SpaceList<'a>> {
         let merged = self.merged();
-        let own = move |index: &usize| {
-            !(merged && self.machine(*index).is_some_and(|machine| machine.online))
+        let answers = move |index: usize| {
+            let machine = self.machine(index);
+            machine.is_some_and(|machine| machine.presence.looks_online())
         };
+        let own = move |index: &usize| !(merged && answers(*index));
         let machines = (0..self.endpoints.len()).filter(own).map(Some);
         merged
             .then_some(None)
@@ -100,12 +103,29 @@ impl<'a> Lists<'a> {
             })
     }
 
-    /// The rows of [`spaces`](Self::spaces) that a key can reach.
+    /// The rows of the one list across machines, where the numbers say what a jump
+    /// key does. `None` when each machine has a list of its own.
+    pub(in crate::client::shell) fn merged_spaces(self) -> Option<Vec<ListedSpace<'a>>> {
+        let list = SpaceList {
+            machine: None,
+            lists: self,
+        };
+        self.merged().then(|| list.rows())
+    }
+
+    /// The rows of [`spaces`](Self::spaces) that a step to the next one can stop at.
     pub(in crate::client::shell) fn reachable_spaces(self) -> Vec<ListedSpace<'a>> {
-        let online =
-            move |list: &SpaceList<'_>| list.machine.is_none_or(|machine| self.is_online(machine));
-        let lists = self.spaces().filter(online);
-        lists.flat_map(|list| list.rows()).collect()
+        let mut rows = self
+            .spaces()
+            .filter(|list| list.machine.is_none_or(|index| self.answers(index)))
+            .flat_map(|list| list.rows())
+            .collect::<Vec<_>>();
+        rows.retain(|row| self.answers(row.machine.index));
+        rows
+    }
+
+    fn answers(&self, index: usize) -> bool {
+        self.presence(index) == Presence::Online
     }
 
     /// The sorted order of every list whose re-sorts are in motion.
@@ -143,12 +163,17 @@ impl<'a> SpaceList<'a> {
             collapsed,
             ..
         } = self.lists;
+        let merged = merged_rule(config);
         let Some(index) = self.machine else {
-            let machines = self.lists.machines().filter(|machine| machine.online);
+            let machines = self.lists.machines();
+            let machines = machines.filter(|machine| !merged.drops(machine.presence));
             let groups = |machine: Machine<'_>| collapsed.of(&endpoints[machine.index].endpoint_id);
-            return sorted_merged(machines.map(|machine| (machine, groups(machine))), config);
+            let units = machines.flat_map(|machine| units(machine, merged.order, groups(machine)));
+            return sorted(units.collect(), merged, config, ListKey::Spaces);
         };
-        match self.lists.machine(index) {
+        // The spaces of a machine are in one list only.
+        let own = |machine: &Machine<'_>| !self.lists.merged() || merged.drops(machine.presence);
+        match self.lists.machine(index).filter(own) {
             Some(machine) => {
                 sorted_machine(machine, config, collapsed.of(&endpoints[index].endpoint_id))
             }
@@ -161,17 +186,12 @@ impl<'a> SpaceList<'a> {
 }
 
 /// The list across machines sorts by the client's own `ui.workspace_sort`.
-fn sorted_merged<'a, 'c>(
-    machines: impl Iterator<Item = (Machine<'a>, Option<&'c HashSet<String>>)>,
-    config: &ClientShellConfig,
-) -> Sorted<'a> {
+fn merged_rule(config: &ClientShellConfig) -> Rule {
     let priority = config.workspace_sort == crate::config::WorkspaceSortConfig::Priority;
-    let rule = Rule {
+    Rule {
         order: priority.then_some(config.workspace_order),
         across: true,
-    };
-    let units = machines.flat_map(|(machine, collapsed)| units(machine, rule.order, collapsed));
-    sorted(units.collect(), rule, config, ListKey::Spaces)
+    }
 }
 
 /// The list of one machine sorts as its server says.
@@ -263,8 +283,12 @@ fn shown<'a>(sorted: Sorted<'a>, config: &ClientShellConfig) -> Vec<ListedSpace<
     let mut rows = Vec::new();
     for unit in units {
         for (row, mut entry) in unit.entries.into_iter().enumerate() {
+            // Number 0 keeps it as a ghost: its key then says that the machine is not
+            // ready.
             entry.visible_index = if unit.facts.zero && row == 0 {
                 WorkspaceEntry::ZERO
+            } else if unit.machine.presence.is_away() {
+                WorkspaceEntry::UNNUMBERED
             } else {
                 numbers.next().unwrap_or(WorkspaceEntry::UNNUMBERED)
             };
@@ -458,7 +482,7 @@ impl<'a> BestAgents<'a> {
                 background: Background::default(),
                 changed: Changed::NEVER,
                 machine: self.machine.index,
-                online: self.machine.online,
+                presence: self.machine.presence,
                 folded: false,
                 own: 0,
             });

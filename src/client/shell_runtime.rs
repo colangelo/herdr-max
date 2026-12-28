@@ -587,6 +587,7 @@ pub(super) fn present_endpoint_connection_failure(
     endpoint_id: &endpoint::ClientEndpointId,
     status: endpoint::ClientEndpointStatus,
     message: String,
+    now: std::time::Instant,
 ) {
     let active_failure = state
         .shell
@@ -596,7 +597,7 @@ pub(super) fn present_endpoint_connection_failure(
         state.freeze_presentation();
     }
     let unavailable = state.shell.as_mut().and_then(|shell| {
-        shell.set_endpoint_status(endpoint_id, status);
+        shell.set_endpoint_status_at(endpoint_id, status, now);
         shell.set_machine_diagnostic(endpoint_id, message.clone());
         let requested = shell.report_machine_retry(endpoint_id);
         (active_failure && status == endpoint::ClientEndpointStatus::Attention && !requested)
@@ -699,7 +700,7 @@ pub(super) fn handle_endpoint_disconnect(
         for request_id in cancelled {
             shell.cancel_endpoint_request(&request_id);
         }
-        shell.mark_endpoint_disconnected(endpoint_id);
+        shell.mark_endpoint_disconnected_at(endpoint_id, now);
         endpoint_was_active.then(|| format!("{} {notice}", shell.endpoint_label(endpoint_id)))
     });
     if let Some(message) = unavailable {
@@ -757,7 +758,7 @@ pub(super) fn handle_endpoint_attention(
         for request_id in cancelled {
             shell.cancel_endpoint_request(&request_id);
         }
-        shell.set_endpoint_status(endpoint_id, endpoint::ClientEndpointStatus::Attention);
+        shell.set_endpoint_status_at(endpoint_id, endpoint::ClientEndpointStatus::Attention, now);
         shell.set_machine_diagnostic(endpoint_id, message.clone());
         endpoint_was_active.then(|| format!("{}: {message}", shell.endpoint_label(endpoint_id)))
     });

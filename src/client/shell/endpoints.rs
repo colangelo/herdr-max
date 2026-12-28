@@ -16,15 +16,14 @@ pub(crate) struct ClientShellEndpoint {
     pub(crate) snapshot: Option<Box<ClientShellSnapshot>>,
     /// Connection generation that produced `snapshot`. `None` is reserved for local tests.
     pub(crate) snapshot_generation: Option<u64>,
-    /// When this window saw each change of an agent: the server's number of the
-    /// change against a counter of this window. A change from before the first
-    /// snapshot is not in it, because nothing says when it was.
-    pub(crate) changes_seen: HashMap<u64, u64>,
+    /// When its agents changed.
+    pub(super) change_times: super::change_times::ChangeTimes,
     pub(super) agent_presentation: super::endpoint_agent_state::EndpointAgentPresentation,
     pub(crate) agent_view_projection: Option<ClientEndpointAgentViewProjection>,
     pending_agent_view_projection: Option<ClientEndpointAgentViewProjection>,
     pub(crate) agent_view_projection_supported: bool,
     pub(crate) methods: Option<HashSet<String>>,
+    pub(super) link: super::ghosts::EndpointLink,
 }
 
 pub(super) struct MachineHit {
@@ -78,8 +77,8 @@ impl ClientShellState {
                 ),
                 snapshot: previous.and_then(|endpoint| endpoint.snapshot.clone()),
                 snapshot_generation: previous.and_then(|endpoint| endpoint.snapshot_generation),
-                changes_seen: previous
-                    .map(|endpoint| endpoint.changes_seen.clone())
+                change_times: previous
+                    .map(|endpoint| endpoint.change_times.clone())
                     .unwrap_or_default(),
                 agent_presentation: previous
                     .map(|endpoint| endpoint.agent_presentation.clone())
@@ -91,6 +90,9 @@ impl ClientShellState {
                 agent_view_projection_supported: previous
                     .is_some_and(|endpoint| endpoint.agent_view_projection_supported),
                 methods: previous.and_then(|endpoint| endpoint.methods.clone()),
+                link: previous
+                    .map(|endpoint| endpoint.link.clone())
+                    .unwrap_or_default(),
             });
         }
 
@@ -174,11 +176,12 @@ impl ClientShellState {
             endpoint.snapshot = None;
             endpoint.snapshot_generation = None;
             endpoint.methods = None;
-            endpoint.changes_seen.clear();
+            endpoint.change_times.clear();
             endpoint.agent_presentation = Default::default();
             endpoint.agent_view_projection = None;
             endpoint.pending_agent_view_projection = None;
             endpoint.agent_view_projection_supported = false;
+            endpoint.link = Default::default();
         }
     }
 
@@ -186,6 +189,15 @@ impl ClientShellState {
         &mut self,
         endpoint_id: &ClientEndpointId,
         status: ClientEndpointStatus,
+    ) {
+        self.set_endpoint_status_at(endpoint_id, status, std::time::Instant::now());
+    }
+
+    pub(crate) fn set_endpoint_status_at(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        status: ClientEndpointStatus,
+        now: std::time::Instant,
     ) {
         if matches!(
             status,
@@ -196,18 +208,28 @@ impl ClientShellState {
         if endpoint_id == &self.active_endpoint_id && status != ClientEndpointStatus::Online {
             self.pending_workspace_highlight = None;
         }
-        if let Some(endpoint) = self
+        if let Some(index) = self
             .endpoints
-            .iter_mut()
-            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+            .iter()
+            .position(|endpoint| &endpoint.endpoint_id == endpoint_id)
         {
-            endpoint.status = status;
+            let before = std::mem::replace(&mut self.endpoints[index].status, status);
+            self.note_link_status(index, before, now);
         }
         self.reconcile_application_scroll_projection();
     }
 
+    #[cfg(test)]
     pub(crate) fn mark_endpoint_disconnected(&mut self, endpoint_id: &ClientEndpointId) {
-        self.set_endpoint_status(endpoint_id, ClientEndpointStatus::Reconnecting);
+        self.mark_endpoint_disconnected_at(endpoint_id, std::time::Instant::now());
+    }
+
+    pub(crate) fn mark_endpoint_disconnected_at(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        now: std::time::Instant,
+    ) {
+        self.set_endpoint_status_at(endpoint_id, ClientEndpointStatus::Reconnecting, now);
         self.forget_endpoint_requests(endpoint_id);
     }
 
@@ -665,36 +687,6 @@ impl ClientShellState {
         self.cache_endpoint_snapshot_with_surface(endpoint_id, Some(generation), snapshot, false);
     }
 
-    /// The changes that this window saw, with those that `snapshot` adds. A server
-    /// counts its changes up, so they keep their order.
-    fn changes_seen(&self, index: usize, snapshot: &ClientShellSnapshot) -> HashMap<u64, u64> {
-        let endpoint = &self.endpoints[index];
-        let previous = endpoint.snapshot.as_deref();
-        let Some(previous) = previous.filter(|previous| previous.boot_id == snapshot.boot_id)
-        else {
-            return HashMap::new();
-        };
-        let changes = |snapshot: &ClientShellSnapshot| {
-            let agents = snapshot.agents.iter();
-            let changes = agents.map(|agent| agent.state_change_seq);
-            changes.collect::<std::collections::BTreeSet<_>>()
-        };
-        let known = changes(previous).last().copied().unwrap_or_default();
-        let endpoints = self.endpoints.iter();
-        let seen = endpoints.flat_map(|endpoint| endpoint.changes_seen.values());
-        let mut last = seen.copied().max().unwrap_or_default();
-        let mut all = HashMap::new();
-        for change in changes(snapshot) {
-            if change > known {
-                last += 1;
-                all.insert(change, last);
-            } else if let Some(seen) = endpoint.changes_seen.get(&change) {
-                all.insert(change, *seen);
-            }
-        }
-        all
-    }
-
     fn cache_endpoint_snapshot_with_surface(
         &mut self,
         endpoint_id: &ClientEndpointId,
@@ -729,9 +721,19 @@ impl ClientShellState {
         if boot_changed {
             self.retire_endpoint_notifications(endpoint_id);
         }
+        let returned = self.take_returned(index, &snapshot);
         self.endpoints[index]
             .agent_presentation
             .project_snapshot_for_generation(&mut snapshot, generation);
+        if !returned.is_empty() {
+            // A turn that ended while the machine was away has not been seen.
+            self.endpoints[index]
+                .agent_presentation
+                .mark_unseen(&mut snapshot, |agent| {
+                    let ghost = returned.get(&agent.pane_id);
+                    ghost.is_some_and(|status| super::ghosts::had_news(*status))
+                });
+        }
         let presented_surface = if acknowledge_surface && endpoint_id == &self.active_endpoint_id {
             self.pane_surface.as_ref()
         } else {
@@ -742,9 +744,16 @@ impl ClientShellState {
                 .agent_presentation
                 .acknowledge_surface(&mut snapshot, surface, self.outer_focused);
         }
-        let changes_seen = self.changes_seen(index, &snapshot);
+        let now = super::change_times::now_after(
+            self.endpoints.iter().map(|endpoint| &endpoint.change_times),
+        );
         let endpoint = &mut self.endpoints[index];
-        endpoint.changes_seen = changes_seen;
+        let before = endpoint
+            .snapshot
+            .as_deref()
+            .filter(|before| before.boot_id == snapshot.boot_id)
+            .map(|before| (before, &endpoint.change_times));
+        endpoint.change_times = super::change_times::change_times(before, &snapshot, now);
         endpoint.snapshot_generation = generation;
         endpoint.snapshot = Some(snapshot);
         let pending_matches =
@@ -861,11 +870,12 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         status: ClientEndpointStatus::Online,
         snapshot: None,
         snapshot_generation: None,
-        changes_seen: HashMap::new(),
+        change_times: Default::default(),
         agent_presentation: Default::default(),
         agent_view_projection: None,
         pending_agent_view_projection: None,
         agent_view_projection_supported: false,
         methods: None,
+        link: Default::default(),
     }
 }

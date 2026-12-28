@@ -129,7 +129,7 @@ pub(super) fn render_collapsed(
                     rect.y,
                     rect.width.saturating_sub(1),
                     &format!("{marker}{label}"),
-                    Style::default().fg(if endpoint.status == ClientEndpointStatus::Online {
+                    Style::default().fg(if endpoint.presence().looks_online() {
                         palette.text
                     } else {
                         palette.overlay0
@@ -137,7 +137,8 @@ pub(super) fn render_collapsed(
                 );
                 let mut status_badge = Rect::default();
                 if !endpoint.endpoint_id.is_local() {
-                    let (glyph, _, color) = endpoint_status_presentation(endpoint.status, palette);
+                    let (glyph, _, color) =
+                        endpoint_status_presentation(endpoint.shown_status(), palette);
                     let width = display_width(glyph).min(rect.width);
                     status_badge = Rect::new(rect.right().saturating_sub(width), rect.y, width, 1);
                     put_right_text(
@@ -186,7 +187,7 @@ pub(super) fn render_collapsed(
                         )),
                     );
                 }
-                let stale = endpoint.status != ClientEndpointStatus::Online;
+                let stale = !endpoint.presence().looks_online();
                 let turns = !stale
                     && super::sidebar::space_icon_turns(
                         snapshot,
@@ -248,6 +249,10 @@ pub(super) fn render_collapsed(
                         })
                         .add_modifier(dim),
                 );
+                if endpoint.lights_space(&workspace.workspace_id) {
+                    let icon = Rect::new(rect.x.saturating_add(number_width), rect.y, 1, 1);
+                    buffer.set_style(icon.intersection(rect), super::ghosts::lit_mark(palette));
+                }
                 hits.workspaces.push(WorkspaceHit {
                     rect,
                     endpoint_id: endpoint.endpoint_id.clone(),
@@ -492,6 +497,10 @@ pub(super) fn render_expanded(
                 .as_deref()
                 .map(|snapshot| {
                     let workspace = &snapshot.workspaces[entry.index];
+                    if state.endpoints[*endpoint].presence().is_away() {
+                        let unknown = crate::api::schema::AgentStatus::Unknown;
+                        return super::sidebar_overflow::item(unknown, entry.pin_rank);
+                    }
                     let mut item =
                         super::sidebar_overflow::item(workspace.agent_status, entry.pin_rank);
                     item.bar = bar_states
@@ -619,7 +628,8 @@ pub(super) fn render_expanded(
                     exempt: selected || (endpoint_active && workspace.focused),
                 });
                 // Cached spaces of a machine that is not online stand still.
-                let turns = endpoint.status == ClientEndpointStatus::Online
+                let presence = endpoint.presence();
+                let turns = presence.looks_online()
                     && super::sidebar::space_icon_turns(
                         snapshot,
                         workspace,
@@ -627,10 +637,18 @@ pub(super) fn render_expanded(
                         collapsed_groups,
                     );
                 hits.space_icon_turns |= turns;
+                // Under the row of its machine, that row says it.
+                let away = (first_machine_row.is_none_or(|first| first > row_index))
+                    .then(|| endpoint.away_label())
+                    .flatten();
                 super::sidebar::render_workspace_rows(
                     buffer,
                     content,
-                    super::sidebar::SpaceRowState { status, turns },
+                    super::sidebar::SpaceRowState {
+                        lit: endpoint.lights_space(&workspace.workspace_id),
+                        away: away.as_deref(),
+                        ..super::sidebar::SpaceRowState::new(status, turns)
+                    },
                     config,
                     entry,
                     tokens,
@@ -640,7 +658,7 @@ pub(super) fn render_expanded(
                     false,
                     palette,
                 );
-                if endpoint.status != ClientEndpointStatus::Online {
+                if !presence.looks_online() {
                     buffer.set_style(
                         rect,
                         Style::default()
@@ -804,19 +822,18 @@ fn render_endpoint_row(
     if highlighted {
         buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
     }
-    let (glyph, state, color) = endpoint_status_presentation(endpoint.status, palette);
-    let state = if endpoint.status == ClientEndpointStatus::Online {
-        ""
-    } else {
-        state
-    };
-    let signal = if auth.required_for(endpoint) {
+    let presence = endpoint.presence();
+    let held = presence == super::ghosts::Presence::Held;
+    let (glyph, state, color) = endpoint_status_presentation(endpoint.shown_status(), palette);
+    let signal = if !held && auth.required_for(endpoint) {
         "! auth".to_owned()
-    } else if endpoint.status == ClientEndpointStatus::Attention {
+    } else if !held && endpoint.status == ClientEndpointStatus::Attention {
         "! error".to_owned()
+    } else if let Some(away) = endpoint.away_label() {
+        format!("{glyph} {away}")
     } else if endpoint.endpoint_id.is_local() {
         String::new()
-    } else if state.is_empty() {
+    } else if presence.looks_online() {
         glyph.to_owned()
     } else {
         format!("{glyph} {state}")

@@ -228,6 +228,25 @@ pub enum SpacesGroupingConfig {
     Merged,
 }
 
+/// How the rows of a machine that is away show (fork issue 630).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GhostsConfig {
+    /// Dimmed as soon as the machine is lost.
+    #[default]
+    Off,
+    /// As if nothing happened for ten seconds, then dimmed and marked `away`.
+    Away,
+    /// The same as `Away` until there are more kinds of ghosts.
+    All,
+}
+
+impl GhostsConfig {
+    pub fn on(self) -> bool {
+        self != Self::Off
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SidebarStyleConfig {
@@ -1683,6 +1702,11 @@ pub struct UiConfig {
     /// "per-host" draws one group per machine, "merged" one list across machines
     /// under the client's own `workspace_sort`. Default: "per-host".
     pub spaces_grouping: SpacesGroupingConfig,
+    /// How the rows of a machine that is away show: "off" dims them at once,
+    /// "away" keeps them as they are for ten seconds, then dims them in their
+    /// place with the time it is away. "all" is the same as "away" for now.
+    /// Default: "off".
+    pub ghosts: GhostsConfig,
     /// How priority-sorted lists (spaces, agents panel) apply reorders.
     /// "bubble" holds a row in place for `sort_motion_settle_ms`, then moves
     /// it one position per `sort_motion_step_ms` so the list never teleports
@@ -2311,6 +2335,7 @@ impl Default for UiConfig {
             workspace_sort: WorkspaceSortConfig::Manual,
             workspace_order: None,
             spaces_grouping: SpacesGroupingConfig::PerHost,
+            ghosts: GhostsConfig::Off,
             sort_motion: SortMotionConfig::Bubble,
             sort_motion_settle_ms: 2000,
             sort_motion_step_ms: 150,

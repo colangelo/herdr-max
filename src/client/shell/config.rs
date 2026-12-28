@@ -150,6 +150,7 @@ impl ClientShellState {
                 self.set_local_config_diagnostic(self.config.local_config_diagnostic(&diagnostics));
             }
         }
+        self.refresh_ghosts(std::time::Instant::now());
         self.reconcile_input_source();
     }
 }
@@ -222,6 +223,7 @@ impl ClientShellConfig {
             agent_panel_fold_idle: config.ui.agent_panel_fold_idle,
             idle_agents_open: false,
             spaces_grouping: config.ui.spaces_grouping,
+            ghosts: config.ui.ghosts,
             workspace_sort: config.ui.workspace_sort,
             state_presentation: super::state_presentation::StatePresentation::from_config(config),
             status_spinner: config.ui.status_spinner,
@@ -519,6 +521,7 @@ impl ClientShellConfig {
                 self.agent_panel_order = ui.agent_panel_status_order();
                 self.agent_panel_fold_idle = ui.agent_panel_fold_idle;
                 self.spaces_grouping = ui.spaces_grouping;
+                self.ghosts = ui.ghosts;
                 self.workspace_sort = ui.workspace_sort;
                 diagnostics.extend(ui.status_order_diagnostics());
                 self.state_presentation =

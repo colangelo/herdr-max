@@ -902,6 +902,7 @@ impl App {
         };
 
         state.terminals = restored_terminals;
+        state.restore_state_changes(Instant::now());
 
         // Background auto-update is disabled for non-persistent test apps
         // and in debug/test builds so local development never mutates the
@@ -1138,6 +1139,7 @@ impl App {
         app.state.public_pane_id_aliases = former_public_ids;
         app.state.workspaces = workspaces;
         app.state.terminals = terminals;
+        app.state.restore_state_changes(Instant::now());
         app.terminal_runtimes = runtimes.into();
         // The replacement restored nothing from disk, so `try_new` assumed the
         // saved files are safe. Classify them against the layout the handoff

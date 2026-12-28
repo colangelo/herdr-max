@@ -336,6 +336,7 @@ impl<'a> ShellRenderState<'a> {
             } else {
                 config.idle_fold()
             },
+            ghosts: true,
         }
     }
 

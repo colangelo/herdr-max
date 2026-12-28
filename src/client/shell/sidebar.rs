@@ -443,7 +443,7 @@ pub(crate) fn render_sidebar(
         render_workspace_rows(
             buffer,
             rect,
-            SpaceRowState { status, turns },
+            SpaceRowState::new(status, turns),
             config,
             entry,
             rows,
@@ -762,10 +762,28 @@ fn row_shows_workspace(
 
 /// What the state icon of a space row shows.
 #[derive(Clone, Copy)]
-pub(in crate::client::shell) struct SpaceRowState {
+pub(in crate::client::shell) struct SpaceRowState<'a> {
     pub(in crate::client::shell) status: crate::api::schema::AgentStatus,
     /// The icon and the light on the name move, see [`space_icon_turns`].
     pub(in crate::client::shell) turns: bool,
+    /// An agent of the space is back from being away.
+    pub(in crate::client::shell) lit: bool,
+    /// `away 3m` for a ghost.
+    pub(in crate::client::shell) away: Option<&'a str>,
+}
+
+impl SpaceRowState<'_> {
+    pub(in crate::client::shell) fn new(
+        status: crate::api::schema::AgentStatus,
+        turns: bool,
+    ) -> Self {
+        Self {
+            status,
+            turns,
+            lit: false,
+            away: None,
+        }
+    }
 }
 
 /// Whether the icon of a space row turns (fork issue 540): the row shows
@@ -910,7 +928,12 @@ pub(in crate::client::shell) fn workspace_rows(
 pub(in crate::client::shell) fn render_workspace_rows(
     buffer: &mut Buffer,
     area: Rect,
-    SpaceRowState { status, turns }: SpaceRowState,
+    SpaceRowState {
+        status,
+        turns,
+        lit,
+        away,
+    }: SpaceRowState<'_>,
     config: &ClientShellConfig,
     entry: &WorkspaceEntry,
     rows: Vec<Vec<crate::ui::ResolvedToken>>,
@@ -942,6 +965,10 @@ pub(in crate::client::shell) fn render_workspace_rows(
         1
     };
     let secondary_lead: u16 = if entry.indented { 5 } else { 3 };
+    let lines = rows.len().min(usize::from(area.height));
+    let away = away
+        .filter(|label| super::ghosts::label_fits(label, area.width))
+        .unwrap_or_default();
     let background = if selected {
         Some(workspace_selection_background(palette))
     } else if dragged {
@@ -985,7 +1012,9 @@ pub(in crate::client::shell) fn render_workspace_rows(
         } else {
             secondary
         };
-        let reserve = if editorial && row_index == 0 {
+        let reserve = if row_index + 1 == lines && !away.is_empty() {
+            super::sidebar_chrome::number_reserve(away, config.sidebar_active_border)
+        } else if editorial && row_index == 0 {
             super::sidebar_chrome::number_reserve(&label, config.sidebar_active_border)
         } else {
             0
@@ -995,7 +1024,11 @@ pub(in crate::client::shell) fn render_workspace_rows(
             row,
             (
                 config.space_state_icon(status, turns),
-                Style::default().fg(config.state_color(status)),
+                if lit {
+                    super::ghosts::lit_mark(palette)
+                } else {
+                    Style::default().fg(config.state_color(status))
+                },
             ),
             Style::default()
                 .fg(config.state_color(status))
@@ -1041,6 +1074,14 @@ pub(in crate::client::shell) fn render_workspace_rows(
             );
         }
     }
+    super::sidebar_chrome::draw_number(
+        buffer,
+        area,
+        area.y.saturating_add(lines.saturating_sub(1) as u16),
+        away,
+        palette.overlay0,
+        config.sidebar_active_border,
+    );
     if editorial {
         super::sidebar_chrome::draw_number(
             buffer,

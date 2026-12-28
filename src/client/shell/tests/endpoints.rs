@@ -422,7 +422,13 @@ fn active_retry_failure_preserves_diagnostic_and_presentation_freeze() {
                 _ => {}
             }
             assert!(click_machine(state.shell.as_mut().unwrap(), &id, false));
-            present_endpoint_connection_failure(&mut state, &id, status, message.into());
+            present_endpoint_connection_failure(
+                &mut state,
+                &id,
+                status,
+                message.into(),
+                std::time::Instant::now(),
+            );
             assert!(state.presentation_frozen);
             let notice = state
                 .shell

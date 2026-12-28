@@ -183,6 +183,141 @@ fn both_counters_order_the_agents_of_one_machine_the_same() {
     assert_eq!(agents(&alone), ["d", "a", "c", "b"]);
 }
 
+fn now() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    i64::try_from(now.expect("clock").as_millis()).expect("ms")
+}
+
+/// Sets when the agents of `snapshot` changed. An older server does not say it.
+fn changed_at(snapshot: &mut ClientShellSnapshot, times: &[(&str, i64)]) {
+    let times = times.iter().map(|(name, at)| ((*name).to_owned(), *at));
+    let facts = snapshot.resource_facts.get_or_insert_default();
+    facts.agent_changed_at = Some(times.collect());
+}
+
+/// Fork issue 633: right after a start the servers say what changed last.
+#[test]
+fn a_new_window_sorts_by_the_times_of_the_servers() {
+    let now = now();
+    let mut machines = [
+        machine("one", &[("a", Idle, 1), ("b", Idle, 2)], ""),
+        machine("old", &[("c", Idle, 1), ("d", Idle, 2)], ""),
+        machine("two", &[("e", Idle, 900), ("f", Idle, 0)], ""),
+    ];
+    changed_at(
+        &mut machines[0],
+        &[("a", now - 100_000), ("b", now - 10_000)],
+    );
+    changed_at(&mut machines[2], &[("e", now - 50_000)]);
+    // Those of the older server have no time: they are below those that have.
+    let order = ["b", "e", "a", "d", "c", "f"];
+    let mut state = window(&config(), &machines);
+    assert_eq!(agents(&state), order);
+    let mut other = ClientShellState::new(ClientShellConfig::from_config(&config()));
+    other.set_endpoint_catalog(&links(2));
+    for at in [2, 0, 1] {
+        let id = other.endpoints[at].endpoint_id.clone();
+        other.set_endpoint_status(&id, ClientEndpointStatus::Online);
+        update(&mut other, at, &mut machines[at]);
+    }
+    assert_eq!(agents(&other), order, "whichever answers first");
+
+    // What the window sees change on the older server is now.
+    state.config.sort_motion = SortMotion::default();
+    set(&mut machines[1], "c", Idle, 3);
+    update(&mut state, 1, &mut machines[1]);
+    assert_eq!(agents(&state), ["c", "b", "e", "a", "d", "f"]);
+}
+
+#[test]
+fn a_machine_whose_clock_is_hours_ahead_does_not_stay_on_top() {
+    let ahead = now() + 5 * 3_600_000;
+    let mut machines = [
+        machine("one", &[("a", Idle, 1)], ""),
+        machine("ahead", &[("b", Idle, 1), ("c", Idle, 2)], ""),
+    ];
+    changed_at(&mut machines[0], &[("a", now() - 10_000)]);
+    changed_at(
+        &mut machines[1],
+        &[("b", ahead - 60_000), ("c", ahead - 5_000)],
+    );
+    let mut state = window(&config(), &machines);
+    state.config.sort_motion = SortMotion::default();
+    assert_eq!(agents(&state), ["a", "c", "b"]);
+    set(&mut machines[1], "b", Idle, 3);
+    changed_at(&mut machines[1], &[("b", ahead), ("c", ahead - 5_000)]);
+    update(&mut state, 1, &mut machines[1]);
+    assert_eq!(agents(&state), ["b", "a", "c"]);
+    std::thread::sleep(Duration::from_millis(5));
+    set(&mut machines[0], "a", Idle, 2);
+    changed_at(&mut machines[0], &[("a", now())]);
+    update(&mut state, 0, &mut machines[0]);
+    assert_eq!(agents(&state), ["a", "b", "c"]);
+}
+
+/// Servers old and new, with clocks that are right, hours off, or set back while
+/// they ran: in every list the agents of one machine follow its own numbers.
+#[test]
+fn no_clock_changes_the_order_inside_a_machine() {
+    let mut dice = 0x2545_f491_4f6c_dd1d_u64;
+    let mut roll = |sides: u64| {
+        dice ^= dice << 13;
+        dice ^= dice >> 7;
+        dice ^= dice << 17;
+        dice % sides
+    };
+    let mut config = config();
+    config.ui.sort_motion = crate::config::SortMotionConfig::Instant;
+    for case in 0..300 {
+        let names: Vec<Vec<String>> = (0..3)
+            .map(|at| (0..5).map(|agent| format!("{at}-{agent}")).collect())
+            .collect();
+        let mut machines: Vec<_> = (0..3)
+            .map(|at| {
+                let agents = names[at].iter().map(|name| (name.as_str(), Idle, 0));
+                machine(&format!("boot-{at}"), &agents.collect::<Vec<_>>(), "")
+            })
+            .collect();
+        let mut state = None;
+        let mut seq = [0; 3];
+        for step in 0..6 {
+            for at in 0..3 {
+                for name in &names[at] {
+                    if roll(3) > 0 {
+                        continue;
+                    }
+                    seq[at] += 1 + roll(3);
+                    set(&mut machines[at], name, Idle, seq[at]);
+                    let off = [0, 5 * 3_600_000, -5 * 3_600_000][roll(3) as usize];
+                    let facts = machines[at].resource_facts.get_or_insert_default();
+                    let times = facts.agent_changed_at.get_or_insert_default();
+                    if roll(4) == 0 {
+                        times.remove(name);
+                    } else {
+                        times.insert(name.clone(), now() - roll(90_000) as i64 + off);
+                    }
+                }
+            }
+            match state.as_mut() {
+                None => state = Some(window(&config, &machines)),
+                Some(state) => {
+                    for (at, machine) in machines.iter_mut().enumerate() {
+                        update(state, at, machine);
+                    }
+                }
+            }
+            let shown = agents(state.as_ref().expect("window"));
+            for (at, machine) in machines.iter().enumerate() {
+                let mut own = machine.agents.iter().collect::<Vec<_>>();
+                own.sort_by_key(|agent| Reverse(agent.state_change_seq));
+                let own = own.iter().map(|agent| &agent.pane_id);
+                let there = shown.iter().filter(|id| names[at].contains(id));
+                assert!(there.eq(own), "case {case}, step {step}: {shown:?}");
+            }
+        }
+    }
+}
+
 /// Agents that never changed all have number 0.
 #[test]
 fn equal_change_numbers_keep_the_order_of_the_server() {

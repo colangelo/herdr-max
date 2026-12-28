@@ -397,6 +397,7 @@ fn resource_facts(
         .map(|agent| agent.pane_id.as_str())
         .collect();
     let mut agent_identities = BTreeMap::new();
+    let mut agent_changed_at = BTreeMap::new();
     for public in &snapshot.panes {
         let Some((ws_idx, pane_id)) = app.parse_pane_id(&public.pane_id) else {
             continue;
@@ -422,6 +423,9 @@ fn resource_facts(
                     }),
                 },
             );
+            if let Some(at) = terminal.last_agent_state_change_at_ms {
+                agent_changed_at.insert(public.pane_id.clone(), at);
+            }
         }
         if let Some(order) = terminal.pin_order {
             pane_pins.insert(public.pane_id.clone(), order);
@@ -526,6 +530,7 @@ fn resource_facts(
         pane_process: (!pane_process.is_empty()).then_some(pane_process),
         pane_terminals: Some(pane_terminals),
         agent_identities: Some(agent_identities),
+        agent_changed_at: Some(agent_changed_at),
         tab_bar_styles: None,
         tab_bar_look: None,
         tab_bar_notification: None,
@@ -1003,6 +1008,58 @@ mod tests {
                 },
             )]))
         );
+    }
+
+    /// Fork issue 633. The time belongs to `state_change_seq`, so it never makes
+    /// a snapshot differ by itself.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_time_of_the_last_change_goes_with_its_number() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![
+            crate::workspace::Workspace::test_new("one"),
+            crate::workspace::Workspace::test_new("two"),
+        ];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let public = app.public_pane_id(0, pane_id).unwrap();
+        let report = |app: &mut crate::app::App, state| {
+            app.state
+                .handle_app_event(crate::events::AppEvent::StateChanged {
+                    pane_id,
+                    agent: Some(crate::detect::Agent::Pi),
+                    state,
+                    visible_blocker: false,
+                    visible_working: true,
+                    background_work: false,
+                    blocked_reason: None,
+                    process_exited: false,
+                    observed_at: std::time::Instant::now(),
+                });
+        };
+        report(&mut app, crate::detect::AgentState::Working);
+        let (first, _) = snapshot_with_completions(&app, "boot", 1, None, None);
+        let times = first.resource_facts.as_ref().unwrap();
+        let times = times.agent_changed_at.as_ref().unwrap();
+        assert_eq!(
+            times.keys().collect::<Vec<_>>(),
+            [&public],
+            "no plain shell"
+        );
+        assert!(times[&public] > 1_790_000_000_000, "unix ms: {times:?}");
+        assert_eq!(first.agents[0].state_change_seq, 1);
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        report(&mut app, crate::detect::AgentState::Working);
+        let (second, _) = snapshot_with_completions(&app, "boot", 1, None, None);
+        assert_eq!(second, first);
     }
 
     #[tokio::test(flavor = "current_thread")]

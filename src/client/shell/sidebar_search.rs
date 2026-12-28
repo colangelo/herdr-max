@@ -625,7 +625,7 @@ impl ClientShellState {
         let several = self.endpoints.len() > 1;
         let machine = |endpoint: &'_ ClientShellEndpoint| several.then(|| endpoint.label.clone());
         let online = |endpoint: &ClientShellEndpoint| {
-            endpoint.status == ClientEndpointStatus::Online && endpoint.snapshot.is_some()
+            endpoint.presence().looks_online() && endpoint.snapshot.is_some()
         };
 
         let mut spaces = Vec::new();
@@ -744,7 +744,7 @@ impl ClientShellState {
             let reached = list.machine.is_none_or(|machine| {
                 let endpoint = &self.endpoints[machine];
                 endpoint.endpoint_id == self.active_endpoint_id
-                    && endpoint.status == ClientEndpointStatus::Online
+                    && endpoint.presence().looks_online()
             });
             entries.extend(list.rows().into_iter().map(|mut row| {
                 if !reached {

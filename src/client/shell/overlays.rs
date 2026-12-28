@@ -952,10 +952,7 @@ fn render_space_appearance_overlay(
     super::super::sidebar::render_workspace_rows(
         b,
         Rect::new(x, i.y + 2, width.min(32), 1),
-        super::super::sidebar::SpaceRowState {
-            status: v.status,
-            turns: false,
-        },
+        super::super::sidebar::SpaceRowState::new(v.status, false),
         config,
         &WorkspaceEntry {
             pin_rank: None,

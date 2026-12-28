@@ -107,6 +107,17 @@ and fork issue 631.
   rows. In the collapsed sidebar it is `▸31`.
 - The whole row takes the click.
 
+## Ghosts
+
+The rows of a machine that is away under `ui.ghosts`. Origin: `openspec/changes/superspaces` and fork
+issue 630.
+
+- Ten seconds as before, so that a short loss shows nothing.
+- Then the whole row is dim `overlay0`, with `away 3m` at the right end of its last line, where a jump number
+  would be. The icon is the last state's and stands still.
+- The machine row says `◐ away 3m`. `! auth` and `! error` go first: they ask for an action.
+- **Back:** the icon is `panel_bg` on `accent`, bold, for five seconds.
+
 ## Search field
 
 The field on top of the sidebar, under `ui.sidebar_search` or while it is in use. Origin:

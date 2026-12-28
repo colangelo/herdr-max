@@ -197,6 +197,22 @@ impl StatePresentation {
             .map(|frame| FRAMES[usize::from(frame) % FRAMES.len()])
             .unwrap_or_else(|| self.icon(status, config.status_indicators))
     }
+
+    /// The icon of an agent whose machine is away: the glyph of its last state,
+    /// which does not move.
+    pub(super) fn still_icon(
+        &self,
+        status: AgentStatus,
+        background: Background,
+        style: StatusIndicatorStyle,
+    ) -> &str {
+        if (status == AgentStatus::Working && background.work) || self.braille(status, background) {
+            self.background_icon()
+        } else {
+            self.icon(status, style)
+        }
+    }
+
     pub(super) fn agent_color(
         &self,
         status: AgentStatus,

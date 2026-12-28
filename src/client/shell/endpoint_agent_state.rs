@@ -9,6 +9,9 @@ pub(super) struct EndpointAgentPresentation {
     acknowledged: HashMap<String, u64>,
     completed: HashMap<String, u64>,
     working: HashSet<String>,
+    /// The agents whose work ended while their machine was away, by the change
+    /// they came back with. No server says that they are done.
+    returned: HashMap<String, u64>,
     pending_completions: Option<(
         Option<u64>,
         crate::protocol::endpoint::EndpointAgentCompletions,
@@ -50,6 +53,7 @@ impl EndpointAgentPresentation {
             self.acknowledged.clear();
             self.completed.clear();
             self.working.clear();
+            self.returned.clear();
             self.acknowledged.extend(
                 snapshot
                     .agents
@@ -68,6 +72,8 @@ impl EndpointAgentPresentation {
             .retain(|pane_id, _| pane_ids.contains(pane_id.as_str()));
         self.working
             .retain(|pane_id| pane_ids.contains(pane_id.as_str()));
+        self.returned
+            .retain(|pane_id, _| pane_ids.contains(pane_id.as_str()));
         let completions = self
             .pending_completions
             .take()
@@ -97,7 +103,8 @@ impl EndpointAgentPresentation {
                         |completions| {
                             completions.get(&agent.pane_id) == Some(&agent.state_change_seq)
                         },
-                    );
+                    ) || self.returned.get(&agent.pane_id)
+                        == Some(&agent.state_change_seq);
                     if completed {
                         self.completed
                             .insert(agent.pane_id.clone(), agent.state_change_seq);
@@ -111,6 +118,28 @@ impl EndpointAgentPresentation {
                 }
             }
             agent.agent_status = self.projected_status(agent);
+        }
+        project_aggregate_status(snapshot);
+    }
+
+    /// Makes the idle agents that `unseen` picks count as finished and not seen
+    /// yet, until this client shows them or they change again.
+    pub(super) fn mark_unseen(
+        &mut self,
+        snapshot: &mut ClientShellSnapshot,
+        unseen: impl Fn(&ClientShellAgent) -> bool,
+    ) {
+        for agent in &mut snapshot.agents {
+            if agent.agent_status != AgentStatus::Idle || !unseen(agent) {
+                continue;
+            }
+            let pane_id = &agent.pane_id;
+            self.returned
+                .insert(pane_id.clone(), agent.state_change_seq);
+            self.completed
+                .insert(pane_id.clone(), agent.state_change_seq);
+            self.acknowledged.remove(pane_id);
+            agent.agent_status = AgentStatus::Done;
         }
         project_aggregate_status(snapshot);
     }

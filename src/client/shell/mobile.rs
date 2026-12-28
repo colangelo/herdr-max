@@ -613,6 +613,7 @@ fn mobile_items(
         config,
         collapsed: super::list_order::CollapsedGroups::None,
         fold: super::agent_fold::IdleFold::Off,
+        ghosts: false,
     };
     let agents = lists.agents().rows;
     let agent_view_label = snapshot.agent_view_label.as_deref();

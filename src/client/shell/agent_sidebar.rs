@@ -9,6 +9,7 @@ use ratatui::{
 };
 
 use super::agent_fold::{IdleLine, PanelRows};
+use super::ghosts::Presence;
 use super::list_order::{Lists, Machine};
 use super::state_presentation::Background;
 use super::*;
@@ -20,16 +21,35 @@ pub(super) struct AgentRow {
     pub(super) jump_index: usize,
     pub(super) pin_rank: Option<usize>,
     pub(super) endpoint_id: ClientEndpointId,
-    online: bool,
+    presence: Presence,
     pub(super) pane_id: String,
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) focused: bool,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
+    /// `away 3m` for a ghost.
+    pub(super) away: Option<String>,
+    /// Its machine is back from being away.
+    pub(super) lit: bool,
 }
 
 impl AgentRow {
+    /// The state the header counts. What was true of an agent that is away says
+    /// nothing about now.
     pub(super) fn bar_state(&self) -> Option<super::sidebar_bars::BarState> {
+        if self.away.is_some() {
+            return None;
+        }
         super::sidebar_bars::BarState::of(self.status, self.background)
+    }
+
+    /// The state icon. It stands still for an agent that is away.
+    fn icon<'a>(&self, config: &'a ClientShellConfig) -> &'a str {
+        let states = &config.state_presentation;
+        if self.away.is_some() {
+            states.still_icon(self.status, self.background, config.status_indicators)
+        } else {
+            states.agent_icon(self.status, self.background, self.state_change_seq, config)
+        }
     }
 }
 
@@ -39,6 +59,10 @@ pub(super) fn agent_edge_item(
     row: &AgentRow,
     config: &ClientShellConfig,
 ) -> super::sidebar_overflow::EdgeItem {
+    if row.away.is_some() {
+        let unknown = crate::api::schema::AgentStatus::Unknown;
+        return super::sidebar_overflow::item(unknown, row.pin_rank);
+    }
     let mut item = super::sidebar_overflow::item(row.status, row.pin_rank);
     item.bar = row.bar_state();
     let order = &config.agent_panel_order;
@@ -113,7 +137,7 @@ pub(super) fn render_agent_panel(
                     &config.palette,
                 );
             }
-            if row.online && row.pin_rank.is_some() {
+            if row.presence == Presence::Online && row.pin_rank.is_some() {
                 if let Some(marker) = super::pins::marker_rect(rect, 1, config) {
                     hits.pin_markers.push((
                         marker,
@@ -124,7 +148,7 @@ pub(super) fn render_agent_panel(
                     ));
                 }
             }
-            if !row.online {
+            if !row.presence.looks_online() {
                 buffer.set_style(
                     rect,
                     Style::default()
@@ -419,7 +443,7 @@ fn render_agent_list<T>(
 
 /// The rows of the panel, or `search`'s results in its order. A result keeps
 /// the jump number of its row in the panel, and has none when the panel leaves
-/// it out or its machine is not online.
+/// it out or its machine is not online. A ghost has none anywhere.
 pub(super) fn agent_rows(
     lists: &Lists<'_>,
     search: Option<&super::sidebar_search::SidebarSearch>,
@@ -460,7 +484,7 @@ pub(super) fn agent_rows(
         .filter_map(|(endpoint_id, pane_id)| {
             let row = listed.remove(&(endpoint_id.clone(), pane_id.to_owned()));
             let mut row = row.or_else(|| unlisted(endpoint_id, pane_id))?;
-            if !row.online {
+            if !row.presence.looks_online() {
                 row.jump_index = WorkspaceEntry::UNNUMBERED;
             }
             Some(row)
@@ -558,11 +582,13 @@ fn agent_row(
         jump_index: WorkspaceEntry::UNNUMBERED,
         pin_rank: None,
         endpoint_id: endpoint.endpoint_id.clone(),
-        online: machine.online,
+        presence: machine.presence,
         pane_id: agent.pane_id.clone(),
         status: agent.agent_status,
         focused: agent.focused && &endpoint.endpoint_id == lists.active_endpoint_id,
         rows,
+        away: endpoint.away_label().filter(|_| machine.presence.is_away()),
+        lit: lists.shown.is_none() && endpoint.lights_agent(&agent.pane_id),
     })
 }
 
@@ -593,7 +619,15 @@ fn render_agent_row(buffer: &mut Buffer, rect: Rect, row: &AgentRow, config: &Cl
         .then(|| crate::config::jump_symbol(row.jump_index))
         .flatten();
     let label = super::sidebar_chrome::number_label(jump, &config.agent_number_prefix);
+    let lines = row.rows.len().max(1).min(usize::from(rect.height));
+    let away = row
+        .away
+        .as_deref()
+        .filter(|label| super::ghosts::label_fits(label, rect.width))
+        .unwrap_or_default();
     let todo_label = match row.todos.open {
+        // One line has room for one of them.
+        _ if lines == 1 && !away.is_empty() => String::new(),
         0 => String::new(),
         n if n > 99 => "τ 99+".to_owned(),
         n => format!("τ {n}"),
@@ -610,17 +644,16 @@ fn render_agent_row(buffer: &mut Buffer, rect: Rect, row: &AgentRow, config: &Cl
         secondary
     };
     let icon = (
-        config.state_presentation.agent_icon(
-            row.status,
-            row.background,
-            row.state_change_seq,
-            config,
-        ),
-        Style::default().fg(config.state_presentation.agent_color(
-            row.status,
-            row.background,
-            palette,
-        )),
+        row.icon(config),
+        if row.lit {
+            super::ghosts::lit_mark(palette)
+        } else {
+            Style::default().fg(config.state_presentation.agent_color(
+                row.status,
+                row.background,
+                palette,
+            ))
+        },
     );
     let rows = if row.rows.is_empty() {
         vec![vec![crate::ui::ResolvedToken {
@@ -632,7 +665,9 @@ fn render_agent_row(buffer: &mut Buffer, rect: Rect, row: &AgentRow, config: &Cl
     };
     for (index, tokens) in rows.iter().take(rect.height as usize).enumerate() {
         let indent = bar + if index == 0 { 1 } else { 3 };
-        let reserve = if index == 0 && !todo_label.is_empty() {
+        let reserve = if index + 1 == lines && !away.is_empty() {
+            super::sidebar_chrome::number_reserve(away, config.sidebar_active_border)
+        } else if index == 0 && !todo_label.is_empty() {
             super::sidebar_chrome::number_reserve(&todo_label, config.sidebar_active_border)
         } else if editorial && index == jump_row {
             super::sidebar_chrome::number_reserve(&label, config.sidebar_active_border)
@@ -685,6 +720,14 @@ fn render_agent_row(buffer: &mut Buffer, rect: Rect, row: &AgentRow, config: &Cl
             }
         }
     }
+    super::sidebar_chrome::draw_number(
+        buffer,
+        rect,
+        rect.y.saturating_add(lines.saturating_sub(1) as u16),
+        away,
+        palette.overlay0,
+        config.sidebar_active_border,
+    );
     if editorial {
         super::sidebar_chrome::draw_number(
             buffer,

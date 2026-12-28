@@ -289,6 +289,7 @@ mod endpoint_requests;
 mod endpoints;
 mod force_confirm;
 mod fork_modals;
+mod ghosts;
 mod graphics;
 mod idle_fold;
 mod indicator_clicks;

@@ -20,7 +20,7 @@ pub(in crate::client::shell) struct ListedAgent<'a> {
 
 impl<'a> Lists<'a> {
     /// The agents as they are drawn. One of a machine that is not online has a
-    /// number after those that a key can reach.
+    /// number after those that a key can reach, and a ghost has none.
     pub(in crate::client::shell) fn agents(&self) -> PanelRows<ListedAgent<'a>> {
         let mut rows = self.sorted_agents();
         let shown = rows.partition_point(|row| !row.facts.folded);
@@ -42,10 +42,18 @@ impl<'a> Lists<'a> {
         PanelRows { rows, line }
     }
 
-    /// The agents that a key can reach, first number first.
+    /// The agents that a jump key is for, first number first. The ones of a machine
+    /// lost a moment ago keep theirs; going there is refused like any way in.
+    pub(in crate::client::shell) fn numbered_agents(&self) -> Vec<ListedAgent<'a>> {
+        let mut rows = self.agents().rows;
+        rows.retain(|row| row.machine.presence.looks_online());
+        rows
+    }
+
+    /// The agents that a step to the next one can stop at.
     pub(in crate::client::shell) fn reachable_agents(&self) -> Vec<ListedAgent<'a>> {
         let mut rows = self.agents().rows;
-        rows.retain(|row| self.is_online(row.machine.index));
+        rows.retain(|row| row.machine.presence == Presence::Online);
         rows
     }
 
@@ -99,17 +107,17 @@ impl<'a> Lists<'a> {
 }
 
 fn number(rows: &mut [ListedAgent<'_>]) {
-    let online = rows.iter().filter(|row| row.facts.online).count();
+    let online = rows.iter().filter(|row| row.facts.presence.looks_online());
+    let mut numbers_offline = online.count()..;
     let mut numbers = 0..;
-    let mut numbers_away = online..;
     let mut pins = HashMap::<usize, usize>::new();
     for row in rows {
-        let numbers = if row.facts.online {
-            &mut numbers
-        } else {
-            &mut numbers_away
+        let number = match row.facts.presence {
+            Presence::Online | Presence::Held => numbers.next(),
+            Presence::Away { .. } => None,
+            Presence::Offline => numbers_offline.next(),
         };
-        row.jump_index = numbers.next().unwrap_or(WorkspaceEntry::UNNUMBERED);
+        row.jump_index = number.unwrap_or(WorkspaceEntry::UNNUMBERED);
         if row.facts.pin.is_some() {
             let rank = pins.entry(row.facts.machine).or_default();
             row.pin_rank = Some(*rank);

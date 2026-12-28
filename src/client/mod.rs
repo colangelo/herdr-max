@@ -2751,6 +2751,7 @@ async fn run_client_loop(
                             | shell.tick_workspace_highlight(now)
                             | shell.tick_endpoint_error(now)
                             | shell.tick_activity(now)
+                            | shell.tick_ghosts(now)
                             | shell.tick_sort_motion(now)
                             | shell.tick_pane_labels(now)
                             | shell.tick_repeat_window(now);

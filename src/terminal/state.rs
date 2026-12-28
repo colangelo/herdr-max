@@ -150,7 +150,7 @@ struct BlockedSpell {
     since_unix_ms: i64,
 }
 
-fn unix_now_ms() -> i64 {
+pub(super) fn unix_now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -226,6 +226,10 @@ pub struct TerminalState {
     /// or handoff starts it again.
     pub(crate) state_since: Instant,
     pub last_agent_state_change_seq: Option<u64>,
+    /// When that change was, in unix ms.
+    pub(crate) last_agent_state_change_at_ms: Option<i64>,
+    /// The change the pane was saved with, until its agent is seen again.
+    pub(crate) restored_state_change: Option<super::state_change::RestoredStateChange>,
     pub last_agent_completion_seq: Option<u64>,
     pub revision: u64,
     pub launch_argv: Option<Vec<String>>,
@@ -473,6 +477,8 @@ impl TerminalState {
             state: AgentState::Unknown,
             state_since: Instant::now(),
             last_agent_state_change_seq: None,
+            last_agent_state_change_at_ms: None,
+            restored_state_change: None,
             last_agent_completion_seq: None,
             revision: 0,
             launch_argv: None,
@@ -3366,6 +3372,8 @@ impl TerminalState {
         self.state_since = Instant::now();
         self.blocked_spell = None;
         self.last_agent_state_change_seq = None;
+        self.last_agent_state_change_at_ms = None;
+        self.restored_state_change = None;
         self.last_agent_completion_seq = None;
         self.launch_argv = None;
         self.respawn_shell_on_exit = false;

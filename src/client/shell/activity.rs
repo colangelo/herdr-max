@@ -32,7 +32,7 @@ impl ClientShellState {
         let remote_working = self.hits.endpoint_agents.iter().any(|(_, endpoint, id)| {
             self.endpoints
                 .iter()
-                .find(|e| &e.endpoint_id == endpoint && e.status == ClientEndpointStatus::Online)
+                .find(|e| &e.endpoint_id == endpoint && e.presence().looks_online())
                 .and_then(|e| e.snapshot.as_deref())
                 .is_some_and(|snapshot| {
                     snapshot.agents.iter().any(|agent| {
@@ -53,9 +53,7 @@ impl ClientShellState {
             && self.hits.endpoint_agents.iter().any(|(_, endpoint, id)| {
                 self.endpoints
                     .iter()
-                    .find(|e| {
-                        &e.endpoint_id == endpoint && e.status == ClientEndpointStatus::Online
-                    })
+                    .find(|e| &e.endpoint_id == endpoint && e.presence().looks_online())
                     .and_then(|e| e.snapshot.as_deref())
                     .is_some_and(|snapshot| has_background(snapshot, id))
             });

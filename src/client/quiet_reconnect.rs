@@ -345,7 +345,7 @@ pub(super) fn handle_endpoint_status(
         warn!(error = %message, "Local refused this client after a live handoff; following the server's build");
         return Err(handoff::federated_handoff_exit());
     }
-    if end_quiet_link_on_failure(state, &endpoint_id) {
+    if end_quiet_link_on_failure(state, &endpoint_id, now) {
         warn!(endpoint = %endpoint_id.storage_key(), generation, error = %message, "reconnect after dormancy failed");
         if !federated && endpoint_id.is_local() {
             // As a lost Local without the quiet reconnect: the tab ends.
@@ -355,7 +355,7 @@ pub(super) fn handle_endpoint_status(
     if status == endpoint::ClientEndpointStatus::Attention {
         warn!(endpoint = %endpoint_id.storage_key(), generation, error = %message, "endpoint needs attention");
     }
-    present_endpoint_connection_failure(state, &endpoint_id, status, message);
+    present_endpoint_connection_failure(state, &endpoint_id, status, message, now);
     Ok(())
 }
 
@@ -365,6 +365,7 @@ pub(super) fn handle_endpoint_status(
 pub(super) fn end_quiet_link_on_failure(
     state: &mut ClientState,
     endpoint_id: &endpoint::ClientEndpointId,
+    now: std::time::Instant,
 ) -> bool {
     if !state.quiet_links.give_up(endpoint_id) {
         return false;
@@ -372,7 +373,7 @@ pub(super) fn end_quiet_link_on_failure(
     state.quiet_links.drop_activation(endpoint_id);
     let notice = state.shell.as_mut().and_then(|shell| {
         let active = shell.endpoint_is_active(endpoint_id);
-        shell.mark_endpoint_disconnected(endpoint_id);
+        shell.mark_endpoint_disconnected_at(endpoint_id, now);
         active.then(|| {
             format!(
                 "{} connection was lost; reconnecting",

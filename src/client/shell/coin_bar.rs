@@ -471,8 +471,7 @@ fn waiting(snapshot: &ClientShellSnapshot, state: &ShellRenderState<'_>) -> usiz
         .endpoints
         .iter()
         .filter(|endpoint| {
-            &endpoint.endpoint_id != state.active_endpoint_id
-                && endpoint.status == ClientEndpointStatus::Online
+            &endpoint.endpoint_id != state.active_endpoint_id && endpoint.presence().looks_online()
         })
         .filter_map(|endpoint| endpoint.snapshot.as_deref())
         .map(blocked)

@@ -1,5 +1,5 @@
 use super::list_order::Lists;
-use super::render::put_text;
+use super::render::{display_width, put_text};
 use super::state_presentation::Background;
 use super::*;
 
@@ -29,17 +29,19 @@ pub(super) fn render_collapsed(
         let status = row.agent.agent_status;
         let background = Background::from_snapshot(row.machine.snapshot, &row.agent.pane_id);
         let states = &config.state_presentation;
+        let initial = endpoint.label.chars().next().unwrap_or('?').to_string();
+        let icon = if row.machine.presence.is_away() {
+            states.still_icon(status, background, config.status_indicators)
+        } else {
+            states.agent_icon(status, background, row.agent.state_change_seq, config)
+        };
         put_text(
             buffer,
             rect.x,
             rect.y,
             rect.width,
-            &format!(
-                "{}{}",
-                endpoint.label.chars().next().unwrap_or('?'),
-                states.agent_icon(status, background, row.agent.state_change_seq, config)
-            ),
-            if row.machine.online {
+            &format!("{initial}{icon}"),
+            if row.machine.presence.looks_online() {
                 Style::default().fg(states.agent_color(status, background, &config.palette))
             } else {
                 Style::default()
@@ -47,6 +49,13 @@ pub(super) fn render_collapsed(
                     .add_modifier(Modifier::DIM)
             },
         );
+        if endpoint.lights_agent(&row.agent.pane_id) {
+            let icon = Rect::new(rect.x + display_width(&initial), rect.y, 1, 1);
+            buffer.set_style(
+                icon.intersection(rect),
+                super::ghosts::lit_mark(&config.palette),
+            );
+        }
         hits.endpoint_agents.push((
             rect,
             endpoint.endpoint_id.clone(),

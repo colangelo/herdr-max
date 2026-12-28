@@ -25,7 +25,7 @@ fn out_of_range_agent_jump_logs_the_displayed_count_and_sends_no_input() {
         let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
         state.set_snapshot(Box::new(snapshot()));
         state.mode = mode;
-        let entries = state.lists().reachable_agents().len();
+        let entries = state.lists().numbered_agents().len();
         assert!(entries < 8);
         let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
         let writer = bytes.clone();

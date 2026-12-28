@@ -303,8 +303,8 @@ impl ClientShellState {
 
     /// The space `prefix+0` goes to.
     pub(super) fn zero_space(&self) -> Option<Space> {
-        if self.lists().merged() {
-            let mut rows = self.lists().reachable_spaces().into_iter();
+        if let Some(rows) = self.lists().merged_spaces() {
+            let mut rows = rows.into_iter();
             let zero = rows.find(|row| row.entry.visible_index == WorkspaceEntry::ZERO)?;
             let endpoint = &self.endpoints[zero.machine.index];
             return Some((

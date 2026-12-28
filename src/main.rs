@@ -512,6 +512,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # shown by the "machine" row token. Reloads live.
 # spaces_grouping = "per-host"
 
+# How the rows of a machine that is away show. "off" dims them as soon as the connection
+# is lost. "away" keeps them as they are for ten seconds, then dims them in their place
+# with the time the machine is away, "away 3m"; under a priority sort they go below the
+# other rows after one minute. "all" is the same as "away" for now. Reloads live.
+# ghosts = "off"
+
 # How priority-sorted lists (spaces, agents panel) apply reorders: "bubble"
 # holds a row in place for sort_motion_settle_ms, then moves it one position
 # per sort_motion_step_ms so the list never teleports under the cursor;

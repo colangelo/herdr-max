@@ -153,6 +153,10 @@ pub struct PaneSnapshot {
     /// client only. Absent in older files and when no person has typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_human_input_at_ms: Option<i64>,
+    /// The agent's last change of state (fork issue 633). Absent in older files
+    /// and for a pane without an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_state_change: Option<crate::terminal::state_change::SavedStateChange>,
     /// The agent's pin (fork issue 148); absent in older files: not pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_order: Option<u64>,
@@ -757,6 +761,7 @@ fn capture_tab(
                 terminal_runtimes.get(&terminal.id),
             )
         });
+        let agent_state_change = terminal.and_then(|terminal| terminal.state_change_for_snapshot());
         let pin_order = terminal.and_then(|terminal| terminal.pin_order);
         let pane_key = terminal.map(|terminal| terminal.pane_key.clone());
         let run_id = terminal.and_then(|terminal| terminal.run_id.clone());
@@ -828,6 +833,7 @@ fn capture_tab(
                 next_todo_id,
                 last_input_at_ms,
                 last_human_input_at_ms,
+                agent_state_change,
                 pin_order,
                 former_public_ids: Vec::new(),
                 pane_key,
@@ -859,7 +865,8 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     // A pane's suspension is left out: an older build drops it when it reads
     // the session, so the fingerprint it computes would not match and it
     // would discard every pane's history (fork issue 369). The layout it
-    // fingerprints is the same either way.
+    // fingerprints is the same either way. An older build drops the agent's
+    // last change too.
     let panes = value
         .get_mut("workspaces")
         .and_then(serde_json::Value::as_array_mut)
@@ -872,6 +879,7 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
         .filter_map(serde_json::Value::as_object_mut);
     for pane in panes {
         pane.remove("suspension");
+        pane.remove("agent_state_change");
     }
     let bytes = serde_json::to_vec(&value).ok()?;
     Some(format!("{:x}", Sha256::digest(bytes)))
@@ -1235,11 +1243,11 @@ mod tests {
         );
     }
 
-    /// Fork issue 369: a pane's suspension leaves the history fingerprint as
-    /// it is, so an older build, which drops the field, computes the same one
-    /// and keeps the pane history.
+    /// Fork issues 369 and 633: a pane's suspension and its agent's last change
+    /// leave the history fingerprint as it is, so an older build, which drops
+    /// the fields, computes the same one and keeps the pane history.
     #[test]
-    fn a_pane_suspension_leaves_the_history_fingerprint_as_it_is() {
+    fn fields_an_older_build_drops_leave_the_history_fingerprint_as_it_is() {
         let mut snapshot = parse_snapshot(include_str!(
             "../../tests/fixtures/session/current-herdr-session.json"
         ))
@@ -1257,8 +1265,14 @@ mod tests {
             agent_pid: None,
             agent_pid_started: None,
         });
+        pane.agent_state_change = Some(crate::terminal::state_change::SavedStateChange {
+            state: "idle".into(),
+            seq: 3,
+            at_ms: 1_790_000_000_123,
+        });
         let json = serde_json::to_string(&snapshot).unwrap();
         assert!(json.contains("\"suspension\""), "{json}");
+        assert!(json.contains("\"agent_state_change\""), "{json}");
         assert_eq!(
             layout_fingerprint(&snapshot).as_deref(),
             Some(without.as_str())
@@ -1269,7 +1283,9 @@ mod tests {
         for workspace in older["workspaces"].as_array_mut().unwrap() {
             for tab in workspace["tabs"].as_array_mut().unwrap() {
                 for pane in tab["panes"].as_object_mut().unwrap().values_mut() {
-                    pane.as_object_mut().unwrap().remove("suspension");
+                    let pane = pane.as_object_mut().unwrap();
+                    pane.remove("suspension");
+                    pane.remove("agent_state_change");
                 }
             }
         }
@@ -1398,6 +1414,7 @@ mod tests {
                 next_todo_id: 1,
                 last_input_at_ms: None,
                 last_human_input_at_ms: None,
+                agent_state_change: None,
                 pin_order: None,
                 former_public_ids: Vec::new(),
                 pane_key: None,
@@ -1422,6 +1439,7 @@ mod tests {
                 next_todo_id: 1,
                 last_input_at_ms: None,
                 last_human_input_at_ms: None,
+                agent_state_change: None,
                 pin_order: None,
                 former_public_ids: Vec::new(),
                 pane_key: None,
@@ -2460,6 +2478,7 @@ mod tests {
             next_todo_id: 4,
             last_input_at_ms: None,
             last_human_input_at_ms: None,
+            agent_state_change: None,
             pin_order: None,
             former_public_ids: Vec::new(),
             pane_key: None,
@@ -2713,6 +2732,7 @@ mod tests {
             next_todo_id: 1,
             last_input_at_ms: None,
             last_human_input_at_ms: None,
+            agent_state_change: None,
             pin_order: None,
             former_public_ids: Vec::new(),
             pane_key: None,
@@ -2809,6 +2829,7 @@ mod tests {
                 next_todo_id: 1,
                 last_input_at_ms: None,
                 last_human_input_at_ms: None,
+                agent_state_change: None,
                 pin_order: None,
                 former_public_ids: Vec::new(),
                 pane_key: None,
@@ -2835,6 +2856,7 @@ mod tests {
                 next_todo_id: 1,
                 last_input_at_ms: None,
                 last_human_input_at_ms: None,
+                agent_state_change: None,
                 pin_order: None,
                 former_public_ids: Vec::new(),
                 pane_key: None,

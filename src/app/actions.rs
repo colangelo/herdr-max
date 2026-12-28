@@ -1982,12 +1982,14 @@ impl AppState {
         let suppress_completion = force_suppress_completion
             || (change.state == AgentState::Idle && suppress_acquisition_completion);
         if change.previous_state != change.state {
-            self.next_agent_state_change_seq += 1;
             if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
-                terminal.last_agent_state_change_seq = Some(self.next_agent_state_change_seq);
-                terminal.last_agent_completion_seq = (!suppress_completion
-                    && is_completion_transition(&change))
-                .then_some(self.next_agent_state_change_seq);
+                if !terminal.take_over_state_change(now) {
+                    self.next_agent_state_change_seq += 1;
+                    terminal.note_state_change(self.next_agent_state_change_seq);
+                }
+                terminal.last_agent_completion_seq = terminal
+                    .last_agent_state_change_seq
+                    .filter(|_| !suppress_completion && is_completion_transition(&change));
             }
         }
         let seen = self.apply_pane_state_change(ws_idx, pane_id, &change, suppress_completion)?;
@@ -2018,6 +2020,16 @@ impl AppState {
             suppress_completion,
         };
         Some(update)
+    }
+
+    /// After a restore: the agents found in the state they were saved in keep
+    /// their last change, and the numbers go on from there.
+    pub(crate) fn restore_state_changes(&mut self, now: Instant) {
+        for terminal in self.terminals.values_mut() {
+            let saved = terminal.restored_state_change_seq().unwrap_or_default();
+            self.next_agent_state_change_seq = self.next_agent_state_change_seq.max(saved);
+            terminal.take_over_state_change(now);
+        }
     }
 
     pub(crate) fn next_managed_agent_deadline(&self) -> Option<Instant> {

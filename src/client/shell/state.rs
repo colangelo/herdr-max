@@ -65,6 +65,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) idle_agents_open: bool,
     /// `ui.spaces_grouping`: one group per machine or one merged list (fork issue 420).
     pub(super) spaces_grouping: crate::config::SpacesGroupingConfig,
+    /// `ui.ghosts`.
+    pub(super) ghosts: crate::config::GhostsConfig,
     /// `ui.workspace_sort`, which the merged spaces list sorts under.
     pub(super) workspace_sort: crate::config::WorkspaceSortConfig,
     pub(super) state_presentation: super::state_presentation::StatePresentation,
@@ -1203,6 +1205,9 @@ pub(crate) struct ClientShellState {
     pub(super) last_composed_size: Option<(u16, u16)>,
     pub(super) last_composed_at: Option<std::time::Instant>,
     pub(super) activity_deadline: Option<std::time::Instant>,
+    /// When the row of a machine that is away shows something else. `None` while
+    /// none is.
+    pub(super) ghost_deadline: Option<std::time::Instant>,
     pub(super) selection_repaint_deadline: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
@@ -1429,6 +1434,7 @@ impl ClientShellState {
             pane_labels_explicit: false,
             resize_focus: None,
             activity_deadline: None,
+            ghost_deadline: None,
             selection_repaint_deadline: None,
             hits: ShellHitMap::default(),
             endpoints: vec![local_endpoint()],
@@ -1573,8 +1579,8 @@ impl ClientShellState {
         {
             return;
         }
-        let target = if self.lists().merged() {
-            self.lists().reachable_spaces().iter().position(|row| {
+        let target = if let Some(rows) = self.lists().merged_spaces() {
+            rows.iter().position(|row| {
                 self.endpoints[row.machine.index].endpoint_id == self.active_endpoint_id
                     && row.workspace().workspace_id == workspace_id
             })
@@ -2276,6 +2282,7 @@ impl ClientShellState {
             .chain(self.wheel_glide_deadline)
             .chain(self.selection_repaint_deadline)
             .chain(self.activity_deadline)
+            .chain(self.ghost_deadline)
             .chain(self.config.sort_motion.deadline)
             .chain(self.pane_labels_until)
             .chain(self.repeat_until)

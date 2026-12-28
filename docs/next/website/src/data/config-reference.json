@@ -1393,6 +1393,17 @@
           "description": "Fold the agents that are idle and seen into one last line of the agent panel, such as \"▸ 31 idle\". A click on the line or keys.toggle_idle_agents opens and closes it. The focused agent, pinned agents and the agents of a machine that is not online stay out of the fold."
         },
         {
+          "key": "ui.ghosts",
+          "type": "enum",
+          "default": "\"off\"",
+          "description": "How the rows of a machine that is away show. off dims them as soon as the connection is lost. away keeps them as they are for ten seconds, then dims them in their place with the time the machine is away, such as \"away 3m\"; under a priority sort they go below the other rows after one minute. all is the same as away for now.",
+          "values": [
+            "off",
+            "away",
+            "all"
+          ]
+        },
+        {
           "key": "ui.status_indicators",
           "type": "enum",
           "default": "\"dots\"",
