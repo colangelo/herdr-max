@@ -36,9 +36,22 @@ and is at most 32 bytes long.
 
 ### Requirement: A colour is a palette name or a hex value
 
-A colour SHALL be one of `rosewater`, `flamingo`, `pink`, `mauve`, `red`, `maroon`, `peach`, `yellow`,
-`green`, `teal`, `sky`, `sapphire`, `blue`, `lavender`, `grey` (aliases `gray`, `overlay`), matched
-case-insensitively, or `#` followed by 6 hex digits.
+A colour SHALL be a name of the one colour list, matched case-insensitively, or `#` followed by 6 hex
+digits. The list has 32 names in three rows, each from red round to pink:
+
+- light: `red`, `peach`, `yellow`, `lime`, `green`, `teal`, `sky`, `blue`, `mauve`, `pink`, `rosewater`
+- strong: `vivid-red`, `vivid-orange`, `vivid-yellow`, `vivid-lime`, `vivid-green`, `jade`, `cyan`, `vivid-blue`, `indigo`, `vivid-purple`, `magenta`
+- dark: `brick`, `rust`, `vivid-brown`, `olive`, `forest`, `petrol`, `grey`, `steel`, `plum`, `wine`
+
+`gray` and `overlay` SHALL mean `grey`, and `brown` SHALL mean `vivid-brown`. Any two colours of the list
+SHALL differ by at least 10 in CIEDE2000. The names `flamingo`, `maroon`, `sapphire`, `lavender`,
+`vivid-mint`, `vivid-teal`, `vivid-cyan`, `vivid-indigo`, `vivid-pink` and `vivid-grey` SHALL keep working
+with their values, and the picker SHALL NOT offer them.
+
+#### Scenario: a space with an older name keeps its colour
+
+- **WHEN** a space has the colour `maroon`, and its picker opens and applies without a new colour
+- **THEN** the space still has `maroon`, drawn in `#eba0ac`
 
 #### Scenario: bad colours are refused
 
@@ -160,7 +173,7 @@ snapshot as before. A malformed entry SHALL drop only itself.
 
 The spaces rows and the agent rows SHALL accept the token `space_icon`, which SHALL refuse `rules`. It
 SHALL draw the space's glyph in its colour, in a 2-cell slot followed by one space. A named colour SHALL
-resolve to its fixed Catppuccin Mocha value. The space name SHALL keep its normal colour.
+resolve to its fixed value. The space name SHALL keep its normal colour.
 
 #### Scenario: config parsing
 
@@ -241,8 +254,8 @@ shell overlay idiom.
 
 ### Requirement: The picker shows a preview, swatches and glyphs
 
-The picker SHALL show a live preview of the space row with the draft appearance, a swatch row (`none` and
-the 15 colours), and a grid of the 48 curated glyphs. Typing SHALL filter the glyphs by name. A filter
+The picker SHALL show a live preview of the space row with the draft appearance, three swatch rows (`none` and
+the 32 colours), and a grid of the 48 curated glyphs. Typing SHALL filter the glyphs by name. A filter
 that is itself a valid glyph SHALL be offered as `custom`. A popup below 44×18 SHALL show the "widen the
 popup" line instead.
 

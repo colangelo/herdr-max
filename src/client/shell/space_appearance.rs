@@ -7,7 +7,7 @@
 //! shows the result.
 
 use super::*;
-use crate::workspace::appearance::{named_colors, validate_glyph, PALETTE, VIVID_PALETTE};
+use crate::workspace::appearance::{validate_glyph, COLORS, COLORS_PER_ROW};
 use crossterm::event::{KeyCode, KeyModifiers};
 
 /// One named group of the curated glyphs.
@@ -346,14 +346,14 @@ pub(super) const GLYPH_GROUPS: &[GlyphGroup] = &[
 const MAX_GRID_COLUMNS: usize = 12;
 /// Columns of one glyph cell.
 pub(super) const CELL_WIDTH: u16 = 4;
-/// Columns of one colour swatch (`● `); `none` takes [`NONE_WIDTH`].
-pub(super) const SWATCH_WIDTH: u16 = 2;
+/// Columns of one colour swatch (`●  `); `none` takes [`NONE_WIDTH`].
+pub(super) const SWATCH_WIDTH: u16 = 3;
 pub(super) const NONE_WIDTH: u16 = 5;
-/// The smallest popup that holds both swatch rows, 6 grid rows and the
+/// The smallest popup that holds the swatch rows, 5 grid rows and the
 /// buttons.
 pub(super) const MIN_SIZE: (u16, u16) = (44, 18);
 /// The largest popup: 12 cells per row, and every group without scrolling.
-pub(super) const MAX_SIZE: (u16, u16) = (56, 47);
+pub(super) const MAX_SIZE: (u16, u16) = (56, 48);
 /// Grid rows per wheel step, as in the help panel.
 const WHEEL_ROWS: usize = 3;
 const FILTER_MAX_CHARS: usize = 64;
@@ -406,7 +406,7 @@ pub(super) struct ClientSpaceAppearanceOverlay {
     pub(super) filter: TextEditor,
     pub(super) focus: AppearanceFocus,
     /// The swatch under the colour cursor: 0 is `none`, then
-    /// [`named_colors`] in order: one cursor over both swatch rows. `None` while the cursor is on no swatch, as when the stored
+    /// [`COLORS`] in order: one cursor over all swatch rows. `None` while the cursor is on no swatch, as when the stored
     /// colour is a hex value outside the palette: picking then keeps it.
     pub(super) swatch: Option<usize>,
     /// The grid cell under the icon cursor, an index into [`Self::cells`].
@@ -604,7 +604,7 @@ impl ClientSpaceAppearanceOverlay {
         }
         self.color = swatch
             .checked_sub(1)
-            .and_then(|index| named_colors().nth(index))
+            .and_then(|index| COLORS.get(index))
             .map(|(name, _)| (*name).to_owned());
     }
 
@@ -633,7 +633,7 @@ impl ClientSpaceAppearanceOverlay {
         }
     }
 
-    /// Left and right walk both swatch rows as one, or the whole grid. From
+    /// Left and right walk the swatch rows as one, or the whole grid. From
     /// no item, the first of them lands on the first item.
     fn move_sideways(&mut self, delta: isize) {
         match self.focus {
@@ -653,13 +653,12 @@ impl ClientSpaceAppearanceOverlay {
         }
     }
 
-    /// From the pastels up stays put, and from the saturated colours it goes
-    /// to the pastel above.
+    /// Up goes to the colour above, and stays put in the first row.
     fn move_up(&mut self) {
         match self.focus {
             AppearanceFocus::Colors => {
-                if let Some(swatch) = self.swatch.filter(|swatch| *swatch > PALETTE.len()) {
-                    self.swatch = Some(swatch - PALETTE.len());
+                if let Some(swatch) = self.swatch.filter(|swatch| *swatch > COLORS_PER_ROW) {
+                    self.swatch = Some(swatch - COLORS_PER_ROW);
                 }
             }
             AppearanceFocus::Glyphs => match self.cell {
@@ -669,15 +668,13 @@ impl ClientSpaceAppearanceOverlay {
         }
     }
 
-    /// From the pastels down goes to the saturated colour below (they line
-    /// up from the second swatch), and from those, or from no swatch, to the
-    /// grid.
+    /// Down goes to the colour below, and from the last row, or from no
+    /// swatch, to the grid. `none` stands before the first row.
     fn move_down(&mut self) {
         match self.focus {
             AppearanceFocus::Colors => match self.swatch {
-                Some(swatch) if swatch <= PALETTE.len() => {
-                    self.swatch =
-                        Some((swatch + PALETTE.len()).clamp(PALETTE.len() + 1, SWATCHES - 1));
+                Some(swatch) if swatch.max(1).div_ceil(COLORS_PER_ROW) < SWATCH_ROWS => {
+                    self.swatch = Some((swatch.max(1) + COLORS_PER_ROW).min(SWATCHES - 1));
                 }
                 _ => self.focus_glyphs(),
             },
@@ -750,8 +747,10 @@ impl ClientSpaceAppearanceOverlay {
     }
 }
 
-/// `none`, the pastels and the saturated colours.
-const SWATCHES: usize = 1 + PALETTE.len() + VIVID_PALETTE.len();
+/// `none` and the colours of the list.
+const SWATCHES: usize = 1 + COLORS.len();
+/// Rows of colours; `none` is in the first.
+pub(super) const SWATCH_ROWS: usize = COLORS.len().div_ceil(COLORS_PER_ROW);
 
 /// Glyph cells per row in a grid `width` columns wide, whose last column is
 /// the scrollbar's.
@@ -763,11 +762,12 @@ fn step(value: usize, delta: isize, count: usize) -> usize {
     (value as isize + delta).clamp(0, count.saturating_sub(1) as isize) as usize
 }
 
-/// The swatch of a colour that is a palette value (by name, alias or the
-/// same hex), from 1; `None` for any other colour.
+/// The swatch of a colour that the list has (by name, alias or the same
+/// hex), from 1; `None` for any other colour.
 fn palette_swatch(color: &str) -> Option<usize> {
     let rgb = crate::workspace::appearance::color_rgb(color)?;
-    named_colors()
+    COLORS
+        .iter()
         .position(|(_, known)| *known == rgb)
         .map(|index| index + 1)
 }

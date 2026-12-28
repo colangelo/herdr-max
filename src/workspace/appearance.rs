@@ -54,45 +54,68 @@ impl fmt::Display for AppearanceError {
 
 impl std::error::Error for AppearanceError {}
 
-/// The pastel colour names, in palette order (the picker shows them in this
-/// order), each with its fixed Catppuccin Mocha value. `grey` is overlay2: overlay0 is
-/// the "dim" role and would make an icon read as disabled.
-pub const PALETTE: &[(&str, (u8, u8, u8))] = &[
-    ("rosewater", (0xf5, 0xe0, 0xdc)),
-    ("flamingo", (0xf2, 0xcd, 0xcd)),
-    ("pink", (0xf5, 0xc2, 0xe7)),
-    ("mauve", (0xcb, 0xa6, 0xf7)),
+/// A colour name and its fixed value, which no theme changes.
+type NamedColor = (&'static str, (u8, u8, u8));
+
+/// The one list of colours for spaces, their agents and superspaces, in picker
+/// order: rows of `COLORS_PER_ROW`, first light, then strong, then dark, each
+/// from red round to pink, so a column is one hue (fork issue 646).
+///
+/// Any two differ by at least 10 in CIEDE2000, which is what an icon of one cell
+/// needs. Most of the light ones are Catppuccin Mocha accents (`grey` is
+/// overlay2: overlay0 is the "dim" role and would make an icon read as
+/// disabled). The older strong ones are Apple's system colours, "Default (dark)".
+/// Sessions keep the names, so a name never gets another value.
+pub const COLORS: &[NamedColor] = &[
     ("red", (0xf3, 0x8b, 0xa8)),
-    ("maroon", (0xeb, 0xa0, 0xac)),
     ("peach", (0xfa, 0xb3, 0x87)),
     ("yellow", (0xf9, 0xe2, 0xaf)),
+    ("lime", (0xd0, 0xdb, 0x69)),
     ("green", (0xa6, 0xe3, 0xa1)),
     ("teal", (0x94, 0xe2, 0xd5)),
     ("sky", (0x89, 0xdc, 0xeb)),
-    ("sapphire", (0x74, 0xc7, 0xec)),
     ("blue", (0x89, 0xb4, 0xfa)),
-    ("lavender", (0xb4, 0xbe, 0xfe)),
-    ("grey", (0x93, 0x99, 0xb2)),
-];
-
-/// The saturated colour names (fork issue 536), in picker order: Apple's
-/// published system colours, "Default (dark)", from the Human Interface
-/// Guidelines (<https://developer.apple.com/design/human-interface-guidelines/color>).
-/// They are a second table because the short names already mean the pastels
-/// above and are stored in sessions.
-pub const VIVID_PALETTE: &[(&str, (u8, u8, u8))] = &[
+    ("mauve", (0xcb, 0xa6, 0xf7)),
+    ("pink", (0xf5, 0xc2, 0xe7)),
+    ("rosewater", (0xf5, 0xe0, 0xdc)),
     ("vivid-red", (0xff, 0x42, 0x45)),
     ("vivid-orange", (0xff, 0x92, 0x30)),
     ("vivid-yellow", (0xff, 0xd6, 0x00)),
+    ("vivid-lime", (0x94, 0xff, 0x28)),
     ("vivid-green", (0x30, 0xd1, 0x58)),
+    ("jade", (0x23, 0xa9, 0x8b)),
+    ("cyan", (0x03, 0x9c, 0xc1)),
+    ("vivid-blue", (0x00, 0x91, 0xff)),
+    ("indigo", (0x81, 0x56, 0xfa)),
+    ("vivid-purple", (0xdb, 0x34, 0xf2)),
+    ("magenta", (0xf0, 0x13, 0x86)),
+    ("brick", (0xb8, 0x4a, 0x45)),
+    ("rust", (0xad, 0x61, 0x01)),
+    ("vivid-brown", (0xb7, 0x8a, 0x66)),
+    ("olive", (0x8b, 0x7b, 0x02)),
+    ("forest", (0x50, 0x8f, 0x42)),
+    ("petrol", (0x29, 0x81, 0x7f)),
+    ("grey", (0x93, 0x99, 0xb2)),
+    ("steel", (0x53, 0x76, 0xa8)),
+    ("plum", (0x94, 0x72, 0xac)),
+    ("wine", (0xaa, 0x65, 0x78)),
+];
+
+/// Colours in a row of the picker.
+pub const COLORS_PER_ROW: usize = 11;
+
+/// Names that spaces have from before `COLORS`. They still draw, and the picker
+/// does not offer them: each is too close to one of the list.
+const OLDER_COLORS: &[NamedColor] = &[
+    ("flamingo", (0xf2, 0xcd, 0xcd)),
+    ("maroon", (0xeb, 0xa0, 0xac)),
+    ("sapphire", (0x74, 0xc7, 0xec)),
+    ("lavender", (0xb4, 0xbe, 0xfe)),
     ("vivid-mint", (0x00, 0xda, 0xc3)),
     ("vivid-teal", (0x00, 0xd2, 0xe0)),
     ("vivid-cyan", (0x3c, 0xd3, 0xfe)),
-    ("vivid-blue", (0x00, 0x91, 0xff)),
     ("vivid-indigo", (0x6d, 0x7c, 0xff)),
-    ("vivid-purple", (0xdb, 0x34, 0xf2)),
     ("vivid-pink", (0xff, 0x37, 0x5f)),
-    ("vivid-brown", (0xb7, 0x8a, 0x66)),
     ("vivid-grey", (0x8e, 0x8e, 0x93)),
 ];
 
@@ -100,13 +123,9 @@ pub const VIVID_PALETTE: &[(&str, (u8, u8, u8))] = &[
 const ALIASES: &[(&str, &str)] = &[
     ("gray", "grey"),
     ("overlay", "grey"),
+    ("brown", "vivid-brown"),
     ("vivid-gray", "vivid-grey"),
 ];
-
-/// Every named colour: the pastels, then the saturated ones.
-pub fn named_colors() -> impl Iterator<Item = &'static (&'static str, (u8, u8, u8))> {
-    PALETTE.iter().chain(VIVID_PALETTE)
-}
 
 /// Check a glyph: after trimming, exactly one grapheme cluster, 1 or 2 cells
 /// wide, with no control or whitespace character, at most 32 bytes.
@@ -141,10 +160,10 @@ pub fn validate_color(color: &str) -> Result<(), AppearanceError> {
         Ok(())
     } else {
         Err(AppearanceError::Color(
-            "must be a palette name (rosewater, flamingo, pink, mauve, red, maroon, peach, yellow, \
-             green, teal, sky, sapphire, blue, lavender, grey, vivid-red, vivid-orange, \
-             vivid-yellow, vivid-green, vivid-mint, vivid-teal, vivid-cyan, vivid-blue, \
-             vivid-indigo, vivid-purple, vivid-pink, vivid-brown, vivid-grey) or #rrggbb",
+            "must be a palette name (red, peach, yellow, lime, green, teal, sky, blue, mauve, \
+             pink, rosewater, vivid-red, vivid-orange, vivid-yellow, vivid-lime, vivid-green, \
+             jade, cyan, vivid-blue, indigo, vivid-purple, magenta, brick, rust, vivid-brown, \
+             olive, forest, petrol, grey, steel, plum, wine) or #rrggbb",
         ))
     }
 }
@@ -160,7 +179,9 @@ pub fn color_rgb(color: &str) -> Option<(u8, u8, u8)> {
         .iter()
         .find(|(alias, _)| alias.eq_ignore_ascii_case(color))
         .map_or(color, |(_, name)| name);
-    named_colors()
+    COLORS
+        .iter()
+        .chain(OLDER_COLORS)
         .find(|(known, _)| known.eq_ignore_ascii_case(name))
         .map(|(_, rgb)| *rgb)
 }
@@ -179,7 +200,7 @@ mod tests {
 
     #[test]
     fn appearance_accepts_names_hex_and_one_glyph() {
-        for (name, _) in PALETTE {
+        for (name, _) in COLORS.iter().chain(OLDER_COLORS) {
             assert!(validate_color(name).is_ok(), "{name}");
             assert!(validate_color(&name.to_uppercase()).is_ok(), "{name}");
         }
@@ -213,36 +234,99 @@ mod tests {
     }
 
     #[test]
-    fn vivid_names_are_accepted_and_pastels_keep_their_values() {
-        assert_eq!(VIVID_PALETTE.len(), 13);
-        for name in ["vivid-red", "Vivid-Gray", "VIVID-GREY", "vivid-mint"] {
-            assert!(validate_color(name).is_ok(), "{name}");
-        }
-        assert_eq!(color_rgb("Vivid-Red"), Some((0xff, 0x42, 0x45)));
-        assert_eq!(color_rgb("vivid-gray"), Some((0x8e, 0x8e, 0x93)));
-
-        // The short names are stored in sessions: they stay the pastels.
+    fn a_name_from_before_the_one_list_keeps_its_value() {
         for (name, rgb) in [
             ("red", (0xf3, 0x8b, 0xa8)),
+            ("maroon", (0xeb, 0xa0, 0xac)),
             ("yellow", (0xf9, 0xe2, 0xaf)),
-            ("green", (0xa6, 0xe3, 0xa1)),
             ("teal", (0x94, 0xe2, 0xd5)),
-            ("blue", (0x89, 0xb4, 0xfa)),
-            ("pink", (0xf5, 0xc2, 0xe7)),
+            ("sapphire", (0x74, 0xc7, 0xec)),
+            ("lavender", (0xb4, 0xbe, 0xfe)),
             ("grey", (0x93, 0x99, 0xb2)),
+            ("Vivid-Red", (0xff, 0x42, 0x45)),
+            ("vivid-pink", (0xff, 0x37, 0x5f)),
+            ("vivid-teal", (0x00, 0xd2, 0xe0)),
+            ("vivid-gray", (0x8e, 0x8e, 0x93)),
+            ("vivid-brown", (0xb7, 0x8a, 0x66)),
         ] {
             assert_eq!(color_rgb(name), Some(rgb), "{name}");
         }
+        assert_eq!(color_rgb("brown"), color_rgb("vivid-brown"));
+    }
 
-        // A name and a value are each one swatch, and a refusal lists them all.
+    #[test]
+    fn each_colour_of_the_list_is_there_once_and_named_in_a_refusal() {
         let refusal = validate_color("vivid-plum").unwrap_err().to_string();
         let mut names = std::collections::HashSet::new();
-        let mut values = std::collections::HashSet::new();
-        for (name, rgb) in named_colors() {
+        for (name, _) in COLORS.iter().chain(OLDER_COLORS) {
             assert!(names.insert(*name), "{name} is listed twice");
-            assert!(values.insert(*rgb), "{name}'s value is listed twice");
+        }
+        for (name, _) in COLORS {
             assert!(refusal.contains(name), "{name} is not in {refusal:?}");
         }
+    }
+
+    #[test]
+    fn no_two_colours_of_the_list_look_alike() {
+        for (at, (name, rgb)) in COLORS.iter().enumerate() {
+            for (other, other_rgb) in &COLORS[at + 1..] {
+                let distance = ciede2000(*rgb, *other_rgb);
+                assert!(distance >= 10.0, "{name} and {other}: {distance:.1}");
+            }
+        }
+        // The measure itself: a pair that the list no longer has together.
+        let old = ciede2000((0xf3, 0x8b, 0xa8), (0xeb, 0xa0, 0xac));
+        assert!((6.0..6.6).contains(&old), "{old}");
+    }
+
+    /// How different two colours look; 0 is the same.
+    fn ciede2000(one: (u8, u8, u8), two: (u8, u8, u8)) -> f64 {
+        let (l1, a1, b1) = lab(one);
+        let (l2, a2, b2) = lab(two);
+        let pull = |chroma: f64| (chroma.powi(7) / (chroma.powi(7) + 25f64.powi(7))).sqrt();
+        let g = 1.5 - 0.5 * pull((a1.hypot(b1) + a2.hypot(b2)) / 2.0);
+        let (a1, a2) = (a1 * g, a2 * g);
+        let (c1, c2) = (a1.hypot(b1), a2.hypot(b2));
+        let (h1, h2) = (
+            b1.atan2(a1).to_degrees().rem_euclid(360.0),
+            b2.atan2(a2).to_degrees().rem_euclid(360.0),
+        );
+        let turn = (h2 - h1 + 540.0).rem_euclid(360.0) - 180.0;
+        let hue = (h1 + turn / 2.0).rem_euclid(360.0);
+        let (l, c) = ((l1 + l2) / 2.0, (c1 + c2) / 2.0);
+        let cos = |degrees: f64| degrees.to_radians().cos();
+        let t = 1.0 - 0.17 * cos(hue - 30.0) + 0.24 * cos(2.0 * hue) + 0.32 * cos(3.0 * hue + 6.0)
+            - 0.20 * cos(4.0 * hue - 63.0);
+        let light = (l - 50.0).powi(2);
+        let dl = (l2 - l1) / (1.0 + 0.015 * light / (20.0 + light).sqrt());
+        let dc = (c2 - c1) / (1.0 + 0.045 * c);
+        let dh = 2.0 * (c1 * c2).sqrt() * (turn / 2.0).to_radians().sin() / (1.0 + 0.015 * c * t);
+        let bend = 60.0 * (-((hue - 275.0) / 25.0).powi(2)).exp();
+        let rotation = -2.0 * pull(c) * bend.to_radians().sin();
+        (dl * dl + dc * dc + dh * dh + rotation * dc * dh).sqrt()
+    }
+
+    fn lab((red, green, blue): (u8, u8, u8)) -> (f64, f64, f64) {
+        let linear = |channel: u8| {
+            let channel = f64::from(channel) / 255.0;
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let (r, g, b) = (linear(red), linear(green), linear(blue));
+        let f = |t: f64| {
+            if t > 0.008856 {
+                t.cbrt()
+            } else {
+                7.787 * t + 16.0 / 116.0
+            }
+        };
+        let x = f((0.412_456 * r + 0.357_576 * g + 0.180_438 * b) / 0.950_47);
+        let y = f(0.212_673 * r + 0.715_152 * g + 0.072_175 * b);
+        let z = f((0.019_334 * r + 0.119_192 * g + 0.950_304 * b) / 1.088_83);
+        (116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z))
     }
 
     #[test]

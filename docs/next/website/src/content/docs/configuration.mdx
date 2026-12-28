@@ -689,31 +689,25 @@ A space can have an icon and a colour, so you can tell spaces apart before you r
 
 The icon is one character, 1 or 2 cells wide: a Nerd Font icon or an emoji. The colour is one of these names, matched in any case, or `#rrggbb`:
 
-| Name | Colour | Name | Colour |
-| --- | --- | --- | --- |
-| `rosewater` | `#f5e0dc` | `teal` | `#94e2d5` |
-| `flamingo` | `#f2cdcd` | `sky` | `#89dceb` |
-| `pink` | `#f5c2e7` | `sapphire` | `#74c7ec` |
-| `mauve` | `#cba6f7` | `blue` | `#89b4fa` |
-| `red` | `#f38ba8` | `lavender` | `#b4befe` |
-| `maroon` | `#eba0ac` | `grey` (or `gray`, `overlay`) | `#9399b2` |
-| `peach` | `#fab387` | | |
-| `yellow` | `#f9e2af` | | |
-| `green` | `#a6e3a1` | | |
+| Light | | Strong | | Dark | |
+| --- | --- | --- | --- | --- | --- |
+| `red` | `#f38ba8` | `vivid-red` | `#ff4245` | `brick` | `#b84a45` |
+| `peach` | `#fab387` | `vivid-orange` | `#ff9230` | `rust` | `#ad6101` |
+| `yellow` | `#f9e2af` | `vivid-yellow` | `#ffd600` | `vivid-brown` (or `brown`) | `#b78a66` |
+| `lime` | `#d0db69` | `vivid-lime` | `#94ff28` | `olive` | `#8b7b02` |
+| `green` | `#a6e3a1` | `vivid-green` | `#30d158` | `forest` | `#508f42` |
+| `teal` | `#94e2d5` | `jade` | `#23a98b` | `petrol` | `#29817f` |
+| `sky` | `#89dceb` | `cyan` | `#039cc1` | `grey` (or `gray`, `overlay`) | `#9399b2` |
+| `blue` | `#89b4fa` | `vivid-blue` | `#0091ff` | `steel` | `#5376a8` |
+| `mauve` | `#cba6f7` | `indigo` | `#8156fa` | `plum` | `#9472ac` |
+| `pink` | `#f5c2e7` | `vivid-purple` | `#db34f2` | `wine` | `#aa6578` |
+| `rosewater` | `#f5e0dc` | `magenta` | `#f01386` | | |
 
-These are the Catppuccin Mocha accents. For a stronger colour there are 13 saturated names, Apple's system colours for dark mode:
+The colours of one line have the same hue. Most of the light ones are Catppuccin Mocha accents. No two of the 32 look alike, also in an icon of one cell.
 
-| Name | Colour | Name | Colour |
-| --- | --- | --- | --- |
-| `vivid-red` | `#ff4245` | `vivid-blue` | `#0091ff` |
-| `vivid-orange` | `#ff9230` | `vivid-indigo` | `#6d7cff` |
-| `vivid-yellow` | `#ffd600` | `vivid-purple` | `#db34f2` |
-| `vivid-green` | `#30d158` | `vivid-pink` | `#ff375f` |
-| `vivid-mint` | `#00dac3` | `vivid-brown` | `#b78a66` |
-| `vivid-teal` | `#00d2e0` | `vivid-grey` (or `vivid-gray`) | `#8e8e93` |
-| `vivid-cyan` | `#3cd3fe` | | |
+Ten older names still work and are not in the picker, because each is too close to a colour of the list: `flamingo`, `maroon`, `sapphire`, `lavender`, `vivid-mint`, `vivid-teal`, `vivid-cyan`, `vivid-indigo`, `vivid-pink`, `vivid-grey`. A space that has one keeps it.
 
-All names always draw in these colours, whatever the theme, so a space looks the same on every client. An older server refuses a `vivid-*` name, and an older client draws it in the name's colour.
+All names always draw in these colours, whatever the theme, so a space looks the same on every client. An older server refuses a name that it does not know, and an older client draws it in the name's colour.
 
 The `space_icon` token draws the icon in its colour in a 2-cell slot. Only the icon takes the colour; the name keeps its own unless you style it with `fg = "space"` (below). A colour without an icon draws `●`, and an icon without a colour draws in the name's colour. While no space in a list has an icon or a colour, the token takes no room and the rows look as they did before. Once one space has one, each space without one shows a dim `·` in the slot, so the names stay in one column; `fg` and the text styles do not apply to that `·`. In the merged list each space shows what its own server holds. The collapsed sidebar and the mobile switcher do not show the icons yet.
 

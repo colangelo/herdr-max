@@ -393,7 +393,7 @@ fn assert_cells_match_the_hits(state: &ClientShellState, frame: &Frame) {
             "{}",
             cells[*index].name
         );
-        assert!((popup.y + 8..popup.bottom() - 4).contains(&rect.y));
+        assert!((popup.y + 9..popup.bottom() - 4).contains(&rect.y));
     }
 }
 
@@ -488,7 +488,7 @@ fn the_glyph_grid_scrolls_and_follows_the_cursor() {
     assert_cells_match_the_hits(&state, &frame);
     assert_eq!(state.hits.appearance_grid.scroll, 0);
     let rect = cursor_rect(&state).expect("the first match");
-    assert_eq!(rect.y, state.hits.appearance_popup.y + 8);
+    assert_eq!(rect.y, state.hits.appearance_popup.y + 9);
     assert!(!rows_of(&frame).join("\n").contains("devices"));
 
     // A resize keeps the cursor in view and changes the columns.
@@ -501,7 +501,7 @@ fn the_glyph_grid_scrolls_and_follows_the_cursor() {
         assert_eq!(frame.cell(rect.x + 1, rect.y).symbol, "\u{f004}");
         assert_eq!(frame.cell(rect.x, rect.y).bg, accent);
         if height == 60 {
-            assert_eq!(state.hits.appearance_popup.height, 47);
+            assert_eq!(state.hits.appearance_popup.height, 48);
             let shown = state.hits.appearance_glyphs.len();
             assert_eq!(shown, last + 1, "the largest popup shows every glyph");
             assert_eq!(state.hits.appearance_grid.scrollbar, Rect::default());
@@ -574,21 +574,25 @@ fn the_cursor_keeps_its_column_across_short_rows() {
 }
 
 #[test]
-fn the_colour_cursor_walks_both_swatch_rows() {
+fn the_colour_cursor_walks_the_three_swatch_rows() {
     let mut state = picker_state(None, Some("peach"));
     press(&mut state, KeyCode::Tab);
     let swatch = |state: &ClientShellState| picker(state).swatch;
-    assert_eq!(swatch(&state), Some(7));
-    // Down to the saturated colour under it, and back up.
+    assert_eq!(swatch(&state), Some(2));
+    // Down to the strong and the dark colour of that hue, and back up.
     press(&mut state, KeyCode::Down);
-    assert_eq!(swatch(&state), Some(22));
+    assert_eq!(swatch(&state), Some(13));
+    press(&mut state, KeyCode::Down);
+    assert_eq!(swatch(&state), Some(24));
     press(&mut state, KeyCode::Up);
-    assert_eq!(swatch(&state), Some(7));
-    // Right from the last pastel is the first saturated colour.
-    for _ in 0..9 {
+    press(&mut state, KeyCode::Up);
+    press(&mut state, KeyCode::Up);
+    assert_eq!(swatch(&state), Some(2));
+    // Right from the end of a row is the start of the next one.
+    for _ in 0..10 {
         press(&mut state, KeyCode::Right);
     }
-    assert_eq!(swatch(&state), Some(16));
+    assert_eq!(swatch(&state), Some(12));
     let mut picked = picker_state(None, Some("peach"));
     press(&mut picked, KeyCode::Tab);
     press(&mut picked, KeyCode::Down);
@@ -596,10 +600,17 @@ fn the_colour_cursor_walks_both_swatch_rows() {
         sent(&press(&mut picked, KeyCode::Enter))[0]
             .color
             .as_deref(),
-        Some("vivid-cyan")
+        Some("vivid-orange")
     );
-    // Down again is the grid. Coming back starts on the draft's colour, so
+    // The last row is one shorter: down from its missing place is its end.
+    let mut last = picker_state(None, Some("magenta"));
+    press(&mut last, KeyCode::Tab);
+    press(&mut last, KeyCode::Down);
+    assert_eq!(swatch(&last), Some(32));
+    // Down from the last row is the grid. Coming back starts on the draft's colour, so
     // passing through a swatch does not choose it.
+    press(&mut state, KeyCode::Down);
+    assert_eq!(picker(&state).focus, AppearanceFocus::Colors);
     press(&mut state, KeyCode::Down);
     assert_eq!(picker(&state).focus, AppearanceFocus::Glyphs);
     press(&mut state, KeyCode::Up);
@@ -608,15 +619,23 @@ fn the_colour_cursor_walks_both_swatch_rows() {
         sent(&press(&mut state, KeyCode::Enter))[0].color.as_deref(),
         Some("peach")
     );
-    // A saturated swatch is clickable, and its hex keeps its text.
+    // A colour that left the list is on no swatch, and stays until another is picked.
+    let mut older = picker_state(None, Some("maroon"));
+    press(&mut older, KeyCode::Tab);
+    assert_eq!(swatch(&older), None);
+    assert_eq!(
+        sent(&press(&mut older, KeyCode::Enter))[0].color.as_deref(),
+        Some("maroon")
+    );
+    // A swatch is clickable, and its hex keeps its text.
     let mut state = picker_state(None, Some("#FF4245"));
     compose_at(&mut state, 100, 30);
-    let (vivid_red, _) = state.hits.appearance_swatches[16];
+    let (vivid_red, _) = state.hits.appearance_swatches[12];
     click_at(&mut state, vivid_red);
     assert_eq!(picker(&state).color.as_deref(), Some("#FF4245"));
-    let (vivid_grey, _) = state.hits.appearance_swatches[28];
-    click_at(&mut state, vivid_grey);
-    assert_eq!(picker(&state).color.as_deref(), Some("vivid-grey"));
+    let (wine, _) = state.hits.appearance_swatches[32];
+    click_at(&mut state, wine);
+    assert_eq!(picker(&state).color.as_deref(), Some("wine"));
 }
 
 #[test]
@@ -660,20 +679,23 @@ fn space_appearance_picker_layout() {
         frame.cell(icon_x, y + 2).fg,
         fg(Color::Rgb(0x89, 0xb4, 0xfa))
     );
-    // The swatch rows: none and the 15 pastels, blue (the 13th) underlined,
-    // then the 13 saturated colours, each under a pastel.
+    // The swatch rows: none and the light colours, blue (the 8th) underlined,
+    // then the strong and the dark ones, each hue under the other.
     assert!(inside(y + 4).contains("none"));
-    assert_eq!(inside(y + 4).matches('●').count(), 15);
-    assert_eq!(inside(y + 5).matches('●').count(), 13);
-    assert_eq!(state.hits.appearance_swatches.len(), 29);
-    let (rosewater, _) = state.hits.appearance_swatches[1];
-    let (vivid_red, _) = state.hits.appearance_swatches[16];
-    assert_eq!((vivid_red.x, vivid_red.y), (rosewater.x, y + 5));
+    assert_eq!(inside(y + 4).matches('●').count(), 11);
+    assert_eq!(inside(y + 5).matches('●').count(), 11);
+    assert_eq!(inside(y + 6).matches('●').count(), 10);
+    assert_eq!(state.hits.appearance_swatches.len(), 33);
+    let (red, _) = state.hits.appearance_swatches[1];
+    let (vivid_red, _) = state.hits.appearance_swatches[12];
+    let (brick, _) = state.hits.appearance_swatches[23];
+    assert_eq!((vivid_red.x, vivid_red.y), (red.x, y + 5));
+    assert_eq!((brick.x, brick.y), (red.x, y + 6));
     assert_eq!(
         frame.cell(vivid_red.x, vivid_red.y).fg,
         fg(Color::Rgb(0xff, 0x42, 0x45))
     );
-    let (blue, _) = state.hits.appearance_swatches[13];
+    let (blue, _) = state.hits.appearance_swatches[8];
     assert_ne!(
         frame.cell(blue.x, blue.y).modifier & ratatui::style::Modifier::UNDERLINED.bits(),
         0
@@ -686,7 +708,7 @@ fn space_appearance_picker_layout() {
         .map(|(rect, _)| rect.x)
         .collect();
     assert_eq!(columns.len(), 12);
-    for (name, y) in [("devices", y + 7), ("work", y + 11), ("code", y + 15)] {
+    for (name, y) in [("devices", y + 8), ("work", y + 12), ("code", y + 16)] {
         assert_eq!(
             inside(y).trim_matches('│').split_whitespace().next(),
             Some(name)
@@ -697,7 +719,7 @@ fn space_appearance_picker_layout() {
         );
     }
     let cursor = cursor_rect(&state).expect("the cursor's cell is in view");
-    assert_eq!(cursor.y, y + 16);
+    assert_eq!(cursor.y, y + 17);
     assert_eq!(frame.cell(cursor.x + 1, cursor.y).symbol, TERMINAL);
     assert_eq!(
         frame.cell(cursor.x, cursor.y).bg,
@@ -738,7 +760,7 @@ fn space_appearance_picker_filter_pick_apply_cancel_clear() {
     }
     state.compose(100, 30).expect("frame");
     assert_eq!(state.hits.appearance_glyphs.len(), 1, "only rocket is left");
-    let (peach, _) = state.hits.appearance_swatches[7];
+    let (peach, _) = state.hits.appearance_swatches[2];
     assert!(sent(&click_at(&mut state, peach)).is_empty());
     let outcome = press(&mut state, KeyCode::Enter);
     assert_eq!(

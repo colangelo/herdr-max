@@ -810,7 +810,10 @@ mod tests {
 
         move_to(&mut app, &repo);
         assert_eq!(code(&save(&mut app, None)), "nothing_to_save");
-        assert_eq!(code(&save(&mut app, Some("plum"))), "invalid_appearance");
+        assert_eq!(
+            code(&save(&mut app, Some("vivid-plum"))),
+            "invalid_appearance"
+        );
         assert!(!repo.join(".herdr").exists());
 
         app.state.workspaces[0].set_appearance(Some(look(Some("🚀"), Some("peach"))));

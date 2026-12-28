@@ -861,9 +861,9 @@ fn render_space_appearance_overlay(
 ) -> Option<OverlayRender> {
     use super::super::space_appearance::{
         grid_columns, AppearanceFocus, AppearanceGridView, GridLine, CELL_WIDTH, MAX_SIZE,
-        MIN_SIZE, NONE_WIDTH, SWATCH_WIDTH,
+        MIN_SIZE, NONE_WIDTH, SWATCH_ROWS, SWATCH_WIDTH,
     };
-    use crate::workspace::appearance::{named_colors, PALETTE, VIVID_PALETTE};
+    use crate::workspace::appearance::{COLORS, COLORS_PER_ROW};
 
     let q = popup(b.area, MAX_SIZE.0, MAX_SIZE.1)?;
     let i = panel(b, q, p.accent, p.panel_bg)?;
@@ -983,11 +983,10 @@ fn render_space_appearance_overlay(
     };
     rule(b, i.y + 3);
 
-    // The swatches: `none` and the pastels, then the saturated colours, each
-    // under a pastel.
+    // The swatches: `none`, and the rows of the list.
     let swatch_y = i.y + 4;
     let current = v.swatch_of_draft();
-    let mut swatches = Vec::with_capacity(1 + PALETTE.len() + VIVID_PALETTE.len());
+    let mut swatches = Vec::with_capacity(1 + COLORS.len());
     let mut draw_swatch = |b: &mut Buffer, index: usize, rect: Rect, text: &str, color| {
         let mut style = base.fg(color);
         if v.focus == AppearanceFocus::Colors && v.swatch == Some(index) {
@@ -1003,25 +1002,23 @@ fn render_space_appearance_overlay(
         swatches.push((rect, index));
     };
     draw_swatch(b, 0, Rect::new(x, swatch_y, NONE_WIDTH, 1), "none", p.text);
-    for (at, (_, (red, green, blue))) in named_colors().enumerate() {
-        let (row, column) = match at.checked_sub(PALETTE.len()) {
-            Some(column) => (1, column),
-            None => (0, at),
-        };
+    for (at, (_, (red, green, blue))) in COLORS.iter().enumerate() {
+        let (row, column) = (at / COLORS_PER_ROW, at % COLORS_PER_ROW);
         let rect = Rect::new(
             x + NONE_WIDTH + column as u16 * SWATCH_WIDTH,
-            swatch_y + row,
+            swatch_y + row as u16,
             SWATCH_WIDTH,
             1,
         );
         let color = ratatui::style::Color::Rgb(*red, *green, *blue);
         draw_swatch(b, at + 1, rect, "●", color);
     }
-    rule(b, i.y + 6);
+    let rule_y = swatch_y + SWATCH_ROWS as u16;
+    rule(b, rule_y);
 
     // The glyph grid: the lines in view, with a scrollbar when there are more.
     let cells = v.cells();
-    let grid = Rect::new(x, i.y + 7, width, i.height.saturating_sub(10));
+    let grid = Rect::new(x, rule_y + 1, width, i.bottom().saturating_sub(rule_y + 4));
     let columns = grid_columns(width);
     let lines = v.grid_lines(&cells, columns);
     let rows = usize::from(grid.height);
@@ -1077,7 +1074,7 @@ fn render_space_appearance_overlay(
     let cursor_name = match (v.focus, v.swatch, v.cell) {
         (AppearanceFocus::Colors, Some(swatch), _) => swatch
             .checked_sub(1)
-            .and_then(|at| named_colors().nth(at))
+            .and_then(|at| COLORS.get(at))
             .map_or("none", |(name, _)| name)
             .to_owned(),
         (AppearanceFocus::Colors, None, _) => {
