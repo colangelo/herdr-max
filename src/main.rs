@@ -837,9 +837,11 @@ pane_history = false
 # and the worktrees of a repository in it. All of them add up, and `not` takes away.
 # One that cannot be read is left out, with a warning. `color` (a name or "#rrggbb") and
 # `icon` (one character) are optional; a choice in the right-click menu wins. Reloads live.
+# `hide_machine = true` leaves the machine's name out of the rows while all are of one.
 # [[superspaces]]
 # name = "laptop"
 # machine = ["laptop"]
+# hide_machine = true
 #
 # [[superspaces]]
 # name = "website"

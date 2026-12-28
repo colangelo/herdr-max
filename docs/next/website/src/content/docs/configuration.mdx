@@ -938,6 +938,21 @@ icon = "🌐"
 - The choice is kept on this computer, by the name of the superspace. No server hears of it.
 - In a narrow sidebar the icon goes first, before the name gets shorter than 8 characters. The collapsed sidebar shows the icon in place of the first letter, where it has room.
 
+The rows of a superspace that holds one machine can go **without the name of that machine**: right-click its line and choose **Hide machine name**, or set it in its table:
+
+```toml
+[[superspaces]]
+name = "laptop"
+machine = ["laptop"]
+hide_machine = true
+```
+
+- It counts while the superspace is chosen, for the `machine` token of [both lists](#sidebar-row-layouts). `all`, the results of a search and the switcher on a narrow screen always have the names.
+- When the superspace has something on a second machine, all its rows have their names again.
+- A pinned space with number 0 that is on another machine keeps its name.
+- The rows of the machines themselves, with one group of spaces per machine, stay as they are. So does `+ new on laptop`: a new space opens on the machine of the open pane, which can be another one.
+- **Show machine name** in the same menu takes it back. The choice is kept on this computer by the name of the superspace, and wins over the table.
+
 The choice of a superspace and the fold belong to this window and are kept for the next one. `herdr server reload-config` applies a change live, and `superspaces = false` shows the full lists again.
 
 ## Notifications

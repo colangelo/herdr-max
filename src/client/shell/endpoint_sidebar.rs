@@ -324,6 +324,14 @@ pub(super) fn render_expanded(
     // Results are one list across the machines, under either grouping.
     let merged =
         (search.is_some() && state.endpoints.len() > 1) || state.lists(None, config).merged();
+    // A search lists every machine.
+    let superspace = state.superspace().filter(|_| search.is_none());
+    let superspaces = &config.superspaces;
+    let nameless = superspaces.nameless_machine(superspace, state.endpoints);
+    let machine_name = |index: usize| {
+        let named = merged && nameless != Some(index);
+        named.then(|| state.endpoints[index].label.as_str())
+    };
     let rows = sidebar_rows(state, config);
     let machines = rows.iter().filter(|row| matches!(row, Row::Endpoint(_)));
     let machines = machines.count();
@@ -381,8 +389,11 @@ pub(super) fn render_expanded(
         .iter()
         .map(|row| match row {
             Row::Endpoint(_) => 1,
-            Row::Workspace { endpoint, entry } => {
-                let endpoint = &state.endpoints[*endpoint];
+            Row::Workspace {
+                endpoint: index,
+                entry,
+            } => {
+                let endpoint = &state.endpoints[*index];
                 let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                     .unwrap_or(&empty_collapsed_groups);
                 endpoint
@@ -399,7 +410,7 @@ pub(super) fn render_expanded(
                                     collapsed_groups,
                                 ),
                                 entry.indented,
-                                merged.then_some(endpoint.label.as_str()),
+                                machine_name(*index),
                                 reserve_space_icon(snapshot),
                                 &config.spaces,
                             )
@@ -589,8 +600,11 @@ pub(super) fn render_expanded(
                     .saturating_add(1)
                     .saturating_add(gaps.get(row_index).copied().unwrap_or(0));
             }
-            Row::Workspace { endpoint, entry } => {
-                let endpoint = &state.endpoints[*endpoint];
+            Row::Workspace {
+                endpoint: index,
+                entry,
+            } => {
+                let endpoint = &state.endpoints[*index];
                 let Some(snapshot) = endpoint.listed_snapshot() else {
                     continue;
                 };
@@ -609,7 +623,7 @@ pub(super) fn render_expanded(
                     workspace,
                     status,
                     entry.indented,
-                    merged.then_some(endpoint.label.as_str()),
+                    machine_name(*index),
                     reserve_space_icon(snapshot),
                     &config.spaces,
                 );

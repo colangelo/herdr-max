@@ -37,6 +37,9 @@ pub(super) struct ClientChromePreferences {
     /// The colours and the icons that the person chose for superspaces, by name.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(super) superspace_looks: super::superspaces::look::Looks,
+    /// Whether the rows of a superspace go without the name of its machine, by name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) superspace_hidden_machines: super::superspaces::look::HiddenMachines,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) collapsed_groups: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

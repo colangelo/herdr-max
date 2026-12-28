@@ -83,7 +83,6 @@ fn open_picker(window: &mut Window, line: usize) {
         panic!("no menu");
     };
     let items = menu.items();
-    assert_eq!(items.len(), 1);
     assert_eq!(items[0].label, "Icon & colour...");
     assert!(window.state.handle_input_bytes(b"\r").actions.is_empty());
     assert!(matches!(
@@ -239,7 +238,7 @@ fn a_right_click_works_on_the_folded_line_and_not_on_the_title() {
     };
     assert!(matches!(
         &menu.target,
-        ClientContextMenuTarget::Superspace(Some(name)) if name == "site"
+        ClientContextMenuTarget::Superspace { choice: Some(name), .. } if name == "site"
     ));
 }
 

@@ -53,8 +53,17 @@ impl ClientContextMenuOverlay {
                 item("Rename", Action::Rename),
                 item("Close", Action::Close),
             ],
-            ClientContextMenuTarget::Superspace(_) => {
-                vec![item("Icon & colour...", Action::Appearance)]
+            ClientContextMenuTarget::Superspace { hides_machine, .. } => {
+                let machine = hides_machine.map(|hides| {
+                    let label = if hides {
+                        "Show machine name"
+                    } else {
+                        "Hide machine name"
+                    };
+                    item(label, Action::ToggleMachineName)
+                });
+                let look = item("Icon & colour...", Action::Appearance);
+                [look].into_iter().chain(machine).collect()
             }
             ClientContextMenuTarget::Stopped { has_pane, .. } => {
                 let open = has_pane.then(|| item("Go to its pane", Action::OpenStopped));
@@ -432,9 +441,12 @@ impl ClientShellState {
                 action,
                 outcome,
             ),
-            ClientContextMenuTarget::Superspace(choice) => {
-                self.open_superspace_appearance(choice);
-            }
+            ClientContextMenuTarget::Superspace { choice, .. } => match action {
+                ClientContextMenuAction::ToggleMachineName => {
+                    self.toggle_superspace_machine(choice, outcome);
+                }
+                _ => self.open_superspace_appearance(choice),
+            },
             ClientContextMenuTarget::Stopped {
                 endpoint_id, row, ..
             } => match action {

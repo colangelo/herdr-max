@@ -26,7 +26,9 @@ pub struct SuperspaceConfig {
     pub not: SuperspaceRules,
     /// `color` and `icon`.
     pub look: SpaceAppearance,
-    /// What is wrong with those two. It costs only the value.
+    /// Its rows go without the name of the machine while they are all of one.
+    pub hide_machine: bool,
+    /// What is wrong with those three. It costs only the value.
     problems: Vec<String>,
 }
 
@@ -111,6 +113,14 @@ impl SuperspaceConfig {
             color: read_look(&mut table, "color", validate_color, &mut problems),
             glyph: read_look(&mut table, "icon", validate_glyph, &mut problems),
         };
+        let hide_machine = match table.remove("hide_machine") {
+            Some(toml::Value::Boolean(hide)) => hide,
+            Some(_) => {
+                problems.push("has a `hide_machine` that is not true or false".to_owned());
+                false
+            }
+            None => false,
+        };
         let rules = SuperspaceRules::read(table, "")?;
         if rules == SuperspaceRules::default() {
             return Err("names no machine and no folder".to_owned());
@@ -120,6 +130,7 @@ impl SuperspaceConfig {
             rules,
             not,
             look,
+            hide_machine,
             problems,
         })
     }
@@ -202,6 +213,19 @@ mod tests {
     fn names(config: &Config) -> Vec<&str> {
         let readable = config.superspaces.readable();
         readable.map(|entry| entry.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_wrong_hide_machine_costs_only_itself() {
+        for (value, hides, problems) in [("true", true, 0), ("false", false, 0), ("1", false, 1)] {
+            let table = format!(
+                "[[superspaces]]\nname = \"lab\"\nmachine = \"lab\"\nhide_machine = {value}"
+            );
+            let config = toml::from_str::<Config>(&table).expect("config");
+            let entry = config.superspaces.readable().next().expect("entry");
+            assert_eq!(entry.hide_machine, hides, "{value}");
+            assert_eq!(config.superspaces.diagnostics().len(), problems, "{value}");
+        }
     }
 
     #[test]

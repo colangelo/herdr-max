@@ -30,6 +30,8 @@ pub(super) struct Superspace {
     not: Rules,
     /// `color` and `icon` of its table.
     look: SpaceAppearance,
+    /// `hide_machine` of its table.
+    hide_machine: bool,
 }
 
 /// The superspaces of this window.
@@ -47,7 +49,16 @@ pub(super) struct Superspaces {
     folded: bool,
     /// The page of the header, when the person turned it.
     page: Option<usize>,
-    looks: look::ChosenLooks,
+    looks: look::Chosen<SpaceAppearance>,
+    hidden_machines: look::Chosen<bool>,
+}
+
+/// What the next window gets from this one.
+pub(super) struct Kept {
+    pub(super) chosen: Option<String>,
+    pub(super) folded: bool,
+    pub(super) looks: look::Looks,
+    pub(super) hidden_machines: look::HiddenMachines,
 }
 
 impl Superspaces {
@@ -69,20 +80,26 @@ impl Superspaces {
     }
 
     /// The choice of the window before this one.
-    pub(super) fn restore(&mut self, chosen: Option<String>, folded: bool, looks: look::Looks) {
-        self.chosen = chosen;
-        self.folded = folded;
-        self.looks = look::ChosenLooks::restore(looks);
+    pub(super) fn restore(&mut self, kept: Kept) {
+        self.chosen = kept.chosen;
+        self.folded = kept.folded;
+        self.looks = look::Chosen::restore(kept.looks);
+        self.hidden_machines = look::Chosen::restore(kept.hidden_machines);
     }
 
-    /// What [`restore`](Self::restore) takes. `stored` are the looks that the file
-    /// has now.
+    /// What [`restore`](Self::restore) takes. `stored` are the looks and the hidden
+    /// machines that the file has now.
     pub(super) fn save_over(
         &mut self,
-        stored: Option<look::Looks>,
-    ) -> (Option<String>, bool, look::Looks) {
-        let looks = self.looks.save_over(stored);
-        (self.chosen.clone(), self.folded, looks)
+        stored: Option<(look::Looks, look::HiddenMachines)>,
+    ) -> Kept {
+        let (looks, hidden_machines) = stored.unzip();
+        Kept {
+            chosen: self.chosen.clone(),
+            folded: self.folded,
+            looks: self.looks.save_over(looks),
+            hidden_machines: self.hidden_machines.save_over(hidden_machines),
+        }
     }
 
     /// Makes the list for a window that knows the machines `labels`. Without a table
@@ -139,6 +156,7 @@ impl Superspace {
             rules: Rules::from_config(&config.rules),
             not: Rules::from_config(&config.not),
             look: config.look.clone(),
+            hide_machine: config.hide_machine,
         }
     }
 
@@ -151,6 +169,7 @@ impl Superspace {
             },
             not: Rules::default(),
             look: SpaceAppearance::default(),
+            hide_machine: false,
         }
     }
 

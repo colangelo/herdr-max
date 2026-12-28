@@ -677,6 +677,8 @@ pub(super) enum ClientContextMenuAction {
     Rename,
     /// Open the space icon and colour picker (fork issue 528).
     Appearance,
+    /// Hide the name of the machine in the rows of a superspace, or show it.
+    ToggleMachineName,
     Close,
     NewWorktree,
     OpenWorktree,
@@ -723,7 +725,11 @@ pub(super) enum ClientContextMenuTarget {
         workspace_id: String,
     },
     /// A superspace of this client, or `all`.
-    Superspace(super::superspaces::panes::Choice),
+    Superspace {
+        choice: super::superspaces::panes::Choice,
+        /// Whether its rows go without the name of its machine. `None`: not a choice.
+        hides_machine: Option<bool>,
+    },
     /// An agent that stopped, on any machine.
     Stopped {
         endpoint_id: ClientEndpointId,
@@ -1402,11 +1408,12 @@ impl ClientShellState {
             config.agent_panel_sort = sort;
         }
         config.idle_agents_open = preferences.idle_agents_open;
-        config.superspaces.restore(
-            preferences.superspace,
-            preferences.superspaces_folded,
-            preferences.superspace_looks,
-        );
+        config.superspaces.restore(super::superspaces::Kept {
+            chosen: preferences.superspace,
+            folded: preferences.superspaces_folded,
+            looks: preferences.superspace_looks,
+            hidden_machines: preferences.superspace_hidden_machines,
+        });
         let mut remote_collapsed_groups = HashMap::<ClientEndpointId, HashSet<String>>::new();
         for saved in preferences.remote_collapsed_groups {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {

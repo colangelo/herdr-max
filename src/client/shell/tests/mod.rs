@@ -323,6 +323,7 @@ mod startup_overlays;
 mod stopped;
 mod superspace_keys;
 mod superspace_looks;
+mod superspace_machine_name;
 mod superspaces;
 mod tab_bar_stats;
 mod todo_board;

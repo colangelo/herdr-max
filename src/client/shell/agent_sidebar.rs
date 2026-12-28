@@ -463,12 +463,16 @@ pub(super) fn agent_rows(
     let reserve_space_icon = lists
         .machines()
         .any(|machine| super::sidebar::has_space_appearance(machine.snapshot));
+    let superspace = lists.superspace.filter(|_| search.is_none());
+    let superspaces = &lists.config.superspaces;
+    let nameless = superspaces.nameless_machine(superspace, lists.endpoints);
     let mut panel = lists.agents().filter_map(|listed| {
         let row = agent_row(
             lists,
             listed.machine,
             &listed.agent.pane_id,
             reserve_space_icon,
+            nameless,
         )?;
         Some(AgentRow {
             jump_index: listed.jump_index,
@@ -489,7 +493,7 @@ pub(super) fn agent_rows(
         let index = endpoints.position(|endpoint| &endpoint.endpoint_id == endpoint_id)?;
         let running = lists.machine(index);
         let mut machines = running.into_iter().chain(lists.stopped_machine(index));
-        machines.find_map(|machine| agent_row(lists, machine, pane_id, reserve_space_icon))
+        machines.find_map(|machine| agent_row(lists, machine, pane_id, reserve_space_icon, None))
     };
     panel.rows = search
         .agents()
@@ -507,12 +511,13 @@ pub(super) fn agent_rows(
 
 /// A row without a jump number. `reserve_space_icon`: some space of the list this
 /// row is in has an icon or a colour, so a `space_icon` without one draws a dim
-/// `·` (fork issues 528 and 536).
+/// `·` (fork issues 528 and 536). `nameless`: the machine whose name is left out.
 fn agent_row(
     lists: &Lists<'_>,
     machine: Machine<'_>,
     pane_id: &str,
     reserve_space_icon: bool,
+    nameless: Option<usize>,
 ) -> Option<AgentRow> {
     let snapshot = machine.snapshot;
     let config = lists.config;
@@ -563,7 +568,8 @@ fn agent_row(
     let rows = crate::ui::sidebar_agent_rows(
         &config.agents,
         crate::ui::AgentTokenContext {
-            machine: lists.shown.is_none().then_some(endpoint.label.as_str()),
+            machine: (lists.shown.is_none() && nameless != Some(machine.index))
+                .then_some(endpoint.label.as_str()),
             space_icon: super::sidebar::space_icon(
                 snapshot,
                 &agent.workspace_id,

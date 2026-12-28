@@ -1,6 +1,9 @@
 //! The colour and the icon of a superspace (fork issue 645). They come from its table
 //! in the configuration, or from the picker that spaces have. A superspace is of this
 //! client only, so no server hears of it.
+//!
+//! The same menu says whether the rows of a superspace go without the name of its
+//! machine (fork issue 658).
 
 use std::collections::BTreeMap;
 
@@ -12,6 +15,8 @@ use ratatui::style::Color;
 
 /// What the person chose, by the name of the superspace.
 pub(in crate::client::shell) type Looks = BTreeMap<String, SpaceAppearance>;
+/// Whether the person hid the name of the machine in a superspace, or shows it.
+pub(in crate::client::shell) type HiddenMachines = BTreeMap<String, bool>;
 
 static PLAIN: SpaceAppearance = SpaceAppearance {
     glyph: None,
@@ -56,57 +61,87 @@ fn cells(icon: Option<&str>) -> u16 {
 
 /// The choices of one window, on top of what its file has.
 #[derive(Clone, Debug, Default)]
-pub(super) struct ChosenLooks {
-    looks: Looks,
+pub(super) struct Chosen<T> {
+    choices: BTreeMap<String, T>,
     /// The last choice, until the file has it. `None` takes the choice back.
-    unsaved: Option<(String, Option<SpaceAppearance>)>,
+    unsaved: Option<(String, Option<T>)>,
 }
 
-impl ChosenLooks {
-    pub(super) fn restore(looks: Looks) -> Self {
+impl<T: Clone> Chosen<T> {
+    pub(super) fn restore(choices: BTreeMap<String, T>) -> Self {
         Self {
-            looks,
+            choices,
             unsaved: None,
         }
     }
 
-    fn choose(&mut self, name: String, look: Option<SpaceAppearance>) {
-        apply(&mut self.looks, &name, look.clone());
-        self.unsaved = Some((name, look));
+    fn choose(&mut self, name: String, choice: Option<T>) {
+        apply(&mut self.choices, &name, choice.clone());
+        self.unsaved = Some((name, choice));
     }
 
     /// What the file gets. `stored` is what it has now: another window can have
     /// chosen something since this one read it.
-    pub(super) fn save_over(&mut self, stored: Option<Looks>) -> Looks {
+    pub(super) fn save_over(&mut self, stored: Option<BTreeMap<String, T>>) -> BTreeMap<String, T> {
         let unsaved = self.unsaved.take();
         if let Some(stored) = stored {
-            self.looks = stored;
-            if let Some((name, look)) = unsaved {
-                apply(&mut self.looks, &name, look);
+            self.choices = stored;
+            if let Some((name, choice)) = unsaved {
+                apply(&mut self.choices, &name, choice);
             }
         }
-        self.looks.clone()
+        self.choices.clone()
     }
 }
 
-fn apply(looks: &mut Looks, name: &str, look: Option<SpaceAppearance>) {
-    match look {
-        Some(look) => looks.insert(name.to_owned(), look),
-        None => looks.remove(name),
+fn apply<T>(choices: &mut BTreeMap<String, T>, name: &str, choice: Option<T>) {
+    match choice {
+        Some(choice) => choices.insert(name.to_owned(), choice),
+        None => choices.remove(name),
     };
 }
 
 impl Superspaces {
     /// The choice of the person, or else what the configuration says.
     pub(super) fn appearance(&self, name: &str) -> &SpaceAppearance {
-        let chosen = self.looks.looks.get(name);
+        let chosen = self.looks.choices.get(name);
         chosen.unwrap_or_else(|| self.written_look(name))
     }
 
     fn written_look(&self, name: &str) -> &SpaceAppearance {
-        let mut list = self.list.iter();
-        let known = list.find(|known| known.name == name);
-        known.map_or(&PLAIN, |known| &known.look)
+        self.known(name).map_or(&PLAIN, |known| &known.look)
+    }
+
+    fn known(&self, name: &str) -> Option<&Superspace> {
+        self.list.iter().find(|known| known.name == name)
+    }
+
+    /// Whether the rows of a superspace go without the name of its machine. `None`
+    /// for `all`, and for one that is gone.
+    fn hides_machine(&self, name: &str) -> Option<bool> {
+        let written = self.known(name)?.hide_machine;
+        Some(*self.hidden_machines.choices.get(name).unwrap_or(&written))
+    }
+
+    /// The place of the machine whose name the rows of the superspace at `place` go
+    /// without: the only one it has something of. With a second one the names are
+    /// back, and a pinned space of another machine always has its name.
+    pub(in crate::client::shell) fn nameless_machine(
+        &self,
+        place: Option<usize>,
+        machines: &[ClientShellEndpoint],
+    ) -> Option<usize> {
+        if self.hides_machine(self.name(Some(place?))) != Some(true) {
+            return None;
+        }
+        let machines = machines.iter().enumerate();
+        let mut held = machines.filter(|(_, machine)| {
+            let rows = [machine.held(place), machine.held_stopped(place)];
+            machine.status != ClientEndpointStatus::Disabled
+                && rows.iter().flatten().any(|held| held.some())
+        });
+        let (only, _) = held.next()?;
+        held.next().is_none().then_some(only)
     }
 
     pub(super) fn look(&self, place: Option<usize>, palette: &Palette) -> Look<'_> {
@@ -139,8 +174,13 @@ impl ClientShellState {
         choice: Choice,
         (x, y): (u16, u16),
     ) {
+        let name = choice.as_deref();
+        let hides_machine = name.and_then(|name| self.config.superspaces.hides_machine(name));
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            target: ClientContextMenuTarget::Superspace(choice),
+            target: ClientContextMenuTarget::Superspace {
+                choice,
+                hides_machine,
+            },
             x,
             y,
             highlighted: 0,
@@ -158,6 +198,25 @@ impl ClientShellState {
                 look,
             ),
         ));
+    }
+
+    /// Hides the name of the machine in the rows of a superspace, or shows it again.
+    pub(in crate::client::shell) fn toggle_superspace_machine(
+        &mut self,
+        choice: Choice,
+        outcome: &mut ClientShellInput,
+    ) {
+        let superspaces = &mut self.config.superspaces;
+        let Some(name) = choice else { return };
+        let Some(hides) = superspaces.hides_machine(&name) else {
+            return;
+        };
+        let written = superspaces.known(&name).map(|known| known.hide_machine);
+        // The same as the configuration is no choice, as with the look.
+        let hides = Some(!hides).filter(|hides| Some(*hides) != written);
+        superspaces.hidden_machines.choose(name, hides);
+        self.persist_chrome_preferences(outcome);
+        outcome.repaint = true;
     }
 
     /// Takes what the picker has, or with `None` goes back to the configuration.

@@ -1550,7 +1550,7 @@
           "key": "superspaces",
           "type": "array",
           "default": "[]",
-          "description": "The [[superspaces]] tables that ui.superspaces shows. Each has a name, and machine, folder or both: machine is a list of machine names as the sidebar shows them; folder is a list of folders that start with / or ~/, on any machine, and holds everything in them and the worktrees of a repository in them. They add up. not = { machine = [...], folder = [...] } takes away. color and icon are optional, with the values that a space takes; a wrong one is left out with a warning. A table that cannot be read is left out with a warning."
+          "description": "The [[superspaces]] tables that ui.superspaces shows. Each has a name, and machine, folder or both: machine is a list of machine names as the sidebar shows them; folder is a list of folders that start with / or ~/, on any machine, and holds everything in them and the worktrees of a repository in them. They add up. not = { machine = [...], folder = [...] } takes away. color and icon are optional, with the values that a space takes; a wrong one is left out with a warning. hide_machine = true leaves the name of the machine out of the rows while the superspace is chosen and all of them are of one machine. A table that cannot be read is left out with a warning."
         }
       ]
     },
