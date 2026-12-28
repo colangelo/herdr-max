@@ -186,6 +186,7 @@ fn rename_caret_is_the_same_in_every_rename_mode() {
 
 fn confirm_overlay() -> ClientShellOverlay {
     ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
+        elsewhere: None,
         workspace_id: "ws_1".into(),
         close_group: false,
         tab_target: None,

@@ -101,7 +101,7 @@ fn sent(outcome: &ClientShellInput) -> Vec<Method> {
 #[test]
 fn space_menu_offers_both_items_when_its_space_is_unread() {
     let mut state = state_with("working", "done", advertised());
-    state.open_workspace_context_menu("ws_2".into(), 5, 3);
+    state.open_workspace_context_menu(state.active_endpoint_id.clone(), "ws_2".into(), 5, 3);
     let labels = menu_labels(&state);
     assert!(
         labels.ends_with(&["Mark space read".to_string(), "Mark all read".to_string()]),
@@ -117,7 +117,7 @@ fn space_menu_offers_both_items_when_its_space_is_unread() {
 #[test]
 fn space_menu_offers_only_mark_all_when_another_space_is_unread() {
     let mut state = state_with("working", "done", advertised());
-    state.open_workspace_context_menu("ws_1".into(), 5, 3);
+    state.open_workspace_context_menu(state.active_endpoint_id.clone(), "ws_1".into(), 5, 3);
     let actions = menu_actions(&state);
     assert!(!actions.contains(&ClientContextMenuAction::MarkSpaceRead));
     assert!(actions.contains(&ClientContextMenuAction::MarkAllRead));
@@ -126,18 +126,18 @@ fn space_menu_offers_only_mark_all_when_another_space_is_unread() {
 #[test]
 fn menus_offer_nothing_when_no_agent_is_unread() {
     let mut state = state_with("working", "idle", advertised());
-    state.open_workspace_context_menu("ws_2".into(), 5, 3);
+    state.open_workspace_context_menu(state.active_endpoint_id.clone(), "ws_2".into(), 5, 3);
     let actions = menu_actions(&state);
     assert!(!actions.contains(&ClientContextMenuAction::MarkSpaceRead));
     assert!(!actions.contains(&ClientContextMenuAction::MarkAllRead));
-    state.open_agent_context_menu("w1:p1".into(), 5, 3);
+    state.open_agent_context_menu(state.active_endpoint_id.clone(), "w1:p1".into(), 5, 3);
     assert!(!menu_actions(&state).contains(&ClientContextMenuAction::MarkAllRead));
 }
 
 #[test]
 fn agent_menu_offers_mark_all_read_only_when_something_is_unread() {
     let mut state = state_with("working", "done", advertised());
-    state.open_agent_context_menu("w1:p1".into(), 5, 3);
+    state.open_agent_context_menu(state.active_endpoint_id.clone(), "w1:p1".into(), 5, 3);
     assert!(menu_labels(&state).ends_with(&["Mark all read".to_string()]));
     assert!(!menu_actions(&state).contains(&ClientContextMenuAction::MarkSpaceRead));
 }
@@ -146,13 +146,13 @@ fn agent_menu_offers_mark_all_read_only_when_something_is_unread() {
 fn items_are_hidden_when_the_server_lacks_the_method() {
     for methods in [Some(vec!["pane.focus".to_owned()]), None] {
         let mut state = state_with("working", "done", methods.clone());
-        state.open_workspace_context_menu("ws_2".into(), 5, 3);
+        state.open_workspace_context_menu(state.active_endpoint_id.clone(), "ws_2".into(), 5, 3);
         let labels = menu_labels(&state);
         assert!(
             !labels.iter().any(|label| label.contains("read")),
             "{methods:?}: {labels:?}"
         );
-        state.open_agent_context_menu("w2:p1".into(), 5, 3);
+        state.open_agent_context_menu(state.active_endpoint_id.clone(), "w2:p1".into(), 5, 3);
         let labels = menu_labels(&state);
         assert!(
             !labels.iter().any(|label| label.contains("read")),
@@ -169,7 +169,7 @@ fn choosing_an_item_sends_pane_mark_seen_with_the_matching_scope() {
     ];
     for (action, workspace) in cases {
         let mut state = state_with("working", "done", advertised());
-        state.open_workspace_context_menu("ws_2".into(), 5, 3);
+        state.open_workspace_context_menu(state.active_endpoint_id.clone(), "ws_2".into(), 5, 3);
         let index = menu_actions(&state)
             .iter()
             .position(|a| *a == action)
@@ -191,7 +191,7 @@ fn choosing_an_item_sends_pane_mark_seen_with_the_matching_scope() {
 #[test]
 fn agent_menu_mark_all_read_sends_the_session_scope() {
     let mut state = state_with("working", "done", advertised());
-    state.open_agent_context_menu("w1:p1".into(), 5, 3);
+    state.open_agent_context_menu(state.active_endpoint_id.clone(), "w1:p1".into(), 5, 3);
     let index = menu_actions(&state)
         .iter()
         .position(|a| *a == ClientContextMenuAction::MarkAllRead)
@@ -216,7 +216,7 @@ fn choosing_an_item_acknowledges_the_in_scope_agents_on_this_client() {
         let mut state = state_with("done", "done", advertised());
         // Setup: both agents finished work this client has not shown yet.
         assert_eq!(statuses(&state), vec![Done, Done]);
-        state.open_workspace_context_menu("ws_1".into(), 5, 3);
+        state.open_workspace_context_menu(state.active_endpoint_id.clone(), "ws_1".into(), 5, 3);
         // "Mark space read" is for ws_1 here; ws_2 stays unread.
         let index = menu_actions(&state)
             .iter()

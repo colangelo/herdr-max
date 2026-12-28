@@ -582,7 +582,7 @@ fn menu_labels_for(advertised: Option<Vec<String>>) -> Vec<String> {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_endpoint_methods(advertised);
-    state.open_workspace_context_menu("ws_1".into(), 5, 3);
+    state.open_workspace_context_menu(state.active_endpoint_id.clone(), "ws_1".into(), 5, 3);
     match state.overlay.as_ref() {
         Some(ClientShellOverlay::ContextMenu(menu)) => menu
             .items()
@@ -614,7 +614,7 @@ fn workspace_menu_offers_icon_and_colour_when_advertised() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_endpoint_methods(Some(vec!["workspace.set_appearance".into()]));
-    state.open_workspace_context_menu("ws_1".into(), 5, 3);
+    state.open_workspace_context_menu(state.active_endpoint_id.clone(), "ws_1".into(), 5, 3);
     let index = offered
         .iter()
         .position(|label| label == "Icon & colour...")

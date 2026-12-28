@@ -36,6 +36,19 @@ pub(crate) fn advertised_client_shell_method_names() -> Vec<String> {
     }
 }
 
+/// Whether a client may act here without an active surface. Not in a view: its actions aim at what
+/// the client's window shows of the far herdr (fork issue 317).
+pub(crate) fn takes_inactive_surface_methods() -> bool {
+    #[cfg(unix)]
+    {
+        crate::view::viewed_machine().is_none()
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 pub(crate) fn supports_client_shell_method_name(method: &str) -> bool {
     supported_client_shell_method_names().contains(&method)
 }

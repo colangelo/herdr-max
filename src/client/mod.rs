@@ -32,6 +32,8 @@ mod handoff;
 mod handshake;
 mod image_files;
 mod input;
+#[cfg(unix)]
+mod input_counts;
 mod loop_config;
 mod machine_setup;
 mod notifications;
@@ -678,16 +680,19 @@ async fn run_client_loop(
         shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
         shell.set_graphics_cell_size(initial_cell_width_px, initial_cell_height_px);
         shell.set_endpoint_catalog(&endpoint_catalog.ssh);
-        shell.set_endpoint_spawn_on_machine(
-            &endpoint::ClientEndpointId::Local,
+        let local_capability = |name: &str| {
             initial
                 .as_ref()
                 .and_then(|(_, handshake)| handshake.endpoint_capabilities.as_ref())
-                .is_some_and(|capabilities| {
-                    capabilities.iter().any(|capability| {
-                        capability == crate::protocol::endpoint::SPAWN_ON_MACHINE_CAPABILITY
-                    })
-                }),
+                .is_some_and(|capabilities| capabilities.iter().any(|known| known == name))
+        };
+        shell.set_endpoint_spawn_on_machine(
+            &endpoint::ClientEndpointId::Local,
+            local_capability(crate::protocol::endpoint::SPAWN_ON_MACHINE_CAPABILITY),
+        );
+        shell.set_endpoint_takes_inactive_methods(
+            &endpoint::ClientEndpointId::Local,
+            local_capability(crate::protocol::endpoint::INACTIVE_SURFACE_METHODS_CAPABILITY),
         );
         #[cfg(unix)]
         {
@@ -880,6 +885,8 @@ async fn run_client_loop(
     .then(client_socket_path);
     #[cfg(unix)]
     let mut input_clock = endpoint::InputClock::new(std::time::Instant::now());
+    #[cfg(unix)]
+    let mut input_counts = input_counts::InputCounts::new(std::time::Instant::now());
     #[cfg(unix)]
     let mut presence = crate::core_machine::presence::ClientPresence::start();
     // Local shut down for a live handoff and has not come back online since.
@@ -1197,6 +1204,7 @@ async fn run_client_loop(
                     if alt_from_held_escape {
                         crate::raw_input::mark_alt_from_held_escape(&mut events);
                     }
+                    input_counts.log(&events, now);
                     if events_are_user_input(&events) {
                         supervisors.user_activity(now);
                     }
@@ -1461,6 +1469,7 @@ async fn run_client_loop(
             #[cfg(unix)]
             ClientLoopEvent::PixelMouse(data, geometry) => {
                 if state.shell.is_some() {
+                    input_counts.log(&crate::raw_input::parse_framed_input(&data), now);
                     supervisors.user_activity(now);
                     wake_remotes_on_input(
                         &mut input_clock,
@@ -1774,8 +1783,15 @@ async fn run_client_loop(
                     let spawn_on_machine = negotiation.supports_capability(
                         crate::protocol::endpoint::SPAWN_ON_MACHINE_CAPABILITY,
                     );
+                    let inactive_surface_methods = negotiation.supports_capability(
+                        crate::protocol::endpoint::INACTIVE_SURFACE_METHODS_CAPABILITY,
+                    );
                     let frame = state.shell.as_mut().and_then(|shell| {
                         shell.set_endpoint_spawn_on_machine(&endpoint_id, spawn_on_machine);
+                        shell.set_endpoint_takes_inactive_methods(
+                            &endpoint_id,
+                            inactive_surface_methods,
+                        );
                         shell.set_endpoint_server_version(
                             &endpoint_id,
                             negotiation.server_version().map(str::to_owned),
@@ -2344,7 +2360,8 @@ async fn run_client_loop(
                             || (false, Vec::new()),
                             |shell| {
                                 if completed.generation == generation
-                                    && shell.endpoint_is_active(&completed.endpoint_id)
+                                    && (shell.endpoint_is_active(&completed.endpoint_id)
+                                        || shell.request_is_elsewhere(&completed.request_id))
                                 {
                                     shell.handle_endpoint_result(
                                         &completed.boot_id,
@@ -2732,7 +2749,9 @@ async fn run_client_loop(
                         shell.tick_todo_board(&mut outcome);
                         shell.tick_work_panel(&mut outcome);
                         for expired in expired_endpoints {
-                            if !shell.endpoint_is_active(&expired.endpoint_id) {
+                            if !shell.endpoint_is_active(&expired.endpoint_id)
+                                && !shell.request_is_elsewhere(&expired.request_id)
+                            {
                                 continue;
                             }
                             let (repaint, actions) = shell.handle_endpoint_result(

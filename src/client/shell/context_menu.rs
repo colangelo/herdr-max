@@ -2,13 +2,25 @@ use super::*;
 
 impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
+        self.target.items()
+    }
+}
+
+impl ClientContextMenuTarget {
+    pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         use ClientContextMenuAction as Action;
 
         let item = |label: &'static str, action| ClientContextMenuItem {
             label: label.into(),
             action,
         };
-        let mut items = match &self.target {
+        if let ClientContextMenuTarget::Elsewhere { row, offered, .. } = self {
+            let mut items = row.items();
+            items.retain(|item| offered.contains(&item.action));
+            return items;
+        }
+        let mut items = match self {
+            ClientContextMenuTarget::Elsewhere { .. } => Vec::new(),
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -119,14 +131,14 @@ impl ClientContextMenuOverlay {
         // Fork issue 528: after Rename, only where the server can set it.
         if let ClientContextMenuTarget::Workspace {
             appearance: true, ..
-        } = &self.target
+        } = self
         {
             if let Some(rename) = items.iter().position(|item| item.action == Action::Rename) {
                 items.insert(rename + 1, item("Icon & colour...", Action::Appearance));
             }
         }
         // Fork issue 276: bulk "mark read" entries, last in the menu.
-        match &self.target {
+        match self {
             ClientContextMenuTarget::Workspace {
                 space_unread,
                 any_unread,
@@ -144,7 +156,7 @@ impl ClientContextMenuOverlay {
             }
             _ => {}
         }
-        let pinned = match &self.target {
+        let pinned = match self {
             ClientContextMenuTarget::Workspace { pinned, .. }
             | ClientContextMenuTarget::Agent { pinned, .. } => *pinned,
             _ => None,
@@ -160,17 +172,37 @@ impl ClientContextMenuOverlay {
 }
 
 impl ClientShellState {
-    pub(super) fn open_workspace_context_menu(&mut self, workspace_id: String, x: u16, y: u16) {
-        let Some(snapshot) = self.snapshot.as_deref() else {
-            return;
-        };
-        let Some(workspace) = snapshot
+    /// The menu of a space row, also of a machine that is not on screen.
+    pub(super) fn open_workspace_context_menu(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        workspace_id: String,
+        x: u16,
+        y: u16,
+    ) {
+        let target = self.workspace_menu_target(&endpoint_id, workspace_id);
+        if endpoint_id != self.active_endpoint_id {
+            self.open_menu_elsewhere(endpoint_id, target, x, y);
+        } else if let Some(target) = target {
+            self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+                target,
+                x,
+                y,
+                highlighted: 0,
+            }));
+        }
+    }
+
+    fn workspace_menu_target(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        workspace_id: String,
+    ) -> Option<ClientContextMenuTarget> {
+        let snapshot = self.endpoint_snapshot(endpoint_id)?;
+        let workspace = snapshot
             .workspaces
             .iter()
-            .find(|workspace| workspace.workspace_id == workspace_id)
-        else {
-            return;
-        };
+            .find(|workspace| workspace.workspace_id == workspace_id)?;
         let worktree = workspace.worktree.as_ref();
         let has_worktree_children = worktree.is_some_and(|worktree| {
             !worktree.is_linked_worktree
@@ -181,7 +213,7 @@ impl ClientShellState {
                 })
         });
         let close_group = super::sidebar::workspace_close_is_group(snapshot, workspace);
-        let can_mark_seen = self.endpoint_advertises_mark_seen();
+        let can_mark_seen = self.endpoint_advertises_mark_seen(endpoint_id);
         let unread = |in_space: bool| {
             can_mark_seen
                 && snapshot.agents.iter().any(|agent| {
@@ -191,31 +223,25 @@ impl ClientShellState {
         };
         let space_unread = unread(true);
         let any_unread = unread(false);
-        let appearance = self.endpoint_advertises_additive_method("workspace.set_appearance");
-        let collapsed = worktree.is_some_and(|worktree| {
-            self.group_is_collapsed(&self.active_endpoint_id, &worktree.key)
-        });
-        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            target: ClientContextMenuTarget::Workspace {
-                pinned: snapshot
-                    .resource_facts
-                    .as_ref()
-                    .and_then(|f| f.workspace_pins.as_ref())
-                    .map(|pins| pins.contains_key(&workspace_id)),
-                workspace_id,
-                is_git: worktree.is_some() || workspace.branch.is_some(),
-                is_linked_worktree: worktree.is_some_and(|worktree| worktree.is_linked_worktree),
-                has_worktree_children,
-                close_group,
-                collapsed,
-                space_unread,
-                any_unread,
-                appearance,
-            },
-            x,
-            y,
-            highlighted: 0,
-        }));
+        let appearance = self.advertises_additive_method(endpoint_id, "workspace.set_appearance");
+        let collapsed =
+            worktree.is_some_and(|worktree| self.group_is_collapsed(endpoint_id, &worktree.key));
+        Some(ClientContextMenuTarget::Workspace {
+            pinned: snapshot
+                .resource_facts
+                .as_ref()
+                .and_then(|f| f.workspace_pins.as_ref())
+                .map(|pins| pins.contains_key(&workspace_id)),
+            workspace_id,
+            is_git: worktree.is_some() || workspace.branch.is_some(),
+            is_linked_worktree: worktree.is_some_and(|worktree| worktree.is_linked_worktree),
+            has_worktree_children,
+            close_group,
+            collapsed,
+            space_unread,
+            any_unread,
+            appearance,
+        })
     }
 
     /// Whether the active endpoint is a view of a core machine.
@@ -232,18 +258,42 @@ impl ClientShellState {
         false
     }
 
-    pub(super) fn open_agent_context_menu(&mut self, pane_id: String, x: u16, y: u16) {
-        let Some(snapshot) = self.snapshot.as_deref() else {
-            return;
-        };
-        let Some(agent) = snapshot
+    /// The menu of an agent row, also of a machine that is not on screen.
+    pub(super) fn open_agent_context_menu(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        pane_id: String,
+        x: u16,
+        y: u16,
+    ) {
+        let target = self.agent_menu_target(&endpoint_id, pane_id);
+        if endpoint_id != self.active_endpoint_id {
+            self.open_menu_elsewhere(endpoint_id, target, x, y);
+        } else if let Some(target) = target {
+            let menu = ClientContextMenuOverlay {
+                target,
+                x,
+                y,
+                highlighted: 0,
+            };
+            // Nothing to offer: no menu rather than an empty one.
+            if !menu.items().is_empty() {
+                self.overlay = Some(ClientShellOverlay::ContextMenu(menu));
+            }
+        }
+    }
+
+    fn agent_menu_target(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        pane_id: String,
+    ) -> Option<ClientContextMenuTarget> {
+        let snapshot = self.endpoint_snapshot(endpoint_id)?;
+        let agent = snapshot
             .agents
             .iter()
-            .find(|agent| agent.pane_id == pane_id)
-        else {
-            return;
-        };
-        let any_unread = self.endpoint_advertises_mark_seen()
+            .find(|agent| agent.pane_id == pane_id)?;
+        let any_unread = self.endpoint_advertises_mark_seen(endpoint_id)
             && snapshot
                 .agents
                 .iter()
@@ -251,26 +301,17 @@ impl ClientShellState {
         // A view renames only a pane of the tab the window shows.
         let rename = !self.active_endpoint_is_view()
             || snapshot.focused_tab_id.as_deref() == Some(agent.tab_id.as_str());
-        let menu = ClientContextMenuOverlay {
-            target: ClientContextMenuTarget::Agent {
-                rename,
-                any_unread,
-                workspace_id: agent.workspace_id.clone(),
-                pinned: snapshot
-                    .resource_facts
-                    .as_ref()
-                    .and_then(|f| f.pane_pins.as_ref())
-                    .map(|pins| pins.contains_key(&pane_id)),
-                pane_id,
-            },
-            x,
-            y,
-            highlighted: 0,
-        };
-        // Nothing to offer: no menu rather than an empty one.
-        if !menu.items().is_empty() {
-            self.overlay = Some(ClientShellOverlay::ContextMenu(menu));
-        }
+        Some(ClientContextMenuTarget::Agent {
+            rename,
+            any_unread,
+            workspace_id: agent.workspace_id.clone(),
+            pinned: snapshot
+                .resource_facts
+                .as_ref()
+                .and_then(|f| f.pane_pins.as_ref())
+                .map(|pins| pins.contains_key(&pane_id)),
+            pane_id,
+        })
     }
 
     pub(super) fn open_tab_context_menu(&mut self, tab_id: String, x: u16, y: u16) {
@@ -355,35 +396,33 @@ impl ClientShellState {
         );
     }
 
-    /// Fork issue 276: whether the connected endpoint advertises `pane.mark_seen`.
+    /// Fork issue 276: whether the endpoint advertises `pane.mark_seen`.
     /// A missing method list cannot promise an additive method, so it hides the items.
-    fn endpoint_advertises_mark_seen(&self) -> bool {
+    fn endpoint_advertises_mark_seen(&self, endpoint_id: &ClientEndpointId) -> bool {
         let method = crate::api::schema::Method::PaneMarkSeen(Default::default());
-        self.endpoint_advertises_additive_method(crate::api::api_method_name(&method))
+        self.advertises_additive_method(endpoint_id, crate::api::api_method_name(&method))
     }
 
-    /// Acknowledge locally, then ask the server, so the JSON API agrees.
     pub(super) fn mark_seen(
         &mut self,
         workspace_id: Option<String>,
         outcome: &mut ClientShellInput,
     ) {
-        self.acknowledge_agents_locally(workspace_id.as_deref());
-        self.push_endpoint_method(
-            crate::api::schema::Method::PaneMarkSeen(crate::api::schema::PaneMarkSeenParams {
-                workspace_id,
-            }),
-            outcome,
-        );
+        self.mark_seen_on(&self.active_endpoint_id.clone(), workspace_id, outcome);
     }
 
     /// `done` is per client: clear this client's own completion bookkeeping
     /// for the agents in scope (all agents when `workspace_id` is `None`).
-    fn acknowledge_agents_locally(&mut self, workspace_id: Option<&str>) {
+    pub(super) fn acknowledge_agents_locally(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        workspace_id: Option<&str>,
+    ) {
+        let on_screen = endpoint_id == &self.active_endpoint_id;
         let Some(endpoint) = self
             .endpoints
             .iter_mut()
-            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
         else {
             return;
         };
@@ -392,7 +431,7 @@ impl ClientShellState {
                 .agent_presentation
                 .acknowledge_agents(snapshot, workspace_id);
         }
-        if let Some(snapshot) = self.snapshot.as_deref_mut() {
+        if let Some(snapshot) = self.snapshot.as_deref_mut().filter(|_| on_screen) {
             endpoint
                 .agent_presentation
                 .acknowledge_agents(snapshot, workspace_id);
@@ -424,6 +463,9 @@ impl ClientShellState {
             return;
         };
         match menu.target {
+            ClientContextMenuTarget::Elsewhere {
+                endpoint_id, row, ..
+            } => self.activate_menu_elsewhere(endpoint_id, *row, action, outcome),
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,
@@ -539,21 +581,34 @@ impl ClientShellState {
             ClientContextMenuAction::MarkSpaceRead => self.mark_seen(Some(workspace_id), outcome),
             ClientContextMenuAction::MarkAllRead => self.mark_seen(None, outcome),
             ClientContextMenuAction::ToggleGroup => {
-                let key = self.snapshot.as_deref().and_then(|snapshot| {
-                    snapshot
-                        .workspaces
-                        .iter()
-                        .find(|workspace| workspace.workspace_id == workspace_id)
-                        .and_then(|workspace| workspace.worktree.as_ref())
-                        .map(|worktree| worktree.key.clone())
-                });
-                if let Some(key) = key {
-                    let endpoint_id = self.active_endpoint_id.clone();
-                    self.toggle_collapsed_group(&endpoint_id, key);
-                    self.persist_chrome_preferences(outcome);
-                }
+                self.toggle_workspace_group(
+                    &self.active_endpoint_id.clone(),
+                    &workspace_id,
+                    outcome,
+                );
             }
             _ => {}
+        }
+    }
+
+    /// Folds or opens the worktree group of a space, in this client's list only.
+    pub(super) fn toggle_workspace_group(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        workspace_id: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        let key = self.endpoint_snapshot(endpoint_id).and_then(|snapshot| {
+            snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_id == workspace_id)
+                .and_then(|workspace| workspace.worktree.as_ref())
+                .map(|worktree| worktree.key.clone())
+        });
+        if let Some(key) = key {
+            self.toggle_collapsed_group(endpoint_id, key);
+            self.persist_chrome_preferences(outcome);
         }
     }
 

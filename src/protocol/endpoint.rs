@@ -35,6 +35,25 @@ pub const AGENT_COMPLETIONS_CAPABILITY: &str = "agent_completions";
 /// ignore `on` and start the pane on its own host, so a client offers a
 /// machine choice only when this is advertised.
 pub const SPAWN_ON_MACHINE_CAPABILITY: &str = "spawn_on_machine";
+/// The server does the methods of [`INACTIVE_SURFACE_METHODS`] also for a client whose surface is
+/// inactive there, and moves no client's focus for them (fork issue 652). A server without it
+/// answers `surface_inactive`.
+pub const INACTIVE_SURFACE_METHODS_CAPABILITY: &str = "inactive_surface_methods";
+/// What [`INACTIVE_SURFACE_METHODS_CAPABILITY`] promises. A longer list needs a capability of its
+/// own: a server that has this one does not know the new methods. Each names its target by id,
+/// never "the focused one": the client does not see what is focused there.
+pub const INACTIVE_SURFACE_METHODS: &[&str] = &[
+    "agent.pin",
+    "agent.unpin",
+    "pane.mark_seen",
+    "pane.rename",
+    "workspace.close",
+    "workspace.pin",
+    "workspace.rename",
+    "workspace.save_appearance",
+    "workspace.set_appearance",
+    "workspace.unpin",
+];
 pub const AGENT_COMPLETIONS_KIND: &str = "endpoint.agent-completions.v1";
 
 /// What a client's structural action to a view carries of the window it

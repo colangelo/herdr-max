@@ -734,6 +734,9 @@ impl ClientShellState {
         let Some(pending) = self.pending_requests.remove(request_id) else {
             return (false, Vec::new());
         };
+        if let PendingEndpointKind::Elsewhere { endpoint_id } = pending.kind {
+            return self.finish_elsewhere(endpoint_id, pending.force_target, result);
+        }
         if pending.boot_id != boot_id
             || self
                 .snapshot
@@ -849,7 +852,9 @@ impl ClientShellState {
                     return (self.push_feedback_toast("layout applied", name), Vec::new());
                 }
             }
-            PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
+            PendingEndpointKind::PaneLinkResolve { .. } | PendingEndpointKind::Elsewhere { .. } => {
+                unreachable!("handled above")
+            }
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {
                 return match result {
                     Ok(_) => (false, Vec::new()),

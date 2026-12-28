@@ -1,5 +1,27 @@
 use super::*;
 
+/// The connection generation of a machine that is not on screen and takes `method` from here
+/// (fork issue 652).
+fn takes_inactive_method(
+    endpoints: &endpoint::EndpointRegistry,
+    endpoint_id: &endpoint::ClientEndpointId,
+    method: &crate::api::schema::Method,
+) -> Option<u64> {
+    use crate::protocol::endpoint::{
+        INACTIVE_SURFACE_METHODS, INACTIVE_SURFACE_METHODS_CAPABILITY,
+    };
+    endpoints
+        .connection(endpoint_id)
+        .filter(|connection| {
+            endpoints.active_id() != endpoint_id
+                && connection
+                    .negotiation
+                    .supports_capability(INACTIVE_SURFACE_METHODS_CAPABILITY)
+                && INACTIVE_SURFACE_METHODS.contains(&crate::api::api_method_name(method))
+        })
+        .map(|connection| connection.generation)
+}
+
 pub(super) fn dispatch_client_shell_actions(
     mut actions: Vec<shell::ClientShellAction>,
     endpoint_commands: &mut endpoint_commands::EndpointCommands,
@@ -73,6 +95,10 @@ pub(super) fn dispatch_client_shell_actions(
                         request,
                         view,
                     );
+                } else if let Some(generation) =
+                    takes_inactive_method(endpoints, &endpoint_id, &request.method)
+                {
+                    endpoint_commands.enqueue(endpoint_id, generation, boot_id, request, view);
                 } else if let Some(shell) = shell.as_deref_mut() {
                     repaint |= shell.cancel_endpoint_request(&request.id);
                 }
@@ -108,6 +134,15 @@ pub(super) fn dispatch_client_shell_actions(
                     ?action,
                     "client shell action awaits its presentation family"
                 );
+            }
+        }
+    }
+    // A row's action goes to its machine at once, whatever the active machine's lane does.
+    for endpoint_id in endpoint_commands.lanes_besides(endpoints.active_id()) {
+        let cancelled = endpoint_commands.send_next(&endpoint_id, endpoints);
+        if let Some(shell) = shell.as_deref_mut() {
+            for request_id in cancelled {
+                repaint |= shell.cancel_endpoint_request(&request_id);
             }
         }
     }

@@ -1115,7 +1115,7 @@ fn saved_machine_preserves_endpoint_scoped_worktree_collapses() {
     add_worktree_group(&mut remote, "remote_ws_1", "remote_ws_2");
     state.set_endpoint_snapshot(&remote_id, Box::new(remote));
 
-    state.open_workspace_context_menu("ws_1".into(), 0, 0);
+    state.open_workspace_context_menu(state.active_endpoint_id.clone(), "ws_1".into(), 0, 0);
     let toggle_index = match state.overlay.as_ref() {
         Some(ClientShellOverlay::ContextMenu(menu)) => menu
             .items()
@@ -2305,7 +2305,7 @@ fn machine_arrow_toggles_inactive_machine_without_switching() {
 }
 
 #[test]
-fn context_menu_lookup_ignores_inactive_endpoint_workspaces() {
+fn context_menu_lookup_names_the_machine_of_the_row() {
     let (mut state, endpoint_id) = state_with_remote();
     state.compose(100, 28).expect("combined endpoint frame");
     let remote = state
@@ -2324,12 +2324,12 @@ fn context_menu_lookup_ignores_inactive_endpoint_workspaces() {
         .rect;
 
     assert_eq!(
-        state.active_endpoint_workspace_at((remote.x, remote.y)),
-        None
+        state.workspace_row_at((remote.x, remote.y)),
+        Some((endpoint_id, "ws_1".into()))
     );
     assert_eq!(
-        state.active_endpoint_workspace_at((local.x, local.y)),
-        Some("ws_1".into())
+        state.workspace_row_at((local.x, local.y)),
+        Some((ClientEndpointId::Local, "ws_1".into()))
     );
 }
 

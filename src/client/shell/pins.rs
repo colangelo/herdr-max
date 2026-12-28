@@ -88,42 +88,7 @@ impl ClientShellState {
         else {
             return false;
         };
-        if endpoint_id == self.active_endpoint_id {
-            self.push_endpoint_method(method, outcome);
-        } else if let Some(endpoint) = self.endpoints.iter().find(|endpoint| {
-            endpoint.endpoint_id == endpoint_id && endpoint.status == ClientEndpointStatus::Online
-        }) {
-            let method_name = crate::api::api_method_name(&method).to_owned();
-            if endpoint
-                .methods
-                .as_ref()
-                .is_some_and(|methods| !methods.contains(&method_name))
-            {
-                return true;
-            }
-            let Some(snapshot) = endpoint.snapshot.as_ref() else {
-                return true;
-            };
-            let boot_id = snapshot.boot_id.clone();
-            let id = format!("client-shell:{}", self.next_request_id);
-            self.next_request_id = self.next_request_id.saturating_add(1);
-            self.pending_requests.insert(
-                id.clone(),
-                PendingEndpointRequest {
-                    boot_id: boot_id.clone(),
-                    method_name,
-                    confirmation_workspace_id: None,
-                    force_target: None,
-                    kind: PendingEndpointKind::Generic,
-                },
-            );
-            outcome.actions.push(ClientShellAction::Endpoint {
-                endpoint_id,
-                boot_id,
-                request: Box::new(crate::api::schema::Request { id, method }),
-                view: None,
-            });
-        }
+        self.push_method_to(&endpoint_id, method, outcome);
         true
     }
 

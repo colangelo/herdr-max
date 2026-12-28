@@ -83,7 +83,14 @@ impl HeadlessServer {
             self.send_to_client(client_id, message);
             return false;
         }
-        if !surface_active {
+        // The action of a row in a client's list, while the client shows another machine.
+        let from_inactive_surface = !surface_active
+            && crate::server::client_commands::takes_inactive_surface_methods()
+            && crate::protocol::endpoint::INACTIVE_SURFACE_METHODS
+                .contains(&api::api_method_name(&request.method));
+        #[cfg(unix)]
+        let from_inactive_surface = from_inactive_surface && self.app.view.is_none();
+        if !surface_active && !from_inactive_surface {
             let message = crate::server::client_commands::error_message(
                 boot_id,
                 request_id,
@@ -178,15 +185,19 @@ impl HeadlessServer {
                 deferred_worktree.then(|| api_request_id.clone());
             client.shell_deferred_navigation_response = deferred_navigation.then(Vec::new);
         }
-        if !super::client_list::endpoint_method_is_passive(&request.method) {
-            self.record_client_input(client_id);
-        }
-        let foreground_changed = self.promote_client_to_foreground(client_id);
         let message = api::ApiRequestMessage {
             request: *request,
             respond_to,
             response_write_complete: None,
         };
+        if from_inactive_surface {
+            // As a command from the API: this client looks at nothing here.
+            return self.handle_api_request_with_shutdown_check(message);
+        }
+        if !super::client_list::endpoint_method_is_passive(&message.request.method) {
+            self.record_client_input(client_id);
+        }
+        let foreground_changed = self.promote_client_to_foreground(client_id);
         let Some(message) = self.take_view_action(client_id, &request_id, view, message) else {
             return foreground_changed;
         };

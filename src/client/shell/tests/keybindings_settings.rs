@@ -1129,7 +1129,7 @@ fn a_views_agent_menu_offers_rename_only_for_the_current_tab() {
     };
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(shown.clone()));
-    state.open_agent_context_menu("w1:p2".into(), 5, 3);
+    state.open_agent_context_menu(state.active_endpoint_id.clone(), "w1:p2".into(), 5, 3);
     assert_eq!(labels(&state), ["Rename pane"], "not a view: offered");
 
     let machine = crate::core_machine::MachineName::parse("loop").unwrap();
@@ -1139,14 +1139,14 @@ fn a_views_agent_menu_offers_rename_only_for_the_current_tab() {
     state.set_endpoint_snapshot(&view, Box::new(shown));
     assert!(state.activate_endpoint_projection(&view));
     state.overlay = None;
-    state.open_agent_context_menu("w1:p2".into(), 5, 3);
+    state.open_agent_context_menu(state.active_endpoint_id.clone(), "w1:p2".into(), 5, 3);
     assert!(
         labels(&state).is_empty(),
         "another tab: {:?}",
         labels(&state)
     );
     assert!(state.overlay.is_none(), "no empty menu");
-    state.open_agent_context_menu("w1:p1".into(), 5, 3);
+    state.open_agent_context_menu(state.active_endpoint_id.clone(), "w1:p1".into(), 5, 3);
     assert_eq!(labels(&state), ["Rename pane"], "the current tab");
 }
 

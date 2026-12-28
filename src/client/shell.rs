@@ -49,6 +49,7 @@ mod move_picker;
 mod notification_center;
 mod notification_policy;
 mod notifications;
+mod other_machine;
 mod overlay_input;
 mod palette;
 mod pane_note;

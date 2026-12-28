@@ -1,14 +1,27 @@
 use super::*;
 
 impl ClientShellState {
-    pub(super) fn active_endpoint_workspace_at(&self, point: (u16, u16)) -> Option<String> {
+    /// The space row at `point`, of any machine.
+    pub(super) fn workspace_row_at(&self, point: (u16, u16)) -> Option<(ClientEndpointId, String)> {
         self.hits
             .workspaces
             .iter()
-            .find(|hit| {
-                hit.endpoint_id == self.active_endpoint_id && super::contains(hit.rect, point)
+            .find(|hit| super::contains(hit.rect, point))
+            .map(|hit| (hit.endpoint_id.clone(), hit.workspace_id.clone()))
+    }
+
+    /// The agent row at `point`, of any machine.
+    pub(super) fn agent_row_at(&self, point: (u16, u16)) -> Option<(ClientEndpointId, String)> {
+        let mut listed = self.hits.endpoint_agents.iter();
+        listed
+            .find(|(rect, _, _)| super::contains(*rect, point))
+            .map(|(_, endpoint_id, pane_id)| (endpoint_id.clone(), pane_id.clone()))
+            .or_else(|| {
+                let mut listed = self.hits.agents.iter();
+                listed
+                    .find(|(rect, _)| super::contains(*rect, point))
+                    .map(|(_, pane_id)| (self.active_endpoint_id.clone(), pane_id.clone()))
             })
-            .map(|hit| hit.workspace_id.clone())
     }
 
     pub(super) fn endpoint_workspace_is_draggable(&self, press: &ClientWorkspacePress) -> bool {

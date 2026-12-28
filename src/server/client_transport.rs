@@ -998,7 +998,6 @@ fn handle_client_handshake_within(
         RenderEncoding::TerminalAnsi
     };
     let welcome = if shell_options.is_some() {
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut welcome = EndpointServerWelcome::compatible(
             crate::server::client_commands::advertised_client_shell_method_names(),
         );
@@ -1009,6 +1008,11 @@ fn handle_client_handshake_within(
             welcome
                 .capabilities
                 .push(crate::protocol::endpoint::SPAWN_ON_MACHINE_CAPABILITY.into());
+        }
+        if crate::server::client_commands::takes_inactive_surface_methods() {
+            welcome
+                .capabilities
+                .push(crate::protocol::endpoint::INACTIVE_SURFACE_METHODS_CAPABILITY.into());
         }
         ServerMessage::EndpointControl {
             kind: ENDPOINT_WELCOME_KIND.into(),

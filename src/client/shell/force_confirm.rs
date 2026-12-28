@@ -229,6 +229,7 @@ impl ClientShellState {
         // confirmation dismissed this way can never be accepted later.
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
+                elsewhere: None,
                 workspace_id,
                 close_group,
                 tab_target: None,

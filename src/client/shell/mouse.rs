@@ -2005,11 +2005,16 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
-                let workspace_id = (!self.sidebar_collapsed)
-                    .then(|| self.active_endpoint_workspace_at(point))
+                let space = (!self.sidebar_collapsed)
+                    .then(|| self.workspace_row_at(point))
                     .flatten();
-                if let Some(workspace_id) = workspace_id {
-                    self.open_workspace_context_menu(workspace_id, mouse.column, mouse.row);
+                if let Some((endpoint_id, workspace_id)) = space {
+                    self.open_workspace_context_menu(
+                        endpoint_id,
+                        workspace_id,
+                        mouse.column,
+                        mouse.row,
+                    );
                     outcome.repaint = true;
                     return;
                 }
@@ -2018,23 +2023,8 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
-                let agent = self
-                    .hits
-                    .endpoint_agents
-                    .iter()
-                    .find(|(rect, endpoint, _)| {
-                        endpoint == &self.active_endpoint_id && super::contains(*rect, point)
-                    })
-                    .map(|(_, _, id)| id.clone())
-                    .or_else(|| {
-                        self.hits
-                            .agents
-                            .iter()
-                            .find(|(rect, _)| super::contains(*rect, point))
-                            .map(|(_, id)| id.clone())
-                    });
-                if let Some(pane_id) = agent {
-                    self.open_agent_context_menu(pane_id, mouse.column, mouse.row);
+                if let Some((endpoint_id, pane_id)) = self.agent_row_at(point) {
+                    self.open_agent_context_menu(endpoint_id, pane_id, mouse.column, mouse.row);
                     outcome.repaint = true;
                     return;
                 }

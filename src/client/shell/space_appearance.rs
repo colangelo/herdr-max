@@ -800,10 +800,18 @@ impl ClientShellState {
     /// Open the picker for `workspace_id` of the active endpoint, when that
     /// server advertises `workspace.set_appearance`.
     pub(super) fn open_space_appearance(&mut self, workspace_id: &str) {
-        if !self.endpoint_advertises_additive_method("workspace.set_appearance") {
+        self.open_space_appearance_on(&self.active_endpoint_id.clone(), workspace_id);
+    }
+
+    pub(super) fn open_space_appearance_on(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        workspace_id: &str,
+    ) {
+        if !self.advertises_additive_method(endpoint_id, "workspace.set_appearance") {
             return;
         }
-        let Some(snapshot) = self.snapshot.as_deref() else {
+        let Some(snapshot) = self.endpoint_snapshot(endpoint_id) else {
             return;
         };
         let Some(workspace) = snapshot
@@ -820,7 +828,7 @@ impl ClientShellState {
             .and_then(|appearance| appearance.get(workspace_id));
         let mut picker = ClientSpaceAppearanceOverlay::new(
             AppearanceOwner::Space {
-                endpoint_id: self.active_endpoint_id.clone(),
+                endpoint_id: endpoint_id.clone(),
                 workspace_id: workspace_id.to_owned(),
             },
             workspace.label.clone(),
@@ -830,12 +838,11 @@ impl ClientShellState {
                 color: appearance.and_then(|appearance| appearance.color.clone()),
             },
         );
-        picker.can_save = self.endpoint_advertises_additive_method("workspace.save_appearance");
+        picker.can_save = self.advertises_additive_method(endpoint_id, "workspace.save_appearance");
         self.overlay = Some(ClientShellOverlay::SpaceAppearance(picker));
     }
 
-    /// Send `method` to the space's own server and close the picker. When
-    /// another endpoint became active meanwhile, nothing is sent. A superspace
+    /// Send `method` to the space's own server and close the picker. A superspace
     /// takes the draft when `keep` is set, or else loses its look.
     fn finish_space_appearance(
         &mut self,
@@ -851,9 +858,7 @@ impl ClientShellState {
                 endpoint_id,
                 workspace_id,
             } => {
-                if *endpoint_id == self.active_endpoint_id {
-                    self.push_endpoint_method(method(&picker, workspace_id.clone()), outcome);
-                }
+                self.push_method_to(endpoint_id, method(&picker, workspace_id.clone()), outcome);
             }
             AppearanceOwner::Superspace(choice) => {
                 let look = keep.then(|| picker.draft());

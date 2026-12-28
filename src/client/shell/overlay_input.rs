@@ -1147,7 +1147,15 @@ impl ClientShellState {
             return;
         };
         let trimmed = rename.input.trim();
-        let method = match rename.target {
+        let (endpoint_id, target) = match rename.target {
+            ClientRenameTarget::Elsewhere {
+                endpoint_id,
+                target,
+            } => (endpoint_id, *target),
+            target => (self.active_endpoint_id.clone(), target),
+        };
+        let method = match target {
+            ClientRenameTarget::Elsewhere { .. } => None,
             ClientRenameTarget::NewWorkspace {
                 source_workspace_id,
                 cwd,
@@ -1203,7 +1211,7 @@ impl ClientShellState {
             )),
         };
         if let Some(method) = method {
-            self.push_endpoint_method(method, outcome);
+            self.push_method_to(&endpoint_id, method, outcome);
         }
         outcome.repaint = true;
     }
@@ -1215,7 +1223,7 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         if self.config.confirm_close {
-            self.open_close_confirmation(workspace_id, None, close_group);
+            self.open_close_confirmation(None, workspace_id, None, close_group);
             return;
         }
         let close_group = close_group.unwrap_or_else(|| {
@@ -1254,7 +1262,7 @@ impl ClientShellState {
             .then(|| (tab.workspace_id.clone(), tab.tab_id.clone()))
         });
         if let Some((workspace_id, tab_id)) = target {
-            if self.open_close_confirmation(workspace_id, Some(tab_id), None) {
+            if self.open_close_confirmation(None, workspace_id, Some(tab_id), None) {
                 if let Some(ClientShellOverlay::ConfirmClose(confirm)) = self.overlay.as_mut() {
                     if let Some(target) = confirm.tab_target.as_mut() {
                         target.pane_id = Some(pane_id);
@@ -1284,7 +1292,7 @@ impl ClientShellState {
             .then(|| target.workspace_id.clone())
         });
         if let Some(workspace_id) = workspace_id {
-            if self.open_close_confirmation(workspace_id, Some(tab_id.clone()), None) {
+            if self.open_close_confirmation(None, workspace_id, Some(tab_id.clone()), None) {
                 outcome.repaint = true;
                 return;
             }
@@ -1307,6 +1315,15 @@ impl ClientShellState {
             return;
         }
         outcome.repaint = true;
+        if let Some(endpoint_id) = confirm.elsewhere {
+            self.close_workspace_on(
+                &endpoint_id,
+                confirm.workspace_id,
+                confirm.close_group,
+                outcome,
+            );
+            return;
+        }
         let method = if let Some(target) = confirm.tab_target {
             if target.workspace.endpoint_id != self.active_endpoint_id
                 || !self.navigation_target_valid(&target.workspace)
@@ -1353,16 +1370,19 @@ impl ClientShellState {
     }
 
     pub(super) fn open_confirm_close_overlay(&mut self, workspace_id: String) {
-        self.open_close_confirmation(workspace_id, None, None);
+        self.open_close_confirmation(None, workspace_id, None, None);
     }
 
-    fn open_close_confirmation(
+    /// `elsewhere` is the machine of the space when it is not the one on screen.
+    pub(super) fn open_close_confirmation(
         &mut self,
+        elsewhere: Option<ClientEndpointId>,
         workspace_id: String,
         tab_id: Option<String>,
         close_group: Option<bool>,
     ) -> bool {
-        let Some(snapshot) = self.snapshot.as_deref() else {
+        let endpoint_id = elsewhere.as_ref().unwrap_or(&self.active_endpoint_id);
+        let Some(snapshot) = self.endpoint_snapshot(endpoint_id) else {
             return false;
         };
         let Some(workspace) = snapshot
@@ -1433,8 +1453,14 @@ impl ClientShellState {
         } else {
             panes
         };
+        let machine = elsewhere
+            .as_ref()
+            .map(|endpoint_id| format!("{}: ", self.endpoint_label(endpoint_id)))
+            .unwrap_or_default();
+        let detail = format!("{machine}{} — {scope}", workspace.label);
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
+                elsewhere,
                 workspace_id,
                 close_group: closes_group,
                 tab_target,
@@ -1444,7 +1470,7 @@ impl ClientShellState {
                 } else {
                     "Close workspace?".to_owned()
                 },
-                detail: format!("{} — {scope}", workspace.label),
+                detail,
             },
         ));
         true

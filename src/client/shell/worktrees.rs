@@ -540,6 +540,7 @@ impl ClientShellState {
             }
             (
                 PendingEndpointKind::Generic
+                | PendingEndpointKind::Elsewhere { .. }
                 | PendingEndpointKind::LayoutPreset { .. }
                 | PendingEndpointKind::ApplicationScroll { .. }
                 | PendingEndpointKind::ProductAnnouncementDismiss { .. }

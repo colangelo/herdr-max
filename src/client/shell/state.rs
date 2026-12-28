@@ -428,6 +428,11 @@ pub(super) enum ClientShellOverlayKind {
 
 #[derive(Debug)]
 pub(super) enum ClientRenameTarget {
+    /// The name of something on a machine that is not on screen.
+    Elsewhere {
+        endpoint_id: ClientEndpointId,
+        target: Box<ClientRenameTarget>,
+    },
     NewWorkspace {
         source_workspace_id: Option<String>,
         cwd: Option<String>,
@@ -705,6 +710,12 @@ pub(super) enum ClientContextMenuAction {
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
+    /// A row of a machine that is not on screen, with the entries it can do from here.
+    Elsewhere {
+        endpoint_id: ClientEndpointId,
+        row: Box<ClientContextMenuTarget>,
+        offered: Vec<ClientContextMenuAction>,
+    },
     Workspace {
         workspace_id: String,
         pinned: Option<bool>,
@@ -817,6 +828,8 @@ pub(super) struct ClientForceConfirmation {
 
 #[derive(Debug)]
 pub(super) struct ClientConfirmCloseOverlay {
+    /// The machine of the space when it is not the one on screen.
+    pub(super) elsewhere: Option<ClientEndpointId>,
     pub(super) workspace_id: String,
     pub(super) close_group: bool,
     pub(super) tab_target: Option<ClientTabCloseConfirmation>,
@@ -984,6 +997,10 @@ pub(super) enum PendingEndpointKind {
         follow: Option<String>,
     },
     PaneMove,
+    /// An action on a row of a machine that is not on screen.
+    Elsewhere {
+        endpoint_id: ClientEndpointId,
+    },
     /// `agent.message` from the command bar.
     AgentMessage,
     CopySearch {
@@ -1187,6 +1204,8 @@ pub(crate) struct ClientShellState {
     pub(super) local_core_machines: Vec<(String, String)>,
     /// Endpoints that advertised `spawn_on_machine`.
     pub(super) spawn_on_machine_endpoints: HashSet<ClientEndpointId>,
+    /// Endpoints that take the actions of their rows while another machine is on screen.
+    pub(super) inactive_method_endpoints: HashSet<ClientEndpointId>,
     /// Ephemeral presentation cursor for the next-layout action; presets mutate server state.
     pub(super) layout_cycle_index: usize,
     pub(super) application_scroll: Option<super::application_scroll::ClientApplicationScroll>,
@@ -1491,6 +1510,7 @@ impl ClientShellState {
             active_endpoint_id: ClientEndpointId::Local,
             local_core_machines: Vec::new(),
             spawn_on_machine_endpoints: HashSet::new(),
+            inactive_method_endpoints: HashSet::new(),
             collapsed_endpoints: HashSet::new(),
             mode: ClientShellMode::Terminal,
             navigate_workspace_id: None,
@@ -1707,7 +1727,8 @@ impl ClientShellState {
         self.last_composed_size = None;
         self.last_composed_at = None;
         self.selection_repaint_deadline = None;
-        self.pending_requests.clear();
+        self.pending_requests
+            .retain(|_, pending| matches!(pending.kind, PendingEndpointKind::Elsewhere { .. }));
         self.pane_scroll_in_flight.clear();
         self.pane_scroll_queued.clear();
         self.pane_scroll_targets.clear();

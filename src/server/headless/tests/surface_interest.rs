@@ -53,6 +53,151 @@ fn request_active_surface(server: &mut HeadlessServer, client_id: u64, request_i
     );
 }
 
+/// Fork issue 652: a row's action from a window that shows another machine.
+#[tokio::test]
+async fn an_inactive_surface_acts_on_a_row_without_looking_at_it() {
+    use api::schema::Method;
+    let mut server = test_headless_server();
+    let _input = install_focused_test_runtime(&mut server, b"");
+    let before = server.app.session_snapshot();
+    let workspace_id = before.focused_workspace_id.clone().unwrap();
+    let size = server.effective_size;
+    let (writer, control_rx, _render_rx) = test_client_writer();
+    let client_id = 53;
+    server.handle_server_event(ServerEvent::ClientShellConnected {
+        surface_reuse: false,
+        surface_delta: false,
+        surface_scroll: false,
+        client_id,
+        surface_cols: 101,
+        surface_rows: 37,
+        cell_width_px: 9,
+        cell_height_px: 18,
+        pixel_mouse: true,
+        direct_graphics: false,
+        endpoint_keybindings: true,
+        mouse_capture: true,
+        surface_active: false,
+        writer,
+    });
+    let boot_id = server.client_shell_boot_id.clone();
+    server.handle_server_event(ServerEvent::ClientShellEndpointRequest {
+        view: None,
+        client_id,
+        boot_id,
+        request: Box::new(api::schema::Request {
+            id: "rename-there".into(),
+            method: Method::WorkspaceRename(api::schema::WorkspaceRenameParams {
+                workspace_id: workspace_id.clone(),
+                label: "newer".into(),
+            }),
+        }),
+    });
+    let after = server.app.session_snapshot();
+    let renamed = after
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.workspace_id == workspace_id)
+        .unwrap();
+    assert_eq!(renamed.label, "newer");
+    assert_eq!(after.focused_pane_id, before.focused_pane_id);
+    assert_eq!(
+        server.foreground_client_id, None,
+        "it looks at nothing here"
+    );
+    assert_eq!(server.effective_size, size);
+
+    // The next one may follow once this one is answered.
+    assert!(server.clients[&client_id].shell_endpoint_command_in_flight);
+    let answer = loop {
+        let event = server
+            .server_event_rx
+            .recv()
+            .await
+            .expect("the answer of the request");
+        if matches!(
+            event,
+            ServerEvent::ClientShellEndpointResponseChunkReady { .. }
+        ) {
+            break event;
+        }
+    };
+    server.handle_server_event(answer);
+    assert!(!server.clients[&client_id].shell_endpoint_command_in_flight);
+    let response = loop {
+        let message = read_server_message(control_rx.recv().expect("a message"));
+        if let ServerMessage::ClientShellEndpointResponseChunk { data, .. } = message {
+            break data;
+        }
+    };
+    let response = serde_json::from_slice::<api::schema::SuccessResponse>(&response).unwrap();
+    assert_eq!(response.id, "rename-there");
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
+async fn an_inactive_surface_is_refused_every_other_method() {
+    let mut server = test_headless_server();
+    let _input = install_focused_test_runtime(&mut server, b"");
+    let snapshot = server.app.session_snapshot();
+    let workspace_id = snapshot.focused_workspace_id.unwrap();
+    let pane_id = snapshot.focused_pane_id.unwrap();
+    let (writer, control_rx, _render_rx) = test_client_writer();
+    let client_id = 54;
+    let mut client = ClientConnection::new_with_mode(
+        ClientConnectionMode::ClientShell,
+        (80, 24),
+        crate::kitty_graphics::HostCellSize::default(),
+        1,
+        RenderEncoding::SemanticFrame,
+        Some(writer),
+    );
+    client.shell_surface_active = false;
+    server.clients.insert(client_id, client);
+    for (method, params) in [
+        (
+            "workspace.focus",
+            serde_json::json!({"workspace_id": workspace_id}),
+        ),
+        ("pane.close", serde_json::json!({"pane_id": pane_id})),
+        ("pane.split", serde_json::json!({"direction": "right"})),
+        ("tab.create", serde_json::json!({})),
+        ("worktree.list", serde_json::json!({})),
+    ] {
+        let request = serde_json::json!({"id": method, "method": method, "params": params});
+        let boot_id = server.client_shell_boot_id.clone();
+        server.handle_server_event(ServerEvent::ClientShellEndpointRequest {
+            view: None,
+            client_id,
+            boot_id,
+            request: Box::new(serde_json::from_value(request).unwrap()),
+        });
+        let ServerMessage::ClientShellEndpointResponseChunk { data, .. } =
+            read_server_message(control_rx.recv().expect("an answer"))
+        else {
+            panic!("expected an endpoint response");
+        };
+        let refusal = serde_json::from_slice::<api::schema::ErrorResponse>(&data).unwrap();
+        assert_eq!(refusal.error.code, "surface_inactive", "{method}");
+    }
+    let tabs = &server.app.state.workspaces[0].tabs;
+    assert_eq!((tabs.len(), tabs[0].layout.pane_count()), (1, 1));
+    shutdown_test_runtimes(&mut server);
+}
+
+/// A window that shows another machine must not act on whatever is focused here.
+#[test]
+fn every_inactive_surface_method_names_what_it_acts_on() {
+    let methods = crate::server::client_commands::advertised_client_shell_method_names();
+    for method in crate::protocol::endpoint::INACTIVE_SURFACE_METHODS {
+        assert!(methods.iter().any(|name| name == method), "{method}");
+        let request = serde_json::json!({"id": "1", "method": method, "params": {}});
+        let parsed = serde_json::from_value::<api::schema::Request>(request);
+        // Without a space, `pane.mark_seen` means every agent of the server.
+        assert_eq!(parsed.is_ok(), *method == "pane.mark_seen", "{method}");
+    }
+}
+
 #[tokio::test]
 async fn metadata_only_shell_is_isolated_until_surface_activation() {
     let mut server = test_headless_server();

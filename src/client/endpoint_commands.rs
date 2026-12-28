@@ -108,6 +108,16 @@ impl EndpointCommands {
             });
     }
 
+    /// The endpoints other than `active` with a command to send. An activation retires the lanes
+    /// of both its sides, so what waits there was meant for a machine that is not on screen.
+    pub(super) fn lanes_besides(&self, active: &ClientEndpointId) -> Vec<ClientEndpointId> {
+        self.lanes
+            .iter()
+            .filter(|(endpoint_id, lane)| *endpoint_id != active && !lane.queued.is_empty())
+            .map(|(endpoint_id, _)| endpoint_id.clone())
+            .collect()
+    }
+
     /// Whether `method` for `endpoint_id` is refused rather than queued: a
     /// view's structural action aims at the pane the person sees now, so it
     /// goes at once or not at all (fork issue 316, M1): behind any command

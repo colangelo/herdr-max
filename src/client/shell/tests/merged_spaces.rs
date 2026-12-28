@@ -1094,10 +1094,10 @@ fn an_older_server_shows_no_icon_and_no_menu_entry() {
 
     // Right-click each row through the real hit test. Local advertises the
     // method and offers the entry after Rename. The older server's row
-    // offers no entry: the client opens a space menu only for the active
-    // machine, so a right-click on an inactive machine's row opens none.
+    // offers no entry, neither alone nor in a menu it opens from here.
     state.set_endpoint_methods(Some(vec!["workspace.set_appearance".into()]));
-    state.set_endpoint_methods_for(&remote, Some(vec!["workspace.pin".into()]));
+    state.set_endpoint_methods_for(&remote, Some(vec!["workspace.rename".into()]));
+    state.set_endpoint_takes_inactive_methods(&remote, true);
     let right_click = |state: &mut ClientShellState, name: &str| -> Option<Vec<String>> {
         let frame = compose(state);
         let (x, y) = frame.find(name);
@@ -1131,14 +1131,8 @@ fn an_older_server_shows_no_icon_and_no_menu_entry() {
         .position(|label| label == "Rename")
         .expect("Rename");
     assert_eq!(local_menu[rename + 1], "Icon & colour...", "{local_menu:?}");
-    let older_menu = right_click(&mut state, "charlie");
-    assert!(
-        !older_menu
-            .iter()
-            .flatten()
-            .any(|label| label == "Icon & colour..."),
-        "{older_menu:?}"
-    );
+    let older_menu = right_click(&mut state, "charlie").expect("the older server's menu");
+    assert_eq!(older_menu, ["Rename"]);
 }
 
 #[test]

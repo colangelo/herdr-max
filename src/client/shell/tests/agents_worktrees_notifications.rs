@@ -258,7 +258,12 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
             restored.revision = state.snapshot.as_deref().unwrap().revision + 1;
             state.set_snapshot(Box::new(restored));
             state.config.confirm_close = confirm_close;
-            state.open_workspace_context_menu("ws_duplicate".into(), 0, 0);
+            state.open_workspace_context_menu(
+                state.active_endpoint_id.clone(),
+                "ws_duplicate".into(),
+                0,
+                0,
+            );
             let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
                 panic!("repository workspace context menu");
             };

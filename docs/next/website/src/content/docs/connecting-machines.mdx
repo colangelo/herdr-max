@@ -112,6 +112,19 @@ Local opens immediately on startup without waiting for SSH connections. Selectin
 
 When a connection is lost, the last workspace and agent state remains visible but dimmed. That is cached information, not live state. Input and navigation into those cached panes stay disabled until a fresh connection and matching screen arrive. Reconnecting never takes selection away from the machine you are using.
 
+## Act on a row of another machine
+
+Right-click a space or an agent of any machine in the sidebar. The menu opens for the machine of that row, and what you choose is done there. You stay in the pane that you have open.
+
+- **A space:** Pin, Rename, Icon & colour, Close, Mark space read, Mark all read, and Collapse or Expand for a worktree group.
+- **An agent:** Pin, Rename pane, Mark all read.
+
+"Mark all read" means all agents of that machine. Before Herdr closes a space there, it asks with the name of the machine, if `ui.confirm_close` is on.
+
+New worktree, Open worktree and Delete worktree checkout need a pane of that machine on screen, so the menu does not show them for another machine. Open the space first.
+
+An entry shows only when the other server supports it. A notice names the machine if it is away, or if its Herdr is too old to take actions from here. Update Herdr there, or open the space first. A view of a Herdr Core machine also needs to be on screen for its menu.
+
 ## Paste a picture
 
 A program on another machine cannot read the clipboard of this computer. When the open pane is on a saved machine, Herdr copies the picture there and pastes the path of that copy. This works the same in a `herdr --remote` window.

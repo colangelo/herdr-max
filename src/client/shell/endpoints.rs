@@ -255,7 +255,15 @@ impl ClientShellState {
     /// closed while dormant keeps its status and picture (fork issue 337).
     pub(crate) fn forget_endpoint_requests(&mut self, endpoint_id: &ClientEndpointId) {
         if endpoint_id == &self.active_endpoint_id {
-            let pending = self.pending_requests.keys().cloned().collect::<Vec<_>>();
+            // What went to other machines has its own lane, and its own end.
+            let pending = self
+                .pending_requests
+                .iter()
+                .filter(|(_, pending)| {
+                    !matches!(pending.kind, PendingEndpointKind::Elsewhere { .. })
+                })
+                .map(|(request_id, _)| request_id.clone())
+                .collect::<Vec<_>>();
             for request_id in pending {
                 self.cancel_endpoint_request(&request_id);
             }
@@ -644,9 +652,14 @@ impl ClientShellState {
     /// Whether the active endpoint takes the method `name`: one that
     /// advertised no list takes every baseline method.
     pub(super) fn supports_endpoint_method_name(&self, name: &str) -> bool {
+        self.endpoint_lists_method(&self.active_endpoint_id, name)
+    }
+
+    /// As [`Self::supports_endpoint_method_name`], for any endpoint.
+    pub(super) fn endpoint_lists_method(&self, endpoint_id: &ClientEndpointId, name: &str) -> bool {
         self.endpoints
             .iter()
-            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
             .and_then(|endpoint| endpoint.methods.as_ref())
             .is_none_or(|methods| methods.iter().any(|method| method == name))
     }
@@ -656,11 +669,20 @@ impl ClientShellState {
     /// no method list (an older server) is not taken to have it: an additive
     /// method is offered only when the server says so.
     pub(super) fn endpoint_advertises_additive_method(&self, name: &str) -> bool {
+        self.advertises_additive_method(&self.active_endpoint_id, name)
+    }
+
+    /// As [`Self::endpoint_advertises_additive_method`], for any endpoint.
+    pub(super) fn advertises_additive_method(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        name: &str,
+    ) -> bool {
         self.endpoints
             .iter()
-            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
             .is_some_and(|endpoint| endpoint.methods.is_some())
-            && self.supports_endpoint_method_name(name)
+            && self.endpoint_lists_method(endpoint_id, name)
     }
 
     pub(super) fn focused_tab_count(&self) -> usize {
