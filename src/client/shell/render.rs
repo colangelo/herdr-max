@@ -7,13 +7,13 @@ pub(in crate::client::shell) mod sidebar;
 #[path = "../shell/tabs.rs"]
 mod tabs;
 
-pub(super) use super::agent_sidebar::{panel_agent_ids, render_agent_panel};
+pub(super) use super::agent_sidebar::render_agent_panel;
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
 pub(super) use overlays::navigator_columns;
 #[cfg(test)]
 pub(super) use overlays::navigator_status_measure;
 pub(super) use overlays::{render_client_overlay, render_context_menu, render_global_menu};
-pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
+pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar};
 pub(super) use tabs::{
     centered_tab_scroll, max_tab_scroll, notification_text, render_tab_bar, tab_bar_status_width,
     tab_drop_indicator_x, TabBarNotification, NOTIFICATION_CHIP_MAX_WIDTH,
@@ -313,6 +313,32 @@ impl<'a> ShellRenderState<'a> {
             .and_then(|endpoint| endpoint.snapshot.as_deref())
     }
 
+    /// The lists of this draw. `shown` is the picture of a window on one machine.
+    pub(super) fn lists<'s>(
+        &self,
+        shown: Option<&'s ClientShellSnapshot>,
+        config: &'s ClientShellConfig,
+    ) -> super::list_order::Lists<'s>
+    where
+        'a: 's,
+    {
+        super::list_order::Lists {
+            endpoints: self.endpoints,
+            active_endpoint_id: self.active_endpoint_id,
+            shown,
+            config,
+            collapsed: super::list_order::CollapsedGroups::Of {
+                local: self.collapsed_groups,
+                remote: self.remote_collapsed_groups,
+            },
+            fold: if self.filter().is_some() {
+                super::agent_fold::IdleFold::Off
+            } else {
+                config.idle_fold()
+            },
+        }
+    }
+
     /// The search field while a query filters the lists: they show its results.
     pub(super) fn filter(&self) -> Option<&'a super::sidebar_search::SidebarSearch> {
         self.search.filter(|search| search.filtering())
@@ -377,11 +403,10 @@ pub(super) fn render_shell(
                 buffer,
                 layout.sidebar,
                 snapshot,
-                config,
+                state.lists(Some(snapshot), config),
                 state
                     .selected_workspace_id
                     .map(|target| target.workspace_id.as_str()),
-                state.collapsed_groups,
                 &mut hits,
             );
         } else {

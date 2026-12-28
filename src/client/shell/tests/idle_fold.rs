@@ -503,10 +503,7 @@ fn the_mobile_switcher_folds_nothing() {
     let mut state = one(SPACES);
     state.compose(44, 200).expect("mobile frame");
     assert!(state.mobile_layout_active());
-    assert_eq!(
-        state.agent_sort().fold,
-        super::super::agent_fold::IdleFold::Off
-    );
+    assert_eq!(state.lists().fold, super::super::agent_fold::IdleFold::Off);
     let mut names = Vec::new();
     for index in 0..AGENTS.len() {
         names.extend(target(&mut state, KeybindAction::FocusAgent(index)));

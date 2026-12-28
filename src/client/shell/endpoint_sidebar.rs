@@ -15,28 +15,6 @@ fn collapsed_groups_for_endpoint<'a>(
     }
 }
 
-/// Whether the spaces are drawn as one list across machines.
-fn spaces_merged(state: &ShellRenderState<'_>, config: &ClientShellConfig) -> bool {
-    state.endpoints.len() > 1
-        && config.spaces_grouping == crate::config::SpacesGroupingConfig::Merged
-}
-
-fn merged_spaces<'a>(
-    state: &ShellRenderState<'a>,
-    config: &ClientShellConfig,
-) -> super::merged_spaces::MergedSpaces<'a> {
-    super::merged_spaces::merged_space_rows(
-        state.endpoints,
-        config,
-        super::merged_spaces::CollapsedGroups {
-            local: state.collapsed_groups,
-            remote: state.remote_collapsed_groups,
-            ignore: false,
-        },
-        true,
-    )
-}
-
 /// One row of the sidebar's spaces list: a machine's status row, or a space.
 #[derive(Clone, Copy)]
 enum Row {
@@ -60,49 +38,18 @@ fn sidebar_rows(state: &ShellRenderState<'_>, config: &ClientShellConfig) -> Vec
         }));
         return rows;
     }
-    if spaces_merged(state, config) {
-        let spaces = merged_spaces(state, config);
-        rows.extend(spaces.rows.iter().map(|row| Row::Workspace {
-            endpoint: row.endpoint.endpoint_index,
-            entry: row.entry,
-        }));
-        for block in spaces.offline {
-            rows.push(Row::Endpoint(block.endpoint_index));
-            if state
-                .collapsed_endpoints
-                .contains(&block.endpoint.endpoint_id)
-            {
+    for list in state.lists(None, config).spaces() {
+        if let Some(machine) = list.machine {
+            rows.push(Row::Endpoint(machine));
+            let id = &state.endpoints[machine].endpoint_id;
+            if state.collapsed_endpoints.contains(id) {
                 continue;
             }
-            rows.extend(block.entries.into_iter().map(|entry| Row::Workspace {
-                endpoint: block.endpoint_index,
-                entry,
-            }));
         }
-        return rows;
-    }
-    let empty_groups = HashSet::new();
-    for (endpoint_index, endpoint) in state.endpoints.iter().enumerate() {
-        rows.push(Row::Endpoint(endpoint_index));
-        if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
-            continue;
-        }
-        if let Some(snapshot) = endpoint.snapshot.as_deref() {
-            let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
-                .unwrap_or(&empty_groups);
-            rows.extend(
-                super::sidebar::workspace_entries(
-                    snapshot,
-                    collapsed_groups,
-                    Some(&config.sort_motion),
-                )
-                .into_iter()
-                .map(|entry| Row::Workspace {
-                    endpoint: endpoint_index,
-                    entry,
-                }),
-            );
-        }
+        rows.extend(list.rows().into_iter().map(|row| Row::Workspace {
+            endpoint: row.machine.index,
+            entry: row.entry,
+        }));
     }
     rows
 }
@@ -118,7 +65,8 @@ pub(super) fn render_collapsed(
     super::render::render_sidebar_background(buffer, area, palette);
     let (workspace_area, divider_y, detail_area) = super::sidebar::collapsed_sidebar_sections(area);
     let rows = sidebar_rows(state, config);
-    let merged = spaces_merged(state, config);
+    let lists = state.lists(None, config);
+    let merged = lists.merged();
     let mut selected_row = None;
     let reveal = std::mem::take(state.reveal_navigation_workspace);
     if reveal {
@@ -321,14 +269,7 @@ pub(super) fn render_collapsed(
             Style::default().fg(palette.surface_dim),
         );
     }
-    super::endpoint_agents::render_collapsed(
-        buffer,
-        detail_area,
-        state.endpoints,
-        state.active_endpoint_id,
-        config,
-        hits,
-    );
+    super::endpoint_agents::render_collapsed(buffer, detail_area, &lists, hits);
     hits.sidebar_toggle = if area.is_empty() || workspace_area.width == 0 {
         Rect::default()
     } else {
@@ -373,14 +314,15 @@ pub(super) fn render_expanded(
     hits.sidebar_section_divider =
         crate::ui::sidebar_section_divider_rect(lists, state.sidebar_section_split);
     // Results are one list across the machines, under either grouping.
-    let merged = (search.is_some() && state.endpoints.len() > 1) || spaces_merged(state, config);
+    let merged =
+        (search.is_some() && state.endpoints.len() > 1) || state.lists(None, config).merged();
     let (header, header_count) = if let Some(search) = search {
         ("spaces", search.spaces().len())
     } else if merged {
-        (
-            "spaces",
-            super::merged_spaces::MergedSpaces::total(state.endpoints),
-        )
+        let snapshots = state.endpoints.iter();
+        let snapshots = snapshots.filter_map(|endpoint| endpoint.snapshot.as_deref());
+        let spaces = snapshots.map(|snapshot| snapshot.workspaces.len());
+        ("spaces", spaces.sum())
     } else {
         ("machines", state.endpoints.len())
     };
@@ -804,13 +746,11 @@ pub(super) fn render_expanded(
             }),
         );
     }
-    super::endpoint_agents::render_expanded(
+    super::agent_sidebar::render_agent_panel(
         buffer,
         detail_area,
+        &state.lists(None, config),
         active_snapshot.and_then(|snapshot| snapshot.agent_view_label.as_deref()),
-        state.endpoints,
-        state.active_endpoint_id,
-        config,
         search,
         state.agent_scroll,
         hits,

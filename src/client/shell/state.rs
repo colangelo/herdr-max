@@ -73,7 +73,9 @@ pub(crate) struct ClientShellConfig {
     pub(super) spinner_frame: u8,
     /// Bubble motion of the priority-sorted sidebar lists, advanced only by
     /// `tick_sort_motion`.
-    pub(super) sort_motion: super::sort_motion::SortMotion,
+    pub(super) sort_motion: super::list_order::SortMotion,
+    /// `ui.workspace_order`, the slots of a spaces list that sorts by state.
+    pub(super) workspace_order: crate::config::StatusOrder,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
     pub(super) sound_enabled: bool,
     pub(super) show_agent_labels_on_pane_borders: bool,
@@ -1556,21 +1558,10 @@ impl ClientShellState {
         &self,
         snapshot: &ClientShellSnapshot,
     ) -> Vec<WorkspaceEntry> {
-        let empty_collapsed_groups = HashSet::new();
-        if self.mobile_layout_active() {
-            render::workspace_entries(
-                snapshot,
-                &empty_collapsed_groups,
-                Some(&self.config.sort_motion),
-            )
-        } else {
-            render::workspace_entries(
-                snapshot,
-                self.collapsed_groups_for_endpoint(&self.active_endpoint_id)
-                    .unwrap_or(&empty_collapsed_groups),
-                Some(&self.config.sort_motion),
-            )
-        }
+        let collapsed = self
+            .collapsed_groups_for_endpoint(&self.active_endpoint_id)
+            .filter(|_| !self.mobile_layout_active());
+        super::list_order::machine_spaces(snapshot, &self.config, collapsed)
     }
 
     pub(super) fn reveal_workspace(&mut self, workspace_id: &str) {
@@ -1582,14 +1573,11 @@ impl ClientShellState {
         {
             return;
         }
-        let target = if self.merged_spaces_active() {
-            self.merged_spaces(self.mobile_layout_active())
-                .rows
-                .iter()
-                .position(|row| {
-                    row.endpoint.endpoint_id == &self.active_endpoint_id
-                        && row.workspace().workspace_id == workspace_id
-                })
+        let target = if self.lists().merged() {
+            self.lists().reachable_spaces().iter().position(|row| {
+                self.endpoints[row.machine.index].endpoint_id == self.active_endpoint_id
+                    && row.workspace().workspace_id == workspace_id
+            })
         } else {
             self.snapshot.as_deref().and_then(|snapshot| {
                 self.navigation_workspace_entries(snapshot)

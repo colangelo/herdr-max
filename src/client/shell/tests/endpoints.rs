@@ -708,15 +708,13 @@ fn agent_navigation_reveal_is_cancelled_by_another_selection() {
 fn agent_navigation_keeps_scroll_when_target_is_visible() {
     let (mut state, _) = state_with_scrollable_agents();
     let (_, endpoint_id, pane_id) = state.hits.endpoint_agents[1].clone();
-    let targets = super::super::aggregate_navigation::online_agent_targets(
-        &state.endpoints,
-        &state.active_endpoint_id,
-        state.config.agent_panel_sort,
-        Some(&state.config.sort_motion),
-    );
+    let targets = state.lists().reachable_agents();
     let index = targets
         .iter()
-        .position(|target| target.endpoint_id == endpoint_id && target.pane_id == pane_id)
+        .position(|target| {
+            state.endpoints[target.machine.index].endpoint_id == endpoint_id
+                && target.agent.pane_id == pane_id
+        })
         .unwrap();
     let scroll = state.agent_scroll;
     assert!(state.handle_endpoint_navigation(
@@ -1871,6 +1869,7 @@ fn selected_position_sort_uses_public_tab_and_pane_numbers() {
     };
 
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.config.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
     let mut selected = snapshot();
     selected.agent_view_label = Some("positions".into());
 
@@ -1919,15 +1918,16 @@ fn selected_position_sort_uses_public_tab_and_pane_numbers() {
     ];
     state.set_test_endpoint_agent_view(&ClientEndpointId::Local, Some(view));
 
-    let names = aggregate_navigation::aggregate_agent_rows(
-        &state.endpoints,
-        &state.active_endpoint_id,
-        crate::config::AgentPanelSortConfig::Priority,
-        None,
-    )
-    .into_iter()
-    .map(|row| row.agent.name.as_deref().expect("agent name"))
-    .collect::<Vec<_>>();
+    let lists = super::super::list_order::Lists {
+        shown: None,
+        ..state.lists()
+    };
+    let names = lists
+        .agents()
+        .rows
+        .into_iter()
+        .map(|row| row.agent.name.as_deref().expect("agent name"))
+        .collect::<Vec<_>>();
     assert_eq!(names, ["pane two", "pane nine", "tab nine"]);
 }
 

@@ -664,14 +664,12 @@ impl ClientShellState {
         }
 
         // The panel's own order first, then what an agent view leaves out.
-        let listed = super::aggregate_navigation::aggregate_agent_rows(
-            &self.endpoints,
-            &self.active_endpoint_id,
-            self.config.agent_sort().unfolded(),
-            Some(&self.config.sort_motion),
-        )
-        .into_iter()
-        .map(|row| (row.endpoint.endpoint_index, row.agent));
+        let lists = super::list_order::Lists {
+            fold: super::agent_fold::IdleFold::Off,
+            ..self.lists()
+        };
+        let listed = lists.agents().rows.into_iter();
+        let listed = listed.map(|row| (row.machine.index, row.agent));
         let every = self
             .endpoints
             .iter()
@@ -736,45 +734,24 @@ impl ClientShellState {
     /// drawn list first, then what a collapsed group hides. Flat, and numbered
     /// only where a jump key reaches it.
     fn search_space_entries(&self) -> Vec<(usize, WorkspaceEntry)> {
-        let no_groups = HashSet::new();
+        let lists = super::list_order::Lists {
+            collapsed: self.collapsed_groups(),
+            ..self.lists()
+        };
         let mut entries = Vec::new();
-        if self.merged_spaces_active() {
-            let spaces = self.merged_spaces(false);
-            entries.extend(
-                spaces
-                    .rows
-                    .iter()
-                    .map(|row| (row.endpoint.endpoint_index, row.entry)),
-            );
-            for block in spaces.offline {
-                entries.extend(
-                    block
-                        .entries
-                        .into_iter()
-                        .map(|entry| (block.endpoint_index, entry)),
-                );
-            }
-        } else {
-            for (index, endpoint) in self.endpoints.iter().enumerate() {
-                let Some(snapshot) = endpoint.snapshot.as_deref() else {
-                    continue;
-                };
-                let groups = self
-                    .collapsed_groups_for_endpoint(&endpoint.endpoint_id)
-                    .unwrap_or(&no_groups);
-                let reached = endpoint.endpoint_id == self.active_endpoint_id
-                    && endpoint.status == ClientEndpointStatus::Online;
-                entries.extend(
-                    render::workspace_entries(snapshot, groups, Some(&self.config.sort_motion))
-                        .into_iter()
-                        .map(|mut entry| {
-                            if !reached {
-                                entry.visible_index = WorkspaceEntry::UNNUMBERED;
-                            }
-                            (index, entry)
-                        }),
-                );
-            }
+        for list in lists.spaces() {
+            // Of the lists of one machine a key reaches that of the active one.
+            let reached = list.machine.is_none_or(|machine| {
+                let endpoint = &self.endpoints[machine];
+                endpoint.endpoint_id == self.active_endpoint_id
+                    && endpoint.status == ClientEndpointStatus::Online
+            });
+            entries.extend(list.rows().into_iter().map(|mut row| {
+                if !reached {
+                    row.entry.visible_index = WorkspaceEntry::UNNUMBERED;
+                }
+                (row.machine.index, row.entry)
+            }));
         }
         let listed = entries
             .iter()

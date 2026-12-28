@@ -47,180 +47,6 @@ pub(super) fn marker_color(rank: usize) -> Color {
     )
 }
 
-/// How the spaces of one snapshot rank against each other: a space's pin, the
-/// slot of its best agent and how recently its agents changed. A worktree group
-/// shares one rank, the best of its members.
-pub(super) struct WorkspaceRanks<'a> {
-    snapshot: &'a ClientShellSnapshot,
-    order: crate::config::StatusOrder,
-    attention: HashMap<&'a str, (u8, u64)>,
-    groups: HashMap<&'a str, (Option<u64>, u8, u64)>,
-}
-
-impl<'a> WorkspaceRanks<'a> {
-    /// `recency` is the change counter to rank ties by: the server's own
-    /// `state_change_seq` for one machine, the client's cross-machine counter
-    /// when several machines share a list.
-    pub(super) fn new(
-        snapshot: &'a ClientShellSnapshot,
-        grouped: &HashSet<&str>,
-        order: crate::config::StatusOrder,
-        recency: impl Fn(&crate::protocol::ClientShellAgent) -> u64,
-    ) -> Self {
-        // A space's slot is its best agent's; a lower slot sorts first.
-        let mut attention = HashMap::<&str, (u8, u64)>::new();
-        for agent in &snapshot.agents {
-            let entry = attention.entry(&agent.workspace_id).or_insert((u8::MAX, 0));
-            entry.0 = entry.0.min(super::state_presentation::agent_rank(
-                &order, snapshot, agent,
-            ));
-            entry.1 = entry.1.max(recency(agent));
-        }
-        let mut ranks = Self {
-            snapshot,
-            order,
-            attention,
-            groups: HashMap::new(),
-        };
-        let mut groups = HashMap::<&str, (Option<u64>, u8, u64)>::new();
-        for workspace in &snapshot.workspaces {
-            if let Some(worktree) = workspace
-                .worktree
-                .as_ref()
-                .filter(|w| grouped.contains(w.key.as_str()))
-            {
-                let entry = groups.entry(&worktree.key).or_insert((None, u8::MAX, 0));
-                if let Some(pin) = workspace_pin(snapshot, &workspace.workspace_id) {
-                    entry.0 = Some(entry.0.map_or(pin, |old| old.min(pin)));
-                }
-                let state = ranks.own(workspace);
-                entry.1 = entry.1.min(state.1);
-                entry.2 = entry.2.max(state.2);
-            }
-        }
-        ranks.groups = groups;
-        ranks
-    }
-
-    /// (pin, slot, recency) of one space on its own.
-    fn own(&self, workspace: &ClientShellWorkspace) -> (Option<u64>, u8, u64) {
-        let (state, seq) = self
-            .attention
-            .get(workspace.workspace_id.as_str())
-            .copied()
-            .unwrap_or((self.order.rank(workspace.agent_status, false), 0));
-        (
-            workspace_pin(self.snapshot, &workspace.workspace_id),
-            state,
-            seq,
-        )
-    }
-
-    /// (pin, slot, recency) of a space, or of its group when it has one.
-    pub(super) fn of(&self, workspace: &ClientShellWorkspace) -> (Option<u64>, u8, u64) {
-        workspace
-            .worktree
-            .as_ref()
-            .and_then(|w| self.groups.get(w.key.as_str()))
-            .copied()
-            .unwrap_or_else(|| self.own(workspace))
-    }
-}
-
-/// Gives each entry the rank of its pin among the machine's distinct pins.
-pub(super) fn assign_pin_ranks(snapshot: &ClientShellSnapshot, entries: &mut [WorkspaceEntry]) {
-    let mut pins = snapshot
-        .resource_facts
-        .as_ref()
-        .and_then(|f| f.workspace_pins.as_ref())
-        .map(|pins| pins.values().copied().collect::<Vec<_>>())
-        .unwrap_or_default();
-    pins.sort_unstable();
-    pins.dedup();
-    for entry in entries {
-        entry.pin_rank = workspace_pin(snapshot, &snapshot.workspaces[entry.index].workspace_id)
-            .and_then(|pin| pins.binary_search(&pin).ok());
-    }
-}
-
-/// Whether `entry` is the space `ui.sidebar.spaces.zero` names (fork issue
-/// 550): that name, pinned, and not a child of a worktree group.
-pub(super) fn is_zero(snapshot: &ClientShellSnapshot, name: &str, entry: &WorkspaceEntry) -> bool {
-    let workspace = &snapshot.workspaces[entry.index];
-    !entry.indented
-        && workspace.label == name
-        && workspace_pin(snapshot, &workspace.workspace_id).is_some()
-}
-
-/// Puts the space named `name` first, with its children, and numbers it 0. The
-/// others count from 1 as if it was not there. Runs on the drawn, numbered list.
-pub(super) fn lead_with_zero(
-    snapshot: &ClientShellSnapshot,
-    name: &str,
-    entries: &mut [WorkspaceEntry],
-) {
-    let Some(at) = entries
-        .iter()
-        .position(|entry| is_zero(snapshot, name, entry))
-    else {
-        return;
-    };
-    let children = entries[at + 1..]
-        .iter()
-        .take_while(|entry| entry.indented)
-        .count();
-    entries[..=at + children].rotate_right(children + 1);
-    first_pin(entries.iter_mut());
-    entries[0].visible_index = WorkspaceEntry::ZERO;
-    for (number, entry) in entries[1..].iter_mut().enumerate() {
-        entry.visible_index = number;
-    }
-}
-
-/// Makes the first of one machine's `entries` its first pin, so that the colours
-/// of the pin marks still run down the list.
-pub(super) fn first_pin<'a>(mut entries: impl Iterator<Item = &'a mut WorkspaceEntry>) {
-    let Some(before) = entries.next().and_then(|entry| entry.pin_rank.replace(0)) else {
-        return;
-    };
-    for rank in entries.filter_map(|entry| entry.pin_rank.as_mut()) {
-        *rank += usize::from(*rank < before);
-    }
-}
-
-pub(super) fn order_workspaces(
-    snapshot: &ClientShellSnapshot,
-    grouped: &HashSet<&str>,
-    order: crate::config::StatusOrder,
-    entries: &mut [WorkspaceEntry],
-) {
-    let priority = snapshot
-        .resource_facts
-        .as_ref()
-        .and_then(|facts| facts.workspace_sort.as_deref())
-        == Some("priority");
-    let has_pins = snapshot
-        .resource_facts
-        .as_ref()
-        .and_then(|f| f.workspace_pins.as_ref())
-        .is_some_and(|pins| !pins.is_empty());
-    if !priority && !has_pins {
-        return;
-    }
-    let ranks = WorkspaceRanks::new(snapshot, grouped, order, |agent| agent.state_change_seq);
-    // Every member of a group has one rank and the stable sort keeps its tree intact.
-    entries.sort_by_key(|entry| {
-        let rank = ranks.of(&snapshot.workspaces[entry.index]);
-        (
-            rank.0.is_none(),
-            rank.0.unwrap_or(u64::MAX),
-            if priority { rank.1 } else { 0 },
-            std::cmp::Reverse(if priority { rank.2 } else { 0 }),
-        )
-    });
-    assign_pin_ranks(snapshot, entries);
-}
-
 pub(super) fn marker_rect(rect: Rect, lead: u16, config: &ClientShellConfig) -> Option<Rect> {
     let offset =
         u16::from(config.sidebar_active_border == crate::config::SidebarActiveBorderConfig::Left)
@@ -347,7 +173,13 @@ impl ClientShellState {
 
 #[cfg(test)]
 mod tests {
+    use super::super::list_order::machine_spaces;
     use super::*;
+
+    fn default_config() -> ClientShellConfig {
+        ClientShellConfig::from_config(&Config::default())
+    }
+
     #[test]
     fn clicking_pin_marker_unpins_without_changing_focus_and_neighbor_does_nothing() {
         let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
@@ -395,7 +227,7 @@ mod tests {
             workspace_sort: Some("priority".into()),
             ..Default::default()
         });
-        let entries = render::workspace_entries(&snapshot, &HashSet::new(), None);
+        let entries = machine_spaces(&snapshot, &default_config(), None);
         assert_eq!(snapshot.workspaces[entries[0].index].workspace_id, "second");
         assert_eq!(entries[0].pin_rank, Some(0));
         assert_eq!(entries[0].visible_index, 0);
@@ -421,9 +253,8 @@ mod tests {
         });
         let mut config = Config::default();
         config.ui.sidebar.spaces.zero = Some(zero.into());
-        let motion = super::super::sort_motion::SortMotion::from_config(&config);
         let keybinds = config.keybinds();
-        render::workspace_entries(&snapshot, &HashSet::new(), Some(&motion))
+        machine_spaces(&snapshot, &ClientShellConfig::from_config(&config), None)
             .into_iter()
             .map(|entry| {
                 (
@@ -558,7 +389,7 @@ mod tests {
             workspace_pins: Some([("child".into(), 0)].into_iter().collect()),
             ..Default::default()
         });
-        let entries = render::workspace_entries(&snapshot, &HashSet::new(), None);
+        let entries = machine_spaces(&snapshot, &default_config(), None);
         assert_eq!(
             entries
                 .iter()
@@ -566,7 +397,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["parent", "child", "ws_1"]
         );
-        let entries = render::workspace_entries(&snapshot, &HashSet::from(["repo".into()]), None);
+        let entries = machine_spaces(
+            &snapshot,
+            &default_config(),
+            Some(&HashSet::from(["repo".into()])),
+        );
         assert_eq!(snapshot.workspaces[entries[0].index].workspace_id, "parent");
     }
 
@@ -602,25 +437,22 @@ mod tests {
         snapshot
     }
 
-    fn order_of(line: Option<&str>) -> crate::config::StatusOrder {
-        line.map_or_else(Default::default, |line| {
-            crate::config::StatusOrder::parse("order", line).0
-        })
+    fn ordered_config(line: Option<&str>) -> ClientShellConfig {
+        let mut config = Config::default();
+        config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+        config.ui.workspace_order = line.map(Into::into);
+        config.ui.agent_panel_order = line.map(Into::into);
+        ClientShellConfig::from_config(&config)
     }
 
     #[test]
     fn spaces_rank_by_their_best_agent_slot_in_the_order_line() {
         let snapshot = order_snapshot();
         let spaces = |line| {
-            super::super::sidebar::workspace_entries_in(
-                &snapshot,
-                &HashSet::new(),
-                None,
-                order_of(line),
-            )
-            .iter()
-            .map(|entry| snapshot.workspaces[entry.index].workspace_id.clone())
-            .collect::<Vec<_>>()
+            machine_spaces(&snapshot, &ordered_config(line), None)
+                .iter()
+                .map(|entry| snapshot.workspaces[entry.index].workspace_id.clone())
+                .collect::<Vec<_>>()
         };
         assert_eq!(spaces(None), ["block", "work", "bg"]);
         assert_eq!(spaces(Some("background, working")), ["bg", "work", "block"]);
@@ -631,15 +463,12 @@ mod tests {
     fn agents_rank_by_slot_and_an_unset_line_is_the_built_in_order() {
         let snapshot = order_snapshot();
         let panes = |line| {
-            super::super::agent_sidebar::ordered_agent_pane_ids(
-                &snapshot,
-                super::super::agent_sidebar::AgentSort {
-                    mode: crate::config::AgentPanelSortConfig::Priority,
-                    order: order_of(line),
-                    fold: Default::default(),
-                },
-                None,
-            )
+            let mut state = ClientShellState::new(ordered_config(line));
+            state.set_snapshot(Box::new(snapshot.clone()));
+            let agents = state.lists().agents().rows.into_iter();
+            agents
+                .map(|row| row.agent.pane_id.clone())
+                .collect::<Vec<_>>()
         };
         assert_eq!(panes(None), ["p_block", "p_work", "p_bg"]);
         assert_eq!(

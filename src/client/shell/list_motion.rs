@@ -240,16 +240,6 @@ impl<K: Eq + Hash + Clone> ListMotion<K> {
             None => earliest_release,
         })
     }
-
-    /// Forgets all motion state; the next tick snaps to the target order.
-    /// Used when motion is disabled or the list leaves priority sort.
-    pub(crate) fn reset(&mut self) {
-        self.display.clear();
-        self.diverged_since.clear();
-        self.next_step_at = None;
-        self.steps_taken = 0;
-        self.target.clear();
-    }
 }
 
 #[cfg(test)]
@@ -543,20 +533,6 @@ mod tests {
         tick(&mut motion, t0, &target);
         let settled = t0 + TIMING.settle;
         assert_eq!(tick(&mut motion, settled, &target), keys(&["b", "a"]));
-        assert_eq!(motion.next_due(TIMING), None);
-    }
-
-    #[test]
-    fn reset_snaps_to_target() {
-        let mut motion = ListMotion::default();
-        let t0 = Instant::now();
-        tick(&mut motion, t0, &["a", "b", "c"]);
-        tick(&mut motion, t0, &["c", "a", "b"]);
-        motion.reset();
-        assert_eq!(
-            tick(&mut motion, t0, &["c", "a", "b"]),
-            keys(&["c", "a", "b"])
-        );
         assert_eq!(motion.next_due(TIMING), None);
     }
 

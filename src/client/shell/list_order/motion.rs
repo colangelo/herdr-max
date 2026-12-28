@@ -1,0 +1,311 @@
+//! Bubble motion for the lists that sort by state (`ui.sort_motion*`).
+//!
+//! Fork-only cosmetic: a re-sorted row holds its place for the settle delay,
+//! then travels one slot per step instead of teleporting. Motion is client
+//! state, with one engine per list that shows. The engines advance only in
+//! [`ClientShellState::tick_sort_motion`]; every reader goes through the pure
+//! [`SortMotion::project`], so all agree on one order between ticks. A tick
+//! never touches the endpoint: it only asks the client to recompose its chrome.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use crate::client::shell::list_motion::{ListMotion, ListMotionEasing, ListMotionTiming};
+use crate::client::shell::ClientShellState;
+use crate::config::Config;
+
+/// One list on the screen.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::client::shell) enum ListKey {
+    Agents,
+    /// The spaces of all machines in one list.
+    Spaces,
+    /// The spaces of the server with this boot id.
+    SpacesOf(String),
+}
+
+/// A row that moves: a boot id with an agent or a space of that server. A
+/// worktree group moves as one.
+pub(super) type RowKey = (String, String);
+
+/// The rows of a list in sorted order.
+pub(super) type Target = (ListKey, Vec<RowKey>);
+
+#[derive(Debug, Default)]
+pub(crate) struct SortMotion {
+    /// `None` when `ui.sort_motion = "instant"`: lists re-sort at once.
+    timing: Option<ListMotionTiming>,
+    pub(super) engines: HashMap<ListKey, ListMotion<RowKey>>,
+    /// When the next step is due, for the client timer.
+    pub(in crate::client::shell) deadline: Option<Instant>,
+}
+
+fn timing_from_config(config: &Config) -> Option<ListMotionTiming> {
+    (config.ui.sort_motion == crate::config::SortMotionConfig::Bubble).then(|| ListMotionTiming {
+        settle: Duration::from_millis(config.ui.sort_motion_settle_ms),
+        step: Duration::from_millis(config.ui.sort_motion_step_ms.max(1)),
+        easing: match config.ui.sort_motion_easing {
+            crate::config::SortMotionEasingConfig::Linear => ListMotionEasing::Linear,
+            crate::config::SortMotionEasingConfig::Bubble => ListMotionEasing::Bubble,
+        },
+    })
+}
+
+impl SortMotion {
+    pub(in crate::client::shell) fn from_config(config: &Config) -> Self {
+        Self {
+            timing: timing_from_config(config),
+            ..Self::default()
+        }
+    }
+
+    /// Switching to `instant` drops every engine, so the lists snap to their
+    /// sorted order; a timing change keeps rows already in flight.
+    pub(in crate::client::shell) fn apply_live_config(&mut self, config: &Config) {
+        match timing_from_config(config) {
+            Some(timing) => self.timing = Some(timing),
+            None => *self = Self::default(),
+        }
+    }
+
+    pub(super) fn is_on(&self) -> bool {
+        self.timing.is_some()
+    }
+
+    /// The sorted `rows` of a list in motion, in the order they are drawn now.
+    pub(super) fn project<T>(
+        &self,
+        list: &ListKey,
+        rows: Vec<T>,
+        key: impl Fn(&T) -> RowKey,
+    ) -> Vec<T> {
+        let still = ListMotion::default();
+        let engine = self.engines.get(list).unwrap_or(&still);
+        let target = rows.iter().map(key).collect::<Vec<_>>();
+        let order = engine.project(&target);
+        if order == target {
+            return rows;
+        }
+        let mut rows = rows.into_iter().map(Some).collect::<Vec<_>>();
+        order
+            .iter()
+            .filter_map(|key| {
+                let position = target.iter().position(|other| other == key)?;
+                rows[position].take()
+            })
+            .collect()
+    }
+
+    /// Moves every list one step toward its target. A list that is not in
+    /// `targets` does not show in motion, and loses its engine.
+    fn advance(&mut self, now: Instant, timing: ListMotionTiming, targets: &[Target]) -> bool {
+        self.engines
+            .retain(|list, _| targets.iter().any(|(target, _)| target == list));
+        self.deadline = None;
+        let mut changed = false;
+        for (list, target) in targets {
+            let engine = self.engines.entry(list.clone()).or_default();
+            let before = engine.project(target);
+            changed |= engine.tick(now, target, timing) != before.as_slice();
+            self.deadline = [self.deadline, engine.next_due(timing)]
+                .into_iter()
+                .flatten()
+                .min();
+        }
+        changed
+    }
+}
+
+impl ClientShellState {
+    /// Advances the lists of the sidebar toward their sorted order. Returns true
+    /// when a displayed order moved and the chrome needs recomposing. The client
+    /// loop calls this on each timer wake, so a new sort order starts its settle
+    /// delay within one wake; the only mutation point for motion.
+    pub(crate) fn tick_sort_motion(&mut self, now: Instant) -> bool {
+        let Some(timing) = self.config.sort_motion.timing else {
+            return false;
+        };
+        let lists = self.lists();
+        let mut targets = lists.spaces_targets();
+        targets.extend(lists.agents_target());
+        self.config.sort_motion.advance(now, timing, &targets)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::*;
+    use super::*;
+    use crate::api::schema::AgentStatus;
+
+    const SETTLE: Duration = Duration::from_millis(2000);
+    const STEP: Duration = Duration::from_millis(150);
+
+    /// ws_1, then "a", then the worktree group "repo" (parent + child), all
+    /// idle, under the endpoint's priority space sort.
+    fn spaces() -> ClientShellSnapshot {
+        let mut snapshot = super::super::super::tests::snapshot();
+        let mut a = snapshot.workspaces[0].clone();
+        a.workspace_id = "a".into();
+        let mut parent = a.clone();
+        parent.workspace_id = "parent".into();
+        parent.worktree = Some(crate::protocol::ClientShellWorktree {
+            key: "repo".into(),
+            label: "repo".into(),
+            is_linked_worktree: false,
+        });
+        let mut child = parent.clone();
+        child.workspace_id = "child".into();
+        child.worktree.as_mut().unwrap().is_linked_worktree = true;
+        snapshot.workspaces.extend([a, parent, child]);
+        for workspace in &mut snapshot.workspaces {
+            workspace.agent_status = AgentStatus::Idle;
+        }
+        snapshot.resource_facts = Some(crate::protocol::ClientShellResourceFacts {
+            workspace_sort: Some("priority".into()),
+            ..Default::default()
+        });
+        snapshot
+    }
+
+    fn with_status(
+        mut snapshot: ClientShellSnapshot,
+        id: &str,
+        status: AgentStatus,
+    ) -> ClientShellSnapshot {
+        snapshot.revision += 1;
+        for workspace in &mut snapshot.workspaces {
+            if workspace.workspace_id == id {
+                workspace.agent_status = status;
+            }
+        }
+        snapshot
+    }
+
+    fn drawn_spaces(state: &ClientShellState) -> Vec<String> {
+        let snapshot = state.snapshot.as_deref().unwrap();
+        state
+            .navigation_workspace_entries(snapshot)
+            .iter()
+            .map(|entry| snapshot.workspaces[entry.index].workspace_id.clone())
+            .collect()
+    }
+
+    fn agent(pane: &str, status: &str) -> crate::protocol::ClientShellAgent {
+        serde_json::from_value(serde_json::json!({
+            "pane_id":pane,"workspace_id":"ws_1","tab_id":"tab_1","name":null,"display_agent":null,"agent":null,"title":null,
+            "terminal_title":null,"terminal_title_stripped":null,"agent_status":status,"state_change_seq":0,"state_labels":[],"tokens":[],"focused":false
+        }))
+        .unwrap()
+    }
+
+    fn drawn_agents(state: &ClientShellState) -> Vec<String> {
+        let agents = state.lists().agents().rows.into_iter();
+        agents.map(|row| row.agent.pane_id.clone()).collect()
+    }
+
+    #[test]
+    fn a_resorted_space_holds_then_bubbles_one_unit_per_step_with_its_group_whole() {
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.set_snapshot(Box::new(spaces()));
+        let t0 = Instant::now();
+        assert!(!state.tick_sort_motion(t0));
+        assert_eq!(drawn_spaces(&state), ["ws_1", "a", "parent", "child"]);
+        assert_eq!(state.config.sort_motion.deadline, None);
+
+        // The linked worktree blocks: the whole group sorts to the top.
+        state.set_snapshot(Box::new(with_status(
+            spaces(),
+            "child",
+            AgentStatus::Blocked,
+        )));
+        assert_eq!(drawn_spaces(&state), ["ws_1", "a", "parent", "child"]);
+        assert!(!state.tick_sort_motion(t0));
+        assert_eq!(drawn_spaces(&state), ["ws_1", "a", "parent", "child"]);
+        assert_eq!(state.config.sort_motion.deadline, Some(t0 + SETTLE));
+        assert!(state.timer_delay(t0) <= Duration::from_millis(100));
+
+        assert!(!state.tick_sort_motion(t0 + SETTLE / 2));
+        assert!(state.tick_sort_motion(t0 + SETTLE));
+        assert_eq!(drawn_spaces(&state), ["ws_1", "parent", "child", "a"]);
+        assert_eq!(state.config.sort_motion.deadline, Some(t0 + SETTLE + STEP));
+        assert!(!state.tick_sort_motion(t0 + SETTLE + STEP / 2));
+        assert!(state.tick_sort_motion(t0 + SETTLE + STEP));
+        assert_eq!(drawn_spaces(&state), ["parent", "child", "ws_1", "a"]);
+        assert_eq!(state.config.sort_motion.deadline, None);
+        let snapshot = state.snapshot.as_deref().unwrap();
+        let entries = state.navigation_workspace_entries(snapshot);
+        assert_eq!(
+            entries.iter().map(|e| e.visible_index).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn instant_motion_manual_sort_and_reload_to_instant_resort_at_once() {
+        let mut config = Config::default();
+        config.ui.sort_motion = crate::config::SortMotionConfig::Instant;
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        state.set_snapshot(Box::new(spaces()));
+        let t0 = Instant::now();
+        assert!(!state.tick_sort_motion(t0));
+        state.set_snapshot(Box::new(with_status(spaces(), "a", AgentStatus::Blocked)));
+        assert!(!state.tick_sort_motion(t0));
+        assert_eq!(drawn_spaces(&state)[0], "a");
+        assert_eq!(state.config.sort_motion.deadline, None);
+
+        // Manual space order never animates and drops its engine.
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut manual = spaces();
+        manual.resource_facts = None;
+        state.set_snapshot(Box::new(manual.clone()));
+        assert!(!state.tick_sort_motion(t0));
+        assert!(state.config.sort_motion.engines.is_empty());
+
+        // Bubble in flight, then a reload to instant snaps to the target.
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.set_snapshot(Box::new(spaces()));
+        state.tick_sort_motion(t0);
+        state.set_snapshot(Box::new(with_status(spaces(), "a", AgentStatus::Blocked)));
+        state.tick_sort_motion(t0);
+        assert_eq!(drawn_spaces(&state)[0], "ws_1");
+        state.config.apply_live_config(&config, &[], &[]);
+        assert_eq!(drawn_spaces(&state)[0], "a");
+        assert_eq!(state.config.sort_motion.deadline, None);
+        assert!(!state.tick_sort_motion(t0 + SETTLE));
+    }
+
+    #[test]
+    fn agent_panel_jump_order_follows_the_drawn_motion_order() {
+        let mut config = Config::default();
+        config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        let mut snapshot = super::super::super::tests::snapshot();
+        snapshot.agents = vec![agent("pane_1", "idle"), agent("pane_2", "idle")];
+        state.set_snapshot(Box::new(snapshot.clone()));
+        let t0 = Instant::now();
+        assert!(!state.tick_sort_motion(t0));
+        assert_eq!(drawn_agents(&state), ["pane_1", "pane_2"]);
+
+        snapshot.revision += 1;
+        snapshot.agents[1] = agent("pane_2", "blocked");
+        state.set_snapshot(Box::new(snapshot));
+        assert!(!state.tick_sort_motion(t0));
+        assert_eq!(drawn_agents(&state), ["pane_1", "pane_2"]);
+        let rows = state.lists().agents().rows;
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.agent.pane_id.as_str(), row.jump_index))
+                .collect::<Vec<_>>(),
+            [("pane_1", 0), ("pane_2", 1)]
+        );
+        assert!(state.tick_sort_motion(t0 + SETTLE));
+        assert_eq!(drawn_agents(&state), ["pane_2", "pane_1"]);
+        assert_eq!(state.config.sort_motion.deadline, None);
+
+        // Leaving priority sort drops the engine and the panel follows its own order.
+        state.config.agent_panel_sort = crate::config::AgentPanelSortConfig::Spaces;
+        assert!(!state.tick_sort_motion(t0 + SETTLE + STEP));
+        assert!(state.config.sort_motion.engines.is_empty());
+    }
+}

@@ -16,7 +16,10 @@ pub(crate) struct ClientShellEndpoint {
     pub(crate) snapshot: Option<Box<ClientShellSnapshot>>,
     /// Connection generation that produced `snapshot`. `None` is reserved for local tests.
     pub(crate) snapshot_generation: Option<u64>,
-    pub(crate) agent_recency: HashMap<String, u64>,
+    /// When this window saw each change of an agent: the server's number of the
+    /// change against a counter of this window. A change from before the first
+    /// snapshot is not in it, because nothing says when it was.
+    pub(crate) changes_seen: HashMap<u64, u64>,
     pub(super) agent_presentation: super::endpoint_agent_state::EndpointAgentPresentation,
     pub(crate) agent_view_projection: Option<ClientEndpointAgentViewProjection>,
     pending_agent_view_projection: Option<ClientEndpointAgentViewProjection>,
@@ -75,8 +78,8 @@ impl ClientShellState {
                 ),
                 snapshot: previous.and_then(|endpoint| endpoint.snapshot.clone()),
                 snapshot_generation: previous.and_then(|endpoint| endpoint.snapshot_generation),
-                agent_recency: previous
-                    .map(|endpoint| endpoint.agent_recency.clone())
+                changes_seen: previous
+                    .map(|endpoint| endpoint.changes_seen.clone())
                     .unwrap_or_default(),
                 agent_presentation: previous
                     .map(|endpoint| endpoint.agent_presentation.clone())
@@ -171,7 +174,7 @@ impl ClientShellState {
             endpoint.snapshot = None;
             endpoint.snapshot_generation = None;
             endpoint.methods = None;
-            endpoint.agent_recency.clear();
+            endpoint.changes_seen.clear();
             endpoint.agent_presentation = Default::default();
             endpoint.agent_view_projection = None;
             endpoint.pending_agent_view_projection = None;
@@ -662,6 +665,36 @@ impl ClientShellState {
         self.cache_endpoint_snapshot_with_surface(endpoint_id, Some(generation), snapshot, false);
     }
 
+    /// The changes that this window saw, with those that `snapshot` adds. A server
+    /// counts its changes up, so they keep their order.
+    fn changes_seen(&self, index: usize, snapshot: &ClientShellSnapshot) -> HashMap<u64, u64> {
+        let endpoint = &self.endpoints[index];
+        let previous = endpoint.snapshot.as_deref();
+        let Some(previous) = previous.filter(|previous| previous.boot_id == snapshot.boot_id)
+        else {
+            return HashMap::new();
+        };
+        let changes = |snapshot: &ClientShellSnapshot| {
+            let agents = snapshot.agents.iter();
+            let changes = agents.map(|agent| agent.state_change_seq);
+            changes.collect::<std::collections::BTreeSet<_>>()
+        };
+        let known = changes(previous).last().copied().unwrap_or_default();
+        let endpoints = self.endpoints.iter();
+        let seen = endpoints.flat_map(|endpoint| endpoint.changes_seen.values());
+        let mut last = seen.copied().max().unwrap_or_default();
+        let mut all = HashMap::new();
+        for change in changes(snapshot) {
+            if change > known {
+                last += 1;
+                all.insert(change, last);
+            } else if let Some(seen) = endpoint.changes_seen.get(&change) {
+                all.insert(change, *seen);
+            }
+        }
+        all
+    }
+
     fn cache_endpoint_snapshot_with_surface(
         &mut self,
         endpoint_id: &ClientEndpointId,
@@ -709,39 +742,9 @@ impl ClientShellState {
                 .agent_presentation
                 .acknowledge_surface(&mut snapshot, surface, self.outer_focused);
         }
-        let previous = self.endpoints[index].snapshot.as_deref();
-        let mut next_recency = self
-            .endpoints
-            .iter()
-            .flat_map(|endpoint| endpoint.agent_recency.values())
-            .copied()
-            .max()
-            .unwrap_or_default();
-        let mut agents = snapshot.agents.iter().collect::<Vec<_>>();
-        agents.sort_by_key(|agent| agent.state_change_seq);
-        let mut recency = self.endpoints[index].agent_recency.clone();
-        for agent in agents {
-            let changed = previous
-                .and_then(|snapshot| {
-                    snapshot
-                        .agents
-                        .iter()
-                        .find(|previous| previous.pane_id == agent.pane_id)
-                })
-                .is_none_or(|previous| previous.state_change_seq != agent.state_change_seq);
-            if changed {
-                next_recency = next_recency.saturating_add(1);
-                recency.insert(agent.pane_id.clone(), next_recency);
-            }
-        }
-        recency.retain(|pane_id, _| {
-            snapshot
-                .agents
-                .iter()
-                .any(|agent| &agent.pane_id == pane_id)
-        });
+        let changes_seen = self.changes_seen(index, &snapshot);
         let endpoint = &mut self.endpoints[index];
-        endpoint.agent_recency = recency;
+        endpoint.changes_seen = changes_seen;
         endpoint.snapshot_generation = generation;
         endpoint.snapshot = Some(snapshot);
         let pending_matches =
@@ -858,7 +861,7 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         status: ClientEndpointStatus::Online,
         snapshot: None,
         snapshot_generation: None,
-        agent_recency: HashMap::new(),
+        changes_seen: HashMap::new(),
         agent_presentation: Default::default(),
         agent_view_projection: None,
         pending_agent_view_projection: None,

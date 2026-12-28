@@ -303,12 +303,14 @@ impl ClientShellState {
 
     /// The space `prefix+0` goes to.
     pub(super) fn zero_space(&self) -> Option<Space> {
-        if self.merged_spaces_active() {
-            return self
-                .merged_space_targets(self.mobile_layout_active())
-                .into_iter()
-                .find(|target| target.number == WorkspaceEntry::ZERO)
-                .map(|target| (target.endpoint_id, target.workspace_id));
+        if self.lists().merged() {
+            let mut rows = self.lists().reachable_spaces().into_iter();
+            let zero = rows.find(|row| row.entry.visible_index == WorkspaceEntry::ZERO)?;
+            let endpoint = &self.endpoints[zero.machine.index];
+            return Some((
+                endpoint.endpoint_id.clone(),
+                zero.workspace().workspace_id.clone(),
+            ));
         }
         let snapshot = self.snapshot.as_deref()?;
         let entry = self

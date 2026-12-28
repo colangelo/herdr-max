@@ -1244,27 +1244,19 @@ impl ClientShellState {
 
         match action {
             KeybindAction::FocusAgent(index) => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
-                    snapshot,
-                    self.agent_sort(),
-                    Some(&self.config.sort_motion),
-                );
+                let agents = self.lists().agents().rows;
                 Some(Method::PaneFocus(PaneTarget {
-                    pane_id: agents.get(index)?.clone(),
+                    pane_id: agents.get(index)?.agent.pane_id.clone(),
                 }))
             }
             KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
-                let panel = super::agent_sidebar::panel_agent_ids(
-                    snapshot,
-                    self.agent_sort(),
-                    Some(&self.config.sort_motion),
-                );
+                let panel = self.lists().agents();
                 let agents = &panel.rows;
                 if agents.is_empty() {
                     return None;
                 }
-                let current = agents.iter().position(|pane_id| {
-                    Some(pane_id.as_str()) == snapshot.focused_pane_id.as_deref()
+                let current = agents.iter().position(|row| {
+                    Some(row.agent.pane_id.as_str()) == snapshot.focused_pane_id.as_deref()
                 });
                 let next = match (current, action) {
                     (Some(current), KeybindAction::PreviousAgent) => {
@@ -1275,14 +1267,15 @@ impl ClientShellState {
                     (None, KeybindAction::NextAgent) => 0,
                     _ => unreachable!("relative agent action"),
                 };
-                let pane_id = agents[next].clone();
+                let pane_id = agents[next].agent.pane_id.clone();
+                let entry = panel.entry_of(next);
                 if !self
                     .hits
                     .agents
                     .iter()
                     .any(|(_, visible_pane_id)| visible_pane_id == &pane_id)
                 {
-                    self.agent_scroll = panel.entry_of(next).min(self.hits.agent_max_scroll);
+                    self.agent_scroll = entry.min(self.hits.agent_max_scroll);
                 }
                 Some(Method::PaneFocus(PaneTarget { pane_id }))
             }

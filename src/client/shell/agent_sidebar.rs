@@ -8,7 +8,8 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 
-use super::agent_fold::{IdleFold, IdleLine, PanelRows};
+use super::agent_fold::{IdleLine, PanelRows};
+use super::list_order::{Lists, Machine};
 use super::state_presentation::Background;
 use super::*;
 
@@ -18,6 +19,8 @@ pub(super) struct AgentRow {
     pub(super) background: Background,
     pub(super) jump_index: usize,
     pub(super) pin_rank: Option<usize>,
+    pub(super) endpoint_id: ClientEndpointId,
+    online: bool,
     pub(super) pane_id: String,
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) focused: bool,
@@ -25,55 +28,8 @@ pub(super) struct AgentRow {
 }
 
 impl AgentRow {
-    /// The row of an agent that no jump key reaches.
-    pub(super) fn unnumbered(self) -> Self {
-        Self {
-            jump_index: WorkspaceEntry::UNNUMBERED,
-            ..self
-        }
-    }
-
     pub(super) fn bar_state(&self) -> Option<super::sidebar_bars::BarState> {
         super::sidebar_bars::BarState::of(self.status, self.background)
-    }
-}
-
-/// How the agent panel sorts: the mode, under `priority` the slot order of
-/// `ui.agent_panel_order`, and what it does with idle agents.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct AgentSort {
-    pub(super) mode: crate::config::AgentPanelSortConfig,
-    pub(super) order: crate::config::StatusOrder,
-    pub(super) fold: IdleFold,
-}
-
-impl AgentSort {
-    /// The same order with every agent in the list.
-    pub(super) fn unfolded(self) -> Self {
-        Self {
-            fold: IdleFold::Off,
-            ..self
-        }
-    }
-}
-
-impl From<crate::config::AgentPanelSortConfig> for AgentSort {
-    fn from(mode: crate::config::AgentPanelSortConfig) -> Self {
-        Self {
-            mode,
-            order: crate::config::StatusOrder::default(),
-            fold: IdleFold::Off,
-        }
-    }
-}
-
-impl ClientShellConfig {
-    pub(super) fn agent_sort(&self) -> AgentSort {
-        AgentSort {
-            mode: self.agent_panel_sort,
-            order: self.agent_panel_order,
-            fold: self.idle_fold(),
-        }
     }
 }
 
@@ -96,117 +52,24 @@ pub(super) fn agent_edge_item(
     item
 }
 
-/// The agents that show in the panel of one machine, in drawn order: see
-/// [`panel_agent_ids`].
-pub(super) fn ordered_agent_pane_ids(
-    snapshot: &ClientShellSnapshot,
-    sort: impl Into<AgentSort>,
-    motion: Option<&super::sort_motion::SortMotion>,
-) -> Vec<String> {
-    panel_agent_ids(snapshot, sort, motion).rows
-}
-
-/// The agent panel of one machine as it is drawn. `motion` applies the
-/// bubble-motion projection to a priority sort; pass `None` only for the sorted
-/// target itself.
-pub(super) fn panel_agent_ids(
-    snapshot: &ClientShellSnapshot,
-    sort: impl Into<AgentSort>,
-    motion: Option<&super::sort_motion::SortMotion>,
-) -> PanelRows<String> {
-    let sort = sort.into();
-    let mut ids = if snapshot.agent_view_label.is_some() {
-        snapshot
-            .agent_order
-            .iter()
-            .filter(|id| snapshot.agents.iter().any(|agent| &agent.pane_id == *id))
-            .cloned()
-            .collect::<Vec<_>>()
-    } else {
-        let mut agents = snapshot.agents.iter().collect::<Vec<_>>();
-        if sort.mode == crate::config::AgentPanelSortConfig::Priority {
-            agents.sort_by_cached_key(|agent| {
-                (
-                    super::state_presentation::agent_rank(&sort.order, snapshot, agent),
-                    std::cmp::Reverse(agent.state_change_seq),
-                )
-            });
-        }
-        agents
-            .into_iter()
-            .map(|agent| agent.pane_id.clone())
-            .collect()
-    };
-    if snapshot
-        .resource_facts
-        .as_ref()
-        .and_then(|f| f.pane_pins.as_ref())
-        .is_some_and(|pins| !pins.is_empty())
-    {
-        ids.sort_by_key(|id| {
-            let pin = super::pins::pane_pin(snapshot, id);
-            (pin.is_none(), pin.unwrap_or(u64::MAX))
-        });
-    }
-    let agent = |id: &String| snapshot.agents.iter().find(|agent| &agent.pane_id == id);
-    super::agent_fold::visible_rows(
-        ids,
-        sort.fold,
-        |id| agent(id).is_some_and(|agent| super::agent_fold::is_idle(snapshot, agent)),
-        |id| agent(id).is_some_and(|agent| agent.focused),
-        |ids| match motion {
-            Some(motion) if sort.mode == crate::config::AgentPanelSortConfig::Priority => {
-                motion.project_agents(&snapshot.boot_id, ids)
-            }
-            _ => ids,
-        },
-    )
-}
-
 pub(super) fn render_agent_panel(
     buffer: &mut Buffer,
     area: Rect,
-    snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
-    active_endpoint_id: &ClientEndpointId,
+    lists: &Lists<'_>,
+    agent_view_label: Option<&str>,
     search: Option<&super::sidebar_search::SidebarSearch>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
+    let config = lists.config;
     let selected = |row: &AgentRow| {
-        search.is_some_and(|search| search.selects_pane(active_endpoint_id, &row.pane_id))
+        search.is_some_and(|search| search.selects_pane(&row.endpoint_id, &row.pane_id))
     };
-    let sort = config.agent_sort();
-    let mut panel = agent_rows(
-        snapshot,
-        config,
-        if search.is_some() {
-            sort.unfolded()
-        } else {
-            sort
-        },
-    );
-    if let Some(search) = search {
-        let reserve_space_icon = super::sidebar::has_space_appearance(snapshot);
-        let mut listed = panel
-            .rows
-            .into_iter()
-            .map(|row| (row.pane_id.clone(), row))
-            .collect::<HashMap<_, _>>();
-        panel.rows = search
-            .agents()
-            .filter_map(|(_, pane_id)| {
-                listed.remove(pane_id).or_else(|| {
-                    agent_row(snapshot, pane_id, config, None, reserve_space_icon)
-                        .map(AgentRow::unnumbered)
-                })
-            })
-            .collect();
-    }
+    let panel = agent_rows(lists, search);
     if !render_agent_panel_header(
         buffer,
         area,
-        snapshot.agent_view_label.as_deref(),
+        agent_view_label,
         AgentCounts::of(&panel, AgentRow::bar_state),
         config,
         hits,
@@ -223,10 +86,7 @@ pub(super) fn render_agent_panel(
             idle_line: panel.line,
             empty_message: match search {
                 Some(_) => Some(super::sidebar_search::NO_MATCH),
-                None => snapshot
-                    .agent_view_label
-                    .as_ref()
-                    .map(|_| " no matching agents"),
+                None => agent_view_label.map(|_| " no matching agents"),
             },
             reveal: match search {
                 Some(search) => rows.iter().position(selected).filter(|_| search.reveals()),
@@ -243,18 +103,6 @@ pub(super) fn render_agent_panel(
         |row| agent_edge_item(row, config),
         |row| row.focused || selected(row),
         |buffer, rect, row, hits| {
-            if row.pin_rank.is_some() {
-                if let Some(marker) = super::pins::marker_rect(rect, 1, config) {
-                    hits.pin_markers.push((
-                        marker,
-                        ClientEndpointId::Local,
-                        crate::api::schema::Method::AgentUnpin(crate::api::schema::AgentTarget {
-                            target: row.pane_id.clone(),
-                        }),
-                    ));
-                }
-            }
-            hits.agents.push((rect, row.pane_id.clone()));
             render_agent_row(buffer, rect, row, config);
             if search.is_some() {
                 super::sidebar_search::mark_agent_result(
@@ -265,18 +113,43 @@ pub(super) fn render_agent_panel(
                     &config.palette,
                 );
             }
+            if row.online && row.pin_rank.is_some() {
+                if let Some(marker) = super::pins::marker_rect(rect, 1, config) {
+                    hits.pin_markers.push((
+                        marker,
+                        row.endpoint_id.clone(),
+                        crate::api::schema::Method::AgentUnpin(crate::api::schema::AgentTarget {
+                            target: row.pane_id.clone(),
+                        }),
+                    ));
+                }
+            }
+            if !row.online {
+                buffer.set_style(
+                    rect,
+                    Style::default()
+                        .fg(config.palette.overlay0)
+                        .add_modifier(Modifier::DIM),
+                );
+            }
+            if lists.shown.is_some() {
+                hits.agents.push((rect, row.pane_id.clone()));
+            } else {
+                hits.endpoint_agents
+                    .push((rect, row.endpoint_id.clone(), row.pane_id.clone()));
+            }
         },
     );
 }
 
 /// The agents of the panel by state, the ones the idle line hides too.
-pub(super) struct AgentCounts {
+struct AgentCounts {
     total: usize,
     states: super::sidebar_bars::StateCounts,
 }
 
 impl AgentCounts {
-    pub(super) fn of<T>(
+    fn of<T>(
         panel: &PanelRows<T>,
         state: impl Fn(&T) -> Option<super::sidebar_bars::BarState>,
     ) -> Self {
@@ -288,7 +161,7 @@ impl AgentCounts {
     }
 }
 
-pub(super) fn render_agent_panel_header(
+fn render_agent_panel_header(
     buffer: &mut Buffer,
     area: Rect,
     agent_view_label: Option<&str>,
@@ -395,11 +268,11 @@ pub(super) fn render_agent_panel_header(
 }
 
 /// What a draw of the agent list depends on besides its rows.
-pub(super) struct AgentListView<'a> {
-    pub(super) idle_line: Option<IdleLine>,
-    pub(super) empty_message: Option<&'a str>,
+struct AgentListView<'a> {
+    idle_line: Option<IdleLine>,
+    empty_message: Option<&'a str>,
     /// The row to scroll into view.
-    pub(super) reveal: Option<usize>,
+    reveal: Option<usize>,
 }
 
 /// One entry of the agent list.
@@ -408,7 +281,7 @@ enum PanelEntry<'a, T> {
     Idle(IdleLine),
 }
 
-pub(super) fn render_agent_list<T>(
+fn render_agent_list<T>(
     buffer: &mut Buffer,
     area: Rect,
     rows: &[T],
@@ -544,36 +417,70 @@ pub(super) fn render_agent_list<T>(
     }
 }
 
+/// The rows of the panel, or `search`'s results in its order. A result keeps
+/// the jump number of its row in the panel, and has none when the panel leaves
+/// it out or its machine is not online.
 pub(super) fn agent_rows(
-    snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
-    sort: AgentSort,
+    lists: &Lists<'_>,
+    search: Option<&super::sidebar_search::SidebarSearch>,
 ) -> PanelRows<AgentRow> {
-    let mut pin_rank = 0;
-    let mut jump_indices = 0..;
-    let reserve_space_icon = super::sidebar::has_space_appearance(snapshot);
-    panel_agent_ids(snapshot, sort, Some(&config.sort_motion)).filter_map(|pane_id| {
-        let jump_index = jump_indices.next()?;
-        let mut row = agent_row(snapshot, &pane_id, config, None, reserve_space_icon)?;
-        row.jump_index = jump_index;
-        if super::pins::pane_pin(snapshot, &row.pane_id).is_some() {
-            row.pin_rank = Some(pin_rank);
-            pin_rank += 1;
-        }
-        Some(row)
-    })
+    // One list: every `space_icon` slot is kept when any machine has a space with
+    // an appearance, so the names stay in one column.
+    let reserve_space_icon = lists
+        .machines()
+        .any(|machine| super::sidebar::has_space_appearance(machine.snapshot));
+    let mut panel = lists.agents().filter_map(|listed| {
+        let row = agent_row(
+            lists,
+            listed.machine,
+            &listed.agent.pane_id,
+            reserve_space_icon,
+        )?;
+        Some(AgentRow {
+            jump_index: listed.jump_index,
+            pin_rank: listed.pin_rank,
+            ..row
+        })
+    });
+    let Some(search) = search else {
+        return panel;
+    };
+    let mut listed = panel
+        .rows
+        .into_iter()
+        .map(|row| ((row.endpoint_id.clone(), row.pane_id.clone()), row))
+        .collect::<HashMap<_, _>>();
+    let unlisted = |endpoint_id: &ClientEndpointId, pane_id: &str| {
+        let mut endpoints = lists.endpoints.iter();
+        let index = endpoints.position(|endpoint| &endpoint.endpoint_id == endpoint_id)?;
+        agent_row(lists, lists.machine(index)?, pane_id, reserve_space_icon)
+    };
+    panel.rows = search
+        .agents()
+        .filter_map(|(endpoint_id, pane_id)| {
+            let row = listed.remove(&(endpoint_id.clone(), pane_id.to_owned()));
+            let mut row = row.or_else(|| unlisted(endpoint_id, pane_id))?;
+            if !row.online {
+                row.jump_index = WorkspaceEntry::UNNUMBERED;
+            }
+            Some(row)
+        })
+        .collect();
+    panel
 }
 
-/// `reserve_space_icon`: some space of the list this row is in has an icon
-/// or a colour, so a `space_icon` without one draws a dim `·` (fork issues 528
-/// and 536). A list across machines decides it across all of them.
-pub(super) fn agent_row(
-    snapshot: &ClientShellSnapshot,
+/// A row without a jump number. `reserve_space_icon`: some space of the list this
+/// row is in has an icon or a colour, so a `space_icon` without one draws a dim
+/// `·` (fork issues 528 and 536).
+fn agent_row(
+    lists: &Lists<'_>,
+    machine: Machine<'_>,
     pane_id: &str,
-    config: &ClientShellConfig,
-    machine: Option<&str>,
     reserve_space_icon: bool,
 ) -> Option<AgentRow> {
+    let snapshot = machine.snapshot;
+    let config = lists.config;
+    let endpoint = &lists.endpoints[machine.index];
     let agent = snapshot
         .agents
         .iter()
@@ -618,7 +525,7 @@ pub(super) fn agent_row(
     let rows = crate::ui::sidebar_agent_rows(
         &config.agents,
         crate::ui::AgentTokenContext {
-            machine,
+            machine: lists.shown.is_none().then_some(endpoint.label.as_str()),
             space_icon: super::sidebar::space_icon(
                 snapshot,
                 &agent.workspace_id,
@@ -648,21 +555,18 @@ pub(super) fn agent_row(
             .unwrap_or_default(),
         state_change_seq: agent.state_change_seq,
         background: Background::from_snapshot(snapshot, &agent.pane_id),
-        jump_index: 0,
+        jump_index: WorkspaceEntry::UNNUMBERED,
         pin_rank: None,
+        endpoint_id: endpoint.endpoint_id.clone(),
+        online: machine.online,
         pane_id: agent.pane_id.clone(),
         status: agent.agent_status,
-        focused: agent.focused,
+        focused: agent.focused && &endpoint.endpoint_id == lists.active_endpoint_id,
         rows,
     })
 }
 
-pub(super) fn render_agent_row(
-    buffer: &mut Buffer,
-    rect: Rect,
-    row: &AgentRow,
-    config: &ClientShellConfig,
-) {
+fn render_agent_row(buffer: &mut Buffer, rect: Rect, row: &AgentRow, config: &ClientShellConfig) {
     let palette = &config.palette;
     let row_style = if row.focused {
         Style::default().bg(palette.active_row_bg)

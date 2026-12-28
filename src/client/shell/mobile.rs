@@ -568,58 +568,6 @@ fn render_close_button(buffer: &mut Buffer, area: Rect, palette: &Palette) {
     }
 }
 
-/// The spaces the switcher lists, in order. Per host: each machine's spaces
-/// after the previous one's. Merged: the online spaces as one list in the
-/// desktop's order, then the cached spaces of machines that are not online
-/// (fork issue 420).
-fn mobile_space_rows<'a>(
-    endpoints: &'a [ClientShellEndpoint],
-    config: &ClientShellConfig,
-) -> Vec<(
-    super::aggregate_navigation::CachedEndpointSnapshot<'a>,
-    WorkspaceEntry,
-)> {
-    if endpoints.len() > 1 && config.spaces_grouping == crate::config::SpacesGroupingConfig::Merged
-    {
-        let no_groups = HashMap::new();
-        let none = HashSet::new();
-        let spaces = super::merged_spaces::merged_space_rows(
-            endpoints,
-            config,
-            super::merged_spaces::CollapsedGroups {
-                local: &none,
-                remote: &no_groups,
-                ignore: true,
-            },
-            true,
-        );
-        let mut rows = spaces
-            .rows
-            .into_iter()
-            .map(|row| (row.endpoint, row.entry))
-            .collect::<Vec<_>>();
-        for block in spaces.offline {
-            if let Some(endpoint) =
-                super::aggregate_navigation::cached_snapshot(block.endpoint_index, block.endpoint)
-            {
-                rows.extend(block.entries.into_iter().map(|entry| (endpoint, entry)));
-            }
-        }
-        return rows;
-    }
-    super::aggregate_navigation::cached_endpoint_snapshots(endpoints)
-        .flat_map(|endpoint| {
-            super::render::workspace_entries(
-                endpoint.snapshot,
-                &HashSet::new(),
-                Some(&config.sort_motion),
-            )
-            .into_iter()
-            .map(move |entry| (endpoint, entry))
-        })
-        .collect()
-}
-
 fn mobile_items(
     snapshot: &ClientShellSnapshot,
     endpoints: &[ClientShellEndpoint],
@@ -658,12 +606,15 @@ fn mobile_items(
             });
         }
     }
-    let agents = super::aggregate_navigation::aggregate_agent_rows(
+    let lists = super::list_order::Lists {
         endpoints,
         active_endpoint_id,
-        config.agent_sort().unfolded(),
-        Some(&config.sort_motion),
-    );
+        shown: (endpoints.len() == 1).then_some(snapshot),
+        config,
+        collapsed: super::list_order::CollapsedGroups::None,
+        fold: super::agent_fold::IdleFold::Off,
+    };
+    let agents = lists.agents().rows;
     let agent_view_label = snapshot.agent_view_label.as_deref();
     if !agents.is_empty() || agent_view_label.is_some() {
         let title = agent_view_label
@@ -684,14 +635,17 @@ fn mobile_items(
             });
         }
         for row in agents {
-            let endpoint = row.endpoint;
+            let endpoint = &endpoints[row.machine.index];
+            let stale = endpoint.status != ClientEndpointStatus::Online;
             let agent = row.agent;
-            let workspace = endpoint
+            let workspace = row
+                .machine
                 .snapshot
                 .workspaces
                 .iter()
                 .find(|workspace| workspace.workspace_id == agent.workspace_id);
-            let tab = endpoint
+            let tab = row
+                .machine
                 .snapshot
                 .tabs
                 .iter()
@@ -706,7 +660,8 @@ fn mobile_items(
                 .map(|workspace| workspace.label.as_str())
                 .unwrap_or(agent_label);
             let mut detail = Vec::new();
-            let workspace_tab_count = endpoint
+            let workspace_tab_count = row
+                .machine
                 .snapshot
                 .tabs
                 .iter()
@@ -731,20 +686,20 @@ fn mobile_items(
                     }),
             );
             detail.push(agent_label.to_owned());
-            if endpoint.stale() {
+            if stale {
                 detail.push(mobile_endpoint_state(endpoint.status).to_owned());
             }
-            let background = if endpoint.endpoint_id == active_endpoint_id && agent.focused {
+            let background = if row.focused {
                 palette.surface_dim
             } else {
                 palette.panel_bg
             };
-            let foreground = if endpoint.stale() {
+            let foreground = if stale {
                 palette.overlay0
             } else {
                 palette.text
             };
-            let dim = if endpoint.stale() {
+            let dim = if stale {
                 Modifier::DIM
             } else {
                 Modifier::empty()
@@ -756,7 +711,7 @@ fn mobile_items(
                         Span::styled(
                             config.state_icon(agent.agent_status).to_owned(),
                             Style::default()
-                                .fg(if endpoint.stale() {
+                                .fg(if stale {
                                     palette.overlay0
                                 } else {
                                     config.state_color(agent.agent_status)
@@ -802,19 +757,19 @@ fn mobile_items(
         ClientMobileTarget::NewWorkspace,
         palette,
     ));
-    for (endpoint, entry) in mobile_space_rows(endpoints, config) {
-        let Some(workspace) = endpoint.snapshot.workspaces.get(entry.index) else {
-            continue;
-        };
+    for row in lists.spaces().flat_map(|list| list.rows()) {
+        let endpoint = &endpoints[row.machine.index];
+        let stale = endpoint.status != ClientEndpointStatus::Online;
+        let (entry, workspace) = (row.entry, row.workspace());
         let selected = selected_workspace_id
-            .is_some_and(|target| target.matches(endpoint.endpoint_id, &workspace.workspace_id));
+            .is_some_and(|target| target.matches(&endpoint.endpoint_id, &workspace.workspace_id));
         let background = if selected {
             if palette.surface0 == ratatui::style::Color::Reset {
                 palette.active_row_bg
             } else {
                 palette.surface0
             }
-        } else if endpoint.endpoint_id == active_endpoint_id && workspace.focused {
+        } else if &endpoint.endpoint_id == active_endpoint_id && workspace.focused {
             if selected_workspace_id.is_some() && palette.surface0 == ratatui::style::Color::Reset {
                 palette.panel_bg
             } else {
@@ -851,22 +806,22 @@ fn mobile_items(
         } else {
             "  "
         };
-        let dim = if endpoint.stale() {
+        let dim = if stale {
             Modifier::DIM
         } else {
             Modifier::empty()
         };
-        let foreground = if endpoint.stale() {
+        let foreground = if stale {
             palette.overlay0
         } else {
             palette.text
         };
-        let status = if endpoint.stale() {
+        let status = if stale {
             palette.overlay0
         } else {
             config.state_color(workspace.agent_status)
         };
-        let stale_detail = if endpoint.stale() {
+        let stale_detail = if stale {
             format!(" · {}", mobile_endpoint_state(endpoint.status))
         } else {
             String::new()
@@ -905,7 +860,7 @@ fn mobile_items(
                     crate::ui::truncate_end(
                         &format!(
                             "{detail_prefix}{branch} · {}{stale_detail}",
-                            compact_tab_status(endpoint.snapshot, workspace)
+                            compact_tab_status(row.machine.snapshot, workspace)
                         ),
                         usize::from(content_width),
                     ),

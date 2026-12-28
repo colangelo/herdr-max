@@ -1,0 +1,476 @@
+//! The spaces lists: one per machine, or with `ui.spaces_grouping = "merged"`
+//! one across the machines that are online (fork issue 420) and one for each
+//! machine that is not.
+
+use super::motion::{ListKey, RowKey, Target};
+use super::*;
+use crate::protocol::ClientShellWorkspace;
+
+/// Which worktree groups are collapsed, on each machine.
+#[derive(Clone, Copy)]
+pub(in crate::client::shell) enum CollapsedGroups<'a> {
+    /// Every group shows its spaces, as in the mobile switcher.
+    None,
+    Of {
+        local: &'a HashSet<String>,
+        remote: &'a HashMap<ClientEndpointId, HashSet<String>>,
+    },
+}
+
+impl<'a> CollapsedGroups<'a> {
+    fn of(self, endpoint_id: &ClientEndpointId) -> Option<&'a HashSet<String>> {
+        match self {
+            Self::None => None,
+            Self::Of { local, .. } if endpoint_id.is_local() => Some(local),
+            Self::Of { remote, .. } => remote.get(endpoint_id),
+        }
+    }
+}
+
+/// One drawn space. The jump number is `entry.visible_index`.
+#[derive(Clone, Copy)]
+pub(in crate::client::shell) struct ListedSpace<'a> {
+    pub(in crate::client::shell) machine: Machine<'a>,
+    pub(in crate::client::shell) entry: WorkspaceEntry,
+}
+
+impl<'a> ListedSpace<'a> {
+    pub(in crate::client::shell) fn workspace(&self) -> &'a ClientShellWorkspace {
+        &self.machine.snapshot.workspaces[self.entry.index]
+    }
+}
+
+/// One of the lists of a window.
+pub(in crate::client::shell) struct SpaceList<'a> {
+    /// The place of the machine whose row the list is under. `None` for the list
+    /// across machines.
+    pub(in crate::client::shell) machine: Option<usize>,
+    lists: Lists<'a>,
+}
+
+/// A top-level space with the indented spaces under it, which sorts and moves as
+/// one.
+struct Unit<'a> {
+    machine: Machine<'a>,
+    facts: Facts,
+    key: String,
+    entries: Vec<WorkspaceEntry>,
+}
+
+/// A list in sorted order, before its motion and its numbers.
+struct Sorted<'a> {
+    units: Vec<Unit<'a>>,
+    /// Set when its re-sorts are in motion.
+    motion: Option<ListKey>,
+}
+
+/// The spaces of one machine as they are drawn in its own list.
+pub(in crate::client::shell) fn machine_spaces(
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    collapsed: Option<&HashSet<String>>,
+) -> Vec<WorkspaceEntry> {
+    let sorted = sorted_machine(Machine::alone(snapshot), config, collapsed);
+    let rows = shown(sorted, config).into_iter();
+    rows.map(|row| row.entry).collect()
+}
+
+impl<'a> Lists<'a> {
+    /// Whether the spaces are one list across machines.
+    pub(in crate::client::shell) fn merged(&self) -> bool {
+        self.endpoints.len() > 1
+            && self.config.spaces_grouping == crate::config::SpacesGroupingConfig::Merged
+    }
+
+    /// The lists of spaces, first list first. In a merged sidebar that is the one
+    /// across machines, then one without numbers per machine that is not online.
+    pub(in crate::client::shell) fn spaces(self) -> impl Iterator<Item = SpaceList<'a>> {
+        let merged = self.merged();
+        let own = move |index: &usize| {
+            !(merged && self.machine(*index).is_some_and(|machine| machine.online))
+        };
+        let machines = (0..self.endpoints.len()).filter(own).map(Some);
+        merged
+            .then_some(None)
+            .into_iter()
+            .chain(machines)
+            .map(move |machine| SpaceList {
+                machine,
+                lists: self,
+            })
+    }
+
+    /// The rows of [`spaces`](Self::spaces) that a key can reach.
+    pub(in crate::client::shell) fn reachable_spaces(self) -> Vec<ListedSpace<'a>> {
+        let online =
+            move |list: &SpaceList<'_>| list.machine.is_none_or(|machine| self.is_online(machine));
+        let lists = self.spaces().filter(online);
+        lists.flat_map(|list| list.rows()).collect()
+    }
+
+    /// The sorted order of every list whose re-sorts are in motion.
+    pub(super) fn spaces_targets(self) -> Vec<Target> {
+        let mut targets = Vec::<Target>::new();
+        for list in self.spaces() {
+            let sorted = list.sorted();
+            // Two links can lead to one server.
+            let known = |key: &ListKey| targets.iter().any(|(known, _)| known == key);
+            if let Some(key) = sorted.motion.filter(|key| !known(key)) {
+                let moving = sorted.units.iter().filter(|unit| !unit.facts.zero);
+                targets.push((key, moving.map(Unit::key).collect()));
+            }
+        }
+        targets
+    }
+}
+
+impl<'a> SpaceList<'a> {
+    /// The rows as they are drawn.
+    pub(in crate::client::shell) fn rows(&self) -> Vec<ListedSpace<'a>> {
+        let mut rows = shown(self.sorted(), self.lists.config);
+        if self.machine.is_some() && self.lists.merged() {
+            for row in &mut rows {
+                row.entry.visible_index = WorkspaceEntry::UNNUMBERED;
+            }
+        }
+        rows
+    }
+
+    fn sorted(&self) -> Sorted<'a> {
+        let Lists {
+            endpoints,
+            config,
+            collapsed,
+            ..
+        } = self.lists;
+        let Some(index) = self.machine else {
+            let machines = self.lists.machines().filter(|machine| machine.online);
+            let groups = |machine: Machine<'_>| collapsed.of(&endpoints[machine.index].endpoint_id);
+            return sorted_merged(machines.map(|machine| (machine, groups(machine))), config);
+        };
+        match self.lists.machine(index) {
+            Some(machine) => {
+                sorted_machine(machine, config, collapsed.of(&endpoints[index].endpoint_id))
+            }
+            None => Sorted {
+                units: Vec::new(),
+                motion: None,
+            },
+        }
+    }
+}
+
+/// The list across machines sorts by the client's own `ui.workspace_sort`.
+fn sorted_merged<'a, 'c>(
+    machines: impl Iterator<Item = (Machine<'a>, Option<&'c HashSet<String>>)>,
+    config: &ClientShellConfig,
+) -> Sorted<'a> {
+    let priority = config.workspace_sort == crate::config::WorkspaceSortConfig::Priority;
+    let rule = Rule {
+        order: priority.then_some(config.workspace_order),
+        across: true,
+    };
+    let units = machines.flat_map(|(machine, collapsed)| units(machine, rule.order, collapsed));
+    sorted(units.collect(), rule, config, ListKey::Spaces)
+}
+
+/// The list of one machine sorts as its server says.
+fn sorted_machine<'a>(
+    machine: Machine<'a>,
+    config: &ClientShellConfig,
+    collapsed: Option<&HashSet<String>>,
+) -> Sorted<'a> {
+    let facts = machine.snapshot.resource_facts.as_ref();
+    let sort = facts.and_then(|facts| facts.workspace_sort.as_deref());
+    let rule = Rule {
+        order: (sort == Some("priority")).then_some(config.workspace_order),
+        across: false,
+    };
+    let units = units(machine, rule.order, collapsed);
+    let list = ListKey::SpacesOf(machine.snapshot.boot_id.clone());
+    sorted(units, rule, config, list)
+}
+
+fn sorted<'a>(
+    mut units: Vec<Unit<'a>>,
+    rule: Rule,
+    config: &ClientShellConfig,
+    list: ListKey,
+) -> Sorted<'a> {
+    if let Some(name) = config.spaces.zero.as_deref() {
+        choose_zero(&mut units, name);
+    }
+    for (own, unit) in units.iter_mut().enumerate() {
+        unit.facts.own = own as u64;
+    }
+    super::sort(&mut units, &rule, |unit| &unit.facts);
+    let motion = rule.order.map(|_| list);
+    let motion = motion.filter(|_| config.sort_motion.is_on());
+    if motion.is_some() {
+        // Two links can lead to one server. A list in motion shows its rows once,
+        // so number 0 has no second row either.
+        let zero = units.iter().find(|unit| unit.facts.zero).map(Unit::key);
+        units.retain(|unit| unit.facts.zero || Some(unit.key()) != zero);
+    }
+    Sorted { units, motion }
+}
+
+/// Number 0 is the space with this name that is pinned and not a child of a
+/// group (fork issue 550). Across machines it is that of the first one that has
+/// it. The others are pinned for their own lists, where they need the pin to be
+/// number 0: here they are spaces without a pin (fork issue 605).
+fn choose_zero(units: &mut [Unit<'_>], name: &str) {
+    let named = |unit: &Unit<'_>| {
+        let own_pin = unit.own_pin()?;
+        let workspace = &unit.machine.snapshot.workspaces[unit.entries[0].index];
+        (workspace.label == name).then_some((unit.facts.machine, unit.facts.pin, own_pin))
+    };
+    let Some(zero) = units.iter().filter_map(named).min() else {
+        return;
+    };
+    for unit in units {
+        match named(unit) {
+            Some(found) if found == zero => unit.facts.zero = true,
+            Some((machine, ..)) if machine != zero.0 => unit.facts.pin = None,
+            _ => {}
+        }
+    }
+}
+
+impl Unit<'_> {
+    fn key(&self) -> RowKey {
+        (self.machine.snapshot.boot_id.clone(), self.key.clone())
+    }
+
+    /// The pin of the top-level space, which the group can have from a child.
+    fn own_pin(&self) -> Option<u64> {
+        let workspace = &self.machine.snapshot.workspaces[self.entries[0].index];
+        super::super::pins::workspace_pin(self.machine.snapshot, &workspace.workspace_id)
+    }
+}
+
+/// The rows of a sorted list in the order they are drawn now, with their numbers.
+fn shown<'a>(sorted: Sorted<'a>, config: &ClientShellConfig) -> Vec<ListedSpace<'a>> {
+    let mut units = sorted.units;
+    if let Some(list) = &sorted.motion {
+        // Number 0 never moves: it is first at once.
+        let zeros = units.partition_point(|unit| unit.facts.zero);
+        let moving = units.split_off(zeros);
+        units.extend(config.sort_motion.project(list, moving, Unit::key));
+    }
+    mark_pins(&mut units);
+    let mut numbers = 0..;
+    let mut rows = Vec::new();
+    for unit in units {
+        for (row, mut entry) in unit.entries.into_iter().enumerate() {
+            entry.visible_index = if unit.facts.zero && row == 0 {
+                WorkspaceEntry::ZERO
+            } else {
+                numbers.next().unwrap_or(WorkspaceEntry::UNNUMBERED)
+            };
+            rows.push(ListedSpace {
+                machine: unit.machine,
+                entry,
+            });
+        }
+    }
+    rows
+}
+
+/// Gives each pinned entry its rank among the pins of its machine, number 0
+/// first, so that the colours of the marks run down the list without a gap.
+fn mark_pins(units: &mut [Unit<'_>]) {
+    let mut ranked = HashMap::<usize, Vec<u64>>::new();
+    for unit in units.iter() {
+        let facts = unit.machine.snapshot.resource_facts.as_ref();
+        let Some(all) = facts.and_then(|facts| facts.workspace_pins.as_ref()) else {
+            continue;
+        };
+        let pins = ranked.entry(unit.facts.machine).or_insert_with(|| {
+            let mut pins = all.values().copied().collect::<Vec<_>>();
+            pins.sort_unstable();
+            pins.dedup();
+            pins
+        });
+        let Some(own) = unit.own_pin() else {
+            continue;
+        };
+        if unit.facts.zero || unit.facts.pin.is_none() {
+            pins.retain(|pin| *pin != own);
+        }
+        if unit.facts.zero {
+            pins.insert(0, own);
+        }
+    }
+    for unit in units {
+        let Some(pins) = ranked.get(&unit.facts.machine) else {
+            continue;
+        };
+        let snapshot = unit.machine.snapshot;
+        for entry in &mut unit.entries {
+            let id = &snapshot.workspaces[entry.index].workspace_id;
+            entry.pin_rank = super::super::pins::workspace_pin(snapshot, id)
+                .and_then(|pin| pins.iter().position(|other| *other == pin));
+        }
+    }
+}
+
+/// The spaces of one machine in their own order. A worktree group is a main
+/// checkout with its linked ones under it; a collapsed one shows only the linked
+/// one that has the focus.
+fn units<'a>(
+    machine: Machine<'a>,
+    order: Option<StatusOrder>,
+    collapsed: Option<&HashSet<String>>,
+) -> Vec<Unit<'a>> {
+    let snapshot = machine.snapshot;
+    let grouped = super::super::render::sidebar::grouped_worktree_keys(snapshot);
+    let mut groups = HashMap::<&str, Vec<usize>>::new();
+    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
+        if let Some(group) = group_of(workspace, &grouped) {
+            groups.entry(group).or_default().push(index);
+        }
+    }
+    let best = BestAgents::of(machine, order);
+    let entry = |index: usize, group_collapsed: Option<bool>| WorkspaceEntry {
+        pin_rank: None,
+        visible_index: WorkspaceEntry::UNNUMBERED,
+        group_collapsed,
+        index,
+        indented: group_collapsed.is_none(),
+        last_child: false,
+    };
+    let mut units = Vec::<Unit<'a>>::new();
+    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
+        let Some(group) = group_of(workspace, &grouped) else {
+            units.push(Unit {
+                machine,
+                facts: best.facts(&[index]),
+                key: format!("ws:{}", workspace.workspace_id),
+                entries: vec![WorkspaceEntry {
+                    indented: false,
+                    ..entry(index, None)
+                }],
+            });
+            continue;
+        };
+        let Some(members) = groups.remove(group) else {
+            continue;
+        };
+        let closed = collapsed.is_some_and(|collapsed| collapsed.contains(group));
+        let linked = |index: &usize| {
+            let worktree = snapshot.workspaces[*index].worktree.as_ref();
+            worktree.is_some_and(|worktree| worktree.is_linked_worktree)
+        };
+        let (mut children, mains): (Vec<_>, Vec<_>) = members.iter().copied().partition(linked);
+        if closed {
+            let focused = children
+                .into_iter()
+                .find(|child| snapshot.workspaces[*child].focused);
+            children = focused.into_iter().collect();
+        }
+        for (at, main) in mains.into_iter().enumerate() {
+            units.push(Unit {
+                machine,
+                facts: best.facts(&members),
+                key: if at == 0 {
+                    format!("space:{group}")
+                } else {
+                    format!("ws:{}", snapshot.workspaces[main].workspace_id)
+                },
+                entries: vec![entry(main, Some(closed))],
+            });
+        }
+        // The children stand under the last main checkout; there is hardly ever
+        // more than one.
+        if let Some(unit) = units.last_mut() {
+            unit.entries
+                .extend(children.into_iter().map(|child| entry(child, None)));
+            if let Some(last) = unit.entries[1..].last_mut() {
+                last.last_child = true;
+            }
+        }
+    }
+    units
+}
+
+/// The worktree group a space belongs to.
+fn group_of<'a>(workspace: &'a ClientShellWorkspace, grouped: &HashSet<&str>) -> Option<&'a str> {
+    let worktree = workspace.worktree.as_ref()?;
+    grouped
+        .contains(worktree.key.as_str())
+        .then_some(worktree.key.as_str())
+}
+
+/// The agent that places each space of a machine best.
+struct BestAgents<'a> {
+    machine: Machine<'a>,
+    order: StatusOrder,
+    agents: HashMap<&'a str, Facts>,
+}
+
+impl<'a> BestAgents<'a> {
+    /// Without an `order` no agent places a space, so none is read.
+    fn of(machine: Machine<'a>, order: Option<StatusOrder>) -> Self {
+        let mut best = Self {
+            machine,
+            order: order.unwrap_or_default(),
+            agents: HashMap::new(),
+        };
+        let agents = order.map_or(&[][..], |_| &machine.snapshot.agents);
+        for agent in agents {
+            let facts = Facts::of_agent(machine, agent, 0);
+            let facts = match best.agents.get(agent.workspace_id.as_str()) {
+                Some(other) => best.better(*other, facts),
+                None => facts,
+            };
+            best.agents.insert(&agent.workspace_id, facts);
+        }
+        best
+    }
+
+    fn better(&self, one: Facts, other: Facts) -> Facts {
+        let slot = |facts: &Facts| {
+            super::super::state_presentation::row_rank(&self.order, facts.status, facts.background)
+        };
+        let best = if slot(&other) < slot(&one) {
+            other
+        } else {
+            one
+        };
+        Facts {
+            // The latest change of any of the agents, not only of the best one.
+            changed: one.changed.max(other.changed),
+            ..best
+        }
+    }
+
+    /// The facts of the spaces `members`, which stand in the list as one.
+    fn facts(&self, members: &[usize]) -> Facts {
+        let snapshot = self.machine.snapshot;
+        let of_space = |index: &usize| {
+            let workspace = &snapshot.workspaces[*index];
+            let id = workspace.workspace_id.as_str();
+            let agent = self.agents.get(id).copied().unwrap_or(Facts {
+                zero: false,
+                pin: None,
+                status: workspace.agent_status,
+                background: Background::default(),
+                changed: Changed::NEVER,
+                machine: self.machine.index,
+                online: self.machine.online,
+                folded: false,
+                own: 0,
+            });
+            Facts {
+                pin: super::super::pins::workspace_pin(snapshot, id),
+                ..agent
+            }
+        };
+        let facts = members.iter().map(of_space).reduce(|one, other| Facts {
+            pin: one.pin.into_iter().chain(other.pin).min(),
+            ..self.better(one, other)
+        });
+        facts.unwrap_or_else(|| of_space(&members[0]))
+    }
+}

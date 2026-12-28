@@ -98,48 +98,24 @@ impl ClientShellState {
 
     pub(super) fn move_navigate_workspace(&mut self, delta: isize) {
         let mobile = self.mobile_layout_active();
-        let surface_available = self.snapshot.is_some() && self.pane_surface.is_some();
-        let empty_collapsed_groups = HashSet::new();
-        let mut targets = Vec::new();
-        if self.merged_spaces_active() {
-            for row in self.merged_spaces(mobile && surface_available).rows {
-                let endpoint = &self.endpoints[row.endpoint.endpoint_index];
-                targets.push(WorkspaceNavigationTarget {
+        let mut lists = self.lists();
+        if self.snapshot.is_none() || self.pane_surface.is_none() {
+            // Without a pane there is no switcher, only the sidebar.
+            lists.collapsed = self.collapsed_groups();
+        }
+        let mut targets = lists
+            .reachable_spaces()
+            .into_iter()
+            .map(|row| {
+                let endpoint = &self.endpoints[row.machine.index];
+                WorkspaceNavigationTarget {
                     endpoint_id: endpoint.endpoint_id.clone(),
                     workspace_id: row.workspace().workspace_id.clone(),
-                    boot_id: row.endpoint.snapshot.boot_id.clone(),
+                    boot_id: row.machine.snapshot.boot_id.clone(),
                     generation: endpoint.snapshot_generation,
-                });
-            }
-        } else {
-            for endpoint in &self.endpoints {
-                if endpoint.status != ClientEndpointStatus::Online {
-                    continue;
                 }
-                let Some(snapshot) = endpoint.snapshot.as_deref() else {
-                    continue;
-                };
-                let collapsed_groups = if mobile && surface_available {
-                    &empty_collapsed_groups
-                } else {
-                    self.collapsed_groups_for_endpoint(&endpoint.endpoint_id)
-                        .unwrap_or(&empty_collapsed_groups)
-                };
-                let entries = render::workspace_entries(
-                    snapshot,
-                    collapsed_groups,
-                    Some(&self.config.sort_motion),
-                );
-                for entry in entries {
-                    targets.push(WorkspaceNavigationTarget {
-                        endpoint_id: endpoint.endpoint_id.clone(),
-                        workspace_id: snapshot.workspaces[entry.index].workspace_id.clone(),
-                        boot_id: snapshot.boot_id.clone(),
-                        generation: endpoint.snapshot_generation,
-                    });
-                }
-            }
-        }
+            })
+            .collect::<Vec<_>>();
         if targets.is_empty() {
             return;
         }

@@ -1,3 +1,4 @@
+use super::list_order::Lists;
 use super::state_presentation::Background;
 use super::*;
 use ratatui::{
@@ -51,11 +52,11 @@ pub(crate) fn render_collapsed_sidebar(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
+    lists: Lists<'_>,
     selected_workspace_id: Option<&str>,
-    collapsed_groups: &HashSet<String>,
     hits: &mut ShellHitMap,
 ) {
+    let config = lists.config;
     let palette = &config.palette;
     let bar =
         u16::from(config.sidebar_active_border == crate::config::SidebarActiveBorderConfig::Left);
@@ -63,13 +64,9 @@ pub(crate) fn render_collapsed_sidebar(
     let active_background = workspace_active_background(palette, selected_workspace_id.is_some());
     render_sidebar_background(buffer, area, palette);
     let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(area);
-    let entries = workspace_entries(snapshot, collapsed_groups, Some(&config.sort_motion));
-    for (index, entry) in entries
-        .iter()
-        .take(workspace_area.height as usize)
-        .enumerate()
-    {
-        let workspace = &snapshot.workspaces[entry.index];
+    let spaces = lists.spaces().flat_map(|list| list.rows());
+    for (index, space) in spaces.take(workspace_area.height as usize).enumerate() {
+        let workspace = space.workspace();
         let rect = Rect::new(
             workspace_area.x,
             workspace_area.y + index as u16,
@@ -146,7 +143,7 @@ pub(crate) fn render_collapsed_sidebar(
         detail_area.width,
         detail_area.height.saturating_sub(1),
     );
-    let panel = super::panel_agent_ids(snapshot, config.agent_sort(), Some(&config.sort_motion));
+    let panel = lists.agents();
     let line = panel.line;
     if let Some(line) = line.filter(|line| line.at < usize::from(detail_content.height)) {
         let rect = Rect::new(
@@ -157,18 +154,12 @@ pub(crate) fn render_collapsed_sidebar(
         );
         line.draw_narrow(buffer, rect, config, hits);
     }
-    for (index, pane_id) in panel.rows.into_iter().enumerate() {
+    for (index, row) in panel.rows.into_iter().enumerate() {
         let entry = super::super::agent_fold::entry_of(line, index);
         if entry >= usize::from(detail_content.height) {
             break;
         }
-        let Some(agent) = snapshot
-            .agents
-            .iter()
-            .find(|agent| agent.pane_id == pane_id)
-        else {
-            continue;
-        };
+        let agent = row.agent;
         let rect = Rect::new(
             detail_content.x,
             detail_content.y + entry as u16,
@@ -183,7 +174,10 @@ pub(crate) fn render_collapsed_sidebar(
             rect.x.saturating_add(bar),
             rect.y,
             rect.width.saturating_sub(bar).min(2),
-            &format!("{:<2}", crate::config::jump_symbol(index).unwrap_or(' ')),
+            &format!(
+                "{:<2}",
+                crate::config::jump_symbol(row.jump_index).unwrap_or(' ')
+            ),
             Style::default().fg(config.agent_number_color.unwrap_or(if agent.focused {
                 palette.text
             } else {
@@ -204,7 +198,7 @@ pub(crate) fn render_collapsed_sidebar(
             Style::default().fg(config.state_color(agent.agent_status)),
         );
         super::sidebar_chrome::draw_active_border(buffer, rect, agent.focused, config, 0);
-        hits.agents.push((rect, pane_id));
+        hits.agents.push((rect, agent.pane_id.clone()));
     }
     hits.sidebar_toggle = if area.is_empty() || workspace_area.width == 0 {
         Rect::default()
@@ -263,7 +257,7 @@ pub(crate) fn render_sidebar(
     };
     let entries = match search {
         Some(search) => search.entries_in(snapshot),
-        None => workspace_entries(snapshot, collapsed_groups, Some(&config.sort_motion)),
+        None => super::super::list_order::machine_spaces(snapshot, config, Some(collapsed_groups)),
     };
     let header_count = match search {
         Some(_) => entries.len(),
@@ -590,9 +584,8 @@ pub(crate) fn render_sidebar(
     super::render_agent_panel(
         buffer,
         detail_area,
-        snapshot,
-        config,
-        state.active_endpoint_id,
+        &state.lists(Some(snapshot), config),
+        snapshot.agent_view_label.as_deref(),
         search,
         state.agent_scroll,
         hits,
@@ -635,159 +628,6 @@ pub(crate) fn grouped_worktree_keys(snapshot: &ClientShellSnapshot) -> HashSet<&
         .filter(|(_, (linked, main))| *linked && *main)
         .map(|(key, _)| key)
         .collect()
-}
-
-/// The space list in drawn order. `motion` applies the bubble-motion
-/// projection; pass `None` only for the sorted target itself or for lists
-/// that never animate.
-pub(crate) fn workspace_entries(
-    snapshot: &ClientShellSnapshot,
-    collapsed_groups: &HashSet<String>,
-    motion: Option<&crate::client::shell::sort_motion::SortMotion>,
-) -> Vec<WorkspaceEntry> {
-    let order = motion
-        .map(|motion| motion.workspace_order)
-        .unwrap_or_default();
-    workspace_entries_in(snapshot, collapsed_groups, motion, order)
-}
-
-/// [`workspace_entries`] under an explicit `ui.workspace_order`, for the sorted
-/// target, which passes no motion.
-pub(crate) fn workspace_entries_in(
-    snapshot: &ClientShellSnapshot,
-    collapsed_groups: &HashSet<String>,
-    motion: Option<&crate::client::shell::sort_motion::SortMotion>,
-    order: crate::config::StatusOrder,
-) -> Vec<WorkspaceEntry> {
-    let mut entries = workspace_tree_entries(snapshot, collapsed_groups);
-    let grouped = grouped_worktree_keys(snapshot);
-    super::pins::order_workspaces(snapshot, &grouped, order, &mut entries);
-    if let Some(motion) = motion {
-        motion.project_workspaces(snapshot, &grouped, &mut entries);
-    }
-    number_workspace_entries(snapshot, collapsed_groups, &mut entries);
-    if let Some(name) = motion.and_then(|motion| motion.zero_space.as_deref()) {
-        super::pins::lead_with_zero(snapshot, name, &mut entries);
-    }
-    entries
-}
-
-/// The spaces of one machine as a tree in snapshot order, before any pin or
-/// priority ordering: each worktree group is its parent followed by its
-/// children, a collapsed group shows only its focused child. The merged spaces
-/// list (fork issue 420) takes this and orders the units itself.
-pub(crate) fn workspace_tree_entries(
-    snapshot: &ClientShellSnapshot,
-    collapsed_groups: &HashSet<String>,
-) -> Vec<WorkspaceEntry> {
-    let mut members = HashMap::<&str, Vec<usize>>::new();
-    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
-        if let Some(worktree) = &workspace.worktree {
-            members.entry(&worktree.key).or_default().push(index);
-        }
-    }
-    let grouped = grouped_worktree_keys(snapshot);
-    let mut emitted = HashSet::<&str>::new();
-    let mut entries = Vec::new();
-    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
-        let Some(worktree) = workspace
-            .worktree
-            .as_ref()
-            .filter(|worktree| grouped.contains(worktree.key.as_str()))
-        else {
-            entries.push(WorkspaceEntry {
-                pin_rank: None,
-                visible_index: 0,
-                group_collapsed: None,
-                index,
-                indented: false,
-                last_child: false,
-            });
-            continue;
-        };
-        if !emitted.insert(&worktree.key) {
-            continue;
-        }
-        let Some(group_members) = members.get(worktree.key.as_str()) else {
-            continue;
-        };
-        for parent in group_members.iter().copied().filter(|member| {
-            snapshot.workspaces[*member]
-                .worktree
-                .as_ref()
-                .is_some_and(|worktree| !worktree.is_linked_worktree)
-        }) {
-            entries.push(WorkspaceEntry {
-                pin_rank: None,
-                visible_index: 0,
-                group_collapsed: None,
-                index: parent,
-                indented: false,
-                last_child: false,
-            });
-        }
-        if collapsed_groups.contains(&worktree.key) {
-            if let Some(active) = group_members.iter().copied().find(|member| {
-                let workspace = &snapshot.workspaces[*member];
-                workspace.focused
-                    && workspace
-                        .worktree
-                        .as_ref()
-                        .is_some_and(|worktree| worktree.is_linked_worktree)
-            }) {
-                entries.push(WorkspaceEntry {
-                    pin_rank: None,
-                    visible_index: 0,
-                    group_collapsed: None,
-                    index: active,
-                    indented: true,
-                    last_child: true,
-                });
-            }
-            continue;
-        }
-        let children = group_members
-            .iter()
-            .copied()
-            .filter(|member| {
-                snapshot.workspaces[*member]
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|worktree| worktree.is_linked_worktree)
-            })
-            .collect::<Vec<_>>();
-        for (child_index, child) in children.iter().enumerate() {
-            entries.push(WorkspaceEntry {
-                pin_rank: None,
-                visible_index: 0,
-                group_collapsed: None,
-                index: *child,
-                indented: true,
-                last_child: child_index + 1 == children.len(),
-            });
-        }
-    }
-    entries
-}
-
-/// Gives each entry its drawn position and, for a group parent, whether the
-/// group is collapsed.
-pub(crate) fn number_workspace_entries(
-    snapshot: &ClientShellSnapshot,
-    collapsed_groups: &HashSet<String>,
-    entries: &mut [WorkspaceEntry],
-) {
-    let grouped = grouped_worktree_keys(snapshot);
-    for (visible_index, entry) in entries.iter_mut().enumerate() {
-        entry.visible_index = visible_index;
-        entry.group_collapsed = snapshot.workspaces[entry.index]
-            .worktree
-            .as_ref()
-            .filter(|worktree| {
-                !worktree.is_linked_worktree && grouped.contains(worktree.key.as_str())
-            })
-            .map(|worktree| collapsed_groups.contains(&worktree.key));
-    }
 }
 
 fn parent_group_key(snapshot: &ClientShellSnapshot, index: usize) -> Option<String> {

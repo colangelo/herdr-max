@@ -602,12 +602,8 @@ impl ClientShellState {
             })
             .map(|hit| (Some(hit.workspace_id.clone()), hit.rect.y.saturating_sub(1)))
             .collect::<Vec<_>>();
-        let empty_collapsed_groups = HashSet::new();
-        let collapsed_groups = self
-            .collapsed_groups_for_endpoint(&self.active_endpoint_id)
-            .unwrap_or(&empty_collapsed_groups);
-        let entries =
-            render::workspace_entries(snapshot, collapsed_groups, Some(&self.config.sort_motion));
+        let collapsed_groups = self.collapsed_groups_for_endpoint(&self.active_endpoint_id);
+        let entries = super::list_order::machine_spaces(snapshot, &self.config, collapsed_groups);
         let last_hit = self
             .hits
             .workspaces

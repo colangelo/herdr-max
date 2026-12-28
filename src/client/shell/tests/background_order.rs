@@ -6,6 +6,7 @@ use crate::client::endpoint::{
     ClientEndpointId, ClientEndpointStatus, ProfileId, SavedSshEndpoint,
 };
 use crate::client::shell::agent_sidebar::{agent_edge_item, agent_rows};
+use crate::client::shell::list_order::{machine_spaces, Lists};
 use crate::config::{
     AgentPanelSortConfig, SortMotionConfig, SpacesGroupingConfig, WorkspaceSortConfig,
 };
@@ -26,7 +27,7 @@ fn config(line: &str) -> Config {
 
 /// One space per agent, each named after its agent: (name, status, change counter).
 /// `held` is the agent the server reports as held by background work.
-pub(super) fn machine(
+pub(in crate::client::shell) fn machine(
     boot: &str,
     agents: &[(&str, AgentStatus, u64)],
     held: &str,
@@ -87,19 +88,25 @@ fn one_machine() -> ClientShellSnapshot {
     )
 }
 
+/// The lists of a window that shows `snapshot` as it is, unseen agents included.
+fn shown<'a>(state: &'a ClientShellState, snapshot: &'a ClientShellSnapshot) -> Lists<'a> {
+    Lists {
+        shown: Some(snapshot),
+        ..state.lists()
+    }
+}
+
 fn agents_of_one_machine(line: &str) -> Vec<String> {
-    let config = ClientShellConfig::from_config(&config(line));
-    agent_rows(&one_machine(), &config, config.agent_sort())
-        .rows
-        .into_iter()
-        .map(|row| row.pane_id)
-        .collect()
+    let snapshot = one_machine();
+    let state = ClientShellState::new(ClientShellConfig::from_config(&config(line)));
+    let agents = shown(&state, &snapshot).agents().rows.into_iter();
+    agents.map(|row| row.agent.pane_id.clone()).collect()
 }
 
 fn spaces_of_one_machine(line: &str) -> Vec<String> {
     let snapshot = one_machine();
-    let order = crate::config::StatusOrder::parse("workspace_order", line).0;
-    super::super::sidebar::workspace_entries_in(&snapshot, &HashSet::new(), None, order)
+    let config = ClientShellConfig::from_config(&config(line));
+    machine_spaces(&snapshot, &config, None)
         .iter()
         .map(|entry| snapshot.workspaces[entry.index].label.clone())
         .collect()
@@ -140,24 +147,14 @@ pub(super) fn two_machines(line: &str) -> ClientShellState {
 
 fn agents_across_machines(line: &str) -> Vec<String> {
     let state = two_machines(line);
-    aggregate_navigation::aggregate_agent_rows(
-        &state.endpoints,
-        &state.active_endpoint_id,
-        state.config.agent_sort(),
-        None,
-    )
-    .into_iter()
-    .map(|row| row.agent.pane_id.clone())
-    .collect()
+    let agents = state.lists().agents().rows.into_iter();
+    agents.map(|row| row.agent.pane_id.clone()).collect()
 }
 
 fn spaces_across_machines(line: &str) -> Vec<String> {
-    two_machines(line)
-        .merged_spaces(false)
-        .rows
-        .iter()
-        .map(|row| row.workspace().label.clone())
-        .collect()
+    let state = two_machines(line);
+    let spaces = state.lists().reachable_spaces().into_iter();
+    spaces.map(|row| row.workspace().label.clone()).collect()
 }
 
 /// The names one list draws under an order line, first row first.
@@ -180,11 +177,17 @@ fn background_held_agents_sort_below_foreground_work() {
 
 #[test]
 fn an_edge_row_uses_the_slot_the_list_sorts_by() {
-    let config = ClientShellConfig::from_config(&config(NAMED));
-    let slots = agent_rows(&one_machine(), &config, config.agent_sort())
+    let snapshot = one_machine();
+    let state = ClientShellState::new(ClientShellConfig::from_config(&config(NAMED)));
+    let slots = agent_rows(&shown(&state, &snapshot), None)
         .rows
         .iter()
-        .map(|row| (row.pane_id.clone(), agent_edge_item(row, &config).slot))
+        .map(|row| {
+            (
+                row.pane_id.clone(),
+                agent_edge_item(row, &state.config).slot,
+            )
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         slots,

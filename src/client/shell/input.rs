@@ -1095,11 +1095,9 @@ impl ClientShellState {
 
     /// Whether a drawn space has the jump number of `index`.
     fn numbered_space_exists(&self, index: usize) -> bool {
-        if self.merged_spaces_active() {
-            return self
-                .merged_space_targets(self.mobile_layout_active())
-                .iter()
-                .any(|target| target.number == index);
+        if self.lists().merged() {
+            let rows = self.lists().reachable_spaces();
+            return rows.iter().any(|row| row.entry.visible_index == index);
         }
         self.snapshot.as_deref().is_some_and(|snapshot| {
             self.navigation_workspace_entries(snapshot)
@@ -1131,12 +1129,7 @@ impl ClientShellState {
                 })
                 .is_some(),
             KeybindMatch::Action(KeybindAction::FocusAgent(index)) => {
-                let entries = super::aggregate_navigation::online_agent_targets(
-                    &self.endpoints,
-                    &self.active_endpoint_id,
-                    self.agent_sort(),
-                    Some(&self.config.sort_motion),
-                );
+                let entries = self.lists().reachable_agents();
                 let exists = entries.get(*index).is_some();
                 if !exists {
                     tracing::debug!(

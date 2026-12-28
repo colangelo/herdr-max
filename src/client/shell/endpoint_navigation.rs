@@ -126,23 +126,30 @@ impl ClientShellState {
             );
             return true;
         }
-        if let (KeybindAction::SwitchWorkspace(index), true) = (action, self.merged_spaces_active())
-        {
+        let mut lists = self.lists();
+        let target = |row: super::list_order::ListedSpace<'_>| {
+            let endpoint = &self.endpoints[row.machine.index];
+            (
+                endpoint.endpoint_id.clone(),
+                row.workspace().workspace_id.clone(),
+            )
+        };
+        if let (KeybindAction::SwitchWorkspace(index), true) = (action, lists.merged()) {
             // The merged list's own numbers, across machines (fork issue 420).
-            let Some(target) = self
-                .merged_space_targets(self.mobile_layout_active())
-                .into_iter()
-                .find(|target| target.number == index)
+            let mut rows = lists.reachable_spaces().into_iter();
+            let Some((endpoint_id, workspace_id)) = rows
+                .find(|row| row.entry.visible_index == index)
+                .map(target)
             else {
                 return true;
             };
             if self.focus_or_activate(
-                target.endpoint_id.clone(),
-                ClientEndpointFocusTarget::Workspace(target.workspace_id.clone()),
+                endpoint_id.clone(),
+                ClientEndpointFocusTarget::Workspace(workspace_id.clone()),
                 outcome,
-            ) && target.endpoint_id == self.active_endpoint_id
+            ) && endpoint_id == self.active_endpoint_id
             {
-                self.reveal_workspace(&target.workspace_id);
+                self.reveal_workspace(&workspace_id);
             }
             return true;
         }
@@ -150,39 +157,12 @@ impl ClientShellState {
             action,
             KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace
         ) {
-            let workspaces = if self.merged_spaces_active() {
-                self.merged_space_targets(self.mobile_layout_active())
-                    .into_iter()
-                    .map(|target| (target.endpoint_id, target.workspace_id))
-                    .collect::<Vec<_>>()
-            } else {
-                self.endpoints
-                    .iter()
-                    .filter(|endpoint| endpoint.status == ClientEndpointStatus::Online)
-                    .flat_map(|endpoint| {
-                        endpoint
-                            .snapshot
-                            .as_deref()
-                            .map_or_else(Vec::new, |snapshot| {
-                                render::workspace_entries(
-                                    snapshot,
-                                    &HashSet::new(),
-                                    Some(&self.config.sort_motion),
-                                )
-                                .into_iter()
-                                .filter_map(|entry| {
-                                    snapshot.workspaces.get(entry.index).map(|workspace| {
-                                        (
-                                            endpoint.endpoint_id.clone(),
-                                            workspace.workspace_id.clone(),
-                                        )
-                                    })
-                                })
-                                .collect()
-                            })
-                    })
-                    .collect::<Vec<_>>()
-            };
+            if !lists.merged() {
+                // The step from machine to machine also goes to what a group hides.
+                lists.collapsed = super::list_order::CollapsedGroups::None;
+            }
+            let rows = lists.reachable_spaces().into_iter();
+            let workspaces = rows.map(target).collect::<Vec<_>>();
             if workspaces.is_empty() {
                 return true;
             }
@@ -214,12 +194,7 @@ impl ClientShellState {
             action,
             KeybindAction::PreviousAgent | KeybindAction::NextAgent | KeybindAction::FocusAgent(_)
         ) {
-            let agents = super::aggregate_navigation::online_agent_targets(
-                &self.endpoints,
-                &self.active_endpoint_id,
-                self.agent_sort(),
-                Some(&self.config.sort_motion),
-            );
+            let agents = self.lists().reachable_agents();
             if agents.is_empty() {
                 return true;
             }
@@ -235,9 +210,9 @@ impl ClientShellState {
                         .snapshot
                         .as_deref()
                         .and_then(|snapshot| snapshot.focused_pane_id.as_deref());
-                    let current = agents.iter().position(|target| {
-                        target.endpoint_id == self.active_endpoint_id
-                            && Some(target.pane_id.as_str()) == focused
+                    let current = agents.iter().position(|row| {
+                        self.endpoints[row.machine.index].endpoint_id == self.active_endpoint_id
+                            && Some(row.agent.pane_id.as_str()) == focused
                     });
                     match (current, action) {
                         (Some(index), KeybindAction::PreviousAgent) => {
@@ -251,20 +226,17 @@ impl ClientShellState {
                 _ => unreachable!("endpoint agent navigation"),
             };
             let target = &agents[next];
+            let endpoint_id = self.endpoints[target.machine.index].endpoint_id.clone();
+            let pane_id = target.agent.pane_id.clone();
             if self.focus_or_activate(
-                target.endpoint_id.clone(),
-                ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
+                endpoint_id.clone(),
+                ClientEndpointFocusTarget::Pane(pane_id.clone()),
                 outcome,
             ) {
-                if target.endpoint_id == self.active_endpoint_id {
-                    self.reveal_endpoint_agent(
-                        &target.endpoint_id,
-                        &target.pane_id,
-                        self.hits.agent_body.height,
-                    );
+                if endpoint_id == self.active_endpoint_id {
+                    self.reveal_endpoint_agent(&endpoint_id, &pane_id, self.hits.agent_body.height);
                 } else {
-                    self.pending_agent_reveal =
-                        Some((target.endpoint_id.clone(), target.pane_id.clone()));
+                    self.pending_agent_reveal = Some((endpoint_id, pane_id));
                 }
                 outcome.repaint = true;
             }

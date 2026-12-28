@@ -275,7 +275,7 @@ fn surface_with_popup() -> PaneSurfaceFrame {
 }
 
 mod agents_worktrees_notifications;
-mod background_order;
+pub(super) mod background_order;
 mod chrome_context;
 mod close_pane;
 mod close_tab;
@@ -299,6 +299,7 @@ mod input_domain;
 mod keybindings_settings;
 mod last_pane;
 mod link_hover;
+mod list_cost;
 mod mark_read;
 mod merged_spaces;
 mod mobile;

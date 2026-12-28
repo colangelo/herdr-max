@@ -34,23 +34,9 @@ impl From<bool> for Background {
 }
 
 /// An agent's slot in a priority order. Every list that sorts by an order line
-/// ranks through here or through `row_rank`.
-pub(super) fn agent_rank(
-    order: &crate::config::StatusOrder,
-    snapshot: &ClientShellSnapshot,
-    agent: &crate::protocol::ClientShellAgent,
-) -> u8 {
-    let background = if order.wants_background() {
-        Background::from_snapshot(snapshot, &agent.pane_id)
-    } else {
-        Background::default()
-    };
-    row_rank(order, agent.agent_status, background)
-}
-
-/// `agent_rank` for a row whose background facts are already read. A Working
-/// agent takes the `background` slot only when that work is all that holds it;
-/// a foreground turn that also lists background items stays `working`.
+/// ranks through here. A Working agent takes the `background` slot only when that
+/// work is all that holds it; a foreground turn that also lists background items
+/// stays `working`.
 pub(super) fn row_rank(
     order: &crate::config::StatusOrder,
     status: AgentStatus,
@@ -487,7 +473,8 @@ mod tests {
             ..Default::default()
         });
         let order = crate::config::StatusOrder::parse("agent_panel_order", line).0;
-        agent_rank(&order, &snapshot, &snapshot.agents[0])
+        let background = Background::from_snapshot(&snapshot, "p");
+        row_rank(&order, snapshot.agents[0].agent_status, background)
     }
 
     #[test]

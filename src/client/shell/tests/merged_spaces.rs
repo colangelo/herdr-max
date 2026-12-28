@@ -129,17 +129,14 @@ fn two_machines(
 
 /// The online rows as (machine label, workspace id), in drawn order.
 fn drawn(state: &ClientShellState) -> Vec<(String, String)> {
-    state
-        .merged_spaces(false)
-        .rows
-        .iter()
-        .map(|row| {
-            (
-                row.endpoint.label.to_owned(),
-                row.workspace().workspace_id.clone(),
-            )
-        })
-        .collect()
+    let rows = state.lists().reachable_spaces().into_iter();
+    rows.map(|row| {
+        (
+            state.endpoints[row.machine.index].label.clone(),
+            row.workspace().workspace_id.clone(),
+        )
+    })
+    .collect()
 }
 
 fn ids(state: &ClientShellState) -> Vec<String> {
@@ -373,9 +370,9 @@ fn the_zero_space_of_another_machine_is_not_a_pin_here() {
 
         assert_eq!(ids(&state), ["M", "P", "A", "N"], "{sort:?}");
         let marks = state
-            .merged_spaces(false)
-            .rows
-            .iter()
+            .lists()
+            .reachable_spaces()
+            .into_iter()
             .map(|row| row.entry.pin_rank)
             .collect::<Vec<_>>();
         assert_eq!(marks, [Some(0), Some(0), None, None], "{sort:?}");
@@ -627,10 +624,14 @@ fn machines_that_are_not_online_sit_at_the_end_dim_and_unnumbered() {
         press_switch(&mut state, 2).actions.is_empty(),
         "no number for it"
     );
-    assert!(state.merged_spaces(false).offline.iter().all(|block| block
-        .entries
-        .iter()
-        .all(|e| e.visible_index == WorkspaceEntry::UNNUMBERED)));
+    let mut offline = state
+        .lists()
+        .spaces()
+        .filter(|list| list.machine.is_some())
+        .flat_map(|list| list.rows())
+        .peekable();
+    assert!(offline.peek().is_some());
+    assert!(offline.all(|row| row.entry.visible_index == WorkspaceEntry::UNNUMBERED));
 }
 
 #[test]

@@ -232,7 +232,8 @@ impl ClientShellConfig {
                 ),
             ),
             spinner_frame: 0,
-            sort_motion: super::sort_motion::SortMotion::from_config(config),
+            sort_motion: super::list_order::SortMotion::from_config(config),
+            workspace_order: config.ui.workspace_status_order(),
             status_indicators: config.ui.status_indicators,
             sound_enabled: config.ui.sound.enabled,
             show_agent_labels_on_pane_borders: config.ui.show_agent_labels_on_pane_borders,
@@ -529,6 +530,7 @@ impl ClientShellConfig {
                         crate::config::MAX_STATUS_SPINNER_MS,
                     ));
                 self.sort_motion.apply_live_config(config);
+                self.workspace_order = ui.workspace_status_order();
                 self.status_indicators = ui.status_indicators;
                 self.sound_enabled = ui.sound.enabled;
                 self.show_agent_labels_on_pane_borders = ui.show_agent_labels_on_pane_borders;
