@@ -260,6 +260,10 @@ pub(super) const GLYPH_GROUPS: &[GlyphGroup] = &[
         ],
     },
     GlyphGroup {
+        name: "separators",
+        glyphs: crate::ui::SEPARATOR_ICONS,
+    },
+    GlyphGroup {
         name: "letters",
         glyphs: &[
             ("[a]", "\u{f0b08}"), // nf-md-alpha_a_box
@@ -354,7 +358,7 @@ pub(super) const NONE_WIDTH: u16 = 5;
 /// buttons.
 pub(super) const MIN_SIZE: (u16, u16) = (44, 18);
 /// The largest popup: 12 cells per row, and every group without scrolling.
-pub(super) const MAX_SIZE: (u16, u16) = (56, 48);
+pub(super) const MAX_SIZE: (u16, u16) = (56, 50);
 /// Grid rows per wheel step, as in the help panel.
 const WHEEL_ROWS: usize = 3;
 const FILTER_MAX_CHARS: usize = 64;
@@ -1045,7 +1049,17 @@ mod tests {
         let groups: Vec<_> = GLYPH_GROUPS.iter().map(|group| group.name).collect();
         assert_eq!(
             groups,
-            ["devices", "work", "code", "nature", "objects", "symbols", "letters", "numbers"]
+            [
+                "devices",
+                "work",
+                "code",
+                "nature",
+                "objects",
+                "symbols",
+                "separators",
+                "letters",
+                "numbers"
+            ]
         );
         let mut names = std::collections::HashSet::new();
         let mut glyphs = std::collections::HashSet::new();

@@ -1039,6 +1039,38 @@ fn merged_list_shows_each_machines_own_appearance() {
 }
 
 #[test]
+fn a_separator_behind_the_machine_name_has_one_space_on_each_side() {
+    use super::space_appearance::{appearance, compose};
+    let cfg = config(true, WorkspaceSortConfig::Manual, true);
+    let (mut state, remote) = two_machines(
+        &cfg,
+        &[("A", "alpha", AgentStatus::Idle)],
+        &[("C", "charlie", AgentStatus::Idle)],
+    );
+    for (icon, before_name) in [
+        (Some("▸"), "uild ▸ "),
+        (Some("▪"), "uild ▪ "),
+        (Some("·"), "uild · "),
+        (Some("\u{f489}"), "ild \u{f489}  "),
+    ] {
+        let mut other = machine_snapshot("remote-boot", &[("C", "charlie", AgentStatus::Idle)]);
+        appearance(&mut other, &[("C", icon, Some("mauve"))]);
+        state.set_endpoint_snapshot(&remote, Box::new(other));
+        let frame = compose(&mut state);
+        let (x, y) = frame.find("charlie");
+        let drawn: String = (x - 7..x)
+            .map(|x| frame.cell(x, y).symbol.as_str())
+            .collect();
+        assert_eq!(drawn, before_name);
+        let icon_x = x - if icon == Some("\u{f489}") { 3 } else { 2 };
+        assert_eq!(
+            frame.cell(icon_x, y).fg,
+            crate::protocol::color_to_u32(ratatui::style::Color::Rgb(0xcb, 0xa6, 0xf7))
+        );
+    }
+}
+
+#[test]
 fn an_older_server_shows_no_icon_and_no_menu_entry() {
     use super::space_appearance::{appearance, compose};
     let cfg = config(true, WorkspaceSortConfig::Manual, true);
@@ -1054,9 +1086,11 @@ fn an_older_server_shows_no_icon_and_no_menu_entry() {
     let frame = compose(&mut state);
     let (lx, _) = frame.find("alpha");
     let (rx, ry) = frame.find("charlie");
-    assert_eq!(lx, rx, "the older server's row keeps the names' column");
-    assert_eq!(frame.cell(rx - 3, ry).symbol, "·", "and draws no icon");
-    assert_eq!(frame.cell(rx - 2, ry).symbol, " ");
+    assert_eq!(lx, rx + 1, "the older server's row has no icon slot");
+    let drawn: String = (rx - 7..rx)
+        .map(|x| frame.cell(x, ry).symbol.as_str())
+        .collect();
+    assert_eq!(drawn, "uild · ", "the dot stands between machine and name");
 
     // Right-click each row through the real hit test. Local advertises the
     // method and offers the entry after Rename. The older server's row

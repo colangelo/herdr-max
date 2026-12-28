@@ -9,7 +9,7 @@ use ratatui::{
 pub(crate) use self::tokens::{
     agent_rows as sidebar_agent_rows, space_rows as sidebar_space_rows, AgentTokenContext,
     ResolvedToken, ResolvedTokenKind, SpaceIconColor, SpaceIconValue, SpaceTokenContext,
-    SPACE_ICON_SLOT,
+    SEPARATOR_ICONS, SPACE_ICON_SLOT,
 };
 use super::text::{display_width, truncate_end, truncate_start};
 use crate::app::state::Palette;
@@ -147,9 +147,10 @@ pub(crate) fn resolved_token_spans_with(
 ) -> Vec<Span<'static>> {
     let fixed_widths = resolved
         .iter()
-        .map(|token| match &token.kind {
+        .enumerate()
+        .map(|(at, token)| match &token.kind {
             ResolvedTokenKind::StateIcon => display_width(state_icon.0),
-            ResolvedTokenKind::SpaceIcon { .. } => tokens::SPACE_ICON_SLOT,
+            ResolvedTokenKind::SpaceIcon { .. } => tokens::space_icon_width(resolved, at),
             ResolvedTokenKind::GitStatus { ahead, behind } => {
                 usize::from(*ahead > 0) * display_width(&format!("↑{ahead}"))
                     + usize::from(*behind > 0) * display_width(&format!("↓{behind}"))
@@ -333,7 +334,7 @@ pub(crate) fn resolved_token_spans_with(
                     tokens::SpaceIconColor::Name => icon_style,
                     tokens::SpaceIconColor::Placeholder => Style::default().fg(palette.overlay0),
                 };
-                let pad = tokens::SPACE_ICON_SLOT.saturating_sub(display_width(glyph));
+                let pad = fixed_widths[index].saturating_sub(display_width(glyph));
                 spans.push(Span::styled(format!("{glyph}{:pad$}", ""), style));
             }
             ResolvedTokenKind::StateText(text) => spans.push(Span::styled(

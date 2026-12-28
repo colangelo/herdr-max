@@ -67,6 +67,42 @@ pub(crate) const SPACE_ICON_SLOT: usize = 2;
 /// slot (fork issue 536).
 const SPACE_ICON_PLACEHOLDER: &str = "·";
 
+/// Small shapes that a person can choose as the icon of a space to have them stand
+/// between two texts (fork issue 650). They fill one cell in every font.
+pub(crate) const SEPARATOR_ICONS: &[(&str, &str)] = &[
+    ("dot", SPACE_ICON_PLACEHOLDER),
+    ("bullet", "•"),
+    ("ring", "◦"),
+    ("triangle", "▸"),
+    ("square", "▪"),
+    ("small diamond", "⋄"),
+    ("chevron", "›"),
+    ("line", "│"),
+    ("dash", "–"),
+];
+
+/// The cells of the icon at `at` in a row. A separator behind a text, such as the name
+/// of a machine, has the same single space on both sides. Any other icon has the slot
+/// that keeps the names in one column.
+pub(crate) fn space_icon_width(row: &[ResolvedToken], at: usize) -> usize {
+    let separator = matches!(
+        &row[at].kind,
+        ResolvedTokenKind::SpaceIcon { glyph, .. }
+            if SEPARATOR_ICONS.iter().any(|(_, shape)| shape == glyph)
+    );
+    let behind_text = row[..at].iter().any(|token| {
+        !matches!(
+            token.kind,
+            ResolvedTokenKind::StateIcon | ResolvedTokenKind::SpaceIcon { .. }
+        )
+    });
+    if separator && behind_text {
+        1
+    } else {
+        SPACE_ICON_SLOT
+    }
+}
+
 /// The colour a `space_icon` slot is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SpaceIconColor {
