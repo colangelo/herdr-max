@@ -2753,6 +2753,7 @@ async fn run_client_loop(
                             outcome.actions.extend(actions);
                         }
                         shell.tick_remembered(now, std::time::SystemTime::now());
+                        outcome.repaint |= shell.tick_stopped(now, std::time::SystemTime::now());
                         let (effects, notification_repaint) = shell.tick_notifications(now);
                         outcome.repaint |= notification_repaint
                             | shell.tick_copy_feedback(now)

@@ -222,6 +222,7 @@ impl ClientShellConfig {
             agent_panel_order: config.ui.agent_panel_status_order(),
             agent_panel_fold_idle: config.ui.agent_panel_fold_idle,
             idle_agents_open: false,
+            stopped_agents_open: false,
             spaces_grouping: config.ui.spaces_grouping,
             ghosts: config.ui.ghosts,
             workspace_sort: config.ui.workspace_sort,

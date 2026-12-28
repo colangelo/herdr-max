@@ -10,7 +10,7 @@
 
 use std::cmp::Reverse;
 
-use super::agent_fold::IdleFold;
+use super::agent_fold::{Fold, Folded};
 use super::ghosts::Presence;
 use super::state_presentation::Background;
 use super::*;
@@ -37,7 +37,10 @@ pub(super) struct Lists<'a> {
     pub(super) shown: Option<&'a ClientShellSnapshot>,
     pub(super) config: &'a ClientShellConfig,
     pub(super) collapsed: CollapsedGroups<'a>,
-    pub(super) fold: IdleFold,
+    /// How the idle agents show.
+    pub(super) fold: Fold,
+    /// How the agents that stopped show.
+    pub(super) stopped: Fold,
     /// Whether the rows of a machine that is away can be ghosts. The narrow layout
     /// has none.
     pub(super) ghosts: bool,
@@ -95,6 +98,27 @@ impl<'a> Lists<'a> {
         }
     }
 
+    /// The agents that stopped, on every machine, the last one first.
+    fn stopped_agents(&self) -> Vec<(Machine<'a>, &'a ClientShellAgent)> {
+        let endpoints = self.endpoints.iter().enumerate();
+        let mut agents = endpoints
+            .filter(|_| self.ghosts)
+            .filter_map(|(index, endpoint)| Some((index, endpoint.stopped_rows()?)))
+            .flat_map(|(index, stopped)| {
+                let machine = Machine {
+                    index,
+                    snapshot: &stopped.rows.snapshot,
+                    presence: Presence::Stopped,
+                    times: Some(&stopped.rows.change_times),
+                };
+                let agents = machine.snapshot.agents.iter();
+                agents.map(move |agent| (stopped.since(&agent.pane_id), (machine, agent)))
+            })
+            .collect::<Vec<_>>();
+        agents.sort_by_key(|(since, _)| Reverse(*since));
+        agents.into_iter().map(|(_, agent)| agent).collect()
+    }
+
     pub(super) fn machines(self) -> impl Iterator<Item = Machine<'a>> {
         (0..self.endpoints.len()).filter_map(move |index| self.machine(index))
     }
@@ -126,8 +150,8 @@ pub(super) struct Facts {
     /// The place of its machine among the machines.
     machine: usize,
     presence: Presence,
-    /// In the line of folded idle agents.
-    folded: bool,
+    /// In the fold of a line, open or not.
+    folded: Option<Folded>,
     /// The place in its list without any sort.
     own: u64,
 }
@@ -194,7 +218,7 @@ impl Rule {
 /// The order of the fields is the order they compare in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Place {
-    folded: bool,
+    folded: Option<Folded>,
     pub(super) part: Part,
     slot: u8,
     when: Reverse<When>,
@@ -220,6 +244,11 @@ pub(super) fn place(facts: &Facts, rule: &Rule) -> Place {
         ..listed
     };
     match (facts.pin, rule.order) {
+        // The one that stopped last is first, whatever the list sorts by.
+        _ if facts.presence == Presence::Stopped => Place {
+            machine: 0,
+            ..listed
+        },
         _ if facts.zero => lead(Part::Zero, 0),
         (Some(pin), _) if !away => lead(Part::Pinned, pin),
         (_, Some(order)) => Place {
@@ -247,7 +276,7 @@ impl Facts {
             changed: Changed::of(machine, agent.state_change_seq),
             machine: machine.index,
             presence: machine.presence,
-            folded: false,
+            folded: None,
             own: own as u64,
         }
     }
@@ -289,9 +318,14 @@ impl ClientShellState {
                 self.collapsed_groups()
             },
             fold: if every_agent {
-                IdleFold::Off
+                Fold::Off
             } else {
                 self.config.idle_fold()
+            },
+            stopped: if every_agent {
+                Fold::Off
+            } else {
+                self.config.stopped_fold()
             },
             ghosts: !narrow,
         }

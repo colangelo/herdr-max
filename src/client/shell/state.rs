@@ -63,6 +63,8 @@ pub(crate) struct ClientShellConfig {
     /// The user opened the line of idle agents. Not a setting: it is saved with the
     /// client's chrome preferences.
     pub(super) idle_agents_open: bool,
+    /// The user opened the line of the agents that stopped.
+    pub(super) stopped_agents_open: bool,
     /// `ui.spaces_grouping`: one group per machine or one merged list (fork issue 420).
     pub(super) spaces_grouping: crate::config::SpacesGroupingConfig,
     /// `ui.ghosts`.
@@ -180,6 +182,8 @@ pub(super) struct ShellHitMap {
     pub(super) agent_header: Rect,
     /// The line that folds the idle agents, when it is drawn.
     pub(super) idle_agents: Rect,
+    /// The line of the agents that stopped.
+    pub(super) stopped_agents: Rect,
     pub(super) sidebar_divider: Rect,
     /// The row of the search field on top of the sidebar, when it is drawn.
     pub(super) sidebar_search: Rect,
@@ -685,6 +689,9 @@ pub(super) enum ClientContextMenuAction {
     /// Split right with the new pane on the n-th core machine of the
     /// target's list (core-phase5 C.5).
     SplitOnMachine(usize),
+    /// Of an agent that stopped.
+    OpenStopped,
+    RemoveStopped,
 }
 
 #[derive(Debug)]
@@ -707,6 +714,14 @@ pub(super) enum ClientContextMenuTarget {
     Tab {
         tab_id: String,
         workspace_id: String,
+    },
+    /// An agent that stopped, on any machine.
+    Stopped {
+        endpoint_id: ClientEndpointId,
+        /// The pane id of its row.
+        row: String,
+        /// Its pane is still there.
+        has_pane: bool,
     },
     Agent {
         pane_id: String,

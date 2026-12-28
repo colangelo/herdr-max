@@ -1244,18 +1244,21 @@ impl ClientShellState {
 
         match action {
             KeybindAction::FocusAgent(index) => {
-                let agents = self.lists().agents().rows;
+                let agents = self.lists().numbered_agents();
                 Some(Method::PaneFocus(PaneTarget {
                     pane_id: agents.get(index)?.agent.pane_id.clone(),
                 }))
             }
             KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
                 let panel = self.lists().agents();
-                let agents = &panel.rows;
+                let agents = panel.rows.iter().enumerate();
+                let agents = agents
+                    .filter(|(_, row)| row.machine.presence == super::ghosts::Presence::Online)
+                    .collect::<Vec<_>>();
                 if agents.is_empty() {
                     return None;
                 }
-                let current = agents.iter().position(|row| {
+                let current = agents.iter().position(|(_, row)| {
                     Some(row.agent.pane_id.as_str()) == snapshot.focused_pane_id.as_deref()
                 });
                 let next = match (current, action) {
@@ -1267,8 +1270,9 @@ impl ClientShellState {
                     (None, KeybindAction::NextAgent) => 0,
                     _ => unreachable!("relative agent action"),
                 };
-                let pane_id = agents[next].agent.pane_id.clone();
-                let entry = panel.entry_of(next);
+                let (at, row) = agents[next];
+                let pane_id = row.agent.pane_id.clone();
+                let entry = panel.entry_of(at);
                 if !self
                     .hits
                     .agents

@@ -2,7 +2,10 @@
 //! issue 630, `ui.ghosts`).
 //!
 //! While a machine answers, its spaces and agents are kept in a [`file`]. A
-//! window that starts while that machine does not answer shows them as away.
+//! window that starts while that machine does not answer shows them as away. Under
+//! `"all"` the file has this machine too, and the agents that [stopped].
+//!
+//! [stopped]: super::stopped
 //!
 //! What comes from the file is never in [`ClientShellEndpoint::snapshot`], so
 //! nothing can take it for a machine that answers. Only the code that lists rows
@@ -12,7 +15,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use file::{Found, Machines, Members, SavedMachine};
+use file::{Found, Machines};
+pub(super) use file::{Members, SavedAgent, SavedMachine, SavedSpace, SavedStopped};
 
 use super::change_times::ChangeTimes;
 use super::*;
@@ -28,7 +32,7 @@ const WRITE_EVERY: Duration = Duration::from_secs(30);
 #[derive(Clone, Debug)]
 pub(super) struct Remembered {
     pub(super) snapshot: Box<ClientShellSnapshot>,
-    change_times: ChangeTimes,
+    pub(super) change_times: ChangeTimes,
 }
 
 #[derive(Default)]
@@ -65,17 +69,30 @@ impl ClientShellEndpoint {
             .filter(|_| self.presence().is_away())
     }
 
+    /// Whether the file has this machine. This computer is in it for the agents that
+    /// stopped here.
     fn is_kept(&self) -> bool {
-        !self.endpoint_id.is_local() && self.status != ClientEndpointStatus::Disabled
+        (!self.endpoint_id.is_local() || self.stopped.is_some())
+            && self.status != ClientEndpointStatus::Disabled
     }
 
-    /// What the file holds of this machine at `wall`. `None` when it has not
-    /// answered this window.
-    fn to_save(&self, wall: SystemTime) -> Option<SavedMachine> {
-        let snapshot = self.snapshot.as_deref().filter(|_| self.is_kept())?;
+    /// What the file holds of this machine at `wall`. `known` is what this window
+    /// wrote or read last. `None` when nothing is known.
+    fn to_save(&self, known: Option<&SavedMachine>, wall: SystemTime) -> Option<SavedMachine> {
+        let stopped = self.stopped.as_deref();
+        let machine = match self.snapshot.as_deref() {
+            Some(snapshot) => SavedMachine {
+                last_seen: self.link.last_seen().unwrap_or_else(|| unix(wall)),
+                members: stopped
+                    .and_then(|stopped| stopped.members().cloned())
+                    .unwrap_or_else(|| Members::of(snapshot, &self.change_times)),
+                stopped: Vec::new(),
+            },
+            None => known?.clone(),
+        };
         Some(SavedMachine {
-            last_seen: self.link.last_seen().unwrap_or_else(|| unix(wall)),
-            members: Members::of(snapshot, &self.change_times),
+            stopped: stopped.map(|stopped| stopped.to_save()).unwrap_or_default(),
+            ..machine
         })
     }
 }
@@ -112,7 +129,13 @@ impl ClientShellState {
         for endpoint in &mut self.endpoints {
             endpoint.link.note_last_seen(now, wall);
             let silent = endpoint.snapshot.is_none() && endpoint.remembered.is_none();
-            if !silent || !endpoint.is_kept() || endpoint.status == ClientEndpointStatus::Online {
+            if !silent
+                || endpoint.endpoint_id.is_local()
+                || matches!(
+                    endpoint.status,
+                    ClientEndpointStatus::Online | ClientEndpointStatus::Disabled
+                )
+            {
                 continue;
             }
             let key = endpoint.endpoint_id.storage_key();
@@ -136,10 +159,20 @@ impl ClientShellState {
         }
     }
 
-    /// `None` in a window without other machines, which has no use for the file.
+    /// What the file holds of a machine, as far as this window knows.
+    pub(super) fn saved_machine(&self, id: &ClientEndpointId) -> Option<&SavedMachine> {
+        match &self.member_file {
+            MemberFile::Read { machines, .. } => machines.get(&id.storage_key()),
+            MemberFile::Unread | MemberFile::Newer => None,
+        }
+    }
+
+    /// `None` in a window that has no use for the file: without other machines, and
+    /// without agents that stopped.
     fn member_path(&self) -> Option<PathBuf> {
         let mut endpoints = self.endpoints.iter();
-        let several = endpoints.any(|endpoint| !endpoint.endpoint_id.is_local());
+        let several = self.config.ghosts.keeps_stopped()
+            || endpoints.any(|endpoint| !endpoint.endpoint_id.is_local());
         let preferences = self.config.preferences_path.as_deref();
         preferences.filter(|_| several).map(file::path_beside)
     }
@@ -163,13 +196,14 @@ impl ClientShellState {
             .collect::<Vec<_>>();
         let mut news = Machines::new();
         for (key, endpoint) in &kept {
-            let Some(own) = endpoint.to_save(wall) else {
+            let known = machines.get(key);
+            let Some(own) = endpoint.to_save(known, wall) else {
                 continue;
             };
-            let known = machines.get(key);
             let online = endpoint.status == ClientEndpointStatus::Online;
             if known.is_none_or(|known| {
                 known.members != own.members
+                    || known.stopped != own.stopped
                     || (known.last_seen != own.last_seen && (closing || !online))
             }) {
                 news.insert(key.clone(), own);
@@ -206,6 +240,6 @@ impl ClientShellState {
     }
 }
 
-fn unix(at: SystemTime) -> u64 {
+pub(super) fn unix(at: SystemTime) -> u64 {
     at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }

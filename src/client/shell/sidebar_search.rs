@@ -85,6 +85,8 @@ pub(super) struct SpaceResult {
 struct AgentResult {
     target: SearchTarget,
     online: bool,
+    /// It can be selected. An agent that stopped can be, on any machine.
+    opens: bool,
 }
 
 /// The matches of a query, best first, machines that are not online last.
@@ -98,7 +100,7 @@ impl SearchResults {
     /// What the selection moves through: the spaces, then the agents.
     fn targets(&self) -> impl Iterator<Item = &SearchTarget> {
         let spaces = self.spaces.iter().map(|row| (row.online, &row.target));
-        let agents = self.agents.iter().map(|row| (row.online, &row.target));
+        let agents = self.agents.iter().map(|row| (row.opens, &row.target));
         spaces
             .chain(agents)
             .filter_map(|(online, target)| online.then_some(target))
@@ -206,7 +208,7 @@ impl SidebarSearch {
             .results
             .agents
             .iter()
-            .filter(|row| row.online)
+            .filter(|row| row.opens)
             .map(|row| &row.target)
             .collect::<Vec<_>>();
         let Some(last) = agents.len().checked_sub(1) else {
@@ -665,11 +667,15 @@ impl ClientShellState {
 
         // The panel's own order first, then what an agent view leaves out.
         let lists = super::list_order::Lists {
-            fold: super::agent_fold::IdleFold::Off,
+            fold: super::agent_fold::Fold::Off,
+            stopped: super::agent_fold::Fold::Off,
             ..self.lists()
         };
         let listed = lists.agents().rows.into_iter();
-        let listed = listed.map(|row| (row.machine.index, row.agent));
+        let listed = listed.map(|row| {
+            let stopped = row.machine.presence == super::ghosts::Presence::Stopped;
+            (row.machine.index, row.agent, stopped)
+        });
         let every = self
             .endpoints
             .iter()
@@ -679,7 +685,10 @@ impl ClientShellState {
                     .listed_snapshot()
                     .into_iter()
                     .flat_map(move |snapshot| {
-                        snapshot.agents.iter().map(move |agent| (index, agent))
+                        snapshot
+                            .agents
+                            .iter()
+                            .map(move |agent| (index, agent, false))
                     })
             });
         let lookups = self
@@ -687,20 +696,29 @@ impl ClientShellState {
             .iter()
             .map(|endpoint| endpoint.listed_snapshot().map(Lookup::new))
             .collect::<Vec<_>>();
+        let stopped_lookups = self
+            .endpoints
+            .iter()
+            .map(|endpoint| Some(Lookup::new(&endpoint.stopped_rows()?.rows.snapshot)))
+            .collect::<Vec<_>>();
         let mut seen = HashSet::new();
         let mut agents = Vec::new();
-        for (index, agent) in listed.chain(every) {
+        for (index, agent, stopped) in listed.chain(every) {
             if !seen.insert((index, agent.pane_id.as_str())) {
                 continue;
             }
             let endpoint = &self.endpoints[index];
-            let (Some(lookup), Some(snapshot)) = (&lookups[index], endpoint.listed_snapshot())
-            else {
+            // An agent that stopped is in no state.
+            let lookup = if stopped {
+                stopped_lookups[index].as_ref().filter(|_| !states.any())
+            } else {
+                let snapshot = endpoint.listed_snapshot();
+                let snapshot = snapshot.filter(|snapshot| admitted(snapshot, agent));
+                lookups[index].as_ref().filter(|_| snapshot.is_some())
+            };
+            let Some(lookup) = lookup else {
                 continue;
             };
-            if !admitted(snapshot, agent) {
-                continue;
-            }
             let target = SearchTarget::Pane {
                 endpoint_id: endpoint.endpoint_id.clone(),
                 pane_id: agent.pane_id.clone(),
@@ -718,7 +736,8 @@ impl ClientShellState {
                     score,
                     AgentResult {
                         target,
-                        online: online(endpoint),
+                        online: online(endpoint) && !stopped,
+                        opens: online(endpoint) || stopped,
                     },
                 ));
             }
@@ -890,6 +909,18 @@ impl ClientShellState {
     /// cannot be gone to: that says so and the field stays.
     fn open_search_result(&mut self, target: SearchTarget, outcome: &mut ClientShellInput) {
         outcome.repaint = true;
+        if let SearchTarget::Pane {
+            endpoint_id,
+            pane_id,
+        } = &target
+        {
+            if self.is_stopped_agent(endpoint_id, pane_id) {
+                if self.open_stopped_agent(endpoint_id, pane_id, outcome) {
+                    self.close_sidebar_search(outcome);
+                }
+                return;
+            }
+        }
         let (endpoint_id, focus) = match target.clone() {
             SearchTarget::Space {
                 endpoint_id,

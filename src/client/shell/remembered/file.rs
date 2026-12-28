@@ -1,5 +1,5 @@
-//! The file with the last known spaces and agents of the other machines (fork
-//! issue 630).
+//! The file with the last known spaces and agents of the machines, and the agents
+//! that stopped there (fork issue 630).
 //!
 //! It holds names, folders, states and ids, and nothing a program printed: no
 //! titles, no tokens, no picture. Another machine sent what is in it, so every
@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::super::agent_identity::own_name;
 use super::super::change_times::ChangeTimes;
 use super::super::*;
 use super::Remembered;
@@ -55,23 +56,38 @@ struct Saved<T> {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(in crate::client::shell) struct SavedMachine {
     /// In unix seconds of this computer.
-    pub(super) last_seen: u64,
-    pub(super) members: Members,
+    pub(in crate::client::shell) last_seen: u64,
+    pub(in crate::client::shell) members: Members,
+    /// Under `ui.ghosts = "all"`. A herdr from before it leaves them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::client::shell) stopped: Vec<SavedStopped>,
+}
+
+/// An agent that stopped, as it was.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(in crate::client::shell) struct SavedStopped {
+    /// In unix seconds.
+    pub(in crate::client::shell) since: u64,
+    /// Its pane is gone too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::client::shell) pane_gone: bool,
+    pub(in crate::client::shell) agent: SavedAgent,
+    pub(in crate::client::shell) space: SavedSpace,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(in crate::client::shell) struct Members {
-    boot: String,
+    pub(in crate::client::shell) boot: String,
     /// Its server sorts the spaces by state.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    by_state: bool,
-    spaces: Vec<SavedSpace>,
-    agents: Vec<SavedAgent>,
+    pub(in crate::client::shell) by_state: bool,
+    pub(in crate::client::shell) spaces: Vec<SavedSpace>,
+    pub(in crate::client::shell) agents: Vec<SavedAgent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-struct SavedSpace {
-    id: String,
+pub(in crate::client::shell) struct SavedSpace {
+    pub(in crate::client::shell) id: String,
     name: String,
     /// The user gave the name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -98,36 +114,39 @@ struct SavedGroup {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-struct SavedAgent {
-    pane: String,
-    space: String,
+pub(in crate::client::shell) struct SavedAgent {
+    pub(in crate::client::shell) pane: String,
+    pub(in crate::client::shell) space: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
+    pub(in crate::client::shell) name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
+    pub(in crate::client::shell) kind: Option<String>,
     /// The names the user gave its tab and its pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tab_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pane_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    folder: Option<String>,
-    state: AgentStatus,
+    pub(in crate::client::shell) folder: Option<String>,
+    pub(in crate::client::shell) state: AgentStatus,
     /// It waits for work it left running, and how much of that there is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    waits: bool,
+    pub(in crate::client::shell) waits: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    running: Option<u8>,
+    pub(in crate::client::shell) running: Option<u8>,
     /// The number of its last change, and when that was in unix ms.
     change: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    changed_at: Option<i64>,
+    pub(in crate::client::shell) changed_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pin: Option<u64>,
+    pub(in crate::client::shell) pin: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pane_key: Option<String>,
+    pub(in crate::client::shell) pane_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    conversation: Option<ClientAgentConversation>,
+    pub(in crate::client::shell) conversation: Option<ClientAgentConversation>,
+    /// When a window saw it first, in unix seconds. Under `ui.ghosts = "all"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::client::shell) first_seen: Option<u64>,
 }
 
 /// The file that goes with a chrome preferences file.
@@ -148,9 +167,13 @@ pub(super) fn load(path: &Path) -> Found {
     let machines = machines.into_iter().take(MAX_MACHINES);
     Found::Machines(
         machines
-            .map(|(key, machine)| {
-                let members = machine.members.cleaned();
-                (key, SavedMachine { members, ..machine })
+            .map(|(key, mut machine)| {
+                machine.members = machine.members.cleaned();
+                machine
+                    .stopped
+                    .retain_mut(|stopped| stopped.agent.clean() && stopped.space.clean());
+                machine.stopped.truncate(MAX_ROWS);
+                (key, machine)
             })
             .collect(),
     )
@@ -188,7 +211,10 @@ fn clean_name(text: &mut Option<String>) {
 }
 
 impl Members {
-    pub(super) fn of(snapshot: &ClientShellSnapshot, changed: &ChangeTimes) -> Self {
+    pub(in crate::client::shell) fn of(
+        snapshot: &ClientShellSnapshot,
+        changed: &ChangeTimes,
+    ) -> Self {
         let none = ClientShellResourceFacts::default();
         let facts = snapshot.resource_facts.as_ref().unwrap_or(&none);
         let space = |space: &ClientShellWorkspace| {
@@ -225,7 +251,7 @@ impl Members {
             SavedAgent {
                 pane: id.clone(),
                 space: agent.workspace_id.clone(),
-                name: agent.name.clone(),
+                name: own_name(snapshot, agent).map(str::to_owned),
                 kind: agent.agent.clone(),
                 tab_name: tab.map(|tab| tab.label.clone()),
                 pane_name: pane.and_then(|pane| pane.label.clone()),
@@ -246,6 +272,7 @@ impl Members {
                 pin: super::super::pins::pane_pin(snapshot, id),
                 pane_key: identity.and_then(|identity| identity.pane_key.clone()),
                 conversation: identity.and_then(|identity| identity.conversation.clone()),
+                first_seen: None,
             }
         };
         let sort = facts.workspace_sort.as_deref();
@@ -259,41 +286,20 @@ impl Members {
     }
 
     fn cleaned(mut self) -> Self {
-        self.spaces.retain(|space| is_id(&space.id));
+        self.spaces.retain_mut(SavedSpace::clean);
         self.spaces.truncate(MAX_ROWS);
-        for space in &mut self.spaces {
-            space.name = name(&space.name).unwrap_or_default();
-            clean_name(&mut space.branch);
-            clean_name(&mut space.icon);
-            clean_name(&mut space.color);
-            space.group.take_if(|group| !is_id(&group.key));
-            if let Some(group) = &mut space.group {
-                group.name = name(&group.name).unwrap_or_default();
-            }
-        }
         let spaces = self.spaces.iter().map(|space| space.id.as_str());
         let spaces = spaces.collect::<HashSet<_>>();
         self.agents
-            .retain(|agent| is_id(&agent.pane) && spaces.contains(agent.space.as_str()));
+            .retain_mut(|agent| agent.clean() && spaces.contains(agent.space.as_str()));
         self.agents.truncate(MAX_ROWS);
-        for agent in &mut self.agents {
-            clean_name(&mut agent.name);
-            clean_name(&mut agent.kind);
-            clean_name(&mut agent.tab_name);
-            clean_name(&mut agent.pane_name);
-            agent.folder.take_if(|folder| !is_id(folder));
-            agent.pane_key.take_if(|key| !is_id(key));
-            agent
-                .conversation
-                .take_if(|talk| !is_id(&talk.agent) || !is_id(&talk.reference));
-        }
         self
     }
 }
 
 impl SavedMachine {
     /// What the rows are made of. Everything the file does not hold is empty.
-    pub(super) fn recall(&self, key: &str) -> Remembered {
+    pub(in crate::client::shell) fn recall(&self, key: &str) -> Remembered {
         let Members {
             boot,
             by_state,
@@ -322,6 +328,7 @@ impl SavedMachine {
                 let identity = ClientAgentIdentity {
                     pane_key: agent.pane_key.clone(),
                     conversation: agent.conversation.clone(),
+                    name_is_title: agent.name.as_ref().map(|_| false),
                 };
                 Some((&agent.pane, identity))
             })),
@@ -381,6 +388,19 @@ fn by_id<'a, T: 'a, V>(
 }
 
 impl SavedSpace {
+    /// False when nothing of it can be kept.
+    fn clean(&mut self) -> bool {
+        self.name = name(&self.name).unwrap_or_default();
+        clean_name(&mut self.branch);
+        clean_name(&mut self.icon);
+        clean_name(&mut self.color);
+        self.group.take_if(|group| !is_id(&group.key));
+        if let Some(group) = &mut self.group {
+            group.name = name(&group.name).unwrap_or_default();
+        }
+        is_id(&self.id)
+    }
+
     fn recall(&self, number: usize) -> ClientShellWorkspace {
         ClientShellWorkspace {
             workspace_id: self.id.clone(),
@@ -404,6 +424,19 @@ impl SavedSpace {
 }
 
 impl SavedAgent {
+    /// False when nothing of it can be kept.
+    fn clean(&mut self) -> bool {
+        clean_name(&mut self.name);
+        clean_name(&mut self.kind);
+        clean_name(&mut self.tab_name);
+        clean_name(&mut self.pane_name);
+        self.folder.take_if(|folder| !is_id(folder));
+        self.pane_key.take_if(|key| !is_id(key));
+        self.conversation
+            .take_if(|talk| !is_id(&talk.agent) || !is_id(&talk.reference));
+        is_id(&self.pane)
+    }
+
     fn recall(&self) -> ClientShellAgent {
         ClientShellAgent {
             pane_id: self.pane.clone(),

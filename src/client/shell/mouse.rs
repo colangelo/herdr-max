@@ -2001,6 +2001,11 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if let Some((endpoint_id, row)) = self.stopped_agent_at(point) {
+                    self.open_stopped_context_menu(endpoint_id, row, mouse.column, mouse.row);
+                    outcome.repaint = true;
+                    return;
+                }
                 let agent = self
                     .hits
                     .endpoint_agents
@@ -2368,6 +2373,14 @@ impl ClientShellState {
                 }
                 if super::contains(self.hits.idle_agents, point) {
                     self.toggle_idle_agents(outcome);
+                    return;
+                }
+                if super::contains(self.hits.stopped_agents, point) {
+                    self.toggle_stopped_agents(outcome);
+                    return;
+                }
+                if let Some((endpoint_id, row)) = self.stopped_agent_at(point) {
+                    self.open_stopped_agent(&endpoint_id, &row, outcome);
                     return;
                 }
                 if self.handle_endpoint_agent_click(point, outcome) {

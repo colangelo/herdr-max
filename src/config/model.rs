@@ -237,13 +237,18 @@ pub enum GhostsConfig {
     Off,
     /// As if nothing happened for ten seconds, then dimmed and marked `away`.
     Away,
-    /// The same as `Away` until there are more kinds of ghosts.
+    /// `Away`, and agents that stopped stay in the list.
     All,
 }
 
 impl GhostsConfig {
     pub fn on(self) -> bool {
         self != Self::Off
+    }
+
+    /// Whether an agent that stopped stays in the list.
+    pub fn keeps_stopped(self) -> bool {
+        self == Self::All
     }
 }
 

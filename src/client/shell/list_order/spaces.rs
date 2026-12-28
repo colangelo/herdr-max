@@ -483,7 +483,7 @@ impl<'a> BestAgents<'a> {
                 changed: Changed::NEVER,
                 machine: self.machine.index,
                 presence: self.machine.presence,
-                folded: false,
+                folded: None,
                 own: 0,
             });
             Facts {

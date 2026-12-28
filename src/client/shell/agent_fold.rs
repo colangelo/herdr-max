@@ -1,25 +1,35 @@
-//! The idle agents the agent panel folds into one last line (fork issue 631).
+//! The lines at the end of the agent panel that each stand for a kind of agents:
+//! the idle ones (fork issue 631) and those that stopped (fork issue 630).
 //!
-//! [`Lists::agents`](super::list_order::Lists::agents) decides which agents it folds.
+//! [`Lists::agents`](super::list_order::Lists::agents) decides which agents they fold.
 
 use super::render::{display_width, put_text};
 use super::*;
 
-/// What `ui.agent_panel_fold_idle` and the open line make of the idle agents.
+/// What a line folds. The lines have this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Folded {
+    Idle,
+    Stopped,
+}
+
+/// How the agents of one kind show.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum IdleFold {
+pub(super) enum Fold {
+    /// Without a line.
     #[default]
     Off,
     /// Only the line shows.
     Closed,
-    /// The line shows with the idle agents under it.
+    /// The line shows with the agents under it.
     Open,
 }
 
-/// The line that stands for the idle agents.
+/// The line that stands for the agents of one kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct IdleLine {
-    /// How many rows are above the line.
+pub(super) struct FoldLine {
+    pub(super) kind: Folded,
+    /// How many rows are above the line, not counting other lines.
     pub(super) at: usize,
     /// How many agents it folds.
     pub(super) count: usize,
@@ -29,44 +39,82 @@ pub(super) struct IdleLine {
 /// The rows of the agent panel as they show, first row first.
 pub(super) struct PanelRows<T> {
     pub(super) rows: Vec<T>,
-    /// Set when some agent is in the fold.
-    pub(super) line: Option<IdleLine>,
+    /// The line of each kind that has some agent in its fold, first line first.
+    pub(super) lines: Vec<FoldLine>,
 }
 
 impl<T> PanelRows<T> {
-    pub(super) fn filter_map<U>(mut self, mut f: impl FnMut(T) -> Option<U>) -> PanelRows<U> {
-        let below = match self.line {
-            Some(line) => self.rows.split_off(line.at),
-            None => Vec::new(),
-        };
-        let mut rows = self.rows.into_iter().filter_map(&mut f).collect::<Vec<_>>();
-        let line = self.line.map(|line| IdleLine {
-            at: rows.len(),
-            ..line
-        });
-        rows.extend(below.into_iter().filter_map(f));
-        PanelRows { rows, line }
+    pub(super) fn filter_map<U>(self, mut f: impl FnMut(T) -> Option<U>) -> PanelRows<U> {
+        let mut lines = self.lines;
+        let mut rows = Vec::with_capacity(self.rows.len());
+        let mut above = lines.iter().map(|line| line.at).collect::<Vec<_>>();
+        for (at, row) in self.rows.into_iter().enumerate() {
+            match f(row) {
+                Some(row) => rows.push(row),
+                None => {
+                    let below = lines
+                        .iter()
+                        .zip(&mut above)
+                        .filter(|(line, _)| line.at > at);
+                    below.for_each(|(_, above)| *above -= 1);
+                }
+            }
+        }
+        for (line, above) in lines.iter_mut().zip(above) {
+            line.at = above;
+        }
+        PanelRows { rows, lines }
     }
 
-    /// How many agents the closed fold hides.
-    pub(super) fn hidden(&self) -> usize {
-        self.line
+    fn line(&self, kind: Folded) -> Option<FoldLine> {
+        self.lines.iter().copied().find(|line| line.kind == kind)
+    }
+
+    /// How many idle agents the closed fold hides.
+    pub(super) fn hidden_idle(&self) -> usize {
+        self.line(Folded::Idle)
             .filter(|line| !line.open)
             .map_or(0, |line| line.count)
     }
 
-    /// The place of a row among the drawn entries, which count the line too.
+    /// How many agents there are. One that stopped is only in its own line.
+    pub(super) fn running(&self) -> usize {
+        let stopped = self.line(Folded::Stopped).filter(|line| line.open);
+        self.rows.len() - stopped.map_or(0, |line| line.count) + self.hidden_idle()
+    }
+
+    /// The place of a row among the drawn entries, which count the lines too.
     pub(super) fn entry_of(&self, row: usize) -> usize {
-        entry_of(self.line, row)
+        entry_of(&self.lines, row)
     }
 }
 
 /// See [`PanelRows::entry_of`].
-pub(super) fn entry_of(line: Option<IdleLine>, row: usize) -> usize {
-    row + usize::from(line.is_some_and(|line| row >= line.at))
+pub(super) fn entry_of(lines: &[FoldLine], row: usize) -> usize {
+    row + lines.iter().filter(|line| row >= line.at).count()
 }
 
-impl IdleLine {
+/// The place of each line among the drawn entries.
+pub(super) fn line_entries(lines: &[FoldLine]) -> impl Iterator<Item = (usize, FoldLine)> + '_ {
+    let lines = lines.iter().copied().enumerate();
+    lines.map(|(before, line)| (line.at + before, line))
+}
+
+impl FoldLine {
+    fn name(self) -> &'static str {
+        match self.kind {
+            Folded::Idle => "idle",
+            Folded::Stopped => "stopped",
+        }
+    }
+
+    fn set_hit(self, rect: Rect, hits: &mut ShellHitMap) {
+        match self.kind {
+            Folded::Idle => hits.idle_agents = rect,
+            Folded::Stopped => hits.stopped_agents = rect,
+        }
+    }
+
     fn mark(self) -> &'static str {
         if self.open {
             "▾"
@@ -91,10 +139,10 @@ impl IdleLine {
             rect.x.saturating_add(indent),
             rect.y,
             rect.width.saturating_sub(indent),
-            &format!("{} {} idle", self.mark(), self.count),
+            &format!("{} {} {}", self.mark(), self.count, self.name()),
             Style::default().fg(config.palette.overlay0),
         );
-        hits.idle_agents = rect;
+        self.set_hit(rect, hits);
     }
 
     /// Draws `▸31` in the collapsed panel.
@@ -113,7 +161,7 @@ impl IdleLine {
             &self.narrow_text(rect.width),
             Style::default().fg(config.palette.overlay0),
         );
-        hits.idle_agents = rect;
+        self.set_hit(rect, hits);
     }
 
     /// The mark and the count. A count too wide for the row is cut to `9+`.
@@ -129,11 +177,19 @@ impl IdleLine {
 }
 
 impl ClientShellConfig {
-    pub(super) fn idle_fold(&self) -> IdleFold {
+    pub(super) fn idle_fold(&self) -> Fold {
         match (self.agent_panel_fold_idle, self.idle_agents_open) {
-            (false, _) => IdleFold::Off,
-            (true, false) => IdleFold::Closed,
-            (true, true) => IdleFold::Open,
+            (false, _) => Fold::Off,
+            (true, false) => Fold::Closed,
+            (true, true) => Fold::Open,
+        }
+    }
+
+    pub(super) fn stopped_fold(&self) -> Fold {
+        if self.stopped_agents_open {
+            Fold::Open
+        } else {
+            Fold::Closed
         }
     }
 }
@@ -149,14 +205,26 @@ impl ClientShellState {
         self.persist_chrome_preferences(outcome);
         outcome.repaint = true;
     }
+
+    /// Opens or closes the line of the agents that stopped. A new window has it
+    /// closed.
+    pub(super) fn toggle_stopped_agents(&mut self, outcome: &mut ClientShellInput) {
+        self.config.stopped_agents_open = !self.config.stopped_agents_open;
+        outcome.repaint = true;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn line(count: usize, open: bool) -> IdleLine {
-        IdleLine { at: 0, count, open }
+    fn line(count: usize, open: bool) -> FoldLine {
+        FoldLine {
+            kind: Folded::Idle,
+            at: 0,
+            count,
+            open,
+        }
     }
 
     #[test]
@@ -169,20 +237,29 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_row_moves_the_line_up() {
+    fn a_dropped_row_moves_the_lines_up() {
         let open = PanelRows {
-            rows: vec!["d", "b", "a", "c", "e"],
-            line: Some(IdleLine {
-                at: 2,
-                ..line(3, true)
-            }),
+            rows: vec!["d", "b", "a", "c", "e", "s"],
+            lines: vec![
+                FoldLine {
+                    at: 2,
+                    ..line(3, true)
+                },
+                FoldLine {
+                    kind: Folded::Stopped,
+                    at: 5,
+                    ..line(1, true)
+                },
+            ],
         };
-        assert_eq!(
-            (open.entry_of(1), open.entry_of(2), open.hidden()),
-            (1, 3, 0)
-        );
-        let open = open.filter_map(|row| (row != "d").then_some(row));
-        assert_eq!(open.rows, ["b", "a", "c", "e"]);
-        assert_eq!(open.line.map(|line| line.at), Some(1));
+        let entries = [1, 2, 5].map(|row| open.entry_of(row));
+        assert_eq!(entries, [1, 3, 7]);
+        assert_eq!((open.hidden_idle(), open.running()), (0, 5));
+        let lines = line_entries(&open.lines).map(|(entry, _)| entry);
+        assert_eq!(lines.collect::<Vec<_>>(), [2, 6]);
+        let open = open.filter_map(|row| (row != "d" && row != "c").then_some(row));
+        assert_eq!(open.rows, ["b", "a", "e", "s"]);
+        let at = open.lines.iter().map(|line| line.at).collect::<Vec<_>>();
+        assert_eq!(at, [1, 3]);
     }
 }

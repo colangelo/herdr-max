@@ -27,6 +27,8 @@ pub(crate) struct ClientShellEndpoint {
     /// What the window knew before it started. `None` once the machine sent
     /// something.
     pub(super) remembered: Option<super::remembered::Remembered>,
+    /// The agents that stopped here. `None` without `ui.ghosts = "all"`.
+    pub(super) stopped: Option<Box<super::stopped::StoppedAgents>>,
 }
 
 pub(super) struct MachineHit {
@@ -97,6 +99,7 @@ impl ClientShellState {
                     .map(|endpoint| endpoint.link.clone())
                     .unwrap_or_default(),
                 remembered: previous.and_then(|endpoint| endpoint.remembered.clone()),
+                stopped: previous.and_then(|endpoint| endpoint.stopped.clone()),
             });
         }
 
@@ -187,6 +190,7 @@ impl ClientShellState {
             endpoint.agent_view_projection_supported = false;
             endpoint.link = Default::default();
             endpoint.remembered = None;
+            endpoint.stopped = None;
         }
     }
 
@@ -883,5 +887,6 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         methods: None,
         link: Default::default(),
         remembered: None,
+        stopped: None,
     }
 }

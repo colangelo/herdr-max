@@ -11,13 +11,15 @@ pub(super) fn render_collapsed(
 ) {
     let config = lists.config;
     let panel = lists.agents();
-    if let Some(line) = panel.line.filter(|line| line.at < usize::from(area.height)) {
-        let rect = Rect::new(area.x, area.y + line.at as u16, area.width, 1);
-        line.draw_narrow(buffer, rect, config, hits);
+    let lines = panel.lines;
+    for (entry, line) in super::agent_fold::line_entries(&lines) {
+        if entry < usize::from(area.height) {
+            let rect = Rect::new(area.x, area.y + entry as u16, area.width, 1);
+            line.draw_narrow(buffer, rect, config, hits);
+        }
     }
-    let line = panel.line;
     for (index, row) in panel.rows.into_iter().enumerate() {
-        let entry = super::agent_fold::entry_of(line, index);
+        let entry = super::agent_fold::entry_of(&lines, index);
         if entry >= usize::from(area.height) {
             break;
         }
@@ -30,7 +32,7 @@ pub(super) fn render_collapsed(
         let background = Background::from_snapshot(row.machine.snapshot, &row.agent.pane_id);
         let states = &config.state_presentation;
         let initial = endpoint.label.chars().next().unwrap_or('?').to_string();
-        let icon = if row.machine.presence.is_away() {
+        let icon = if row.machine.presence.is_ghost() {
             states.still_icon(status, background, config.status_indicators)
         } else {
             states.agent_icon(status, background, row.agent.state_change_seq, config)
@@ -77,6 +79,7 @@ impl ClientShellState {
         // A search has a scroll of its own: this is that of the list behind it.
         let lists = Lists {
             fold: self.config.idle_fold(),
+            stopped: self.config.stopped_fold(),
             ..self.lists()
         };
         let panel = super::agent_sidebar::agent_rows(&lists, None);
@@ -92,8 +95,8 @@ impl ClientShellState {
             .iter()
             .map(|row| row.rows.len().max(1).min(u16::MAX as usize) as u16)
             .collect::<Vec<_>>();
-        if let Some(line) = panel.line {
-            heights.insert(line.at, 1);
+        for (entry, _) in super::agent_fold::line_entries(&panel.lines) {
+            heights.insert(entry, 1);
         }
         let mut gaps = vec![self.config.agents.row_gap; heights.len()];
         if let Some(last) = gaps.last_mut() {

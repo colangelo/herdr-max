@@ -37,6 +37,8 @@ pub(super) enum Presence {
     Away {
         sunk: bool,
     },
+    /// The agent stopped. Only its row in the agents list has this.
+    Stopped,
     /// Not online and no ghost: `ui.ghosts` is off, or the window never saw it
     /// online.
     Offline,
@@ -67,8 +69,14 @@ impl Presence {
         match self {
             Self::Online | Self::Held => false,
             Self::Away { sunk } => sunk && by_state,
-            Self::Offline => true,
+            Self::Stopped | Self::Offline => true,
         }
+    }
+
+    /// Whether the last known state says nothing about now, so its icon stands
+    /// still.
+    pub(super) fn is_ghost(self) -> bool {
+        self.is_away() || self == Self::Stopped
     }
 }
 
@@ -199,25 +207,26 @@ impl EndpointLink {
         next_change(away + self.lost_before) - self.lost_before
     }
 
-    /// `away 3m`. The first minute has no number, so the row does not count
-    /// seconds.
+    /// `away 3m`.
     fn label(&self) -> Option<String> {
         let away = self.away_for.filter(|away| *away >= HOLD)?;
         let away = away + self.lost_before;
-        Some(if away < SINK {
-            "away".to_owned()
-        } else {
-            format!(
-                "away {}",
-                crate::ui::text::relative_time_label(away.as_secs(), 0)
-            )
-        })
+        Some(since_label("away", away))
     }
+}
+
+/// `away 3m`. The first minute has no number, so a row does not count seconds.
+pub(super) fn since_label(what: &str, time: Duration) -> String {
+    if time < Duration::from_secs(60) {
+        return what.to_owned();
+    }
+    let time = crate::ui::text::relative_time_label(time.as_secs(), 0);
+    format!("{what} {time}")
 }
 
 /// How long after a machine was seen last its rows show something else than after
 /// `away`.
-fn next_change(away: Duration) -> Duration {
+pub(super) fn next_change(away: Duration) -> Duration {
     const HOUR: u64 = 60 * 60;
     if away < HOLD {
         return HOLD;
@@ -276,6 +285,11 @@ impl ClientShellEndpoint {
                     agent.workspace_id == workspace_id && self.lights_agent(&agent.pane_id)
                 })
             })
+    }
+
+    /// Lights the row of an agent that is back. The next tick sets for how long.
+    pub(super) fn light(&mut self, pane_id: String) {
+        self.link.lit.insert(pane_id, None);
     }
 
     /// The missing agents that `next` has again: the pane each is in now, and its

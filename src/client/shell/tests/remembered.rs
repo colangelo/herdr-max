@@ -287,6 +287,8 @@ fn the_file_holds_names_and_nothing_a_program_printed() {
     snapshot.agents[0].name = Some("re\u{1b}[31mviewer\u{202e}\n".into());
     snapshot.agents[1].name = Some("x".repeat(5000));
     snapshot.agents[2].pane_id = "wait\u{7}er".into();
+    // Without a name of its own an agent goes by its title.
+    snapshot.agents[3].name = secret();
     files.seen(&config, snapshot, at(0));
     let file = files.text().expect("file");
     assert!(!file.contains("SECRET"), "{file}");
@@ -296,6 +298,7 @@ fn the_file_holds_names_and_nothing_a_program_printed() {
     assert_eq!(agents[0]["name"], "re[31mviewer");
     assert_eq!(agents[1]["name"].as_str().map(str::len), Some(120));
     assert_eq!(agents[2]["folder"], "/work/resting");
+    assert_eq!(agents[2]["name"], serde_json::Value::Null);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

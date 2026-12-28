@@ -1,6 +1,6 @@
 //! The agents list: one across every machine of the window.
 
-use super::super::agent_fold::{IdleFold, IdleLine, PanelRows};
+use super::super::agent_fold::{Fold, FoldLine, Folded, PanelRows};
 use super::super::script_view::{agents_in_view, ViewOrder};
 use super::motion::{ListKey, RowKey, Target};
 use super::*;
@@ -23,23 +23,34 @@ impl<'a> Lists<'a> {
     /// number after those that a key can reach, and a ghost has none.
     pub(in crate::client::shell) fn agents(&self) -> PanelRows<ListedAgent<'a>> {
         let mut rows = self.sorted_agents();
-        let shown = rows.partition_point(|row| !row.facts.folded);
-        let folded = rows.split_off(shown);
+        let shown = rows.partition_point(|row| row.facts.folded.is_none());
+        let mut folded = rows.split_off(shown);
         if self.agents_move() {
             let motion = &self.config.sort_motion;
             rows = motion.project(&ListKey::Agents, rows, ListedAgent::key);
         }
-        let open = self.fold == IdleFold::Open;
-        let line = (!folded.is_empty()).then_some(IdleLine {
-            at: rows.len(),
-            count: folded.len(),
-            open,
-        });
-        if open {
-            rows.extend(folded);
+        let idle = folded.partition_point(|row| row.facts.folded == Some(Folded::Idle));
+        let stopped = folded.split_off(idle);
+        let mut lines = Vec::new();
+        let kinds = [
+            (Folded::Idle, self.fold, folded),
+            (Folded::Stopped, self.stopped, stopped),
+        ];
+        for (kind, fold, agents) in kinds {
+            if !agents.is_empty() && fold != Fold::Off {
+                lines.push(FoldLine {
+                    kind,
+                    at: rows.len(),
+                    count: agents.len(),
+                    open: fold == Fold::Open,
+                });
+            }
+            if fold != Fold::Closed {
+                rows.extend(agents);
+            }
         }
         number(&mut rows);
-        PanelRows { rows, line }
+        PanelRows { rows, lines }
     }
 
     /// The agents that a jump key is for, first number first. The ones of a machine
@@ -57,12 +68,12 @@ impl<'a> Lists<'a> {
         rows
     }
 
-    /// The sorted order of the rows that move: those above the idle line. A row in
+    /// The sorted order of the rows that move: those above the lines. A row in
     /// motion never steps through agents that do not show.
     pub(super) fn agents_target(&self) -> Option<Target> {
         self.agents_move().then(|| {
             let rows = self.sorted_agents();
-            let shown = rows.iter().filter(|row| !row.facts.folded);
+            let shown = rows.iter().filter(|row| row.facts.folded.is_none());
             (ListKey::Agents, shown.map(ListedAgent::key).collect())
         })
     }
@@ -90,12 +101,26 @@ impl<'a> Lists<'a> {
         for row in &mut rows {
             // An open fold keeps the focused agent too: the step to the next agent
             // would otherwise move the list under itself.
-            row.facts.folded = match self.fold {
-                IdleFold::Off => false,
-                IdleFold::Closed => row.facts.is_idle() && !row.focused,
-                IdleFold::Open => row.facts.is_idle(),
+            let folded = match self.fold {
+                Fold::Off => false,
+                Fold::Closed => row.facts.is_idle() && !row.focused,
+                Fold::Open => row.facts.is_idle(),
             };
+            row.facts.folded = folded.then_some(Folded::Idle);
         }
+        // No view of a script and no sort is for these.
+        let stopped = self.stopped_agents().into_iter().enumerate();
+        rows.extend(stopped.map(|(own, (machine, agent))| ListedAgent {
+            machine,
+            agent,
+            jump_index: WorkspaceEntry::UNNUMBERED,
+            pin_rank: None,
+            focused: false,
+            facts: Facts {
+                folded: Some(Folded::Stopped),
+                ..Facts::of_agent(machine, agent, own)
+            },
+        }));
         let priority = self.config.agent_panel_sort == AgentPanelSortConfig::Priority;
         let rule = Rule {
             order: (priority && view == ViewOrder::Open).then_some(self.config.agent_panel_order),
@@ -114,7 +139,7 @@ fn number(rows: &mut [ListedAgent<'_>]) {
     for row in rows {
         let number = match row.facts.presence {
             Presence::Online | Presence::Held => numbers.next(),
-            Presence::Away { .. } => None,
+            Presence::Away { .. } | Presence::Stopped => None,
             Presence::Offline => numbers_offline.next(),
         };
         row.jump_index = number.unwrap_or(WorkspaceEntry::UNNUMBERED);

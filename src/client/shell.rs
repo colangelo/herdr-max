@@ -70,6 +70,7 @@ mod space_light;
 mod state;
 mod state_presentation;
 mod state_words;
+mod stopped;
 mod surface_patch;
 mod text_editor;
 mod todo_board;

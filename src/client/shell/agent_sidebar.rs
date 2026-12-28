@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 
-use super::agent_fold::{IdleLine, PanelRows};
+use super::agent_fold::{FoldLine, Folded, PanelRows};
 use super::ghosts::Presence;
 use super::list_order::{Lists, Machine};
 use super::state_presentation::Background;
@@ -26,15 +26,14 @@ pub(super) struct AgentRow {
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) focused: bool,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
-    /// `away 3m` for a ghost.
+    /// `away 3m` or `stopped 3m` for a ghost.
     pub(super) away: Option<String>,
     /// Its machine is back from being away.
     pub(super) lit: bool,
 }
 
 impl AgentRow {
-    /// The state the header counts. What was true of an agent that is away says
-    /// nothing about now.
+    /// The state the header counts. What was true of a ghost says nothing about now.
     pub(super) fn bar_state(&self) -> Option<super::sidebar_bars::BarState> {
         if self.away.is_some() {
             return None;
@@ -42,7 +41,7 @@ impl AgentRow {
         super::sidebar_bars::BarState::of(self.status, self.background)
     }
 
-    /// The state icon. It stands still for an agent that is away.
+    /// The state icon. It stands still for a ghost.
     fn icon<'a>(&self, config: &'a ClientShellConfig) -> &'a str {
         let states = &config.state_presentation;
         if self.away.is_some() {
@@ -107,7 +106,7 @@ pub(super) fn render_agent_panel(
         area,
         rows,
         AgentListView {
-            idle_line: panel.line,
+            lines: &panel.lines,
             empty_message: match search {
                 Some(_) => Some(super::sidebar_search::NO_MATCH),
                 None => agent_view_label.map(|_| " no matching agents"),
@@ -156,7 +155,7 @@ pub(super) fn render_agent_panel(
                         .add_modifier(Modifier::DIM),
                 );
             }
-            if lists.shown.is_some() {
+            if lists.shown.is_some() && row.presence != Presence::Stopped {
                 hits.agents.push((rect, row.pane_id.clone()));
             } else {
                 hits.endpoint_agents
@@ -166,7 +165,8 @@ pub(super) fn render_agent_panel(
     );
 }
 
-/// The agents of the panel by state, the ones the idle line hides too.
+/// The agents of the panel by state, the ones the idle line hides too. One that
+/// stopped is not among them.
 struct AgentCounts {
     total: usize,
     states: super::sidebar_bars::StateCounts,
@@ -177,9 +177,12 @@ impl AgentCounts {
         panel: &PanelRows<T>,
         state: impl Fn(&T) -> Option<super::sidebar_bars::BarState>,
     ) -> Self {
-        let hidden = std::iter::repeat_n(Some(super::sidebar_bars::BarState::Idle), panel.hidden());
+        let hidden = std::iter::repeat_n(
+            Some(super::sidebar_bars::BarState::Idle),
+            panel.hidden_idle(),
+        );
         Self {
-            total: panel.rows.len() + panel.hidden(),
+            total: panel.running(),
             states: panel.rows.iter().map(state).chain(hidden).collect(),
         }
     }
@@ -293,7 +296,7 @@ fn render_agent_panel_header(
 
 /// What a draw of the agent list depends on besides its rows.
 struct AgentListView<'a> {
-    idle_line: Option<IdleLine>,
+    lines: &'a [FoldLine],
     empty_message: Option<&'a str>,
     /// The row to scroll into view.
     reveal: Option<usize>,
@@ -302,7 +305,7 @@ struct AgentListView<'a> {
 /// One entry of the agent list.
 enum PanelEntry<'a, T> {
     Agent(&'a T),
-    Idle(IdleLine),
+    Line(FoldLine),
 }
 
 fn render_agent_list<T>(
@@ -326,8 +329,8 @@ fn render_agent_list<T>(
     );
     hits.agent_body = body;
     let mut entries = rows.iter().map(PanelEntry::Agent).collect::<Vec<_>>();
-    if let Some(line) = view.idle_line {
-        entries.insert(line.at, PanelEntry::Idle(line));
+    for (entry, line) in super::agent_fold::line_entries(view.lines) {
+        entries.insert(entry, PanelEntry::Line(line));
     }
     if body.is_empty() || entries.is_empty() {
         *agent_scroll = 0;
@@ -350,7 +353,7 @@ fn render_agent_list<T>(
         .iter()
         .map(|entry| match entry {
             PanelEntry::Agent(row) => row_lines(row).max(1).min(u16::MAX as usize) as u16,
-            PanelEntry::Idle(_) => 1,
+            PanelEntry::Line(_) => 1,
         })
         .collect::<Vec<_>>();
     let gaps = entries
@@ -370,7 +373,7 @@ fn render_agent_list<T>(
             &gaps,
             body.height,
             *agent_scroll,
-            super::agent_fold::entry_of(view.idle_line, target),
+            super::agent_fold::entry_of(view.lines, target),
             config.sidebar_overflow.edge_rows(),
         );
     }
@@ -392,8 +395,13 @@ fn render_agent_list<T>(
         .iter()
         .map(|entry| match entry {
             PanelEntry::Agent(row) => edge_item(row),
-            PanelEntry::Idle(_) => {
-                super::sidebar_overflow::item(crate::api::schema::AgentStatus::Idle, None)
+            PanelEntry::Line(line) => {
+                use crate::api::schema::AgentStatus;
+                let status = match line.kind {
+                    Folded::Idle => AgentStatus::Idle,
+                    Folded::Stopped => AgentStatus::Unknown,
+                };
+                super::sidebar_overflow::item(status, None)
             }
         })
         .collect::<Vec<_>>();
@@ -414,7 +422,7 @@ fn render_agent_list<T>(
         });
         match entry {
             PanelEntry::Agent(row) => render_row(buffer, rect, row, hits),
-            PanelEntry::Idle(line) => line.draw(buffer, rect, config, hits),
+            PanelEntry::Line(line) => line.draw(buffer, rect, config, hits),
         }
         y = y
             .saturating_add(height)
@@ -538,6 +546,8 @@ fn agent_row(
         .cloned()
         .collect::<HashMap<_, _>>();
     let tokens = agent.tokens.iter().cloned().collect::<HashMap<_, _>>();
+    let stopped = (machine.presence == Presence::Stopped).then_some(());
+    let stopped = stopped.and_then(|()| endpoint.stopped_rows());
     let state_text = labels
         .get(status_text(agent.agent_status))
         .map(String::as_str)
@@ -567,7 +577,11 @@ fn agent_row(
             canonical_agent,
             tokens: &tokens,
         },
-        state_text,
+        if stopped.is_some() {
+            "stopped"
+        } else {
+            state_text
+        },
     );
     Some(AgentRow {
         todos: snapshot
@@ -587,8 +601,13 @@ fn agent_row(
         status: agent.agent_status,
         focused: agent.focused && &endpoint.endpoint_id == lists.active_endpoint_id,
         rows,
-        away: endpoint.away_label().filter(|_| machine.presence.is_away()),
-        lit: lists.shown.is_none() && endpoint.lights_agent(&agent.pane_id),
+        away: match stopped {
+            Some(stopped) => stopped.label(&agent.pane_id).map(str::to_owned),
+            None => endpoint.away_label().filter(|_| machine.presence.is_away()),
+        },
+        // In a window on one machine only an agent that had stopped can be back.
+        lit: (lists.shown.is_none() || config.ghosts.keeps_stopped())
+            && endpoint.lights_agent(&agent.pane_id),
     })
 }
 

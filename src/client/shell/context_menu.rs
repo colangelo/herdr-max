@@ -53,6 +53,11 @@ impl ClientContextMenuOverlay {
                 item("Rename", Action::Rename),
                 item("Close", Action::Close),
             ],
+            ClientContextMenuTarget::Stopped { has_pane, .. } => {
+                let open = has_pane.then(|| item("Go to its pane", Action::OpenStopped));
+                let remove = item("Remove from the list", Action::RemoveStopped);
+                open.into_iter().chain([remove]).collect()
+            }
             ClientContextMenuTarget::Agent { rename, .. } => {
                 if *rename {
                     vec![item("Rename pane", Action::RenamePane)]
@@ -424,6 +429,17 @@ impl ClientShellState {
                 action,
                 outcome,
             ),
+            ClientContextMenuTarget::Stopped {
+                endpoint_id, row, ..
+            } => match action {
+                ClientContextMenuAction::OpenStopped => {
+                    self.open_stopped_agent(&endpoint_id, &row, outcome);
+                }
+                ClientContextMenuAction::RemoveStopped => {
+                    self.remove_stopped_agent(&endpoint_id, &row);
+                }
+                _ => {}
+            },
             ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id,

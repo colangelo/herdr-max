@@ -637,6 +637,7 @@ fn an_agent_that_finished_while_away_is_not_seen_yet() {
             agent: "pi".into(),
             reference: reference.into(),
         }),
+        name_is_title: None,
     };
     let named = |mut snapshot: ClientShellSnapshot, panes: &[(&str, &str, Option<&str>)]| {
         let facts = snapshot.resource_facts.as_mut().expect("facts");

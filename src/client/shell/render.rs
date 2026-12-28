@@ -332,9 +332,14 @@ impl<'a> ShellRenderState<'a> {
                 remote: self.remote_collapsed_groups,
             },
             fold: if self.filter().is_some() {
-                super::agent_fold::IdleFold::Off
+                super::agent_fold::Fold::Off
             } else {
                 config.idle_fold()
+            },
+            stopped: if self.filter().is_some() {
+                super::agent_fold::Fold::Off
+            } else {
+                config.stopped_fold()
             },
             ghosts: true,
         }
@@ -458,6 +463,7 @@ pub(super) fn render_shell(
         hits.agent_sort_toggle = Rect::default();
         hits.agent_header = Rect::default();
         hits.idle_agents = Rect::default();
+        hits.stopped_agents = Rect::default();
         hits.new_workspace = Rect::default();
         hits.machines.clear();
         hits.workspaces.clear();

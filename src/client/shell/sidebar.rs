@@ -144,22 +144,27 @@ pub(crate) fn render_collapsed_sidebar(
         detail_area.height.saturating_sub(1),
     );
     let panel = lists.agents();
-    let line = panel.line;
-    if let Some(line) = line.filter(|line| line.at < usize::from(detail_content.height)) {
-        let rect = Rect::new(
-            detail_content.x,
-            detail_content.y + line.at as u16,
-            detail_content.width,
-            1,
-        );
-        line.draw_narrow(buffer, rect, config, hits);
+    let lines = panel.lines;
+    for (entry, line) in super::super::agent_fold::line_entries(&lines) {
+        if entry < usize::from(detail_content.height) {
+            let rect = Rect::new(
+                detail_content.x,
+                detail_content.y + entry as u16,
+                detail_content.width,
+                1,
+            );
+            line.draw_narrow(buffer, rect, config, hits);
+        }
     }
     for (index, row) in panel.rows.into_iter().enumerate() {
-        let entry = super::super::agent_fold::entry_of(line, index);
+        let entry = super::super::agent_fold::entry_of(&lines, index);
         if entry >= usize::from(detail_content.height) {
             break;
         }
         let agent = row.agent;
+        let ghost = row.machine.presence.is_ghost();
+        let background = Background::from_snapshot(row.machine.snapshot, &agent.pane_id);
+        let states = &config.state_presentation;
         let rect = Rect::new(
             detail_content.x,
             detail_content.y + entry as u16,
@@ -189,16 +194,32 @@ pub(crate) fn render_collapsed_sidebar(
             rect.x.saturating_add(bar + 2),
             rect.y,
             rect.width.saturating_sub(bar + 2),
-            config.state_presentation.agent_icon(
-                agent.agent_status,
-                Background::from_snapshot(snapshot, &agent.pane_id),
-                agent.state_change_seq,
-                config,
-            ),
-            Style::default().fg(config.state_color(agent.agent_status)),
+            if ghost {
+                states.still_icon(agent.agent_status, background, config.status_indicators)
+            } else {
+                states.agent_icon(
+                    agent.agent_status,
+                    background,
+                    agent.state_change_seq,
+                    config,
+                )
+            },
+            if ghost {
+                Style::default()
+                    .fg(palette.overlay0)
+                    .add_modifier(Modifier::DIM)
+            } else {
+                Style::default().fg(config.state_color(agent.agent_status))
+            },
         );
         super::sidebar_chrome::draw_active_border(buffer, rect, agent.focused, config, 0);
-        hits.agents.push((rect, agent.pane_id.clone()));
+        if row.machine.presence == super::super::ghosts::Presence::Stopped {
+            let endpoint_id = lists.endpoints[row.machine.index].endpoint_id.clone();
+            hits.endpoint_agents
+                .push((rect, endpoint_id, agent.pane_id.clone()));
+        } else {
+            hits.agents.push((rect, agent.pane_id.clone()));
+        }
     }
     hits.sidebar_toggle = if area.is_empty() || workspace_area.width == 0 {
         Rect::default()

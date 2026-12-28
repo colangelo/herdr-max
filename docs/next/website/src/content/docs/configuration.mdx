@@ -872,7 +872,16 @@ A connection that Herdr lets sleep because nobody uses the window is not lost, s
 
 **After a restart** of the window or of your computer, a saved machine that does not answer is still there: after ten seconds its last known rows show as away, with the time since it was last seen, such as `away 3h`. A click on one tries the machine now. For this Herdr keeps a file in its state directory with the names, folders, states and ids of the spaces and agents of your other machines, readable only by you. It holds nothing from the screen, no terminal titles and no custom tokens. It is written at most every 30 seconds, only when something changed, and when the window closes. With `"off"` it is neither read nor written.
 
-`"all"` is the same as `"away"` for now. It will also keep agents that stopped.
+`"all"` does the same, and also keeps agents that stopped, on any machine and in a window on one machine too. When the program of an agent ends or is killed, its row goes to the end of the agents list into one line, `▸ 2 stopped`. A click opens the line: `stopped 3m`, the last one first.
+
+- **Which ones.** An agent with a name of its own or a pin that ran for at least ten minutes. A name that is only its terminal title does not count. Herdr goes by when a window saw the agent first, or by its last change if that was before.
+- **When.** After ten seconds, and after one minute when the Herdr server on that machine started again, because agents come back one by one then. The agents of a machine that is away stay away; Herdr looks again when it is back.
+- **A pane that is closed** takes its agent along, and also its row in this line. Herdr cannot see who closed a pane, so it takes it for a person.
+- **A click** on a row, or Enter on it in the sidebar search, goes to the pane where the agent ran. If the pane went with a server that started again, Herdr says so, with the conversation and the folder. It starts nothing.
+- **It is back** in the list, lit for five seconds, when the same agent runs again: in the same pane, with the same conversation, or with the same name in the same folder. If two agents could be the one, the row stays.
+- **It leaves** after seven days, or at once with **Remove from the list** in its right-click menu.
+
+These agents have no number, and the header does not count them. The file described above keeps them over a restart, also those of this computer.
 
 `herdr server reload-config` applies a change live.
 

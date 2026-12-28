@@ -391,10 +391,10 @@ fn resource_facts(
     let mut background_count = BTreeMap::new();
     let mut pane_process = BTreeMap::new();
     let mut pane_terminals = BTreeMap::new();
-    let agent_panes: std::collections::HashSet<&str> = snapshot
+    let agent_panes: std::collections::HashMap<&str, bool> = snapshot
         .agents
         .iter()
-        .map(|agent| agent.pane_id.as_str())
+        .map(|agent| (agent.pane_id.as_str(), agent.name.is_some()))
         .collect();
     let mut agent_identities = BTreeMap::new();
     let mut agent_changed_at = BTreeMap::new();
@@ -410,7 +410,7 @@ fn resource_facts(
             continue;
         };
         pane_terminals.insert(public.pane_id.clone(), terminal.id.as_str().to_owned());
-        if agent_panes.contains(public.pane_id.as_str()) {
+        if let Some(&has_name) = agent_panes.get(public.pane_id.as_str()) {
             agent_identities.insert(
                 public.pane_id.clone(),
                 protocol::ClientAgentIdentity {
@@ -421,6 +421,7 @@ fn resource_facts(
                             reference: reference.to_owned(),
                         }
                     }),
+                    name_is_title: has_name.then(|| terminal.agent_name.is_none()),
                 },
             );
             if let Some(at) = terminal.last_agent_state_change_at_ms {
@@ -1005,9 +1006,24 @@ mod tests {
                         agent: "pi".into(),
                         reference: "talk-1".into(),
                     }),
+                    name_is_title: None,
                 },
             )]))
         );
+
+        // Its title stands in for a name until it is given one.
+        let is_title = |app: &crate::app::App| {
+            let (shell, _) = snapshot_with_completions(app, "boot", 3, None, None);
+            let identities = shell.resource_facts.unwrap().agent_identities.unwrap();
+            let identity = identities.into_values().next().unwrap();
+            (shell.agents[0].name.clone(), identity.name_is_title)
+        };
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_terminal_title(Some("reviewer".into()));
+        assert_eq!(is_title(&app), (Some("reviewer".into()), Some(true)));
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.agent_name = Some("reviewer".into());
+        assert_eq!(is_title(&app), (Some("reviewer".into()), Some(false)));
     }
 
     /// Fork issue 633. The time belongs to `state_change_seq`, so it never makes

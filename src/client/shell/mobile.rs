@@ -612,7 +612,8 @@ fn mobile_items(
         shown: (endpoints.len() == 1).then_some(snapshot),
         config,
         collapsed: super::list_order::CollapsedGroups::None,
-        fold: super::agent_fold::IdleFold::Off,
+        fold: super::agent_fold::Fold::Off,
+        stopped: super::agent_fold::Fold::Off,
         ghosts: false,
     };
     let agents = lists.agents().rows;

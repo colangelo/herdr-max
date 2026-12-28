@@ -93,6 +93,11 @@ pub struct ClientAgentIdentity {
     /// another pane. Absent while the agent has not reported one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<ClientAgentConversation>,
+    /// Whether the agent's name is its terminal title, which stands in for a
+    /// name it was never given. Absent from a server from before the field, and
+    /// for an agent without any name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_is_title: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -523,6 +528,7 @@ mod tests {
                 agent: "claude".into(),
                 reference: "talk".into(),
             }),
+            name_is_title: Some(true),
         };
         let sent = serde_json::to_value(ClientShellResourceFacts {
             pane_names: Some([("pane".to_owned(), "name".to_owned())].into()),
@@ -561,6 +567,7 @@ mod tests {
                 ClientAgentIdentity {
                     pane_key: Some("key".into()),
                     conversation: None,
+                    name_is_title: None,
                 }
             )])
         );

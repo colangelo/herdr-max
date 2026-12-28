@@ -515,7 +515,9 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # How the rows of a machine that is away show. "off" dims them as soon as the connection
 # is lost. "away" keeps them as they are for ten seconds, then dims them in their place
 # with the time the machine is away, "away 3m"; under a priority sort they go below the
-# other rows after one minute. "all" is the same as "away" for now. Reloads live.
+# other rows after one minute. "all" does the same and also keeps agents that stopped, if
+# they had a name or a pin and ran for ten minutes, in one last line of the agents list,
+# "2 stopped". Reloads live.
 # ghosts = "off"
 
 # How priority-sorted lists (spaces, agents panel) apply reorders: "bubble"

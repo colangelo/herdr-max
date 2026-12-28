@@ -6,6 +6,22 @@
 use super::*;
 use crate::protocol::{ClientAgentConversation, ClientShellAgent};
 
+/// The name the agent was given. `None` when its terminal title stands in for
+/// one. A server that does not say which it is sends both, and they are equal.
+pub(super) fn own_name<'a>(
+    snapshot: &ClientShellSnapshot,
+    agent: &'a ClientShellAgent,
+) -> Option<&'a str> {
+    let identities = snapshot.resource_facts.as_ref();
+    let identity =
+        identities.and_then(|facts| facts.agent_identities.as_ref()?.get(&agent.pane_id));
+    let name = agent.name.as_deref()?;
+    let is_title = identity
+        .and_then(|identity| identity.name_is_title)
+        .unwrap_or_else(|| agent.terminal_title_stripped.as_deref() == Some(name));
+    (!is_title).then_some(name)
+}
+
 /// What tells one agent from another.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct AgentTraits<'a> {
@@ -44,6 +60,22 @@ impl<'a> AgentTraits<'a> {
             kind: agent.agent.as_deref(),
             name: agent.name.as_deref(),
             folder: pane.and_then(|pane| pane.cwd.as_deref()),
+        }
+    }
+
+    /// What the window kept of an agent.
+    pub(super) fn saved(
+        machine: &'a ClientEndpointId,
+        agent: &'a super::remembered::SavedAgent,
+    ) -> Self {
+        Self {
+            machine,
+            pane_id: &agent.pane,
+            pane_key: agent.pane_key.as_deref(),
+            conversation: agent.conversation.as_ref(),
+            kind: agent.kind.as_deref(),
+            name: agent.name.as_deref(),
+            folder: agent.folder.as_deref(),
         }
     }
 
@@ -123,6 +155,32 @@ mod tests {
             kind: Some("claude"),
             name: None,
             folder: None,
+        }
+    }
+
+    #[test]
+    fn a_title_is_no_name_of_its_own() {
+        let mut snapshot = super::super::tests::background_order::machine(
+            "boot",
+            &[("pane", crate::api::schema::AgentStatus::Idle, 1)],
+            "",
+        );
+        let own = |snapshot: &ClientShellSnapshot| {
+            own_name(snapshot, &snapshot.agents[0]).map(str::to_owned)
+        };
+        snapshot.agents[0].name = Some("reviewer".into());
+        assert_eq!(own(&snapshot).as_deref(), Some("reviewer"));
+        // A server that does not say it: the two are the same text.
+        snapshot.agents[0].terminal_title_stripped = Some("reviewer".into());
+        assert_eq!(own(&snapshot), None);
+        for (name_is_title, expected) in [(true, None), (false, Some("reviewer"))] {
+            let identity = crate::protocol::ClientAgentIdentity {
+                name_is_title: Some(name_is_title),
+                ..Default::default()
+            };
+            let facts = snapshot.resource_facts.get_or_insert_default();
+            facts.agent_identities = Some([("pane".to_owned(), identity)].into());
+            assert_eq!(own(&snapshot).as_deref(), expected);
         }
     }
 

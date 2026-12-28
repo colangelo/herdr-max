@@ -1396,7 +1396,7 @@
           "key": "ui.ghosts",
           "type": "enum",
           "default": "\"off\"",
-          "description": "How the rows of a machine that is away show. off dims them as soon as the connection is lost. away keeps them as they are for ten seconds, then dims them in their place with the time the machine is away, such as \"away 3m\"; under a priority sort they go below the other rows after one minute. all is the same as away for now.",
+          "description": "How the rows of a machine that is away show, and whether agents that stopped stay. off dims them as soon as the connection is lost. away keeps them as they are for ten seconds, then dims them in their place with the time the machine is away, such as \"away 3m\"; under a priority sort they go below the other rows after one minute. all does the same and also keeps named or pinned agents that stopped after at least ten minutes, in one last line of the agents list such as \"2 stopped\".",
           "values": [
             "off",
             "away",

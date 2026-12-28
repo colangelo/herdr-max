@@ -703,6 +703,17 @@ pub(crate) fn command_table(
         ],
     ));
     groups.push((
+        "stopped agents",
+        vec![
+            entry("click", "open or fold their line / go to the pane of one"),
+            entry(
+                "right-click",
+                "menu: go to its pane, remove it from the list",
+            ),
+            entry("enter", "in the sidebar search: go to its pane"),
+        ],
+    ));
+    groups.push((
         "todo board",
         vec![
             entry("enter / click twice", "open owner pane"),
@@ -944,6 +955,7 @@ mod tests {
                 "move pane picker",
                 "space icon picker",
                 "command palette",
+                "stopped agents",
                 "todo board",
                 "work panel",
                 "todo edit modal",

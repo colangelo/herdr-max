@@ -30,6 +30,8 @@ pub(crate) fn accepts_endpoint_message(
                 | ServerMessage::ServerShutdown { .. }
                 | ServerMessage::ClientShellSnapshot(_)
                 | ServerMessage::Welcome { .. }
+                // The client reads its own file again, whatever machine it shows.
+                | ServerMessage::ReloadSoundConfig
         )
         || (activation_message
             && matches!(
@@ -47,6 +49,12 @@ pub(crate) fn accepts_endpoint_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_config_reload_reaches_a_window_that_shows_another_machine() {
+        let reload = ServerMessage::ReloadSoundConfig;
+        assert!(accepts_endpoint_message(false, false, false, &reload));
+    }
 
     #[test]
     fn inactive_endpoints_deliver_metadata_but_not_presentation_effects() {
