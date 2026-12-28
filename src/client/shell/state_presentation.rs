@@ -13,10 +13,11 @@ use crate::{
 const BRAILLE: [&str; 8] = ["⠠", "⠰", "⢰", "⢸", "⢼", "⢾", "⣾", "⣿"];
 
 /// The braille mark's cycle in spinner ticks (the frames pulse's period), and
-/// the ticks at its end where the cell goes blank: the count stays readable
-/// and still blinks once per cycle.
+/// the ticks in it where the cell goes blank: two blinks close together at the
+/// end, of one tick and of two, so the count stays readable for the rest (fork
+/// issue 690). The cycle divides 256, so the frame counter wraps without a jump.
 const BRAILLE_CYCLE_TICKS: u8 = 16;
-const BRAILLE_OFF_TICKS: u8 = 3;
+const BRAILLE_BLANK_TICKS: [u8; 3] = [12, 14, 15];
 
 /// What the server says an agent row has running in the background.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -175,12 +176,8 @@ impl StatePresentation {
             // A still spinner keeps the small dot; a running one blinks the count.
             return match frame {
                 None => self.background_icon(),
-                Some(frame)
-                    if frame % BRAILLE_CYCLE_TICKS < BRAILLE_CYCLE_TICKS - BRAILLE_OFF_TICKS =>
-                {
-                    BRAILLE[usize::from(background.count.min(8)) - 1]
-                }
-                Some(_) => " ",
+                Some(frame) if BRAILLE_BLANK_TICKS.contains(&(frame % BRAILLE_CYCLE_TICKS)) => " ",
+                Some(_) => BRAILLE[usize::from(background.count.min(8)) - 1],
             };
         }
         if status != AgentStatus::Working {
@@ -368,12 +365,12 @@ mod tests {
     }
 
     #[test]
-    fn braille_mark_shows_the_count_and_blinks_blank_at_the_cycle_end() {
-        // Ticks 0..13 of each 16: the braille cell. Ticks 13 to 15: blank.
-        for frame in [0, 1, 8, 12, 16, 28] {
+    fn braille_mark_shows_the_count_and_blinks_twice_at_the_cycle_end() {
+        // Of each 16 ticks, counted from 0, the 12th is blank, then the 14th and 15th.
+        for frame in [0, 1, 8, 11, 13, 16, 27, 29, 253] {
             assert_eq!(mark(AgentStatus::Idle, 3, frame), "⢰", "frame {frame}");
         }
-        for frame in [13, 15, 29, 31, 253, 255] {
+        for frame in [12, 14, 15, 28, 30, 31, 252, 254, 255] {
             assert_eq!(mark(AgentStatus::Idle, 3, frame), " ", "frame {frame}");
         }
         assert_eq!(mark(AgentStatus::Done, 1, 8), "⠠");
