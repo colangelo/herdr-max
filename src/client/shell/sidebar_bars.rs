@@ -219,7 +219,7 @@ pub(super) struct HeaderRects {
     pub(super) end: Rect,
 }
 
-/// Draws ` SPACES 33     ! 1 ◐ 2 · 4 □ 19 ✓ 7` on the first row of `area` and
+/// Draws ` SPACES (33)     ! 1 ◐ 2 · 4 □ 19 ✓ 7` on the first row of `area` and
 /// a line in the name's colour at the top of the second. Narrow, the blank
 /// shrinks to one cell, then the counts go from the right.
 pub(super) fn draw_header(
@@ -234,15 +234,9 @@ pub(super) fn draw_header(
     if area.is_empty() {
         return HeaderRects::default();
     }
-    let palette = &config.palette;
     let (name, color) = name;
-    let name = if config.sidebar_style == crate::config::SidebarStyleConfig::Editorial {
-        name.to_uppercase()
-    } else {
-        name.to_lowercase()
-    };
-    let count = format!(" {count}");
-    let name_width = 1 + display_width(&name) + display_width(&count);
+    let label = super::sidebar_chrome::header_label(config, name, count);
+    let name_width = display_width(&label);
     let room = area.width.saturating_sub(name_width + 1);
     let end = end.filter(|end| {
         end.keep || {
@@ -275,26 +269,14 @@ pub(super) fn draw_header(
     if area.height > 1 {
         draw_line(buffer, Rect::new(area.x, area.y + 1, area.width, 1), color);
     }
-    let name_style = Style::default().fg(color).add_modifier(Modifier::BOLD);
-    if name_rect.width < name_width {
-        let text = format!(" {name}{count}");
-        let text = truncate_end(&text, usize::from(name_rect.width));
-        put_text(
-            buffer,
-            area.x,
-            area.y,
-            name_rect.width,
-            text.as_ref(),
-            name_style,
-        );
-    } else {
-        let line = Line::from(vec![
-            Span::raw(" "),
-            Span::styled(name, name_style),
-            Span::styled(count, Style::default().fg(palette.text)),
-        ]);
-        buffer.set_line(area.x, area.y, &line, name_width);
-    }
+    put_text(
+        buffer,
+        area.x,
+        area.y,
+        name_rect.width,
+        &truncate_end(&label, usize::from(name_rect.width)),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    );
     HeaderRects {
         name: name_rect,
         end: end_rect,

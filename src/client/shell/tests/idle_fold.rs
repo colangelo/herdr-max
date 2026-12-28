@@ -242,7 +242,7 @@ fn the_line_is_bright_and_the_coloured_header_counts_what_it_hides() {
         crate::protocol::color_to_u32(state.config.palette.text)
     );
     let header = header(&mut state);
-    assert!(header.contains("agents 8"), "{header}");
+    assert!(header.contains("agents (8)"), "{header}");
     // `tester`, `reviewer` and `pinned`; `served` counts as background work.
     let idle = state.config.state_icon(AgentStatus::Idle);
     assert!(header.contains(&format!("{idle} 3")), "{header}");

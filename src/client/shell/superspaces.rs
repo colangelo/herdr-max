@@ -49,6 +49,8 @@ pub(super) struct Superspaces {
     folded: bool,
     /// The page of the header, when the person turned it.
     page: Option<usize>,
+    /// The line of the last click and its time, for a double click.
+    pub(super) last_click: Option<(Option<usize>, std::time::Instant)>,
     looks: look::Chosen<SpaceAppearance>,
     hidden_machines: look::Chosen<bool>,
 }
@@ -491,11 +493,21 @@ impl ClientShellState {
         point: (u16, u16),
         outcome: &mut ClientShellInput,
     ) -> bool {
+        let last_click = self.config.superspaces.last_click.take();
         let hits = &self.hits.superspaces;
         let line = hits.lines.iter().find(|(rect, _)| contains(*rect, point));
         let more = hits.more.filter(|(rect, _)| contains(*rect, point));
-        if let Some((_, place)) = line {
-            self.choose_superspace(*place, outcome);
+        if let Some((_, place)) = line.copied() {
+            let now = std::time::Instant::now();
+            // The first click of the two chose it (fork issue 693).
+            if last_click.is_some_and(|(last, at)| {
+                last == place && now.duration_since(at) <= super::zero_peek::DOUBLE_CLICK
+            }) {
+                self.toggle_superspaces(outcome);
+            } else {
+                self.choose_superspace(place, outcome);
+                self.config.superspaces.last_click = Some((place, now));
+            }
         } else if let Some((_, page)) = more {
             self.config.superspaces.page = Some(page);
             outcome.repaint = true;

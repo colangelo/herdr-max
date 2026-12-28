@@ -530,6 +530,31 @@ fn the_header_takes_clicks() {
     click(&mut window, all);
     assert_eq!(window.agent_names().len(), 7);
 
+    // Two quick clicks on one line leave only that one, and a click on it opens the list.
+    for (place, name) in [(1, "site"), (0, "all")] {
+        window.draw();
+        let line = window.state.hits.superspaces.lines[place].0;
+        click(&mut window, line);
+        click(&mut window, line);
+        let folded = header(&mut window);
+        assert_eq!(folded.len(), 1, "{folded:?}");
+        assert!(folded[0].contains(name), "{folded:?}");
+        let fold = window.state.hits.superspaces.fold;
+        click(&mut window, fold);
+        assert_eq!(header(&mut window).len(), 4);
+    }
+    // Clicks on two lines are two choices, and so is a slow second click.
+    let [all, site] = [0, 1].map(|line| window.state.hits.superspaces.lines[line].0);
+    click(&mut window, all);
+    click(&mut window, site);
+    assert_eq!(header(&mut window).len(), 4);
+    assert_eq!(window.agent_names(), ["writer", "builder"]);
+    let last = window.state.config.superspaces.last_click.as_mut();
+    last.expect("a click").1 -= std::time::Duration::from_millis(400);
+    click(&mut window, site);
+    assert_eq!(header(&mut window).len(), 4);
+    click(&mut window, all);
+
     // The line between the lists follows the pointer below the header.
     window.draw();
     let divider = window.state.hits.sidebar_section_divider;

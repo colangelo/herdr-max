@@ -165,7 +165,7 @@ fn an_agent_that_ended_is_in_the_last_line() {
         let header = Rect::new(header.x, header.y, 36, 1);
         let counts = text(&frame, header);
         assert_eq!(counts, text(&without, header), "counted nowhere");
-        assert!(counts.contains("agents 6"), "{counts}");
+        assert!(counts.contains("agents (6)"), "{counts}");
         assert_eq!(clock.window.space_names(), spaces);
 
         assert!(clock.click(line, MouseButton::Left).is_empty());

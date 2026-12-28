@@ -118,11 +118,11 @@ fn color_headers_count_rows_by_state() {
     // A space counts by the state it shows, an agent by the slot it ranks in.
     assert_eq!(
         row(&buffer, 59, 0),
-        format!(" SPACES 8 {} × 1 ◐ 1 · 1 □ 2 ✓ 2", blank(29))
+        format!(" SPACES (8) {} × 1 ◐ 1 · 1 □ 2 ✓ 2", blank(27))
     );
     assert_eq!(
         row(&buffer, 59, agents_y),
-        format!(" AGENTS 8 {} × 1 ◐ 1 · 2 □ 2 ✓ 1 priority", blank(20))
+        format!(" AGENTS (8) {} × 1 ◐ 1 · 2 □ 2 ✓ 1 priority", blank(18))
     );
 
     let p = state.config.palette.clone();
@@ -130,7 +130,8 @@ fn color_headers_count_rows_by_state() {
         let name = cell(&buffer, y, name);
         assert_eq!(name.fg, color);
         assert!(name.modifier.contains(Modifier::BOLD));
-        assert_eq!(cell(&buffer, y, "8").fg, p.text);
+        let count = cell(&buffer, y, "8");
+        assert_eq!((count.fg, count.modifier), (color, name.modifier));
         assert_eq!(row(&buffer, 59, y + 1), format!(" {}", "⎺".repeat(58)));
         assert_eq!(cell(&buffer, y + 1, "⎺").fg, color);
         for (glyph, status) in [
@@ -149,7 +150,7 @@ fn color_headers_count_rows_by_state() {
     }
 
     // The hit areas are the drawn name and the drawn sort label.
-    assert_eq!(text(&buffer, state.hits.agent_header), " AGENTS 8");
+    assert_eq!(text(&buffer, state.hits.agent_header), " AGENTS (8)");
     let toggle = state.hits.agent_sort_toggle;
     assert_eq!(text(&buffer, toggle), "priority");
     assert_eq!(buffer[(toggle.x, toggle.y)].fg, p.mauve);
@@ -163,13 +164,13 @@ fn color_headers_count_rows_by_state() {
 fn a_narrow_color_header_drops_idle_first_and_keeps_name_and_sort() {
     let mut state = state_with(eight());
     for (content, expected) in [
-        (38, " AGENTS 8 × 1 ◐ 1 · 2 □ 2 ✓ 1 priority"),
-        (37, " AGENTS 8    × 1 ◐ 1 · 2 □ 2 priority"),
-        (33, " AGENTS 8    × 1 ◐ 1 · 2 priority"),
-        (29, " AGENTS 8    × 1 ◐ 1 priority"),
-        (25, " AGENTS 8    × 1 priority"),
-        (21, " AGENTS 8    priority"),
-        (18, " AGENTS 8 priority"),
+        (40, " AGENTS (8) × 1 ◐ 1 · 2 □ 2 ✓ 1 priority"),
+        (39, " AGENTS (8)    × 1 ◐ 1 · 2 □ 2 priority"),
+        (35, " AGENTS (8)    × 1 ◐ 1 · 2 priority"),
+        (31, " AGENTS (8)    × 1 ◐ 1 priority"),
+        (27, " AGENTS (8)    × 1 priority"),
+        (23, " AGENTS (8)    priority"),
+        (20, " AGENTS (8) priority"),
         (16, " AGENT… priority"),
     ] {
         let buffer = draw(&mut state, content);
@@ -187,10 +188,10 @@ fn a_color_header_leaves_the_host_name_out_before_a_count() {
         facts.host_label = Some("box".into());
     }
     let mut state = state_with(snapshot);
-    let buffer = draw(&mut state, 33);
-    assert_eq!(row(&buffer, 33, 0), " SPACES 8 × 1 ◐ 1 · 1 □ 2 ✓ 2 BOX");
-    let buffer = draw(&mut state, 32);
-    assert_eq!(row(&buffer, 32, 0), " SPACES 8    × 1 ◐ 1 · 1 □ 2 ✓ 2");
+    let buffer = draw(&mut state, 35);
+    assert_eq!(row(&buffer, 35, 0), " SPACES (8) × 1 ◐ 1 · 1 □ 2 ✓ 2 BOX");
+    let buffer = draw(&mut state, 34);
+    assert_eq!(row(&buffer, 34, 0), " SPACES (8)    × 1 ◐ 1 · 1 □ 2 ✓ 2");
 }
 
 #[test]
@@ -211,7 +212,7 @@ fn the_color_headers_of_several_machines_count_every_space_row() {
     let buffer = draw(&mut state, 40);
     assert_eq!(
         row(&buffer, 40, 0),
-        format!(" spaces 3 {} ● 1 ■ 1 ● 1", " ".repeat(18))
+        format!(" spaces (3) {} ● 1 ■ 1 ● 1", " ".repeat(16))
     );
     let dot = |x: u16| buffer[(x, 0)].fg;
     assert_eq!(dot(29), state.config.state_color(AgentStatus::Working));
@@ -219,14 +220,14 @@ fn the_color_headers_of_several_machines_count_every_space_row() {
 
     assert_eq!(
         row(&buffer, 40, state.hits.agent_header.y),
-        format!(" agents 3 {} ● 1 ■ 1 ● 1 priority", " ".repeat(9))
+        format!(" agents (3) {} ● 1 ■ 1 ● 1 priority", " ".repeat(7))
     );
 
     state.config.spaces_grouping = SpacesGroupingConfig::PerHost;
     let buffer = draw(&mut state, 40);
     assert_eq!(
         row(&buffer, 40, 0),
-        format!(" machines 2 {} ● 1 ■ 1 ● 1", " ".repeat(16))
+        format!(" machines (2) {} ● 1 ■ 1 ● 1", " ".repeat(14))
     );
 }
 

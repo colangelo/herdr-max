@@ -12,7 +12,7 @@ use crate::input::{KeybindAction, KeybindMatch};
 
 /// Shorter is a click, so the first half of a double click shows nothing.
 const HOLD: Duration = Duration::from_millis(200);
-const DOUBLE_CLICK: Duration = Duration::from_millis(350);
+pub(super) const DOUBLE_CLICK: Duration = Duration::from_millis(350);
 
 type Space = (ClientEndpointId, String);
 /// The space that shows, and the one that showed before it.
