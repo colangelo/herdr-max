@@ -43,13 +43,39 @@ A command with no key shows `unset` and still runs from the bar. The bar reads t
 
 A key without the prefix can open it too, next to the default: `sidebar_search = ["ctrl+/", "prefix+ctrl+k"]`. Pressing it again closes the field. `ctrl+/` needs a terminal with the kitty keyboard protocol (Ghostty, kitty, WezTerm, recent iTerm2); others send it as `ctrl+_`, which goes to the pane as before.
 
-- `Up`/`Down`, `ctrl+k`/`ctrl+j` and `ctrl+p`/`ctrl+n` move through the spaces and then the agents, and wrap around.
+- `Up`/`Down`, `ctrl+k`/`ctrl+j` and `ctrl+p`/`ctrl+n` move through the superspaces, the spaces and then the agents, and wrap around.
 - `ctrl+,`/`ctrl+.` move through the agents only, and wrap around. Like `ctrl+/`, they need a terminal with the kitty keyboard protocol. A plain `,` or `.` is part of the query.
 - `Enter` goes to the selected result and closes the field. With an empty query it only closes it.
 - `Esc` clears the query, and closes the field when it is already empty. The prefix closes the field and starts a prefix command.
 - Click the field to focus it and a result to go to it. A click anywhere else closes the field and does what it always does.
 
 A result on a machine that is not connected comes last. The selection skips it, and a click on it shows the state of the machine instead of going there. The panes stay on screen and up to date while you search. When the sidebar is collapsed or hidden, or on a narrow screen, the key opens the session navigator (`prefix+g`) instead. To keep the field on screen, see [Sidebar search](/docs/configuration/#sidebar-search).
+
+### Superspaces
+
+With [`ui.superspaces`](/docs/configuration/#superspaces) on, these keys choose a superspace. All of them are unset by default:
+
+```toml
+[keys]
+superspace_picker = "prefix+ctrl+o"
+next_superspace = "alt+."
+previous_superspace = "alt+,"
+switch_superspace = "alt+1..9"
+switch_superspace_all = "alt+0"
+```
+
+- A key also **goes to the pane you last had open** in that superspace. The window remembers one for each superspace and for `all`, until you close it. The first time, or when that pane is closed, the open pane stays if the superspace holds it; if not, the first agent of its list opens. If the machine of the pane does not answer, the same happens and a notice says so.
+- The next and the previous one go round: after the last comes `all`.
+- `switch_superspace` goes by the place in the header, `all` not counted. Nothing happens for a place that is empty.
+- Without superspaces, a key that has no prefix goes to the program in the pane.
+
+The picker (`superspace_picker`) shows the lines of the header in a box, also when the sidebar is collapsed or on a narrow screen. On a narrow screen the lists stay complete, and only the pane changes.
+
+- Type a part of the name. `Up`/`Down` or `ctrl+k`/`ctrl+j` move, `Enter` or a click goes there.
+- **The same key again** goes back to the superspace you had before, so pressing it twice switches between two.
+- `Esc` clears the query, and closes the picker when it is already empty.
+
+The [sidebar search](#sidebar-search) finds superspaces by name too. They show on top of the spaces, and `Up` from the first result goes to them. `Enter` on one goes to its last pane; a click only chooses it.
 
 ### Sending a message to a session
 

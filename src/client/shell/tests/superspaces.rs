@@ -23,7 +23,7 @@ name = "lab"
 machine = ["lab"]
 "#;
 
-fn with(mut config: Config, tables: &str) -> Config {
+pub(super) fn with(mut config: Config, tables: &str) -> Config {
     config.ui.superspaces = true;
     config.superspaces = toml::from_str::<Config>(tables)
         .expect("tables")
@@ -31,7 +31,7 @@ fn with(mut config: Config, tables: &str) -> Config {
     config
 }
 
-fn config(grouping: SpacesGroupingConfig) -> Config {
+pub(super) fn config(grouping: SpacesGroupingConfig) -> Config {
     with(sidebar(grouping, SPACES), TABLES)
 }
 
@@ -65,7 +65,7 @@ fn here() -> ClientShellSnapshot {
     snapshot
 }
 
-fn there() -> ClientShellSnapshot {
+pub(super) fn there() -> ClientShellSnapshot {
     let folders = [
         ("asker", "/home/dev/other"),
         ("builder", "/home/dev/dev/site/pages"),
@@ -75,18 +75,18 @@ fn there() -> ClientShellSnapshot {
     placed(lab("boot-2", &LAB), &folders)
 }
 
-fn start(config: ClientShellConfig) -> Window {
+pub(super) fn start(config: ClientShellConfig) -> Window {
     let mut window = Window::start(config);
     window.state.set_snapshot(Box::new(here()));
     window.back(there());
     window
 }
 
-fn window(config: &Config) -> Window {
+pub(super) fn window(config: &Config) -> Window {
     start(ClientShellConfig::from_config(config))
 }
 
-fn choose(window: &mut Window, name: &str) -> ClientShellInput {
+pub(super) fn choose(window: &mut Window, name: &str) -> ClientShellInput {
     let list = window.state.config.superspaces.list();
     let place = list.iter().position(|superspace| superspace.name == name);
     assert!(place.is_some() || name == "all", "{name}");
@@ -96,7 +96,7 @@ fn choose(window: &mut Window, name: &str) -> ClientShellInput {
 }
 
 /// The rows of the header, without the blank one that ends it.
-fn header(window: &mut Window) -> Vec<String> {
+pub(super) fn header(window: &mut Window) -> Vec<String> {
     let frame = window.draw();
     let area = window.state.hits.superspaces.area;
     text(&frame, area)
@@ -106,7 +106,7 @@ fn header(window: &mut Window) -> Vec<String> {
         .collect()
 }
 
-fn click(window: &mut Window, at: Rect) -> ClientShellInput {
+pub(super) fn click(window: &mut Window, at: Rect) -> ClientShellInput {
     let mouse = |kind| {
         crate::raw_input::RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind,
@@ -122,7 +122,7 @@ fn click(window: &mut Window, at: Rect) -> ClientShellInput {
     window.state.handle_raw_events(events)
 }
 
-fn key(window: &mut Window, action: KeybindAction) -> Option<ClientShellAction> {
+pub(super) fn key(window: &mut Window, action: KeybindAction) -> Option<ClientShellAction> {
     let mut outcome = ClientShellInput::default();
     let action = KeybindMatch::Action(action);
     window.state.record_binding(action, &mut outcome);
@@ -130,7 +130,7 @@ fn key(window: &mut Window, action: KeybindAction) -> Option<ClientShellAction> 
 }
 
 /// The pane or the space that a key goes to.
-fn goal(action: Option<ClientShellAction>) -> Option<String> {
+pub(super) fn goal(action: Option<ClientShellAction>) -> Option<String> {
     use crate::api::schema::Method;
     match action? {
         ClientShellAction::ActivateEndpoint { target, .. } => match target? {

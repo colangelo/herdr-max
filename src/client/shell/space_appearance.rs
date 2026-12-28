@@ -4,10 +4,11 @@
 //! `workspace_appearance` key. It holds a draft glyph and colour, which only
 //! the preview row shows, until apply sends `workspace.set_appearance` to
 //! the server that owns the space. Nothing changes locally: the next snapshot
-//! shows the result.
+//! shows the result. For a superspace the client itself keeps the choice.
 
+use super::superspaces::panes::Choice;
 use super::*;
-use crate::workspace::appearance::{validate_glyph, COLORS, COLORS_PER_ROW};
+use crate::workspace::appearance::{validate_glyph, SpaceAppearance, COLORS, COLORS_PER_ROW};
 use crossterm::event::{KeyCode, KeyModifiers};
 
 /// One named group of the curated glyphs.
@@ -391,12 +392,21 @@ pub(crate) struct AppearanceGridView {
     pub(super) metrics: Option<crate::pane::ScrollMetrics>,
 }
 
+/// Whose look the picker changes.
+#[derive(Debug)]
+pub(super) enum AppearanceOwner {
+    /// A space. Apply goes to the server that owns it only.
+    Space {
+        endpoint_id: ClientEndpointId,
+        workspace_id: String,
+    },
+    Superspace(Choice),
+}
+
 #[derive(Debug)]
 pub(super) struct ClientSpaceAppearanceOverlay {
-    /// The server that owns the space; apply goes there only.
-    pub(super) endpoint_id: ClientEndpointId,
-    pub(super) workspace_id: String,
-    /// The space's name and state, read when the picker opened.
+    pub(super) owner: AppearanceOwner,
+    /// The owner's name and state, read when the picker opened.
     pub(super) label: String,
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) glyph: Option<String>,
@@ -426,21 +436,19 @@ pub(super) struct ClientSpaceAppearanceOverlay {
 
 impl ClientSpaceAppearanceOverlay {
     pub(super) fn new(
-        endpoint_id: ClientEndpointId,
-        workspace: &ClientShellWorkspace,
-        appearance: Option<&crate::protocol::ClientWorkspaceAppearance>,
+        owner: AppearanceOwner,
+        label: String,
+        status: crate::api::schema::AgentStatus,
+        SpaceAppearance { glyph, color }: SpaceAppearance,
     ) -> Self {
-        let glyph = appearance.and_then(|appearance| appearance.glyph.clone());
-        let color = appearance.and_then(|appearance| appearance.color.clone());
         let swatch = match color.as_deref() {
             None => Some(0),
             Some(color) => palette_swatch(color),
         };
         let mut overlay = Self {
-            endpoint_id,
-            workspace_id: workspace.workspace_id.clone(),
-            label: workspace.label.clone(),
-            status: workspace.agent_status,
+            owner,
+            label,
+            status,
             glyph,
             color,
             can_save: false,
@@ -712,11 +720,23 @@ impl ClientSpaceAppearanceOverlay {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn is_for_space(&self, id: &str) -> bool {
+        matches!(&self.owner, AppearanceOwner::Space { workspace_id, .. } if workspace_id == id)
+    }
+
+    pub(super) fn draft(&self) -> SpaceAppearance {
+        SpaceAppearance {
+            glyph: self.glyph.clone(),
+            color: self.color.clone(),
+        }
+    }
+
     /// The request apply sends: both parts explicit, `""` for an unset one.
-    pub(super) fn apply_method(&self) -> crate::api::schema::Method {
+    fn apply_method(&self, workspace_id: String) -> crate::api::schema::Method {
         crate::api::schema::Method::WorkspaceSetAppearance(
             crate::api::schema::WorkspaceSetAppearanceParams {
-                workspace_id: self.workspace_id.clone(),
+                workspace_id,
                 glyph: Some(self.glyph.clone().unwrap_or_default()),
                 color: Some(self.color.clone().unwrap_or_default()),
                 clear: false,
@@ -725,20 +745,20 @@ impl ClientSpaceAppearanceOverlay {
     }
 
     /// Write the draft to the repo's `.herdr/settings.toml`.
-    fn save_method(&self) -> crate::api::schema::Method {
+    fn save_method(&self, workspace_id: String) -> crate::api::schema::Method {
         crate::api::schema::Method::WorkspaceSaveAppearance(
             crate::api::schema::WorkspaceSaveAppearanceParams {
-                workspace_id: self.workspace_id.clone(),
+                workspace_id,
                 glyph: Some(self.glyph.clone().unwrap_or_default()),
                 color: Some(self.color.clone().unwrap_or_default()),
             },
         )
     }
 
-    pub(super) fn clear_method(&self) -> crate::api::schema::Method {
+    fn clear_method(&self, workspace_id: String) -> crate::api::schema::Method {
         crate::api::schema::Method::WorkspaceSetAppearance(
             crate::api::schema::WorkspaceSetAppearanceParams {
-                workspace_id: self.workspace_id.clone(),
+                workspace_id,
                 glyph: None,
                 color: None,
                 clear: true,
@@ -795,40 +815,60 @@ impl ClientShellState {
             .and_then(|facts| facts.workspace_appearance.as_ref())
             .and_then(|appearance| appearance.get(workspace_id));
         let mut picker = ClientSpaceAppearanceOverlay::new(
-            self.active_endpoint_id.clone(),
-            workspace,
-            appearance,
+            AppearanceOwner::Space {
+                endpoint_id: self.active_endpoint_id.clone(),
+                workspace_id: workspace_id.to_owned(),
+            },
+            workspace.label.clone(),
+            workspace.agent_status,
+            SpaceAppearance {
+                glyph: appearance.and_then(|appearance| appearance.glyph.clone()),
+                color: appearance.and_then(|appearance| appearance.color.clone()),
+            },
         );
         picker.can_save = self.endpoint_advertises_additive_method("workspace.save_appearance");
         self.overlay = Some(ClientShellOverlay::SpaceAppearance(picker));
     }
 
     /// Send `method` to the space's own server and close the picker. When
-    /// another endpoint became active meanwhile, nothing is sent.
+    /// another endpoint became active meanwhile, nothing is sent. A superspace
+    /// takes the draft when `keep` is set, or else loses its look.
     fn finish_space_appearance(
         &mut self,
-        method: fn(&ClientSpaceAppearanceOverlay) -> crate::api::schema::Method,
+        method: fn(&ClientSpaceAppearanceOverlay, String) -> crate::api::schema::Method,
+        keep: bool,
         outcome: &mut ClientShellInput,
     ) {
         let Some(ClientShellOverlay::SpaceAppearance(picker)) = self.overlay.take() else {
             return;
         };
-        if picker.endpoint_id == self.active_endpoint_id {
-            self.push_endpoint_method(method(&picker), outcome);
+        match &picker.owner {
+            AppearanceOwner::Space {
+                endpoint_id,
+                workspace_id,
+            } => {
+                if *endpoint_id == self.active_endpoint_id {
+                    self.push_endpoint_method(method(&picker, workspace_id.clone()), outcome);
+                }
+            }
+            AppearanceOwner::Superspace(choice) => {
+                let look = keep.then(|| picker.draft());
+                self.set_superspace_look(choice.clone(), look, outcome);
+            }
         }
         outcome.repaint = true;
     }
 
     pub(super) fn apply_space_appearance(&mut self, outcome: &mut ClientShellInput) {
-        self.finish_space_appearance(ClientSpaceAppearanceOverlay::apply_method, outcome);
+        self.finish_space_appearance(ClientSpaceAppearanceOverlay::apply_method, true, outcome);
     }
 
     pub(super) fn clear_space_appearance(&mut self, outcome: &mut ClientShellInput) {
-        self.finish_space_appearance(ClientSpaceAppearanceOverlay::clear_method, outcome);
+        self.finish_space_appearance(ClientSpaceAppearanceOverlay::clear_method, false, outcome);
     }
 
     fn save_space_appearance(&mut self, outcome: &mut ClientShellInput) {
-        self.finish_space_appearance(ClientSpaceAppearanceOverlay::save_method, outcome);
+        self.finish_space_appearance(ClientSpaceAppearanceOverlay::save_method, true, outcome);
     }
 
     pub(super) fn insert_space_appearance_text(&mut self, text: &str) -> bool {

@@ -11,6 +11,7 @@ use super::search_rank::{quality, score, Field, FieldKind};
 use super::search_use::{SearchUseAt, UseKey};
 use super::state_presentation::Background;
 use super::state_words::{self, StateWords};
+use super::superspaces::panes::Choice;
 use super::*;
 use crate::protocol::{ClientShellAgent, ClientShellPane, ClientShellTab, CursorState};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -33,40 +34,44 @@ pub(super) enum SearchTarget {
         endpoint_id: ClientEndpointId,
         pane_id: String,
     },
+    /// The superspace with this name, or `all`.
+    Superspace(Choice),
 }
 
 impl SearchTarget {
-    fn use_key(&self) -> UseKey {
+    /// `None` for what is not counted.
+    fn use_key(&self) -> Option<UseKey> {
         match self {
             Self::Space {
                 endpoint_id,
                 workspace_id,
-            } => UseKey::space(endpoint_id, workspace_id),
+            } => Some(UseKey::space(endpoint_id, workspace_id)),
             Self::Pane {
                 endpoint_id,
                 pane_id,
-            } => UseKey::pane(endpoint_id, pane_id),
+            } => Some(UseKey::pane(endpoint_id, pane_id)),
+            Self::Superspace(_) => None,
         }
     }
-}
 
-impl From<SearchTarget> for ClientNavigatorTarget {
-    fn from(target: SearchTarget) -> Self {
-        match target {
-            SearchTarget::Space {
+    /// The same target in Go to. `None` for what that does not have.
+    fn navigator(self) -> Option<ClientNavigatorTarget> {
+        match self {
+            Self::Space {
                 endpoint_id,
                 workspace_id,
-            } => Self::Workspace {
+            } => Some(ClientNavigatorTarget::Workspace {
                 endpoint_id,
                 workspace_id,
-            },
-            SearchTarget::Pane {
+            }),
+            Self::Pane {
                 endpoint_id,
                 pane_id,
-            } => Self::Pane {
+            } => Some(ClientNavigatorTarget::Pane {
                 endpoint_id,
                 pane_id,
-            },
+            }),
+            Self::Superspace(_) => None,
         }
     }
 }
@@ -92,13 +97,21 @@ struct AgentResult {
 /// The matches of a query, best first, machines that are not online last.
 #[derive(Debug, Default)]
 struct SearchResults {
+    /// The superspaces by their place, `None` being `all`.
+    superspaces: Vec<(SearchTarget, Option<usize>)>,
     spaces: Vec<SpaceResult>,
     agents: Vec<AgentResult>,
 }
 
 impl SearchResults {
-    /// What the selection moves through: the spaces, then the agents.
+    /// What the selection moves through: the superspaces, the spaces, the agents.
     fn targets(&self) -> impl Iterator<Item = &SearchTarget> {
+        let superspaces = self.superspaces.iter().map(|(target, _)| target);
+        superspaces.chain(self.rows())
+    }
+
+    /// The spaces, then the agents.
+    fn rows(&self) -> impl Iterator<Item = &SearchTarget> {
         let spaces = self.spaces.iter().map(|row| (row.online, &row.target));
         let agents = self.agents.iter().map(|row| (row.opens, &row.target));
         spaces
@@ -131,6 +144,14 @@ impl SidebarSearch {
         !self.query.trim().is_empty()
     }
 
+    /// The places of the superspaces that match, and whether it is the selected one.
+    pub(super) fn superspaces(&self) -> Vec<(Option<usize>, bool)> {
+        let found = self.results.superspaces.iter();
+        found
+            .map(|(target, place)| (*place, self.selected.as_ref() == Some(target)))
+            .collect()
+    }
+
     pub(super) fn spaces(&self) -> &[SpaceResult] {
         &self.results.spaces
     }
@@ -155,7 +176,7 @@ impl SidebarSearch {
                     endpoint_id,
                     pane_id,
                 } => Some((endpoint_id, pane_id.as_str())),
-                SearchTarget::Space { .. } => None,
+                SearchTarget::Space { .. } | SearchTarget::Superspace(_) => None,
             })
     }
 
@@ -183,7 +204,8 @@ impl SidebarSearch {
     }
 
     /// Selects the first result when the selected one is gone. Who asks for a
-    /// state looks for an agent, so there that is the first agent.
+    /// state looks for an agent, so there that is the first agent. A superspace is
+    /// it only when nothing else matches.
     fn settle(&mut self) {
         let gone = self
             .selected
@@ -195,6 +217,7 @@ impl SidebarSearch {
             self.selected = agent
                 .filter(|_| states.any())
                 .map(|row| &row.target)
+                .or_else(|| self.results.rows().next())
                 .or_else(|| self.results.targets().next())
                 .cloned();
             self.scroll.reveal = true;
@@ -263,7 +286,8 @@ fn result_score(
     .flat_map(|(texts, kind)| texts.iter().map(move |text| Field { text, kind }))
     .collect::<Vec<_>>();
     let quality = quality(query, &fields)?;
-    Some(score(quality, search_use.boost(query, &target.use_key())))
+    let boost = target.use_key().map(|key| search_use.boost(query, &key));
+    Some(score(quality, boost.unwrap_or(1.0)))
 }
 
 fn space_score(
@@ -749,7 +773,15 @@ impl ClientShellState {
                 ));
             }
         }
+        let superspaces = self.config.superspaces.places();
+        let superspaces = superspaces.filter(|_| !states.any()).filter_map(|place| {
+            let target = SearchTarget::Superspace(self.config.superspaces.choice_at(place));
+            let name = self.config.superspaces.name(place);
+            let score = result_score(query, &[name], &[], &[], &target, search_use)?;
+            Some((score, (target, place)))
+        });
         SearchResults {
+            superspaces: ranked(superspaces.collect(), |_| true),
             spaces: ranked(spaces, |row| row.online),
             agents: ranked(agents, |row| row.online),
         }
@@ -929,6 +961,13 @@ impl ClientShellState {
             }
         }
         let (endpoint_id, focus) = match target.clone() {
+            SearchTarget::Superspace(choice) => {
+                self.close_sidebar_search(outcome);
+                if let Some(place) = self.config.superspaces.place_of(&choice) {
+                    self.go_to_superspace(place, outcome);
+                }
+                return;
+            }
             SearchTarget::Space {
                 endpoint_id,
                 workspace_id,
@@ -946,8 +985,9 @@ impl ClientShellState {
             return;
         }
         if self.focus_or_activate(endpoint_id, focus, outcome) {
-            if let Some(query) = self.sidebar_search().map(|search| search.query.clone()) {
-                self.record_search_pick(&query, &target.into(), std::time::SystemTime::now());
+            let query = self.sidebar_search().map(|search| search.query.clone());
+            if let (Some(query), Some(target)) = (query, target.navigator()) {
+                self.record_search_pick(&query, &target, std::time::SystemTime::now());
             }
             self.close_sidebar_search(outcome);
         }

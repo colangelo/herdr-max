@@ -121,7 +121,8 @@ pub(crate) fn render_client_overlay(
         | ClientShellOverlay::MovePicker(_)
         | ClientShellOverlay::WorkPanel(_)
         | ClientShellOverlay::Palette(_)
-        | ClientShellOverlay::SidebarSearch(_) => None,
+        | ClientShellOverlay::SidebarSearch(_)
+        | ClientShellOverlay::SuperspacePicker(_) => None,
     }
 }
 
@@ -950,26 +951,31 @@ fn render_space_appearance_overlay(
     })
     .take(1)
     .collect();
-    super::super::sidebar::render_workspace_rows(
-        b,
-        Rect::new(x, i.y + 2, width.min(32), 1),
-        super::super::sidebar::SpaceRowState::new(v.status, false),
-        config,
-        &WorkspaceEntry {
-            pin_rank: None,
-            visible_index: WorkspaceEntry::UNNUMBERED,
-            group_collapsed: None,
-            index: 0,
-            indented: false,
-            last_child: false,
-        },
-        rows,
-        false,
-        false,
-        false,
-        false,
-        p,
-    );
+    let preview = Rect::new(x, i.y + 2, width.min(32), 1);
+    if let super::super::space_appearance::AppearanceOwner::Superspace(_) = v.owner {
+        super::super::superspaces::header::render_preview(b, preview, &v.label, &v.draft(), p);
+    } else {
+        super::super::sidebar::render_workspace_rows(
+            b,
+            preview,
+            super::super::sidebar::SpaceRowState::new(v.status, false),
+            config,
+            &WorkspaceEntry {
+                pin_rank: None,
+                visible_index: WorkspaceEntry::UNNUMBERED,
+                group_collapsed: None,
+                index: 0,
+                indented: false,
+                last_child: false,
+            },
+            rows,
+            false,
+            false,
+            false,
+            false,
+            p,
+        );
+    }
 
     let rule = |b: &mut Buffer, y: u16| {
         put_text(

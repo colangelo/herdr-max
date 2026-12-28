@@ -663,6 +663,7 @@ impl ClientShellState {
             Some(ClientShellOverlay::Rename(_))
                 | Some(ClientShellOverlay::Palette(_))
                 | Some(ClientShellOverlay::SidebarSearch(_))
+                | Some(ClientShellOverlay::SuperspacePicker(_))
                 | Some(ClientShellOverlay::TodoEdit(_))
                 | Some(ClientShellOverlay::WorktreeCreate(
                     ClientWorktreeCreateOverlay {
@@ -779,7 +780,8 @@ impl ClientShellState {
                 if let Some(binding) =
                     crate::input::resolve_direct_binding(&self.config.keybinds.keybinds, key)
                         // The pane-sync key is the pane's own key outside sync mode,
-                        // and the peek key is while no space has the number 0.
+                        // the peek key is while no space has the number 0, and those
+                        // of the superspaces are while there is none.
                         .filter(|binding| match binding {
                             crate::input::KeybindMatch::Action(
                                 crate::input::KeybindAction::TogglePaneSync,
@@ -787,6 +789,11 @@ impl ClientShellState {
                             crate::input::KeybindMatch::Action(
                                 crate::input::KeybindAction::PeekWorkspaceZero,
                             ) => self.zero_space().is_some(),
+                            crate::input::KeybindMatch::Action(action)
+                                if super::superspaces::panes::is_superspace_action(*action) =>
+                            {
+                                !self.config.superspaces.list().is_empty()
+                            }
                             _ => true,
                         })
                 {

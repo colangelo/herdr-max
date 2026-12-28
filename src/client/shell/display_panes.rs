@@ -421,7 +421,8 @@ pub(super) fn paint(
             state.sidebar_search_row_shown(layout),
         );
         let superspaces = state.config.superspaces.shown(false);
-        let (_, lists) = super::superspaces::header::split(lists, superspaces);
+        let (_, lists) =
+            super::superspaces::header::split(lists, superspaces, state.sidebar_search());
         let (spaces, agents) =
             crate::ui::expanded_sidebar_sections(lists, state.sidebar_section_split);
         for section in [spaces, agents] {

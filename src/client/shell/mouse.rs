@@ -826,6 +826,9 @@ impl ClientShellState {
             Some(ClientShellOverlay::SidebarSearch(_)) => {
                 return self.route_sidebar_search_mouse(mouse, outcome);
             }
+            Some(ClientShellOverlay::SuperspacePicker(_)) => {
+                return self.route_superspace_picker_mouse(mouse, outcome);
+            }
             _ => {}
         }
         if matches!(
@@ -1992,6 +1995,11 @@ impl ClientShellState {
                     }
                 }
                 if !self.config.mouse_capture {
+                    return;
+                }
+                if let Some(choice) = self.superspace_at(point) {
+                    self.open_superspace_context_menu(choice, point);
+                    outcome.repaint = true;
                     return;
                 }
                 let workspace_id = (!self.sidebar_collapsed)

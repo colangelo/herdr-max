@@ -199,6 +199,11 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9";
 #                          # add an "a..z" range for entries 10-35, e.g.
 #                          # ["prefix+alt+1..9", "prefix+alt+a..z"]
+# superspace_picker = ""  # optional, e.g. "prefix+ctrl+o"; pick a superspace by name, twice goes back (ui.superspaces)
+# previous_superspace = "" # optional, unset by default
+# next_superspace = ""    # optional, unset by default
+# switch_superspace = ""  # optional indexed binding, e.g. "alt+1..9"; programs in a pane may use these keys
+# switch_superspace_all = "" # optional, e.g. "alt+0"; shows everything again
 # remote_image_paste = "ctrl+v" # only active in herdr --remote; empty disables raw-key image paste
 # new_tab = "prefix+c"
 # rename_tab = "prefix+shift+t"
@@ -829,7 +834,8 @@ pane_history = false
 # Superspaces, shown with ui.superspaces = true. `machine` is the name of a machine in
 # the sidebar. `folder` starts with / or ~/ and holds everything in it, on any machine,
 # and the worktrees of a repository in it. All of them add up, and `not` takes away.
-# One that cannot be read is left out, with a warning. Reloads live.
+# One that cannot be read is left out, with a warning. `color` (a name or "#rrggbb") and
+# `icon` (one character) are optional; a choice in the right-click menu wins. Reloads live.
 # [[superspaces]]
 # name = "laptop"
 # machine = ["laptop"]
@@ -838,6 +844,8 @@ pane_history = false
 # name = "website"
 # folder = ["~/dev/site", "~/dev/site-api"]
 # not = { folder = ["~/dev/site/old"] }
+# color = "teal"
+# icon = "🌐"
 "##;
 
 // Bundled at build time so the printed skill always matches this binary's release.

@@ -7,15 +7,15 @@ use super::*;
 /// A pane of one run of one machine's server. After a restart the same id can
 /// be another pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ShownPane {
-    endpoint_id: ClientEndpointId,
-    boot_id: String,
-    pane_id: String,
+pub(super) struct ShownPane {
+    pub(super) endpoint_id: ClientEndpointId,
+    pub(super) boot_id: String,
+    pub(super) pane_id: String,
 }
 
 #[derive(Default)]
 pub(super) struct ShownPanes {
-    now: Option<ShownPane>,
+    pub(super) now: Option<ShownPane>,
     before: Option<ShownPane>,
 }
 
@@ -40,6 +40,7 @@ impl ClientShellState {
         };
         if self.shown_panes.now.as_ref() != Some(&shown) {
             self.shown_panes.before = self.shown_panes.now.replace(shown);
+            self.note_superspace_pane();
         }
     }
 

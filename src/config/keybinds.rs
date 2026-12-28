@@ -346,7 +346,7 @@ pub const ZERO_SPACE_INDEX: usize = usize::MAX - 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum JumpRows {
     /// A letter reaches the row of its place in [`jump_letters`], whatever the
-    /// configuration binds. `focus_agent` and `switch_tab`.
+    /// configuration binds. `focus_agent`, `switch_superspace` and `switch_tab`.
     Sequence,
     /// Letters reach rows 10, 11, ... in the order they are bound, counted per
     /// trigger kind and modifiers, so `["prefix+a", "prefix+c"]` sends `c` to
@@ -511,6 +511,11 @@ pub struct Keybinds {
     pub next_agent: ActionKeybinds,
     pub toggle_idle_agents: ActionKeybinds,
     pub focus_agent: Vec<IndexedKeybind>,
+    pub superspace_picker: ActionKeybinds,
+    pub previous_superspace: ActionKeybinds,
+    pub next_superspace: ActionKeybinds,
+    pub switch_superspace: Vec<IndexedKeybind>,
+    pub switch_superspace_all: ActionKeybinds,
     pub new_tab: ActionKeybinds,
     pub rename_tab: ActionKeybinds,
     pub previous_tab: ActionKeybinds,
@@ -779,6 +784,11 @@ impl Config {
             next_agent: empty_action!(),
             toggle_idle_agents: empty_action!(),
             focus_agent: Vec::new(),
+            superspace_picker: empty_action!(),
+            previous_superspace: empty_action!(),
+            next_superspace: empty_action!(),
+            switch_superspace: Vec::new(),
+            switch_superspace_all: empty_action!(),
             new_tab: empty_action!(),
             rename_tab: empty_action!(),
             previous_tab: empty_action!(),
@@ -961,6 +971,21 @@ impl Config {
                 focus_agent,
                 &self.keys.indexed.agents,
                 JumpRows::Sequence,
+                source
+            );
+            apply_action!(keybinds.superspace_picker, superspace_picker, source);
+            apply_action!(keybinds.previous_superspace, previous_superspace, source);
+            apply_action!(keybinds.next_superspace, next_superspace, source);
+            apply_indexed!(
+                keybinds.switch_superspace,
+                switch_superspace,
+                "",
+                JumpRows::Sequence,
+                source
+            );
+            apply_action!(
+                keybinds.switch_superspace_all,
+                switch_superspace_all,
                 source
             );
             apply_action!(keybinds.new_tab, new_tab, source);

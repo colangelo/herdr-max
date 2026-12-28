@@ -210,6 +210,7 @@ pub(super) struct ShellHitMap {
     pub(super) todo_panel: Option<super::todo_panel::TodoPanelLayout>,
     pub(super) todo_edit: Option<super::todo_edit::TodoEditLayout>,
     pub(super) move_picker: Option<super::move_picker::MovePickerLayout>,
+    pub(super) superspace_picker: super::superspaces::picker::PickerHits,
     pub(super) palette: Option<super::palette::PaletteLayout>,
     pub(super) todo_board_layout: Option<super::todo_board::TodoBoardLayout>,
     pub(super) work_panel: Option<super::work_panel::WorkPanelLayout>,
@@ -420,6 +421,7 @@ pub(super) enum ClientShellOverlayKind {
     WorkPanel,
     SpaceAppearance,
     SidebarSearch,
+    SuperspacePicker,
 }
 
 #[derive(Debug)]
@@ -718,6 +720,8 @@ pub(super) enum ClientContextMenuTarget {
         tab_id: String,
         workspace_id: String,
     },
+    /// A superspace of this client, or `all`.
+    Superspace(super::superspaces::panes::Choice),
     /// An agent that stopped, on any machine.
     Stopped {
         endpoint_id: ClientEndpointId,
@@ -842,6 +846,7 @@ pub(super) enum ClientShellOverlay {
     SpaceAppearance(super::space_appearance::ClientSpaceAppearanceOverlay),
     /// The search field on top of the sidebar, in use (fork issue 547).
     SidebarSearch(super::sidebar_search::SidebarSearch),
+    SuperspacePicker(super::superspaces::picker::SuperspacePicker),
 }
 
 impl ClientShellOverlay {
@@ -869,6 +874,7 @@ impl ClientShellOverlay {
             Self::WorkPanel(_) => ClientShellOverlayKind::WorkPanel,
             Self::SpaceAppearance(_) => ClientShellOverlayKind::SpaceAppearance,
             Self::SidebarSearch(_) => ClientShellOverlayKind::SidebarSearch,
+            Self::SuperspacePicker(_) => ClientShellOverlayKind::SuperspacePicker,
         }
     }
 }
@@ -1241,6 +1247,7 @@ pub(crate) struct ClientShellState {
     pub(super) reveal_navigation_workspace: bool,
     pub(super) overlay: Option<ClientShellOverlay>,
     pub(super) shown_panes: super::last_pane::ShownPanes,
+    pub(super) superspace_panes: super::superspaces::panes::SuperspacePanes,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
     pub(super) link_hover: Option<super::link_hover::LinkHover>,
     pub(super) url_click_consumes_until_up: bool,
@@ -1388,9 +1395,11 @@ impl ClientShellState {
             config.agent_panel_sort = sort;
         }
         config.idle_agents_open = preferences.idle_agents_open;
-        config
-            .superspaces
-            .restore(preferences.superspace, preferences.superspaces_folded);
+        config.superspaces.restore(
+            preferences.superspace,
+            preferences.superspaces_folded,
+            preferences.superspace_looks,
+        );
         let mut remote_collapsed_groups = HashMap::<ClientEndpointId, HashSet<String>>::new();
         for saved in preferences.remote_collapsed_groups {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {
@@ -1475,6 +1484,7 @@ impl ClientShellState {
             reveal_navigation_workspace: false,
             overlay,
             shown_panes: Default::default(),
+            superspace_panes: Default::default(),
             pane_mouse_gesture: None,
             link_hover: None,
             url_click_consumes_until_up: false,

@@ -272,6 +272,9 @@ impl ClientShellState {
                     self.open_palette(outcome);
                     return;
                 }
+                if self.superspace_action(action, outcome) {
+                    return;
+                }
                 if action == crate::input::KeybindAction::SidebarSearch {
                     self.open_sidebar_search(outcome);
                     return;

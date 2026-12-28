@@ -144,6 +144,15 @@ The header above the spaces under `ui.superspaces`. Same origin as the ghosts.
   the row is narrow.
 - **Collapsed sidebar:** `›w` in `red`, only while a superspace filters the lists.
 - The whole row takes the click.
+- **Colour and icon** (`color`, `icon`, or the right-click menu): the name, the icon before it, `›` and the folded line
+  have that colour in place of `red`; the title does not. Chosen is still bold, with `›` and the background. If one line
+  has an icon, all names start after the widest one. In a narrow row first the note gets short, then the icon goes, then
+  the name gets shorter than 8 cells. Collapsed: the icon in place of the letter, if the blocked icon has room too.
+- **While a search filters the lists** the header has only the superspaces that match, open even when it is folded, and is
+  not there without any. The selected one has the background of a selected result.
+- **Picker** (`keys.superspace_picker`): the box, the search row and the key bar of the command palette, 64 columns wide.
+  Its rows are the lines of the header; the selected one is bold on an `accent` bar. The key bar ends with the key of
+  the picker and `back to website`.
 
 ## Search field
 

@@ -1003,6 +1003,21 @@ impl ClientShellState {
                 }
                 self.hits.palette = rendered.map(|(layout, _)| layout);
                 cursor
+            } else if let ClientShellOverlay::SuperspacePicker(picker) = overlay {
+                let rendered = super::superspaces::picker::render(
+                    &mut composed,
+                    picker,
+                    self.superspace_before().as_ref(),
+                    &self.endpoints,
+                    &self.active_endpoint_id,
+                    &self.config,
+                );
+                let (hits, cursor) = rendered.unzip();
+                if let Some(hits) = hits.as_ref() {
+                    occlusion.cover(hits.outer);
+                }
+                self.hits.superspace_picker = hits.unwrap_or_default();
+                cursor
             } else if let ClientShellOverlay::GlobalMenu(menu) = overlay {
                 let rendered = render::render_global_menu(
                     &mut composed,

@@ -910,7 +910,8 @@ They show above the spaces, with `all` first:
 - **It is only a filter.** It starts, stops, moves and focuses nothing. The open pane stays open; while the chosen superspace does not hold it, `◆` marks the ones that do. Notifications, scripts and the API do not change. An agent can be in several superspaces.
 - **The numbers** on a line are how many agents it holds on all machines, and how many of them are blocked. If none is, it says how many are `away`, on a machine that does not answer. Agents that [stopped](#machines-that-are-away) follow the same rules but are not counted.
 - **Click the title** to fold the header into one line with the chosen name. That line still says how many agents are blocked outside of the chosen superspace. With many superspaces the header takes a third of the sidebar, and its last line, `↓ 4 more`, turns the page.
-- **The collapsed sidebar** has one row for it while a superspace filters its lists: `›` with the first letter, and the blocked icon when somebody outside of it is blocked. A click opens the sidebar. The switcher on a narrow screen always lists everything, and so does the [sidebar search](#sidebar-search).
+- **The collapsed sidebar** has one row for it while a superspace filters its lists: `›` with the first letter, and the blocked icon when somebody outside of it is blocked. A click opens the sidebar. The switcher on a narrow screen always lists everything, and so does the [sidebar search](#sidebar-search), which also finds superspaces by name.
+- **Keys** are unset by default, see [Superspaces](/docs/keyboard/#superspaces). A key also goes to the pane you last had open in the superspace; a click on a line does not move you.
 
 What a superspace holds:
 
@@ -921,7 +922,22 @@ What a superspace holds:
 
 Without a `[[superspaces]]` table each machine gets a superspace, when there is more than one. A table that cannot be read, or that has an unknown key, is left out as a whole, with a warning, so that a mistake never hides an agent.
 
-The choice and the fold belong to this window and are kept for the next one. `herdr server reload-config` applies a change live, and `superspaces = false` shows the full lists again.
+A superspace can have **a colour and an icon**, as a space has. Its name takes the colour, and the icon stands before the name. Without them it is red and has no icon.
+
+```toml
+[[superspaces]]
+name = "website"
+folder = ["~/dev/site"]
+color = "teal"
+icon = "🌐"
+```
+
+- `color` is a name or `#rrggbb`, and `icon` is one character, see [Space icons and colours](#space-icons-and-colours). A wrong value is left out with a warning, and the superspace stays.
+- **Right-click a line** and choose **Icon & colour...** to pick them, also for `all` and for a machine. When the header is folded, its one line does the same. This choice wins over the configuration. **clear** in the picker goes back to the configuration.
+- The choice is kept on this computer, by the name of the superspace. No server hears of it.
+- In a narrow sidebar the icon goes first, before the name gets shorter than 8 characters. The collapsed sidebar shows the icon in place of the first letter, where it has room.
+
+The choice of a superspace and the fold belong to this window and are kept for the next one. `herdr server reload-config` applies a change live, and `superspaces = false` shows the full lists again.
 
 ## Notifications
 

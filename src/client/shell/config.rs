@@ -97,7 +97,10 @@ impl ClientShellState {
             })
             .collect::<Vec<_>>();
         remote_collapsed_groups.sort_by(|left, right| left.profile_id.cmp(&right.profile_id));
-        let (superspace, superspaces_folded) = self.config.superspaces.to_save();
+        // Another window of this computer writes this file too.
+        let stored = preferences::load(path).map(|stored| stored.superspace_looks);
+        let (superspace, superspaces_folded, superspace_looks) =
+            self.config.superspaces.save_over(stored);
         let preferences = preferences::ClientChromePreferences {
             sidebar_width: self.sidebar_width_manual.then_some(self.sidebar_width),
             sidebar_section_split: self
@@ -112,6 +115,7 @@ impl ClientShellState {
             idle_agents_open: self.config.idle_agents_open,
             superspace,
             superspaces_folded,
+            superspace_looks,
             collapsed_groups,
             remote_collapsed_groups,
         };

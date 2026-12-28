@@ -613,11 +613,15 @@ fn server_stop_then_restart_restores_pane_history() {
         "stderr: {}",
         String::from_utf8_lossy(&sent.stderr)
     );
+    // The printed line, not the typed one: the terminal echoes what is typed
+    // before the shell has started, and the shell's first prompt erases that.
     assert!(
-        wait_until(Duration::from_secs(3), Duration::from_millis(25), || {
-            pane_read_recent_contains(&socket_path, &pane_id, marker)
-        }),
-        "pane should contain marker before server stop"
+        wait_until(
+            crate::support::APPEARS_TIMEOUT,
+            Duration::from_millis(25),
+            || pane_read_recent_has_line(&socket_path, &pane_id, marker)
+        ),
+        "the command should print the marker before server stop"
     );
 
     let stopped = run_cli(&socket_path, &["server", "stop"]);

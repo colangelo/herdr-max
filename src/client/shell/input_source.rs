@@ -18,6 +18,7 @@ impl ClientShellState {
                     | ClientShellOverlay::WorkPanel(_)
                     | ClientShellOverlay::Palette(_)
                     | ClientShellOverlay::SidebarSearch(_)
+                    | ClientShellOverlay::SuperspacePicker(_)
             );
         }
         matches!(

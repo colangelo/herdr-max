@@ -357,11 +357,18 @@ impl<'a> ShellRenderState<'a> {
         hits: &mut ShellHitMap,
     ) -> Rect {
         use super::superspaces::header;
-        let (header, lists) = header::split(sidebar, self.superspaces);
+        let (header, lists) = header::split(sidebar, self.superspaces, self.search);
         if let Some(superspaces) = self.superspaces {
             let active = self.active_endpoint_id;
-            hits.superspaces =
-                header::render(buffer, header, superspaces, self.endpoints, active, config);
+            hits.superspaces = header::render(
+                buffer,
+                header,
+                superspaces,
+                self.endpoints,
+                active,
+                self.search,
+                config,
+            );
         }
         lists
     }

@@ -740,6 +740,36 @@
           "description": "Focus an agent by index 1-9. Unset by default."
         },
         {
+          "key": "keys.superspace_picker",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Open the superspace picker: type a name, enter chooses it and goes to the last pane that was open in it. Pressed again in the picker, it goes back to the superspace before. Needs `ui.superspaces`. Unset by default."
+        },
+        {
+          "key": "keys.previous_superspace",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Choose the previous superspace and go to its last pane. Unset by default."
+        },
+        {
+          "key": "keys.next_superspace",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Choose the next superspace and go to its last pane. Unset by default."
+        },
+        {
+          "key": "keys.switch_superspace",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Choose a superspace by its place in the header, 1-9, and go to its last pane, e.g. \"alt+1..9\". While there are no superspaces a key without the prefix goes to the pane. Unset by default."
+        },
+        {
+          "key": "keys.switch_superspace_all",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Choose `all`, so that the lists show everything, e.g. \"alt+0\". Unset by default."
+        },
+        {
           "key": "keys.remote_image_paste",
           "type": "string",
           "default": "\"ctrl+v\"",
@@ -1514,7 +1544,7 @@
           "key": "superspaces",
           "type": "array",
           "default": "[]",
-          "description": "The [[superspaces]] tables that ui.superspaces shows. Each has a name, and machine, folder or both: machine is a list of machine names as the sidebar shows them; folder is a list of folders that start with / or ~/, on any machine, and holds everything in them and the worktrees of a repository in them. They add up. not = { machine = [...], folder = [...] } takes away. A table that cannot be read is left out with a warning."
+          "description": "The [[superspaces]] tables that ui.superspaces shows. Each has a name, and machine, folder or both: machine is a list of machine names as the sidebar shows them; folder is a list of folders that start with / or ~/, on any machine, and holds everything in them and the worktrees of a repository in them. They add up. not = { machine = [...], folder = [...] } takes away. color and icon are optional, with the values that a space takes; a wrong one is left out with a warning. A table that cannot be read is left out with a warning."
         }
       ]
     },

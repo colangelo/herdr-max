@@ -53,6 +53,9 @@ impl ClientContextMenuOverlay {
                 item("Rename", Action::Rename),
                 item("Close", Action::Close),
             ],
+            ClientContextMenuTarget::Superspace(_) => {
+                vec![item("Icon & colour...", Action::Appearance)]
+            }
             ClientContextMenuTarget::Stopped { has_pane, .. } => {
                 let open = has_pane.then(|| item("Go to its pane", Action::OpenStopped));
                 let remove = item("Remove from the list", Action::RemoveStopped);
@@ -429,6 +432,9 @@ impl ClientShellState {
                 action,
                 outcome,
             ),
+            ClientContextMenuTarget::Superspace(choice) => {
+                self.open_superspace_appearance(choice);
+            }
             ClientContextMenuTarget::Stopped {
                 endpoint_id, row, ..
             } => match action {

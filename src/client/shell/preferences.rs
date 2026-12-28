@@ -34,6 +34,9 @@ pub(super) struct ClientChromePreferences {
     /// The superspaces are only one line.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) superspaces_folded: bool,
+    /// The colours and the icons that the person chose for superspaces, by name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) superspace_looks: super::superspaces::look::Looks,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) collapsed_groups: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

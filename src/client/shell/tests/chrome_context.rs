@@ -623,7 +623,7 @@ fn workspace_menu_offers_icon_and_colour_when_advertised() {
     state.activate_context_menu_item(index, &mut outcome);
     assert!(matches!(
         state.overlay,
-        Some(ClientShellOverlay::SpaceAppearance(ref picker)) if picker.workspace_id == "ws_1"
+        Some(ClientShellOverlay::SpaceAppearance(ref picker)) if picker.is_for_space("ws_1")
     ));
 }
 
@@ -659,7 +659,7 @@ fn workspace_appearance_key_is_in_help_and_opens_the_picker() {
     assert!(
         matches!(
             state.overlay,
-            Some(ClientShellOverlay::SpaceAppearance(ref picker)) if picker.workspace_id == "ws_1"
+            Some(ClientShellOverlay::SpaceAppearance(ref picker)) if picker.is_for_space("ws_1")
         ),
         "{:?}",
         state.overlay.as_ref().map(ClientShellOverlay::kind)

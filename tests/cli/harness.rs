@@ -535,6 +535,18 @@ pub(super) fn pane_read_recent_contains(socket_path: &Path, pane_id: &str, expec
     String::from_utf8_lossy(&output.stdout).contains(expected)
 }
 
+/// Whether some line of the pane is `expected` and nothing else.
+pub(super) fn pane_read_recent_has_line(socket_path: &Path, pane_id: &str, expected: &str) -> bool {
+    let output = run_cli(
+        socket_path,
+        &["pane", "read", pane_id, "--source", "recent"],
+    );
+    output.status.success()
+        && String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|line| line.trim_end() == expected)
+}
+
 pub(super) fn process_exists(pid: u32) -> bool {
     let result = unsafe { libc::kill(pid as i32, 0) };
     if result == 0 {

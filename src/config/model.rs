@@ -876,6 +876,17 @@ pub struct KeysConfig {
     pub toggle_idle_agents: BindingConfig,
     /// Focus an agent by index 1-9. Unset by default.
     pub focus_agent: BindingConfig,
+    /// Open the picker of superspaces. Pressed again in it, the one before.
+    /// Unset by default.
+    pub superspace_picker: BindingConfig,
+    /// Previous superspace in the header. Unset by default.
+    pub previous_superspace: BindingConfig,
+    /// Next superspace in the header. Unset by default.
+    pub next_superspace: BindingConfig,
+    /// Choose a superspace by its place, 1-9. Unset by default.
+    pub switch_superspace: BindingConfig,
+    /// Choose `all`, so that the lists show everything. Unset by default.
+    pub switch_superspace_all: BindingConfig,
     /// Local-client shortcut that sends a clipboard image to a remote Herdr session. Default: "ctrl+v".
     pub remote_image_paste: String,
     /// Create a new tab in the active workspace. Default: "prefix+c"
@@ -1089,6 +1100,16 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     focus_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    superspace_picker: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_superspace: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_superspace: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    switch_superspace: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    switch_superspace_all: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     remote_image_paste: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     new_tab: Option<BindingConfig>,
@@ -1284,6 +1305,11 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(next_agent);
         apply_field!(toggle_idle_agents);
         apply_field!(focus_agent);
+        apply_field!(superspace_picker);
+        apply_field!(previous_superspace);
+        apply_field!(next_superspace);
+        apply_field!(switch_superspace);
+        apply_field!(switch_superspace_all);
         apply_field!(remote_image_paste);
         apply_field!(new_tab);
         apply_field!(rename_tab);
@@ -1424,6 +1450,11 @@ impl KeysConfig {
         copy_effective_action_field!(next_agent, keybinds.next_agent);
         copy_effective_action_field!(toggle_idle_agents, keybinds.toggle_idle_agents);
         copy_effective_indexed_field!(focus_agent, keybinds.focus_agent);
+        copy_effective_action_field!(superspace_picker, keybinds.superspace_picker);
+        copy_effective_action_field!(previous_superspace, keybinds.previous_superspace);
+        copy_effective_action_field!(next_superspace, keybinds.next_superspace);
+        copy_effective_indexed_field!(switch_superspace, keybinds.switch_superspace);
+        copy_effective_action_field!(switch_superspace_all, keybinds.switch_superspace_all);
         copy_user_field!(remote_image_paste);
         copy_effective_action_field!(new_tab, keybinds.new_tab);
         copy_effective_action_field!(rename_tab, keybinds.rename_tab);
@@ -2235,6 +2266,11 @@ impl Default for KeysConfig {
             next_agent: BindingConfig::empty(),
             toggle_idle_agents: BindingConfig::empty(),
             focus_agent: BindingConfig::empty(),
+            superspace_picker: BindingConfig::empty(),
+            previous_superspace: BindingConfig::empty(),
+            next_superspace: BindingConfig::empty(),
+            switch_superspace: BindingConfig::empty(),
+            switch_superspace_all: BindingConfig::empty(),
             remote_image_paste: "ctrl+v".into(),
             new_tab: BindingConfig::one("prefix+c"),
             rename_tab: BindingConfig::one("prefix+shift+t"),

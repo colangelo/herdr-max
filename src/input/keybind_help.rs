@@ -309,6 +309,31 @@ pub(crate) fn command_table(
                     "focus agent 1-9",
                 ),
                 act(
+                    KeybindAction::SuperspacePicker,
+                    binding_label(&keybinds.superspace_picker),
+                    "superspace picker",
+                ),
+                act(
+                    KeybindAction::PreviousSuperspace,
+                    binding_label(&keybinds.previous_superspace),
+                    "previous superspace",
+                ),
+                act(
+                    KeybindAction::NextSuperspace,
+                    binding_label(&keybinds.next_superspace),
+                    "next superspace",
+                ),
+                indexed(
+                    KeybindAction::SwitchSuperspace,
+                    indexed_label(&keybinds.switch_superspace),
+                    "switch superspace 1-9",
+                ),
+                act(
+                    KeybindAction::SwitchSuperspaceAll,
+                    binding_label(&keybinds.switch_superspace_all),
+                    "switch to superspace all",
+                ),
+                act(
                     KeybindAction::NewTab,
                     binding_label(&keybinds.new_tab),
                     "new tab",
@@ -635,7 +660,7 @@ pub(crate) fn command_table(
     groups.push((
         "sidebar search",
         vec![
-            entry("type", "filter the spaces and the agents"),
+            entry("type", "filter the superspaces, the spaces and the agents"),
             entry(
                 "up / down / ctrl+k / ctrl+j / ctrl+p / ctrl+n",
                 "previous / next result",
@@ -699,6 +724,16 @@ pub(crate) fn command_table(
             entry("tab", "complete the command's words"),
             entry("up / down / ctrl+j / ctrl+k", "previous / next command"),
             entry("ctrl+d / ctrl+u", "half page down / up"),
+            entry("esc", "clear the query / close"),
+        ],
+    ));
+    groups.push((
+        "superspace picker",
+        vec![
+            entry("type", "filter by name"),
+            entry("up / down / ctrl+k / ctrl+j", "previous / next superspace"),
+            entry("enter / click", "choose it and go to its last pane"),
+            entry("its own key", "go back to the superspace before"),
             entry("esc", "clear the query / close"),
         ],
     ));
@@ -911,6 +946,22 @@ mod tests {
     }
 
     #[test]
+    fn the_superspace_keys_are_discoverable_even_when_unbound() {
+        let table = table();
+        for name in [
+            "superspace picker",
+            "previous superspace",
+            "next superspace",
+            "switch superspace 1-9",
+            "switch to superspace all",
+        ] {
+            let entry = row(&table, name);
+            assert_eq!(entry.key, "unset", "{name}");
+            assert!(entry.action.is_some(), "{name}");
+        }
+    }
+
+    #[test]
     fn pin_actions_are_discoverable_even_when_unbound() {
         let groups = keybind_help_groups(&Keybinds::default(), &[]);
         for name in ["pin / unpin space", "pin / unpin agent"] {
@@ -955,6 +1006,7 @@ mod tests {
                 "move pane picker",
                 "space icon picker",
                 "command palette",
+                "superspace picker",
                 "stopped agents",
                 "todo board",
                 "work panel",

@@ -320,6 +320,8 @@ mod sidebar_search;
 mod space_appearance;
 mod startup_overlays;
 mod stopped;
+mod superspace_keys;
+mod superspace_looks;
 mod superspaces;
 mod tab_bar_stats;
 mod todo_board;

@@ -3,7 +3,9 @@
 //! chosen one only, so these counts are of every agent.
 
 use super::super::render::{display_width, put_right_text, put_text};
-use super::super::sidebar_chrome;
+use super::super::sidebar_search::SidebarSearch;
+use super::super::{sidebar, sidebar_chrome};
+use super::look::Look;
 use super::*;
 use crate::api::schema::AgentStatus;
 use crate::ui::text::truncate_end;
@@ -40,10 +42,12 @@ pub(in crate::client::shell) struct Header {
     page: Option<Page>,
 }
 
-/// The header of a sidebar, and what it leaves for the lists.
+/// The header of a sidebar, and what it leaves for the lists. While `search` filters
+/// them it has the superspaces that match, and is not there without any.
 pub(in crate::client::shell) fn split(
     sidebar: Rect,
     superspaces: Option<&Superspaces>,
+    search: Option<&SidebarSearch>,
 ) -> (Header, Rect) {
     let Rect {
         x,
@@ -54,7 +58,13 @@ pub(in crate::client::shell) fn split(
     let Some(superspaces) = superspaces.filter(|_| height > 2) else {
         return (Header::default(), sidebar);
     };
-    let page = superspaces.page(height);
+    let page = match search.filter(|search| search.filtering()) {
+        Some(search) => match Page::of_search(height, search) {
+            Some(page) => Some(page),
+            None => return (Header::default(), sidebar),
+        },
+        None => superspaces.page(height),
+    };
     // A blank row ends an open one.
     let rows = page.as_ref().map_or(1, |page| page.rows() + 1);
     let area = Rect::new(x, y, width.saturating_sub(1), rows);
@@ -66,31 +76,39 @@ pub(in crate::client::shell) fn split(
 
 /// The lines of an open header.
 struct Page {
-    number: usize,
-    /// How many superspaces a page has.
-    size: usize,
-    /// How many there are.
-    of: usize,
+    /// The places in the list of superspaces, and `None` for `all`.
+    lines: Vec<Option<usize>>,
+    /// How many are on other pages.
+    hidden: usize,
+    /// The page that a click shows. The results of a search follow the selection.
+    next: Option<usize>,
 }
 
 impl Page {
-    fn places(&self) -> std::ops::Range<usize> {
-        let start = self.number * self.size;
-        start..(start + self.size).min(self.of)
-    }
-
-    fn hidden(&self) -> usize {
-        self.of - self.places().len()
-    }
-
-    /// The title, `all`, the superspaces, and the line that turns the page.
+    /// The title, the superspaces, and the line that says how many more there are.
     fn rows(&self) -> u16 {
-        let more = usize::from(self.hidden() > 0);
-        (2 + self.places().len() + more).min(usize::from(u16::MAX)) as u16
+        let more = usize::from(self.hidden > 0);
+        (1 + self.lines.len() + more).min(usize::from(u16::MAX)) as u16
     }
 
-    fn next(&self) -> usize {
-        (self.number + 1) % self.of.div_ceil(self.size)
+    /// `None` when no superspace matches, or in a sidebar without room for them.
+    fn of_search(height: u16, search: &SidebarSearch) -> Option<Self> {
+        let found = search.superspaces();
+        if found.is_empty() || height < OPEN_ROWS {
+            return None;
+        }
+        let room = usize::from(height / 3);
+        let of = found.len();
+        let size = if of < room { of } else { room - 2 };
+        let selected = found.iter().position(|(_, selected)| *selected);
+        let start = selected.unwrap_or(0) / size * size;
+        let lines = found.iter().skip(start).take(size);
+        let lines = lines.map(|(place, _)| *place).collect::<Vec<_>>();
+        Some(Self {
+            hidden: of - lines.len(),
+            lines,
+            next: None,
+        })
     }
 }
 
@@ -104,19 +122,21 @@ impl Superspaces {
         let room = usize::from(height / 3);
         let of = self.list.len();
         let size = if of < room { of } else { room - 2 };
-        let last = of.div_ceil(size) - 1;
+        let pages = of.div_ceil(size);
         let chosen = self.chosen().map_or(0, |place| place / size);
+        let start = self.page.unwrap_or(chosen).min(pages - 1) * size;
+        let shown = start..(start + size).min(of);
         Some(Page {
-            number: self.page.unwrap_or(chosen).min(last),
-            size,
-            of,
+            hidden: of - shown.len(),
+            next: Some((start / size + 1) % pages),
+            lines: std::iter::once(None).chain(shown.map(Some)).collect(),
         })
     }
 }
 
 /// How many agents, on every machine.
 #[derive(Clone, Copy, Default)]
-struct Count {
+pub(super) struct Count {
     agents: usize,
     blocked: usize,
     /// On a machine that does not answer. Their last state says nothing about now.
@@ -131,20 +151,33 @@ impl Count {
     }
 }
 
-struct Counts {
+pub(super) struct Counts {
     all: Count,
     each: Vec<Count>,
     /// The agents outside the chosen superspace that need a person.
     elsewhere: usize,
+    /// The cells of the widest icon, so that the names stand in one column.
+    icon_cells: u16,
+}
+
+/// How a line looks where it is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LineLook {
+    Plain,
+    /// The selection of the search field.
+    Selected,
+    /// The selection of the picker.
+    Bar,
 }
 
 impl Counts {
-    fn of(superspaces: &Superspaces, endpoints: &[ClientShellEndpoint]) -> Self {
+    pub(super) fn of(superspaces: &Superspaces, endpoints: &[ClientShellEndpoint]) -> Self {
         let chosen = superspaces.chosen();
         let mut counts = Self {
             all: Count::default(),
             each: vec![Count::default(); superspaces.list.len()],
             elsewhere: 0,
+            icon_cells: superspaces.icon_cells(),
         };
         for endpoint in endpoints {
             let Some(snapshot) = endpoint.listed_snapshot() else {
@@ -170,7 +203,7 @@ impl Counts {
 }
 
 /// The superspaces of the open pane, when the chosen one is not among them.
-fn pane_elsewhere<'a>(
+pub(super) fn pane_elsewhere<'a>(
     superspaces: &Superspaces,
     endpoints: &'a [ClientShellEndpoint],
     active: &ClientEndpointId,
@@ -194,6 +227,7 @@ pub(in crate::client::shell) fn render(
     superspaces: &Superspaces,
     endpoints: &[ClientShellEndpoint],
     active: &ClientEndpointId,
+    search: Option<&SidebarSearch>,
     config: &ClientShellConfig,
 ) -> HeaderHits {
     let area = header.area;
@@ -215,13 +249,14 @@ pub(in crate::client::shell) fn render(
     let counts = Counts::of(superspaces, endpoints);
     let pane = pane_elsewhere(superspaces, endpoints, active);
     let row = |at: u16| Rect::new(area.x, area.y + at, area.width, 1);
-    hits.fold = row(0);
+    let search = search.filter(|search| search.filtering());
+    if search.is_none() {
+        hits.fold = row(0);
+    }
     let Some(page) = header.page else {
         let chosen = superspaces.chosen();
-        let (name, count) = match chosen {
-            Some(place) => (superspaces.list[place].name.as_str(), counts.each[place]),
-            None => (ALL_SUPERSPACE, counts.all),
-        };
+        let name = superspaces.name(chosen);
+        let count = chosen.map_or(counts.all, |place| counts.each[place]);
         let waiting = counts.elsewhere;
         let notes = if waiting > 0 {
             vec![
@@ -239,9 +274,13 @@ pub(in crate::client::shell) fn render(
             Vec::new()
         };
         let text = format!("{name} {}", count.agents);
+        let look = superspaces.look(chosen, palette);
+        let style = accent.fg(look.color);
         Line {
-            mark: ("▸", accent),
-            name: (&text, accent),
+            mark: ("▸", style),
+            icon: look.icon,
+            icon_cells: look.icon_cells(),
+            name: (&text, style),
             notes,
             count: None,
         }
@@ -249,7 +288,8 @@ pub(in crate::client::shell) fn render(
         return hits;
     };
 
-    let label = sidebar_chrome::header_label(config, "superspaces", superspaces.list.len());
+    let count = search.map_or(superspaces.list.len(), |search| search.superspaces().len());
+    let label = sidebar_chrome::header_label(config, "superspaces", count);
     put_text(buffer, area.x, area.y, area.width, " ▾", accent);
     put_text(
         buffer,
@@ -259,65 +299,106 @@ pub(in crate::client::shell) fn render(
         &label,
         accent,
     );
-    let width = display_width(&counts.all.agents.to_string());
-    let places = std::iter::once(None).chain(page.places().map(Some));
     let mut at = 1;
-    for place in places {
-        let (name, count) = match place {
-            Some(place) => (superspaces.list[place].name.as_str(), counts.each[place]),
-            None => (ALL_SUPERSPACE, counts.all),
+    for place in page.lines {
+        let rect = row(at);
+        let selected = search.is_some_and(|search| search.superspaces().contains(&(place, true)));
+        let look = if selected {
+            LineLook::Selected
+        } else {
+            LineLook::Plain
         };
+        counts.draw_line(buffer, rect, superspaces, place, pane, config, look);
+        hits.lines.push((rect, place));
+        at += 1;
+    }
+    if page.hidden > 0 {
+        let text = format!("   ↓ {} more", page.hidden);
+        put_text(buffer, area.x, area.y + at, area.width, &text, dim);
+        hits.more = page.next.map(|next| (row(at), next));
+    }
+    hits
+}
+
+impl Counts {
+    /// Draws the line of the superspace at `place`. `pane` has the superspaces of the
+    /// open pane when that is not in the chosen one.
+    #[allow(clippy::too_many_arguments)] // what one line shows
+    pub(super) fn draw_line(
+        &self,
+        buffer: &mut Buffer,
+        rect: Rect,
+        superspaces: &Superspaces,
+        place: Option<usize>,
+        pane: Option<&[usize]>,
+        config: &ClientShellConfig,
+        look: LineLook,
+    ) {
+        let palette = &config.palette;
+        let bar = Style::default()
+            .fg(palette.accent_foreground())
+            .add_modifier(Modifier::BOLD);
+        let or_bar = |style: Style| if look == LineLook::Bar { bar } else { style };
+        let dim = or_bar(Style::default().fg(palette.overlay0));
+        let look_of = superspaces.look(place, palette);
+        let own = Style::default().fg(look_of.color);
+        let own_bold = or_bar(own.add_modifier(Modifier::BOLD));
+        let blocked = or_bar(
+            Style::default()
+                .fg(config.state_color(AgentStatus::Blocked))
+                .add_modifier(Modifier::BOLD),
+        );
+        let count = place.map_or(self.all, |place| self.each[place]);
         let chosen = place == superspaces.chosen();
         let pane = pane.is_some_and(|pane| place.is_none_or(|place| pane.contains(&place)));
         let notes = if count.blocked > 0 {
+            let icon = config.state_icon(AgentStatus::Blocked);
             vec![
                 (format!("{} blocked", count.blocked), blocked),
-                (
-                    format!(
-                        "{} {}",
-                        config.state_icon(AgentStatus::Blocked),
-                        count.blocked
-                    ),
-                    blocked,
-                ),
+                (format!("{icon} {}", count.blocked), blocked),
             ]
         } else if count.away > 0 {
             vec![(format!("{} away", count.away), dim)]
         } else {
             Vec::new()
         };
-        let rect = row(at);
-        if chosen {
-            buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
+        let background = match look {
+            LineLook::Selected => Some(sidebar::workspace_selection_background(palette)),
+            LineLook::Plain if chosen => Some(palette.active_row_bg),
+            LineLook::Plain | LineLook::Bar => None,
+        };
+        if let Some(background) = background {
+            buffer.set_style(rect, Style::default().bg(background));
         }
+        let name = if chosen { own_bold } else { or_bar(own) };
+        let width = display_width(&self.all.agents.to_string());
         Line {
             mark: match (chosen, pane) {
-                (true, _) => (CHOSEN, accent),
+                (true, _) => (CHOSEN, own_bold),
                 (false, true) => (PANE_HERE, dim),
                 (false, false) => (" ", dim),
             },
-            name: (name, if chosen { accent } else { red }),
+            icon: look_of.icon,
+            icon_cells: self.icon_cells,
+            name: (superspaces.name(place), name),
             notes,
             count: Some((count.agents, width, dim)),
         }
         .draw(buffer, rect);
-        hits.lines.push((rect, place));
-        at += 1;
     }
-    if page.hidden() > 0 {
-        let text = format!("   ↓ {} more", page.hidden());
-        put_text(buffer, area.x, area.y + at, area.width, &text, dim);
-        hits.more = Some((row(at), page.next()));
-    }
-    hits
 }
 
 /// ` › website        2 blocked  4`.
 struct Line<'a> {
     mark: (&'static str, Style),
+    /// Before the name, in its look.
+    icon: Option<&'a str>,
+    /// The cells that lines with icons keep for them. They go before the name gets
+    /// less than [`NAME`].
+    icon_cells: u16,
     name: (&'a str, Style),
-    /// The same note, the longest first. The first one that leaves room for a name
-    /// is drawn, or else the last.
+    /// The same note, the longest first. The first one that leaves room for the icon
+    /// and a name is drawn, or else the first that does for a name, or the last.
     notes: Vec<(String, Style)>,
     /// The number, the width of its column and its look.
     count: Option<(usize, u16, Style)>,
@@ -334,18 +415,54 @@ impl Line<'_> {
         }
         let (name, style) = self.name;
         let least = display_width(name).min(NAME);
-        let fits = |(note, _): &&(String, Style)| display_width(note) + 1 + least <= room.width;
-        if let Some((note, style)) = self.notes.iter().find(fits).or(self.notes.last()) {
+        let note = |least: u16| {
+            let mut notes = self.notes.iter();
+            notes.find(|(note, _)| display_width(note) + 1 + least <= room.width)
+        };
+        let with_icon = note(self.icon_cells + least);
+        let note = with_icon
+            .or_else(|| note(least))
+            .or_else(|| self.notes.last());
+        if let Some((note, style)) = note {
             put_right_text(buffer, room, room.y, note, *style);
             room.width = room.width.saturating_sub(display_width(note) + 1);
+        }
+        if room.width >= self.icon_cells + least {
+            if let Some(icon) = self.icon {
+                put_text(buffer, room.x, room.y, self.icon_cells, icon, style);
+            }
+            room.x += self.icon_cells;
+            room.width -= self.icon_cells;
         }
         let name = truncate_end(name, usize::from(room.width));
         put_text(buffer, room.x, room.y, room.width, name.as_ref(), style);
     }
 }
 
+/// Draws the line that a superspace with this look has, for the picker of looks.
+pub(in crate::client::shell) fn render_preview(
+    buffer: &mut Buffer,
+    rect: Rect,
+    name: &str,
+    appearance: &SpaceAppearance,
+    palette: &Palette,
+) {
+    let look = Look::of(appearance, palette);
+    let style = Style::default().fg(look.color).add_modifier(Modifier::BOLD);
+    Line {
+        mark: (CHOSEN, style),
+        icon: look.icon,
+        icon_cells: look.icon_cells(),
+        name: (name, style),
+        notes: Vec::new(),
+        count: None,
+    }
+    .draw(buffer, rect);
+}
+
 /// Draws the one row of the collapsed sidebar that says that a superspace filters
-/// its lists: `›w`, and the blocked icon when somebody waits outside of it.
+/// its lists: `›w`, or `›` and its icon, and the blocked icon when somebody waits
+/// outside of it. That one goes before its own icon where there is no room for both.
 pub(in crate::client::shell) fn render_narrow(
     buffer: &mut Buffer,
     area: Rect,
@@ -356,17 +473,23 @@ pub(in crate::client::shell) fn render_narrow(
     let Some(chosen) = superspaces.chosen() else {
         return;
     };
+    let waits = Counts::of(superspaces, endpoints).elsewhere > 0;
+    let waits = waits.then(|| config.state_icon(AgentStatus::Blocked));
+    let look = superspaces.look(Some(chosen), &config.palette);
+    let icon = look
+        .icon
+        .filter(|icon| 1 + display_width(icon) + waits.map_or(0, display_width) <= area.width);
     let initial = superspaces.list[chosen].name.chars().next();
-    let text = format!("{CHOSEN}{}", initial.unwrap_or(' '));
-    let style = Style::default()
-        .fg(config.palette.red)
-        .add_modifier(Modifier::BOLD);
+    let text = match icon {
+        Some(icon) => format!("{CHOSEN}{icon}"),
+        None => format!("{CHOSEN}{}", initial.unwrap_or(' ')),
+    };
+    let style = Style::default().fg(look.color).add_modifier(Modifier::BOLD);
     put_text(buffer, area.x, area.y, area.width, &text, style);
-    if Counts::of(superspaces, endpoints).elsewhere > 0 {
+    if let Some(waits) = waits {
         let blocked = Style::default().fg(config.state_color(AgentStatus::Blocked));
         let x = display_width(&text);
         let width = area.width.saturating_sub(x);
-        let icon = config.state_icon(AgentStatus::Blocked);
-        put_text(buffer, area.x + x, area.y, width, icon, blocked);
+        put_text(buffer, area.x + x, area.y, width, waits, blocked);
     }
 }

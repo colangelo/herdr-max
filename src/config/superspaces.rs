@@ -3,6 +3,10 @@
 
 use serde::{Deserialize, Deserializer};
 
+use crate::workspace::appearance::{
+    validate_color, validate_glyph, AppearanceError, SpaceAppearance,
+};
+
 /// The superspace that every window has and that no rule can describe.
 pub(crate) const ALL_SUPERSPACE: &str = "all";
 
@@ -20,6 +24,10 @@ pub struct SuperspaceConfig {
     pub name: String,
     pub rules: SuperspaceRules,
     pub not: SuperspaceRules,
+    /// `color` and `icon`.
+    pub look: SpaceAppearance,
+    /// What is wrong with those two. It costs only the value.
+    problems: Vec<String>,
 }
 
 /// The fields add up.
@@ -42,8 +50,11 @@ impl SuperspacesConfig {
     }
 
     pub fn diagnostics(&self) -> Vec<String> {
-        let problems = self.0.iter().filter_map(|entry| entry.as_ref().err());
-        problems.cloned().collect()
+        let problems = self.0.iter().map(|entry| match entry {
+            Ok(entry) => entry.problems.as_slice(),
+            Err(problem) => std::slice::from_ref(problem),
+        });
+        problems.flatten().cloned().collect()
     }
 }
 
@@ -56,10 +67,13 @@ impl<'de> Deserialize<'de> for SuperspacesConfig {
         };
         let mut entries = Vec::<Result<SuperspaceConfig, String>>::new();
         for (index, table) in tables.into_iter().enumerate() {
-            let entry = SuperspaceConfig::read(table).and_then(|entry| {
+            let entry = SuperspaceConfig::read(table).and_then(|mut entry| {
                 let mut known = entries.iter().flatten();
                 if known.any(|known| known.name == entry.name) {
                     return Err(format!("has the name `{}` again", entry.name));
+                }
+                for problem in &mut entry.problems {
+                    *problem = format!("superspaces[{index}] {problem}; leaving it out");
                 }
                 Ok(entry)
             });
@@ -92,11 +106,43 @@ impl SuperspaceConfig {
             Some(_) => return Err("has a `not` that is not a table".to_owned()),
             None => SuperspaceRules::default(),
         };
+        let mut problems = Vec::new();
+        let look = SpaceAppearance {
+            color: read_look(&mut table, "color", validate_color, &mut problems),
+            glyph: read_look(&mut table, "icon", validate_glyph, &mut problems),
+        };
         let rules = SuperspaceRules::read(table, "")?;
         if rules == SuperspaceRules::default() {
             return Err("names no machine and no folder".to_owned());
         }
-        Ok(Self { name, rules, not })
+        Ok(Self {
+            name,
+            rules,
+            not,
+            look,
+            problems,
+        })
+    }
+}
+
+/// Takes a value that spaces have too. A wrong one is a problem and no value.
+fn read_look(
+    table: &mut toml::Table,
+    key: &str,
+    check: fn(&str) -> Result<(), AppearanceError>,
+    problems: &mut Vec<String>,
+) -> Option<String> {
+    let toml::Value::String(text) = table.remove(key)? else {
+        problems.push(format!("has a `{key}` that is not text"));
+        return None;
+    };
+    let text = text.trim();
+    match check(text) {
+        Ok(()) => Some(text.to_owned()),
+        Err(AppearanceError::Color(reason) | AppearanceError::Glyph(reason)) => {
+            problems.push(format!("has the `{key}` {text:?}, which {reason}"));
+            None
+        }
     }
 }
 
@@ -238,6 +284,50 @@ not = { folder = ["~/dev/site/old"], machine = ["studio"] }
             assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
             assert!(diagnostics[0].starts_with("superspaces[1] "));
             assert!(diagnostics[0].contains(problem), "{diagnostics:?}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_colour_or_icon_costs_only_that_value() {
+        let read = |look: &str| {
+            let text = format!("[[superspaces]]\nname = \"site\"\nfolder = \"~/site\"\n{look}");
+            let config: Config = toml::from_str(&text).expect("config");
+            let entry = config.superspaces.readable().next().expect("site").clone();
+            assert_eq!(entry.rules.folder, ["~/site"], "{look}");
+            let look = [entry.look.color, entry.look.glyph];
+            (look, config.collect_diagnostics())
+        };
+        for color in ["teal", "Vivid-Orange", "gray", "#0a1B2c"] {
+            let (look, problems) = read(&format!("color = \" {color} \"\nicon = \"🌐\""));
+            assert_eq!(look, [Some(color.into()), Some("🌐".into())]);
+            assert!(problems.is_empty(), "{problems:?}");
+        }
+        for (wrong, kept, problem) in [
+            (
+                "color = \"purpel\"\nicon = \"★\"",
+                [None, Some("★")],
+                "superspaces[0] has the `color` \"purpel\", which must be a palette name",
+            ),
+            (
+                "color = \"teal\"\nicon = \"web\"",
+                [Some("teal"), None],
+                "superspaces[0] has the `icon` \"web\", which must be a single character",
+            ),
+            (
+                "color = 3\nicon = \"★\"",
+                [None, Some("★")],
+                "superspaces[0] has a `color` that is not text; leaving it out",
+            ),
+            (
+                "icon = \"\"",
+                [None, None],
+                "superspaces[0] has the `icon` \"\", which is empty; leaving it out",
+            ),
+        ] {
+            let (look, problems) = read(wrong);
+            assert_eq!(look, kept.map(|kept| kept.map(str::to_owned)), "{wrong}");
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].starts_with(problem), "{problems:?}");
         }
     }
 

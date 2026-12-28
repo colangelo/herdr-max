@@ -32,6 +32,12 @@ pub(crate) enum KeybindAction {
     SwitchWorkspace(usize),
     SwitchTab(usize),
     FocusAgent(usize),
+    /// The superspace at this place. `all` has its own action.
+    SwitchSuperspace(usize),
+    SwitchSuperspaceAll,
+    PreviousSuperspace,
+    NextSuperspace,
+    SuperspacePicker,
     WorkspacePicker,
     PreviousWorkspace,
     NextWorkspace,
@@ -166,6 +172,16 @@ pub(crate) fn resolve_non_indexed_action(
         (
             &keybinds.toggle_idle_agents,
             KeybindAction::ToggleIdleAgents,
+        ),
+        (&keybinds.superspace_picker, KeybindAction::SuperspacePicker),
+        (
+            &keybinds.previous_superspace,
+            KeybindAction::PreviousSuperspace,
+        ),
+        (&keybinds.next_superspace, KeybindAction::NextSuperspace),
+        (
+            &keybinds.switch_superspace_all,
+            KeybindAction::SwitchSuperspaceAll,
         ),
         (&keybinds.new_tab, KeybindAction::NewTab),
         (&keybinds.rename_tab, KeybindAction::RenameTab),
@@ -318,6 +334,13 @@ pub(crate) fn resolve_indexed_action(
                 }
             }
         }
+        for binding in &keybinds.switch_superspace {
+            if trigger_matches(binding) {
+                if let Some(index) = binding.matched_index(key) {
+                    return Some(KeybindAction::SwitchSuperspace(index));
+                }
+            }
+        }
     }
 
     None
@@ -362,6 +385,57 @@ mod tests {
     use crossterm::event::{KeyCode, KeyModifiers};
 
     use super::*;
+
+    #[test]
+    fn the_keys_of_the_superspaces_are_unset_and_can_be_bound() {
+        let unset = crate::config::Config::default().keybinds();
+        assert!(unset.switch_superspace.is_empty());
+        for bindings in [
+            &unset.superspace_picker,
+            &unset.previous_superspace,
+            &unset.next_superspace,
+            &unset.switch_superspace_all,
+        ] {
+            assert!(bindings.bindings.is_empty());
+        }
+        let config: crate::config::Config = toml::from_str(
+            r#"
+[keys]
+superspace_picker = "prefix+ctrl+o"
+previous_superspace = "alt+comma"
+next_superspace = "alt+period"
+switch_superspace = "alt+1..9"
+switch_superspace_all = "alt+0"
+"#,
+        )
+        .unwrap();
+        let diagnostics = config.collect_diagnostics();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let keybinds = config.keybinds();
+        let alt = |key| TerminalKey::new(KeyCode::Char(key), KeyModifiers::ALT);
+        for (key, action) in [
+            ('1', KeybindAction::SwitchSuperspace(0)),
+            ('9', KeybindAction::SwitchSuperspace(8)),
+            ('0', KeybindAction::SwitchSuperspaceAll),
+            (',', KeybindAction::PreviousSuperspace),
+            ('.', KeybindAction::NextSuperspace),
+        ] {
+            assert!(
+                matches!(
+                    resolve_direct_binding(&keybinds, &alt(key)),
+                    Some(KeybindMatch::Action(found)) if found == action
+                ),
+                "{key}"
+            );
+        }
+        assert!(matches!(
+            resolve_prefix_binding(
+                &keybinds,
+                &TerminalKey::new(KeyCode::Char('o'), KeyModifiers::CONTROL)
+            ),
+            Some(KeybindMatch::Action(KeybindAction::SuperspacePicker))
+        ));
+    }
 
     #[test]
     fn clear_pane_is_unbound_by_default_and_configurable() {

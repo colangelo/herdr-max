@@ -10,9 +10,13 @@
 
 use super::*;
 use crate::config::{SuperspaceConfig, SuperspaceRules, SuperspacesConfig, ALL_SUPERSPACE};
+use crate::workspace::appearance::SpaceAppearance;
 pub(super) use header::HeaderHits;
 
 pub(super) mod header;
+pub(super) mod look;
+pub(super) mod panes;
+pub(super) mod picker;
 
 /// What the two lists say when the chosen superspace holds nothing now.
 pub(super) const NO_SPACES: &str = " no spaces here";
@@ -24,6 +28,8 @@ pub(super) struct Superspace {
     pub(super) name: String,
     rules: Rules,
     not: Rules,
+    /// `color` and `icon` of its table.
+    look: SpaceAppearance,
 }
 
 /// The superspaces of this window.
@@ -41,6 +47,7 @@ pub(super) struct Superspaces {
     folded: bool,
     /// The page of the header, when the person turned it.
     page: Option<usize>,
+    looks: look::ChosenLooks,
 }
 
 impl Superspaces {
@@ -62,14 +69,20 @@ impl Superspaces {
     }
 
     /// The choice of the window before this one.
-    pub(super) fn restore(&mut self, chosen: Option<String>, folded: bool) {
+    pub(super) fn restore(&mut self, chosen: Option<String>, folded: bool, looks: look::Looks) {
         self.chosen = chosen;
         self.folded = folded;
+        self.looks = look::ChosenLooks::restore(looks);
     }
 
-    /// What [`restore`](Self::restore) takes.
-    pub(super) fn to_save(&self) -> (Option<String>, bool) {
-        (self.chosen.clone(), self.folded)
+    /// What [`restore`](Self::restore) takes. `stored` are the looks that the file
+    /// has now.
+    pub(super) fn save_over(
+        &mut self,
+        stored: Option<look::Looks>,
+    ) -> (Option<String>, bool, look::Looks) {
+        let looks = self.looks.save_over(stored);
+        (self.chosen.clone(), self.folded, looks)
     }
 
     /// Makes the list for a window that knows the machines `labels`. Without a table
@@ -112,6 +125,11 @@ impl Superspaces {
         let mut list = self.list.iter();
         list.position(|superspace| superspace.name == chosen)
     }
+
+    /// The name of the superspace at `place`, or `all`.
+    pub(super) fn name(&self, place: Option<usize>) -> &str {
+        place.map_or(ALL_SUPERSPACE, |place| &self.list[place].name)
+    }
 }
 
 impl Superspace {
@@ -120,6 +138,7 @@ impl Superspace {
             name: config.name.clone(),
             rules: Rules::from_config(&config.rules),
             not: Rules::from_config(&config.not),
+            look: config.look.clone(),
         }
     }
 
@@ -131,6 +150,7 @@ impl Superspace {
                 folders: Vec::new(),
             },
             not: Rules::default(),
+            look: SpaceAppearance::default(),
         }
     }
 
@@ -431,9 +451,9 @@ impl ClientShellState {
         place: Option<usize>,
         outcome: &mut ClientShellInput,
     ) {
-        let superspaces = &mut self.config.superspaces;
-        let name = place.and_then(|place| superspaces.list.get(place));
-        superspaces.chosen = name.map(|superspace| superspace.name.clone());
+        let choice = self.config.superspaces.choice_at(place);
+        self.leave_superspace(&choice);
+        self.config.superspaces.chosen = choice;
         // These are other rows, so there is nothing to move from where it was.
         self.config.sort_motion.restart();
         self.config.follow_workspace = true;
