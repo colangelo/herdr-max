@@ -71,6 +71,19 @@ Local opens immediately on startup without waiting for SSH connections. Selectin
 
 When a connection is lost, the last workspace and agent state remains visible but dimmed. That is cached information, not live state. Input and navigation into those cached panes stay disabled until a fresh connection and matching screen arrive. Reconnecting never takes selection away from the machine you are using.
 
+## Paste a picture
+
+A program on another machine cannot read the clipboard of this computer. When the open pane is on a saved machine, Herdr copies the picture there and pastes the path of that copy. This works the same in a `herdr --remote` window.
+
+- Press `ctrl+v`, or the paste key of your terminal app if it sends an empty paste for a picture. `keys.remote_image_paste` changes the key.
+- Drop a PNG, JPEG, GIF, WebP or BMP file on the pane, or paste its full path.
+
+Without a picture, the key goes to the program as usual. The path of any other file is pasted as text and is not copied. A pane on this computer gets the key and the path unchanged.
+
+The copy is readable only by your user on that machine. Herdr deletes it when this window disconnects, or after a day at the latest the next time a picture arrives. A picture can have up to 16 MB.
+
+If the picture does not get there, nothing is pasted and a notice names the machine and the reason: the file is too large, empty or unreadable, the machine takes no input now, the link was lost on the way, or the pane is gone. Herdr does not keep the picture for later, so paste it again. An older Herdr on the other machine takes pictures too, but does not report the failures on its own side.
+
 ## Rename, disable, or remove
 
 Read profile IDs from the list rather than deriving them from labels or hostnames:

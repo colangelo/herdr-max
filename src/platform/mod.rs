@@ -984,6 +984,9 @@ pub struct ClipboardCommand {
     pub args: &'static [&'static str],
 }
 
+/// A picture read from this computer's clipboard. `read_clipboard_image` returns `Ok(None)` when
+/// the clipboard has none, and `ErrorKind::FileTooLarge` for one over
+/// `MAX_CLIPBOARD_IMAGE_PAYLOAD`, where the platform can tell the two apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardImage {
     pub bytes: Vec<u8>,

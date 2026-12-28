@@ -3100,7 +3100,12 @@ pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
     }
 }
 
-pub fn read_clipboard_image() -> Option<ClipboardImage> {
+/// A picture over the limit reads as no picture here.
+pub fn read_clipboard_image() -> std::io::Result<Option<ClipboardImage>> {
+    Ok(read_clipboard_image_within_limit())
+}
+
+fn read_clipboard_image_within_limit() -> Option<ClipboardImage> {
     for attempt in 0..10 {
         if unsafe { OpenClipboard(null_mut()) } != 0 {
             let _clipboard = ClipboardGuard;

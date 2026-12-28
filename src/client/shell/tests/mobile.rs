@@ -497,7 +497,7 @@ fn mobile_menu_keeps_inert_notes_open_and_cancel_without_workspace_in_navigate()
     source_config.ui.prompt_new_workspace_name = true;
     let config = ClientShellConfig::from_config(&source_config);
     let mut projected = snapshot();
-    projected.latest_release_notes_available = true;
+    projected.update_available = Some("0.9.0".into());
     projected.release_notes = None;
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(projected));
@@ -509,7 +509,7 @@ fn mobile_menu_keeps_inert_notes_open_and_cancel_without_workspace_in_navigate()
         .mobile_targets
         .iter()
         .find_map(|(rect, target)| matches!(target, ClientMobileTarget::Menu(3)).then_some(*rect))
-        .expect("what's new row");
+        .expect("update row");
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: inert_notes.x,

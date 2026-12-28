@@ -93,6 +93,8 @@ mod sync_input;
 // Yield to scheduled work and rendering between batches; select! below
 // immediately wakes for any messages left in either external queue.
 const EXTERNAL_EVENT_DRAIN_LIMIT: usize = 64;
+/// Why a picture was not pasted when its pane is closed, not shown, or behind a popup by now.
+const IMAGE_TARGET_GONE: &str = "The pane does not take the picture now";
 
 pub use bootstrap::run_server;
 use lifecycle::wait_for_live_handoff_response_write;
@@ -1343,6 +1345,26 @@ impl HeadlessServer {
         Ok(staged)
     }
 
+    /// Tells the client that sent a paste, and no other, why it was not taken.
+    fn reject_client_paste(&mut self, client_id: u64, detail: String) {
+        let message = if matches!(
+            self.clients.get(&client_id).map(|client| &client.mode),
+            Some(ClientConnectionMode::ClientShell)
+        ) {
+            ServerMessage::ClientShellError {
+                message: format!("Paste rejected: {detail}"),
+            }
+        } else {
+            ServerMessage::Notify {
+                kind: protocol::NotifyKind::Toast,
+                message: "Paste rejected".to_owned(),
+                body: Some(detail),
+            }
+        };
+        self.send_to_client(client_id, message);
+    }
+
+    /// Returns whether the path was pasted.
     fn paste_client_clipboard_image_path(
         &mut self,
         client_id: u64,
@@ -1358,13 +1380,15 @@ impl HeadlessServer {
                 else {
                     return false;
                 };
-                if let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) {
-                    let payload = paste_payload_for_runtime(runtime, &path);
-                    if let Err(err) =
-                        runtime.try_send_bytes_from(Bytes::from(payload), InputSource::Human)
-                    {
-                        warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach clipboard image paste failed");
-                    }
+                let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) else {
+                    return false;
+                };
+                let payload = paste_payload_for_runtime(runtime, &path);
+                if let Err(err) =
+                    runtime.try_send_bytes_from(Bytes::from(payload), InputSource::Human)
+                {
+                    warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach clipboard image paste failed");
+                    return false;
                 }
                 true
             }
@@ -1388,20 +1412,21 @@ impl HeadlessServer {
                 {
                     return false;
                 }
-                let foreground_changed = self.promote_client_to_foreground(client_id);
-                let geometry_changed = self.claim_shell_tab_geometry(client_id, false);
+                self.promote_client_to_foreground(client_id);
+                self.claim_shell_tab_geometry(client_id, false);
                 let Some(runtime) = self.app.state.runtime_for_pane_in_workspace(
                     &self.app.terminal_runtimes,
                     workspace_index,
                     runtime_pane_id,
                 ) else {
-                    return foreground_changed | geometry_changed;
+                    return false;
                 };
                 if let Err(err) = apply_client_pane_input_events(
                     runtime,
                     &[protocol::ClientPaneInputEvent::Paste(path)],
                 ) {
                     warn!(client_id, pane_id, err = %err, "client shell clipboard image paste failed");
+                    return false;
                 }
                 true
             }
@@ -1428,16 +1453,17 @@ impl HeadlessServer {
                 {
                     return false;
                 }
-                let foreground_changed = self.promote_client_to_foreground(client_id);
-                let geometry_changed = self.claim_shell_tab_geometry(client_id, false);
+                self.promote_client_to_foreground(client_id);
+                self.claim_shell_tab_geometry(client_id, false);
                 let Some(runtime) = self.app.terminal_runtimes.get(&popup_terminal_id) else {
-                    return foreground_changed | geometry_changed;
+                    return false;
                 };
                 if let Err(err) = apply_client_popup_input_events(
                     runtime,
                     &[protocol::ClientPaneInputEvent::Paste(path)],
                 ) {
                     warn!(client_id, terminal_id, err = %err, "client shell popup clipboard image paste failed");
+                    return false;
                 }
                 true
             }
@@ -2284,22 +2310,10 @@ impl HeadlessServer {
                 size,
                 max,
             } => {
-                let detail = format!("Input message is {size} bytes; Herdr's limit is {max} bytes");
-                let message = if matches!(
-                    self.clients.get(&client_id).map(|client| &client.mode),
-                    Some(ClientConnectionMode::ClientShell)
-                ) {
-                    ServerMessage::ClientShellError {
-                        message: format!("Paste rejected: {detail}"),
-                    }
-                } else {
-                    ServerMessage::Notify {
-                        kind: protocol::NotifyKind::Toast,
-                        message: "Paste rejected".to_owned(),
-                        body: Some(detail),
-                    }
-                };
-                self.send_to_client(client_id, message);
+                self.reject_client_paste(
+                    client_id,
+                    format!("Input message is {size} bytes; Herdr's limit is {max} bytes"),
+                );
                 false
             }
             ServerEvent::ClientClipboardImage {
@@ -2315,6 +2329,7 @@ impl HeadlessServer {
                     "client clipboard image received"
                 );
                 if !self.client_clipboard_image_target_is_valid(client_id, &target) {
+                    self.reject_client_paste(client_id, IMAGE_TARGET_GONE.to_owned());
                     return false;
                 }
                 // A view stages no file on this Mac, and the far program
@@ -2328,30 +2343,27 @@ impl HeadlessServer {
                     return false;
                 }
                 self.record_client_input(client_id);
-                match self.stage_client_clipboard_image(client_id, &extension, &data) {
-                    Ok(staged) => {
-                        let routed = self.paste_client_clipboard_image_path(
-                            client_id,
-                            target,
-                            staged.paste_text,
-                        );
-                        if routed {
-                            if let Some(client) = self.clients.get_mut(&client_id) {
-                                client.staged_clipboard_files.push(staged.path);
-                            } else {
-                                crate::server::clipboard_image::remove_files(vec![staged.path]);
-                                return false;
-                            }
-                        } else {
-                            crate::server::clipboard_image::remove_files(vec![staged.path]);
-                        }
-                        routed
-                    }
+                let staged = match self.stage_client_clipboard_image(client_id, &extension, &data) {
+                    Ok(staged) => staged,
                     Err(err) => {
                         warn!(client_id, err = %err, "failed to stage client clipboard image");
-                        true
+                        self.reject_client_paste(
+                            client_id,
+                            format!("The picture could not be saved there ({err})"),
+                        );
+                        return true;
+                    }
+                };
+                let pasted =
+                    self.paste_client_clipboard_image_path(client_id, target, staged.paste_text);
+                match self.clients.get_mut(&client_id).filter(|_| pasted) {
+                    Some(client) => client.staged_clipboard_files.push(staged.path),
+                    None => {
+                        crate::server::clipboard_image::remove_files(vec![staged.path]);
+                        self.reject_client_paste(client_id, IMAGE_TARGET_GONE.to_owned());
                     }
                 }
+                true
             }
             ServerEvent::ClientResize {
                 client_id,

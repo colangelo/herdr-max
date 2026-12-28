@@ -830,7 +830,7 @@ pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
         .map(Some)
 }
 
-pub fn read_clipboard_image() -> Option<ClipboardImage> {
+pub fn read_clipboard_image() -> std::io::Result<Option<ClipboardImage>> {
     let path = std::env::temp_dir().join(format!(
         "herdr-clipboard-image-{}-{}.png",
         std::process::id(),
@@ -847,28 +847,24 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .ok()?;
+        .status()?;
 
     if !status.success() {
         let _ = std::fs::remove_file(&path);
-        return None;
+        return Ok(None);
     }
 
-    let bytes = match std::fs::File::open(&path).ok().and_then(|file| {
-        read_limited_reader(file, crate::protocol::MAX_CLIPBOARD_IMAGE_PAYLOAD).ok()
-    }) {
-        Some(LimitedRead::Complete(bytes)) => bytes,
-        Some(LimitedRead::Empty | LimitedRead::Oversized) | None => {
-            let _ = std::fs::remove_file(&path);
-            return None;
-        }
-    };
+    let read = std::fs::File::open(&path)
+        .and_then(|file| read_limited_reader(file, crate::protocol::MAX_CLIPBOARD_IMAGE_PAYLOAD));
     let _ = std::fs::remove_file(&path);
-    Some(ClipboardImage {
-        bytes,
-        extension: "png",
-    })
+    match read? {
+        LimitedRead::Complete(bytes) => Ok(Some(ClipboardImage {
+            bytes,
+            extension: "png",
+        })),
+        LimitedRead::Empty => Ok(None),
+        LimitedRead::Oversized => Err(std::io::ErrorKind::FileTooLarge.into()),
+    }
 }
 
 fn unique_timestamp_nanos() -> u128 {

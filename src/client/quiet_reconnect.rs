@@ -137,6 +137,13 @@ pub(super) fn handle_transport_failures(
         ) {
             clear_endpoint_host_effects(state, host_mouse_capture_active, host_sgr_pixels_active);
         }
+        if failure.image_on_its_way {
+            clipboard_images::present_image_failure(
+                state,
+                &failure.endpoint_id,
+                "The connection was lost while the picture was on its way. Paste it again when the machine is back.".into(),
+            );
+        }
     }
     Ok(())
 }

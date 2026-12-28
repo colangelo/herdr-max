@@ -30,6 +30,8 @@ pub(crate) fn accepts_endpoint_message(
                 | ServerMessage::ServerShutdown { .. }
                 | ServerMessage::ClientShellSnapshot(_)
                 | ServerMessage::Welcome { .. }
+                // A refused paste is told also when the user has moved on to another machine.
+                | ServerMessage::ClientShellError { .. }
                 // The client reads its own file again, whatever machine it shows.
                 | ServerMessage::ReloadSoundConfig
         )
@@ -54,6 +56,14 @@ mod tests {
     fn a_config_reload_reaches_a_window_that_shows_another_machine() {
         let reload = ServerMessage::ReloadSoundConfig;
         assert!(accepts_endpoint_message(false, false, false, &reload));
+    }
+
+    #[test]
+    fn a_refused_paste_is_told_in_a_window_that_shows_another_machine() {
+        let refused = ServerMessage::ClientShellError {
+            message: "Paste rejected".into(),
+        };
+        assert!(accepts_endpoint_message(false, false, false, &refused));
     }
 
     #[test]

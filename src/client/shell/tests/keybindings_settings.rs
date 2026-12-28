@@ -847,7 +847,11 @@ fn generic_endpoint_failures_and_control_errors_are_visible() {
     assert!(notice.deadline <= observed_at + std::time::Duration::from_secs(3));
     assert!(state.endpoint_error.is_none());
 
-    assert!(state.receive_endpoint_error("Paste rejected: too large".into()));
+    assert!(state.receive_machine_error(
+        &ClientEndpointId::Local,
+        "Paste rejected",
+        "Paste rejected: too large".into()
+    ));
     let notice = state
         .visible_endpoint_notice
         .as_ref()
@@ -855,7 +859,11 @@ fn generic_endpoint_failures_and_control_errors_are_visible() {
     assert_eq!(notice.key.kind, ClientEndpointNoticeKind::Rejected);
     assert_eq!(notice.key.code, "paste_rejected");
     assert_eq!(notice.body, "Paste rejected: too large");
-    assert!(state.receive_endpoint_error("Paste rejected again".into()));
+    assert!(state.receive_machine_error(
+        &ClientEndpointId::Local,
+        "Paste rejected",
+        "Paste rejected again".into()
+    ));
     assert_eq!(
         state
             .visible_endpoint_notice

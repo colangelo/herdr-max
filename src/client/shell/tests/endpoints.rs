@@ -399,11 +399,11 @@ fn active_retry_failure_preserves_diagnostic_and_presentation_freeze() {
                     present_handoff_unavailable(&mut state, "Build: old failure".into(), Some(&id));
                 }
                 Some("paste") => {
-                    state
-                        .shell
-                        .as_mut()
-                        .unwrap()
-                        .receive_endpoint_error("another notice".into());
+                    state.shell.as_mut().unwrap().receive_machine_error(
+                        &ClientEndpointId::Local,
+                        "Paste rejected",
+                        "another notice".into(),
+                    );
                 }
                 Some("other") => {
                     state

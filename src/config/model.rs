@@ -887,7 +887,7 @@ pub struct KeysConfig {
     pub switch_superspace: BindingConfig,
     /// Choose `all`, so that the lists show everything. Unset by default.
     pub switch_superspace_all: BindingConfig,
-    /// Local-client shortcut that sends a clipboard image to a remote Herdr session. Default: "ctrl+v".
+    /// Sends a clipboard image to the open pane when that pane is on another machine. Default: "ctrl+v".
     pub remote_image_paste: String,
     /// Create a new tab in the active workspace. Default: "prefix+c"
     pub new_tab: BindingConfig,

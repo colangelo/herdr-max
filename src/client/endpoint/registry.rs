@@ -84,6 +84,8 @@ pub(crate) struct EndpointTransportFailure {
     pub(crate) generation: u64,
     pub(crate) kind: io::ErrorKind,
     pub(crate) message: String,
+    /// A picture was on its way to the machine, so it may not be there.
+    pub(crate) image_on_its_way: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +219,18 @@ impl EndpointRegistry {
         }
     }
 
+    /// The machine answered a health ping.
+    pub(crate) fn pong_received(&mut self, endpoint_id: &ClientEndpointId, generation: u64) {
+        if let Some(health) = self
+            .connections
+            .get_mut(endpoint_id)
+            .filter(|connection| connection.generation == generation)
+            .and_then(|connection| connection.health.as_mut())
+        {
+            health.pong_received();
+        }
+    }
+
     pub(crate) fn mark_ready(&mut self, endpoint_id: &ClientEndpointId, generation: u64) {
         if let Some(health) = self
             .connections
@@ -323,7 +337,14 @@ impl EndpointRegistry {
             .connections
             .get_mut(endpoint_id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "endpoint is unavailable"))
-            .and_then(|connection| connection.transport.send(message));
+            .and_then(|connection| {
+                if let (ClientMessage::ClipboardImage { data, .. }, Some(health)) =
+                    (message, &mut connection.health)
+                {
+                    health.image_sent(data.len(), Instant::now());
+                }
+                connection.transport.send(message)
+            });
         match result {
             Ok(()) => EndpointSendOutcome::Sent,
             Err(error) => {
@@ -363,18 +384,18 @@ impl EndpointRegistry {
     }
 
     fn record_failure(&mut self, endpoint_id: ClientEndpointId, error: io::Error) {
-        let Some(generation) = self
-            .connections
-            .get(&endpoint_id)
-            .map(|connection| connection.generation)
-        else {
+        let Some(connection) = self.connections.get(&endpoint_id) else {
             return;
         };
         let failure = EndpointTransportFailure {
             endpoint_id: endpoint_id.clone(),
-            generation,
+            generation: connection.generation,
             kind: error.kind(),
             message: error.to_string(),
+            image_on_its_way: connection
+                .health
+                .as_ref()
+                .is_some_and(EndpointHealth::image_on_its_way),
         };
         if let Some(mut connection) = self.connections.remove(&endpoint_id) {
             connection.transport.disconnect();

@@ -1164,13 +1164,17 @@ pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
         .map(Some)
 }
 
-pub fn read_clipboard_image() -> Option<ClipboardImage> {
+pub fn read_clipboard_image() -> std::io::Result<Option<ClipboardImage>> {
     let deadline = std::time::Instant::now() + clipboard::TIMEOUT;
+    // A format over the limit is an answer only when no other format fits.
+    let mut too_large = false;
     if running_inside_wsl() {
-        if let Some(image) =
-            read_wsl_clipboard_image_with_command_until(|program| Command::new(program), deadline)
-        {
-            return Some(image);
+        let read =
+            read_wsl_clipboard_image_with_command_until(|program| Command::new(program), deadline);
+        match read {
+            Ok(image @ Some(_)) => return Ok(image),
+            Ok(None) => {}
+            Err(_) => too_large = true,
         }
     }
 
@@ -1183,35 +1187,44 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
         ("image/bmp", "bmp"),
     ] {
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            if let Some(image) = read_validated_clipboard_image_until(
+            let read = read_validated_clipboard_image_until(
                 "wl-paste",
                 &["--type", mime],
                 extension,
                 deadline,
-            ) {
-                return Some(image);
+            );
+            match read {
+                Ok(image @ Some(_)) => return Ok(image),
+                Ok(None) => {}
+                Err(_) => too_large = true,
             }
         }
 
         if std::env::var_os("DISPLAY").is_some() {
-            if let Some(image) = read_validated_clipboard_image_until(
+            let read = read_validated_clipboard_image_until(
                 "xclip",
                 &["-selection", "clipboard", "-t", mime, "-o"],
                 extension,
                 deadline,
-            ) {
-                return Some(image);
+            );
+            match read {
+                Ok(image @ Some(_)) => return Ok(image),
+                Ok(None) => {}
+                Err(_) => too_large = true,
             }
         }
     }
 
-    None
+    if too_large {
+        return Err(std::io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(None)
 }
 
 fn read_wsl_clipboard_image_with_command_until(
     mut command: impl FnMut(&str) -> Command,
     deadline: std::time::Instant,
-) -> Option<ClipboardImage> {
+) -> std::io::Result<Option<ClipboardImage>> {
     let mut command = command("powershell.exe");
     command.args([
         "-NoProfile",
@@ -1220,15 +1233,20 @@ fn read_wsl_clipboard_image_with_command_until(
         "-Command",
         "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $image=[System.Windows.Forms.Clipboard]::GetImage(); if ($null -eq $image) { exit 1 }; $stream=[System.IO.MemoryStream]::new(); try { $image.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png); [Console]::OpenStandardOutput().Write($stream.GetBuffer(), 0, [int]$stream.Length) } finally { $stream.Dispose(); $image.Dispose() }",
     ]);
-    let bytes = read_clipboard_image_until(
+    let Some(bytes) = read_clipboard_image_until(
         command,
         crate::protocol::MAX_CLIPBOARD_IMAGE_PAYLOAD,
         deadline,
-    )?;
-    bytes_match_image_signature("png", &bytes).then_some(ClipboardImage {
-        bytes,
-        extension: "png",
-    })
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(
+        bytes_match_image_signature("png", &bytes).then_some(ClipboardImage {
+            bytes,
+            extension: "png",
+        }),
+    )
 }
 
 fn read_validated_clipboard_image_until(
@@ -1236,18 +1254,21 @@ fn read_validated_clipboard_image_until(
     args: &[&str],
     extension: &'static str,
     deadline: std::time::Instant,
-) -> Option<ClipboardImage> {
+) -> std::io::Result<Option<ClipboardImage>> {
     let mut command = Command::new(program);
     command.args(args);
-    let bytes = read_clipboard_image_until(
+    let Some(bytes) = read_clipboard_image_until(
         command,
         crate::protocol::MAX_CLIPBOARD_IMAGE_PAYLOAD,
         deadline,
-    )?;
+    )?
+    else {
+        return Ok(None);
+    };
     if !bytes_match_image_signature(extension, &bytes) {
-        return None;
+        return Ok(None);
     }
-    Some(ClipboardImage { bytes, extension })
+    Ok(Some(ClipboardImage { bytes, extension }))
 }
 
 fn bytes_match_image_signature(extension: &str, bytes: &[u8]) -> bool {
@@ -1304,13 +1325,17 @@ fn run_notification_command(mut command: Command) -> std::io::Result<bool> {
     Ok(status.success())
 }
 
+/// The only error is `FileTooLarge`: a helper that is missing, fails or hangs is no picture.
 fn read_clipboard_image_until(
     command: Command,
     max_bytes: usize,
     deadline: std::time::Instant,
-) -> Option<Vec<u8>> {
-    let bytes = clipboard::run(command, None, max_bytes, deadline).ok()?;
-    (!bytes.is_empty()).then_some(bytes)
+) -> std::io::Result<Option<Vec<u8>>> {
+    match clipboard::run(command, None, max_bytes, deadline) {
+        Ok(bytes) => Ok((!bytes.is_empty()).then_some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => Err(error),
+        Err(_) => Ok(None),
+    }
 }
 
 #[cfg(test)]
@@ -1323,6 +1348,8 @@ fn read_clipboard_image_with_spawned_command_max(
         max_bytes,
         std::time::Instant::now() + clipboard::TIMEOUT,
     )
+    .ok()
+    .flatten()
 }
 
 fn clipboard_commands() -> Vec<ClipboardCommand> {
@@ -1427,6 +1454,8 @@ fn read_validated_clipboard_image(
         extension,
         std::time::Instant::now() + clipboard::TIMEOUT,
     )
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]
@@ -1437,6 +1466,8 @@ fn read_wsl_clipboard_image_with_command(
         command,
         std::time::Instant::now() + clipboard::TIMEOUT,
     )
+    .ok()
+    .flatten()
 }
 
 fn process_session_id(pid: u32) -> Option<i32> {
@@ -2324,8 +2355,9 @@ mod tests {
         command.arg("-c").arg("printf oversized");
 
         assert_eq!(
-            read_clipboard_image_with_spawned_command_max(command, 4),
-            None
+            read_clipboard_image_until(command, 4, std::time::Instant::now() + clipboard::TIMEOUT)
+                .map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::FileTooLarge)
         );
     }
 
@@ -2378,7 +2410,7 @@ mod tests {
         let _ = std::fs::remove_file(fake_xclip);
         let _ = std::fs::remove_dir(temp_dir);
 
-        assert_eq!(result, None);
+        assert!(matches!(result, Ok(None)), "{result:?}");
     }
 
     #[test]
@@ -2436,7 +2468,7 @@ mod tests {
         let _ = std::fs::remove_file(fake_xclip);
         let _ = std::fs::remove_dir(temp_dir);
 
-        assert_eq!(result, None);
+        assert!(matches!(result, Ok(None)), "{result:?}");
     }
 
     #[test]

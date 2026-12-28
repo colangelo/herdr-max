@@ -773,7 +773,7 @@
           "key": "keys.remote_image_paste",
           "type": "string",
           "default": "\"ctrl+v\"",
-          "description": "Local-client shortcut that sends a clipboard image to a remote Herdr session."
+          "description": "Shortcut that sends a clipboard image to the open pane when that pane is on another machine: a saved machine, or any pane in `herdr --remote`. Without an image the key goes to the program. Empty disables it."
         },
         {
           "key": "keys.new_tab",

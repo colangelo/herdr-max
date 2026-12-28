@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use tracing::{info, warn};
 
@@ -9,37 +10,120 @@ use crate::protocol::{ClientClipboardImageTarget, ClientMessage};
 
 use super::{write_to_server, ClientError};
 
-pub(super) fn write_remote_image_to_server(
-    stream: &mut impl super::ClientMessageSink,
-    target: ClientClipboardImageTarget,
-    image: crate::platform::ClipboardImage,
-    source: &'static str,
-) -> Result<(), ClientError> {
-    if image.bytes.len() > MAX_CLIPBOARD_IMAGE_PAYLOAD {
-        warn!(
-            bytes = image.bytes.len(),
-            max = MAX_CLIPBOARD_IMAGE_PAYLOAD,
-            source,
-            "local image is too large to bridge"
-        );
-        return Ok(());
-    }
+/// What a piece of input is for a pane on another machine.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ImagePaste {
+    /// No picture: the input goes on as it came.
+    NotAnImage,
+    /// This picture goes to the machine, which pastes the path of its own copy.
+    Send {
+        image: crate::platform::ClipboardImage,
+        source: &'static str,
+    },
+    /// A picture that cannot go there, and why. Nothing is pasted: neither the program there
+    /// nor its machine could use the key or the path of this computer.
+    Refused(String),
+}
 
-    info!(
-        bytes = image.bytes.len(),
-        extension = image.extension,
-        source,
-        "bridging local image to remote server"
-    );
-    write_to_server(
-        stream,
-        &ClientMessage::ClipboardImage {
-            target,
-            extension: image.extension.to_owned(),
-            data: image.bytes,
-        },
-    )
-    .map_err(ClientError::ConnectionLost)
+/// Decides what an image paste key, an empty paste (`from_clipboard`) or the pasted path of an
+/// image file (`file`) becomes. `machine_takes_input` is false while the link is away.
+pub(super) fn image_paste(
+    from_clipboard: bool,
+    file: Option<(PathBuf, &'static str)>,
+    machine_takes_input: bool,
+    read_clipboard: impl FnOnce() -> io::Result<Option<crate::platform::ClipboardImage>>,
+) -> ImagePaste {
+    let (read, source) = if from_clipboard {
+        (read_clipboard(), "clipboard paste")
+    } else if let Some((path, extension)) = file {
+        (read_image_file(&path, extension), "file drop")
+    } else {
+        return ImagePaste::NotAnImage;
+    };
+    let image = match read {
+        Ok(Some(image)) if image.bytes.len() <= MAX_CLIPBOARD_IMAGE_PAYLOAD => image,
+        Ok(Some(_)) => return ImagePaste::Refused(refusal(&io::ErrorKind::FileTooLarge.into())),
+        Ok(None) => {
+            info!(source, "image paste received, but there is no local image");
+            return ImagePaste::NotAnImage;
+        }
+        Err(error) => return ImagePaste::Refused(refusal(&error)),
+    };
+    if !machine_takes_input {
+        return ImagePaste::Refused(
+            "The picture was not sent: the machine takes no input now. Paste it again when it does."
+                .into(),
+        );
+    }
+    ImagePaste::Send { image, source }
+}
+
+fn refusal(error: &io::Error) -> String {
+    if error.kind() == io::ErrorKind::FileTooLarge {
+        return format!(
+            "The picture was not sent: it is larger than {} MB.",
+            MAX_CLIPBOARD_IMAGE_PAYLOAD / (1024 * 1024)
+        );
+    }
+    format!("The picture was not sent: it could not be read ({error}).")
+}
+
+/// Sends the picture, or says why it was not sent. Returns whether `paste` was one: such input
+/// is done with and does not reach the pane as a key or as text.
+pub(super) fn finish_image_paste(
+    state: &mut super::ClientState,
+    endpoints: &mut super::endpoint::EndpointRegistry,
+    target: ClientClipboardImageTarget,
+    paste: ImagePaste,
+) -> Result<bool, ClientError> {
+    match paste {
+        ImagePaste::NotAnImage => Ok(false),
+        ImagePaste::Send { image, source } => {
+            info!(
+                bytes = image.bytes.len(),
+                extension = image.extension,
+                source,
+                "bridging local image to remote server"
+            );
+            write_to_server(
+                endpoints,
+                &ClientMessage::ClipboardImage {
+                    target,
+                    extension: image.extension.to_owned(),
+                    data: image.bytes,
+                },
+            )
+            .map_err(ClientError::ConnectionLost)?;
+            Ok(true)
+        }
+        ImagePaste::Refused(reason) => {
+            let endpoint_id = endpoints.active_id().clone();
+            present_image_failure(state, &endpoint_id, reason);
+            Ok(true)
+        }
+    }
+}
+
+/// Says that a picture did not reach `endpoint_id`'s machine.
+pub(super) fn present_image_failure(
+    state: &mut super::ClientState,
+    endpoint_id: &super::endpoint::ClientEndpointId,
+    reason: String,
+) {
+    warn!(endpoint = %endpoint_id.storage_key(), %reason, "image paste failed");
+    let Some(shell) = state.shell.as_mut() else {
+        super::handle_notify(
+            crate::protocol::NotifyKind::Toast,
+            "Picture not pasted",
+            Some(&reason),
+            &state.sound_config,
+        );
+        return;
+    };
+    shell.receive_machine_error(endpoint_id, "Picture not pasted", reason);
+    if let Some(frame) = shell.compose(state.reported_size.0, state.reported_size.1) {
+        state.present_frozen_chrome(frame);
+    }
 }
 
 pub(super) fn client_remote_image_paste_key(
@@ -54,12 +138,13 @@ pub(super) fn client_remote_image_paste_key(
     }
 }
 
-pub(super) fn endpoint_accepts_local_images(
+/// Whether a picture pasted at `endpoint_id` has to travel: its programs run on another machine,
+/// which cannot read this computer's clipboard or files.
+pub(super) fn images_go_to_another_machine(
     remote_client_process: bool,
     endpoint_id: &super::endpoint::ClientEndpointId,
-    active_surface_available: bool,
 ) -> bool {
-    active_surface_available && (remote_client_process || !endpoint_id.is_local())
+    remote_client_process || !endpoint_id.is_local()
 }
 
 #[cfg(unix)]
@@ -119,53 +204,35 @@ pub(super) fn should_bridge_clipboard_image_events(
     )
 }
 
-#[cfg(unix)]
-pub(super) fn read_image_file_from_terminal_drop(
-    data: &[u8],
-    is_remote_client: bool,
-) -> Option<crate::platform::ClipboardImage> {
-    let (path, extension) = image_path_from_terminal_drop(data, is_remote_client)?;
-    read_image_file(path, extension)
-}
-
 #[cfg(windows)]
-pub(super) fn read_image_file_from_client_events(
+pub(super) fn image_path_from_client_events(
     events: &[ClientInputEvent],
     is_remote_client: bool,
-) -> Option<crate::platform::ClipboardImage> {
+) -> Option<(PathBuf, &'static str)> {
     let [ClientInputEvent::Paste { text }] = events else {
         return None;
     };
     let text = normalized_terminal_drop_text(text)?;
-    let (path, extension) =
-        image_path_from_drop_text(strip_matching_path_quotes(text), is_remote_client)?;
-    read_image_file(path, extension)
+    image_path_from_drop_text(strip_matching_path_quotes(text), is_remote_client)
 }
 
+/// `Ok(None)` when no such file is here: the text is no path of this computer, and goes on.
 fn read_image_file(
-    path: PathBuf,
+    path: &Path,
     extension: &'static str,
-) -> Option<crate::platform::ClipboardImage> {
-    let metadata = std::fs::metadata(&path).ok()?;
-    if !metadata.is_file() {
-        return None;
+) -> io::Result<Option<crate::platform::ClipboardImage>> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
+        _ => return Ok(None),
     }
-
-    let file = std::fs::File::open(&path).ok()?;
-    let bytes =
-        match crate::platform::read_limited_reader(file, MAX_CLIPBOARD_IMAGE_PAYLOAD).ok()? {
-            crate::platform::LimitedRead::Complete(bytes) => bytes,
-            crate::platform::LimitedRead::Empty => return None,
-            crate::platform::LimitedRead::Oversized => {
-                warn!(
-                    max = MAX_CLIPBOARD_IMAGE_PAYLOAD,
-                    "local image file drop is too large to bridge"
-                );
-                return None;
-            }
-        };
-
-    Some(crate::platform::ClipboardImage { bytes, extension })
+    let file = std::fs::File::open(path)?;
+    match crate::platform::read_limited_reader(file, MAX_CLIPBOARD_IMAGE_PAYLOAD)? {
+        crate::platform::LimitedRead::Complete(bytes) => {
+            Ok(Some(crate::platform::ClipboardImage { bytes, extension }))
+        }
+        crate::platform::LimitedRead::Empty => Err(io::Error::other("the file is empty")),
+        crate::platform::LimitedRead::Oversized => Err(io::ErrorKind::FileTooLarge.into()),
+    }
 }
 
 #[cfg(unix)]

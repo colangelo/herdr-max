@@ -335,8 +335,8 @@ pub fn open_url(_url: &str) -> std::io::Result<Option<std::process::Child>> {
 }
 
 /// Unsupported platform stub.
-pub fn read_clipboard_image() -> Option<ClipboardImage> {
-    None
+pub fn read_clipboard_image() -> std::io::Result<Option<ClipboardImage>> {
+    Ok(None)
 }
 
 /// Unsupported platform stub.

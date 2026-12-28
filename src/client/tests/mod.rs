@@ -279,22 +279,66 @@ fn host_cursor_policy_native_and_drawn_override_auto_detection() {
 
 #[test]
 fn image_bridge_follows_the_selected_remote_endpoint() {
+    let local = crate::client::endpoint::ClientEndpointId::Local;
     let remote = crate::client::endpoint::ClientEndpointId::Ssh(
         crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
     );
 
-    assert!(endpoint_accepts_local_images(false, &remote, true));
-    assert!(endpoint_accepts_local_images(
-        true,
-        &crate::client::endpoint::ClientEndpointId::Local,
-        true,
+    assert!(images_go_to_another_machine(false, &remote));
+    assert!(images_go_to_another_machine(true, &local));
+    assert!(!images_go_to_another_machine(false, &local));
+}
+
+fn picture(bytes: usize) -> crate::platform::ClipboardImage {
+    crate::platform::ClipboardImage {
+        bytes: vec![7; bytes],
+        extension: "png",
+    }
+}
+
+fn refused(paste: clipboard_images::ImagePaste) -> String {
+    match paste {
+        clipboard_images::ImagePaste::Refused(reason) => reason,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn a_clipboard_picture_is_sent_or_refused_and_no_picture_leaves_the_key_alone() {
+    use clipboard_images::ImagePaste;
+    let max = protocol::MAX_CLIPBOARD_IMAGE_PAYLOAD;
+
+    assert!(matches!(
+        image_paste(true, None, true, || Ok(Some(picture(3)))),
+        ImagePaste::Send { image, .. } if image == picture(3)
     ));
-    assert!(!endpoint_accepts_local_images(
-        false,
-        &crate::client::endpoint::ClientEndpointId::Local,
-        true,
-    ));
-    assert!(!endpoint_accepts_local_images(false, &remote, false));
+    assert_eq!(
+        image_paste(true, None, true, || Ok(None)),
+        ImagePaste::NotAnImage
+    );
+    // Without a picture the key goes on also while the machine is away.
+    assert_eq!(
+        image_paste(true, None, false, || Ok(None)),
+        ImagePaste::NotAnImage
+    );
+    let too_large = refused(image_paste(true, None, true, || {
+        Err(io::ErrorKind::FileTooLarge.into())
+    }));
+    assert!(too_large.contains("larger than 16 MB"), "{too_large}");
+    assert_eq!(
+        refused(image_paste(true, None, true, || Ok(Some(picture(max + 1))))),
+        too_large
+    );
+    let away = refused(image_paste(true, None, false, || Ok(Some(picture(3)))));
+    assert!(away.contains("takes no input now"), "{away}");
+}
+
+#[test]
+fn other_input_never_reads_the_clipboard() {
+    assert_eq!(
+        image_paste(false, None, true, || panic!("the clipboard was read")),
+        clipboard_images::ImagePaste::NotAnImage
+    );
 }
 
 #[cfg(unix)]
@@ -370,13 +414,31 @@ impl Drop for TempImageFile {
         let _ = std::fs::remove_file(&self.path);
     }
 }
+/// What pasting `input` at a pane of another machine becomes.
+#[cfg(unix)]
+fn dropped(input: &str) -> clipboard_images::ImagePaste {
+    image_paste(
+        false,
+        image_path_from_terminal_drop(input.as_bytes(), true),
+        true,
+        || panic!("a file drop does not read the clipboard"),
+    )
+}
+
+#[cfg(unix)]
+fn dropped_image(input: &str) -> crate::platform::ClipboardImage {
+    match dropped(input) {
+        clipboard_images::ImagePaste::Send { image, .. } => image,
+        other => panic!("not sent: {other:?}"),
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn remote_image_file_drop_bridge_reads_bracketed_absolute_image_path() {
     let file = TempImageFile::new("PNG", b"image-bytes");
-    let input = format!("\x1b[200~{}\x1b[201~", file.path.display());
 
-    let image = read_image_file_from_terminal_drop(input.as_bytes(), true).unwrap();
+    let image = dropped_image(&format!("\x1b[200~{}\x1b[201~", file.path.display()));
 
     assert_eq!(image.extension, "png");
     assert_eq!(image.bytes, b"image-bytes");
@@ -386,9 +448,8 @@ fn remote_image_file_drop_bridge_reads_bracketed_absolute_image_path() {
 #[test]
 fn remote_image_file_drop_bridge_reads_plain_quoted_path_with_newline() {
     let file = TempImageFile::new("jpeg", b"jpeg-bytes");
-    let input = format!("'{}'\n", file.path.display());
 
-    let image = read_image_file_from_terminal_drop(input.as_bytes(), true).unwrap();
+    let image = dropped_image(&format!("'{}'\n", file.path.display()));
 
     assert_eq!(image.extension, "jpg");
     assert_eq!(image.bytes, b"jpeg-bytes");
@@ -398,9 +459,8 @@ fn remote_image_file_drop_bridge_reads_plain_quoted_path_with_newline() {
 #[test]
 fn remote_image_file_drop_bridge_unescapes_spaces_in_paths() {
     let file = TempImageFile::with_name_fragment("space test", "png", b"image-bytes");
-    let escaped_path = file.path.display().to_string().replace(' ', "\\ ");
 
-    let image = read_image_file_from_terminal_drop(escaped_path.as_bytes(), true).unwrap();
+    let image = dropped_image(&file.path.display().to_string().replace(' ', "\\ "));
 
     assert_eq!(image.extension, "png");
     assert_eq!(image.bytes, b"image-bytes");
@@ -412,14 +472,39 @@ fn remote_image_file_drop_bridge_ignores_non_remote_and_non_image_input() {
     let file = TempImageFile::new("png", b"image-bytes");
     let path = file.path.display().to_string();
 
-    assert!(read_image_file_from_terminal_drop(path.as_bytes(), false).is_none());
-    assert!(read_image_file_from_terminal_drop(b"relative.png\n", true).is_none());
-    assert!(read_image_file_from_terminal_drop(b"/tmp/file.txt\n", true).is_none());
-    assert!(read_image_file_from_terminal_drop(
-        format!("{}\nextra", file.path.display()).as_bytes(),
-        true
-    )
-    .is_none());
+    assert_eq!(image_path_from_terminal_drop(path.as_bytes(), false), None);
+    for input in [
+        "relative.png\n".to_owned(),
+        "/tmp/file.txt\n".to_owned(),
+        format!("{path}\nextra"),
+        // No file here: a path of the other machine, or just text.
+        format!("{path}.gone.png"),
+    ] {
+        assert_eq!(
+            dropped(&input),
+            clipboard_images::ImagePaste::NotAnImage,
+            "{input}"
+        );
+    }
+}
+
+/// The path of a file on this computer names nothing on the other machine.
+#[cfg(unix)]
+#[test]
+fn an_image_file_that_cannot_be_sent_is_refused_and_not_pasted_as_its_local_path() {
+    let empty = TempImageFile::with_name_fragment("empty", "png", b"");
+    let reason = refused(dropped(&empty.path.display().to_string()));
+    assert!(reason.contains("the file is empty"), "{reason}");
+
+    let large = TempImageFile::with_name_fragment("large", "png", b"");
+    std::fs::File::options()
+        .write(true)
+        .open(&large.path)
+        .unwrap()
+        .set_len(protocol::MAX_CLIPBOARD_IMAGE_PAYLOAD as u64 + 1)
+        .unwrap();
+    let reason = refused(dropped(&large.path.display().to_string()));
+    assert!(reason.contains("larger than 16 MB"), "{reason}");
 }
 
 #[test]

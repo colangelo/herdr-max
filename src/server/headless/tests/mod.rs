@@ -3105,6 +3105,54 @@ async fn public_api_focus_replaces_every_client_shell_projection() {
 }
 
 #[tokio::test]
+async fn a_client_picture_arrives_as_the_path_of_its_copy_here_or_its_sender_is_told() {
+    let mut server = test_headless_server();
+    let mut input_rx = install_focused_test_runtime(&mut server, b"");
+    let pane_id = server.app.session_snapshot().focused_pane_id.unwrap();
+    let (writer, control_rx, _render_rx) = test_client_writer();
+    server.clients.insert(
+        11,
+        ClientConnection::new_with_mode(
+            ClientConnectionMode::ClientShell,
+            (80, 24),
+            crate::kitty_graphics::HostCellSize::default(),
+            1,
+            RenderEncoding::SemanticFrame,
+            Some(writer),
+        ),
+    );
+    let picture = |pane_id: String| ServerEvent::ClientClipboardImage {
+        client_id: 11,
+        target: crate::protocol::ClientClipboardImageTarget::Pane(pane_id),
+        extension: "png".into(),
+        data: b"picture".to_vec(),
+    };
+
+    assert!(server.handle_server_event(picture(pane_id)));
+    let pasted = input_rx.try_recv().expect("the path of the copy");
+    let path = std::path::PathBuf::from(String::from_utf8(pasted.to_vec()).unwrap());
+    let copy = std::fs::read(&path);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(copy.unwrap(), b"picture");
+    assert!(control_rx.try_recv().is_err(), "nothing to tell");
+
+    assert!(!server.handle_server_event(picture("w9:p9".into())));
+    assert!(input_rx.try_recv().is_err(), "nothing is pasted");
+    match read_server_message(
+        control_rx
+            .recv_timeout(Duration::from_millis(100))
+            .expect("the sender is told"),
+    ) {
+        ServerMessage::ClientShellError { message } => assert_eq!(
+            message,
+            "Paste rejected: The pane does not take the picture now"
+        ),
+        other => panic!("expected a paste error, got {other:?}"),
+    }
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
 async fn client_shell_input_targets_runtime_without_server_shell_classification() {
     let mut server = test_headless_server();
     let mut input_rx = install_focused_test_runtime(&mut server, b"\x1b[?1000h\x1b[?1006h");

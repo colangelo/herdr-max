@@ -208,12 +208,12 @@ use attach::AttachEscapeState;
 #[cfg(unix)]
 use attach::{write_attach_semantic_action, AttachInputAction};
 use clipboard_images::{
-    client_remote_image_paste_key, endpoint_accepts_local_images, write_remote_image_to_server,
+    client_remote_image_paste_key, finish_image_paste, image_paste, images_go_to_another_machine,
 };
 #[cfg(windows)]
-use clipboard_images::{read_image_file_from_client_events, should_bridge_clipboard_image_events};
+use clipboard_images::{image_path_from_client_events, should_bridge_clipboard_image_events};
 #[cfg(unix)]
-use clipboard_images::{read_image_file_from_terminal_drop, should_bridge_clipboard_image_paste};
+use clipboard_images::{image_path_from_terminal_drop, should_bridge_clipboard_image_paste};
 pub use errors::ClientError;
 #[cfg(test)]
 use frame_output::{clear_received_kitty_graphics, kitty_graphics_image_ids};
@@ -1159,52 +1159,12 @@ async fn run_client_loop(
                 data,
                 alt_from_held_escape,
             } => {
-                let image_bridge_active = endpoint_accepts_local_images(
-                    is_remote_client,
-                    write_stream.active_id(),
-                    write_stream.active_surface_available(),
-                );
                 if state.shell.is_some() {
                     if will_query_host_cell_size {
                         let events = crate::raw_input::parse_framed_input(&data);
                         if let Some((width_px, height_px)) = reported_cell_size_from_events(&events)
                         {
                             store_reported_cell_size(&reported_cell_size, width_px, height_px);
-                        }
-                    }
-                    let image_target = state
-                        .shell
-                        .as_ref()
-                        .and_then(|shell| shell.clipboard_image_target());
-                    if let Some(target) = image_target.clone() {
-                        if should_bridge_clipboard_image_paste(
-                            &data,
-                            image_bridge_active,
-                            state.remote_image_paste_key,
-                        ) {
-                            if let Some(image) = crate::platform::read_clipboard_image() {
-                                write_remote_image_to_server(
-                                    &mut write_stream,
-                                    target,
-                                    image,
-                                    "clipboard paste",
-                                )?;
-                                continue;
-                            }
-                            info!(
-                                "clipboard image paste trigger received, but local clipboard has no image"
-                            );
-                        }
-                        if let Some(image) =
-                            read_image_file_from_terminal_drop(&data, image_bridge_active)
-                        {
-                            write_remote_image_to_server(
-                                &mut write_stream,
-                                target,
-                                image,
-                                "file drop",
-                            )?;
-                            continue;
                         }
                     }
                     let mut events = crate::raw_input::parse_framed_input(&data);
@@ -1233,6 +1193,31 @@ async fn run_client_loop(
                             &host_mouse_capture_active,
                             &host_sgr_pixels_active,
                         )?;
+                    }
+                    // After the wake: a picture is input too, and the link it needs is known.
+                    if let Some(target) = state
+                        .shell
+                        .as_ref()
+                        .and_then(|shell| shell.clipboard_image_target())
+                    {
+                        let bridge = images_go_to_another_machine(
+                            is_remote_client,
+                            write_stream.active_id(),
+                        );
+                        let paste = image_paste(
+                            should_bridge_clipboard_image_paste(
+                                &data,
+                                bridge,
+                                state.remote_image_paste_key,
+                            ),
+                            image_path_from_terminal_drop(&data, bridge),
+                            pending_activation.is_none()
+                                && shell_runtime::active_machine_takes_input(&state, &write_stream),
+                            crate::platform::read_clipboard_image,
+                        );
+                        if finish_image_paste(&mut state, &mut write_stream, target, paste)? {
+                            continue;
+                        }
                     }
                     if crate::raw_input::events_require_host_mode_refresh(&events) {
                         refresh_host_mouse_capture(
@@ -1352,32 +1337,24 @@ async fn run_client_loop(
                     }
                     data
                 };
-                if should_bridge_clipboard_image_paste(
-                    &data,
-                    image_bridge_active,
-                    state.remote_image_paste_key,
-                ) {
-                    if let Some(image) = crate::platform::read_clipboard_image() {
-                        write_remote_image_to_server(
-                            &mut write_stream,
-                            crate::protocol::ClientClipboardImageTarget::DirectTerminal,
-                            image,
-                            "clipboard paste",
-                        )?;
-                        continue;
-                    }
-                    info!(
-                        "clipboard image paste trigger received, but local clipboard has no image"
-                    );
-                }
-                if let Some(image) = read_image_file_from_terminal_drop(&data, image_bridge_active)
-                {
-                    write_remote_image_to_server(
-                        &mut write_stream,
-                        crate::protocol::ClientClipboardImageTarget::DirectTerminal,
-                        image,
-                        "file drop",
-                    )?;
+                let bridge =
+                    images_go_to_another_machine(is_remote_client, write_stream.active_id());
+                let paste = image_paste(
+                    should_bridge_clipboard_image_paste(
+                        &data,
+                        bridge,
+                        state.remote_image_paste_key,
+                    ),
+                    image_path_from_terminal_drop(&data, bridge),
+                    write_stream.active_surface_available(),
+                    crate::platform::read_clipboard_image,
+                );
+                if finish_image_paste(
+                    &mut state,
+                    &mut write_stream,
+                    crate::protocol::ClientClipboardImageTarget::DirectTerminal,
+                    paste,
+                )? {
                     continue;
                 }
                 let msg = ClientMessage::Input { data };
@@ -1523,11 +1500,6 @@ async fn run_client_loop(
             }
             #[cfg(windows)]
             ClientLoopEvent::StdinEvents(events) => {
-                let image_bridge_active = endpoint_accepts_local_images(
-                    is_remote_client,
-                    write_stream.active_id(),
-                    write_stream.active_surface_available(),
-                );
                 if state.shell.is_some() {
                     if events.iter().any(|event| {
                         matches!(event, crate::protocol::ClientInputEvent::FocusGained)
@@ -1542,38 +1514,27 @@ async fn run_client_loop(
                             false,
                         );
                     }
-                    let image_target = state
+                    if let Some(target) = state
                         .shell
                         .as_ref()
-                        .and_then(|shell| shell.clipboard_image_target());
-                    if let Some(target) = image_target.clone() {
-                        if should_bridge_clipboard_image_events(
-                            &events,
-                            image_bridge_active,
-                            state.remote_image_paste_key,
-                        ) {
-                            if let Some(image) = crate::platform::read_clipboard_image() {
-                                write_remote_image_to_server(
-                                    &mut write_stream,
-                                    target,
-                                    image,
-                                    "clipboard paste",
-                                )?;
-                                continue;
-                            }
-                            info!(
-                                "clipboard image paste trigger received, but local clipboard has no image"
-                            );
-                        }
-                        if let Some(image) =
-                            read_image_file_from_client_events(&events, image_bridge_active)
-                        {
-                            write_remote_image_to_server(
-                                &mut write_stream,
-                                target,
-                                image,
-                                "file drop",
-                            )?;
+                        .and_then(|shell| shell.clipboard_image_target())
+                    {
+                        let bridge = images_go_to_another_machine(
+                            is_remote_client,
+                            write_stream.active_id(),
+                        );
+                        let paste = image_paste(
+                            should_bridge_clipboard_image_events(
+                                &events,
+                                bridge,
+                                state.remote_image_paste_key,
+                            ),
+                            image_path_from_client_events(&events, bridge),
+                            pending_activation.is_none()
+                                && shell_runtime::active_machine_takes_input(&state, &write_stream),
+                            crate::platform::read_clipboard_image,
+                        );
+                        if finish_image_paste(&mut state, &mut write_stream, target, paste)? {
                             continue;
                         }
                     }
@@ -2266,7 +2227,8 @@ async fn run_client_loop(
                     }
                     ServerMessage::ClientShellError { message } => {
                         if let Some(shell) = state.shell.as_mut() {
-                            if shell.receive_endpoint_error(message) {
+                            if shell.receive_machine_error(&endpoint_id, "Paste rejected", message)
+                            {
                                 let frame =
                                     shell.compose(state.reported_size.0, state.reported_size.1);
                                 if let Some(frame) = frame {
@@ -2539,7 +2501,10 @@ async fn run_client_loop(
                                 }
                                 continue;
                             }
-                            Ok(endpoint::EndpointControlMessage::HealthPong) => continue,
+                            Ok(endpoint::EndpointControlMessage::HealthPong) => {
+                                write_stream.pong_received(&endpoint_id, generation);
+                                continue;
+                            }
                             Ok(endpoint::EndpointControlMessage::AgentViewProjection(
                                 projection,
                             )) => {

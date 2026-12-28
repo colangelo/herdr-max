@@ -1075,7 +1075,7 @@ impl ClientShellState {
                     super::global_menu::global_menu_items(snapshot)
                         .get(index)
                         .is_some_and(|(_, action)| {
-                            *action != super::global_menu::ClientGlobalMenuAction::WhatsNew
+                            *action != super::global_menu::ClientGlobalMenuAction::Update
                                 || snapshot.release_notes.is_some()
                         })
                 });

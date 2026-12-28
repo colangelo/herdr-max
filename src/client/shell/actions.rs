@@ -611,11 +611,23 @@ impl ClientShellState {
         true
     }
 
-    pub(crate) fn receive_endpoint_error(&mut self, message: String) -> bool {
+    /// A paste that `endpoint_id` did not take. It can be another machine than the one on
+    /// screen by now, so every machine but this computer is named.
+    pub(crate) fn receive_machine_error(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        title: &str,
+        message: String,
+    ) -> bool {
+        let message = if endpoint_id.is_local() {
+            message
+        } else {
+            format!("{}: {message}", self.endpoint_label(endpoint_id))
+        };
         self.push_endpoint_notice(
             ClientEndpointNoticeKind::Rejected,
             "paste_rejected",
-            "Paste rejected",
+            title,
             message,
         )
     }

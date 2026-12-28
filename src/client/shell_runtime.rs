@@ -858,6 +858,27 @@ pub(super) fn install_client_shell_snapshot(
     Ok(())
 }
 
+fn active_endpoint_is_online(state: &ClientState, endpoints: &endpoint::EndpointRegistry) -> bool {
+    endpoints.active_surface_available()
+        && state
+            .shell
+            .as_ref()
+            .is_none_or(|shell| shell.endpoint_is_online(endpoints.active_id()))
+}
+
+/// Whether input typed now reaches the active machine: its link is up, and the screen shows
+/// what is there, not an old picture of it.
+pub(super) fn active_machine_takes_input(
+    state: &ClientState,
+    endpoints: &endpoint::EndpointRegistry,
+) -> bool {
+    active_endpoint_is_online(state, endpoints)
+        && !state
+            .shell
+            .as_ref()
+            .is_some_and(|shell| shell.pane_note_shown())
+}
+
 pub(super) fn finish_client_shell_input(
     state: &mut ClientState,
     outcome: shell::ClientShellInput,
@@ -920,11 +941,7 @@ pub(super) fn finish_client_shell_input(
         replay.is_empty(),
         "mouse replay only follows endpoint results"
     );
-    let active_endpoint_online = state
-        .shell
-        .as_ref()
-        .is_none_or(|shell| shell.endpoint_is_online(endpoints.active_id()))
-        && endpoints.active_surface_available();
+    let active_endpoint_online = active_endpoint_is_online(state, endpoints);
     for request in outcome.requests {
         if let ClientMessage::ClientShellHostTheme { update } = &request {
             state.record_host_theme_update(update);
@@ -971,8 +988,7 @@ pub(super) fn finish_client_shell_input(
         if hold_for_quiet_link(state, endpoints, &request) {
             continue;
         }
-        let old_picture = |shell: &shell::ClientShellState| shell.pane_note_shown();
-        if !active_endpoint_online || state.shell.as_ref().is_some_and(old_picture) {
+        if !active_machine_takes_input(state, endpoints) {
             continue;
         }
         if pending_activation.is_some() {

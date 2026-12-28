@@ -280,6 +280,7 @@ impl Client {
         // The far server's pong, read by the reader thread.
         if self.endpoints.accepts(&self.remote, self.generation) && self.far.take_pong() {
             self.endpoints.received(&self.remote, self.generation, now);
+            self.endpoints.pong_received(&self.remote, self.generation);
         }
         // The reader thread sees EOF once the far bridge exits.
         if self.endpoints.accepts(&self.remote, self.generation) && self.far.reap() {
@@ -1053,4 +1054,88 @@ fn one_stdin_read_reaches_the_far_side_whole_or_not_at_all_across_a_reconnect() 
             reads.len()
         );
     }
+}
+
+impl Client {
+    /// The user pastes a picture at the pane on screen, as the client loop's stdin arm takes it.
+    fn paste_picture(&mut self) {
+        use crate::client::clipboard_images::{finish_image_paste, image_paste};
+        let target = self
+            .state
+            .shell
+            .as_ref()
+            .unwrap()
+            .clipboard_image_target()
+            .expect("a pane to paste at");
+        let ready =
+            crate::client::shell_runtime::active_machine_takes_input(&self.state, &self.endpoints);
+        let paste = image_paste(true, None, ready, || {
+            Ok(Some(crate::platform::ClipboardImage {
+                bytes: vec![7; 1024 * 1024],
+                extension: "png",
+            }))
+        });
+        assert!(finish_image_paste(&mut self.state, &mut self.endpoints, target, paste).unwrap());
+    }
+
+    fn notice(&self) -> Option<&str> {
+        self.state
+            .shell
+            .as_ref()
+            .unwrap()
+            .visible_endpoint_notice
+            .as_ref()
+            .map(|notice| notice.body.as_str())
+    }
+}
+
+fn pictures(messages: &[ClientMessage]) -> usize {
+    messages
+        .iter()
+        .filter(|message| matches!(message, ClientMessage::ClipboardImage { .. }))
+        .count()
+}
+
+#[test]
+fn a_picture_goes_to_the_machine_on_screen() {
+    let mut client = Client::showing_a_saved_machine();
+    client.paste_picture();
+    client.wait(Duration::from_secs(30)).unwrap();
+    assert_eq!(pictures(&client.far.received()), 1);
+    assert_eq!(client.notice(), None);
+}
+
+#[test]
+fn a_link_lost_under_a_picture_says_so_and_names_the_machine() {
+    let mut client = Client::showing_a_saved_machine();
+    client.paste_picture();
+    client.far.closed.store(true, Ordering::Release);
+    client.timer_turn().unwrap();
+    let notice = client.notice().expect("a notice");
+    assert!(notice.starts_with("Build: "), "{notice}");
+    assert!(
+        notice.contains("while the picture was on its way"),
+        "{notice}"
+    );
+}
+
+#[test]
+fn a_picture_pasted_at_a_closed_link_is_refused_and_not_kept() {
+    let mut client = Client::showing_a_saved_machine();
+    client
+        .wait(REMOTE_DORMANT_AFTER + REMOTE_BRIDGE_IDLE_TIMEOUT + Duration::from_secs(5))
+        .unwrap();
+    client.paste_picture();
+    let notice = client.notice().expect("a notice");
+    assert!(notice.starts_with("Build: "), "{notice}");
+    assert!(notice.contains("takes no input now"), "{notice}");
+    assert!(
+        client
+            .state
+            .quiet_links
+            .rejoined(&client.remote, None)
+            .eq(&crate::client::endpoint::Rejoin::Deliver(Vec::new())),
+        "nothing is held for later"
+    );
+    assert_eq!(pictures(&client.far.received()), 0);
 }

@@ -3,7 +3,8 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ClientGlobalMenuAction {
     Binding(crate::input::KeybindAction),
-    WhatsNew,
+    /// The release notes of an update that is ready.
+    Update,
 }
 
 pub(super) fn global_menu_attention(snapshot: &ClientShellSnapshot) -> bool {
@@ -14,7 +15,7 @@ pub(super) fn global_menu_item_has_badge(
     snapshot: &ClientShellSnapshot,
     action: ClientGlobalMenuAction,
 ) -> bool {
-    (action == ClientGlobalMenuAction::WhatsNew && snapshot.update_available.is_some())
+    (action == ClientGlobalMenuAction::Update && snapshot.update_available.is_some())
         || (action == ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Settings)
             && snapshot.integration_updates_available)
 }
@@ -36,15 +37,8 @@ pub(super) fn global_menu_items(
             ClientGlobalMenuAction::Binding(crate::input::KeybindAction::ReloadConfig),
         ),
     ];
-    if snapshot.update_available.is_some() || snapshot.latest_release_notes_available {
-        items.push((
-            if snapshot.update_available.is_some() {
-                "update ready"
-            } else {
-                "what's new"
-            },
-            ClientGlobalMenuAction::WhatsNew,
-        ));
+    if snapshot.update_available.is_some() {
+        items.push(("update ready", ClientGlobalMenuAction::Update));
     }
     items.push((
         "detach",
@@ -92,7 +86,7 @@ impl ClientShellState {
         }) else {
             return;
         };
-        if action == ClientGlobalMenuAction::WhatsNew
+        if action == ClientGlobalMenuAction::Update
             && self
                 .snapshot
                 .as_deref()
@@ -106,7 +100,7 @@ impl ClientShellState {
             ClientGlobalMenuAction::Binding(binding) => {
                 self.record_binding(crate::input::KeybindMatch::Action(binding), outcome)
             }
-            ClientGlobalMenuAction::WhatsNew => self.open_release_notes(),
+            ClientGlobalMenuAction::Update => self.open_release_notes(),
         }
         outcome.repaint = true;
     }

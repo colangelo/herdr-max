@@ -937,8 +937,7 @@ fn update_ready_menu_opens_client_owned_release_notes_and_dismisses_by_version()
         .iter()
         .map(|cell| cell.symbol.as_str())
         .collect::<String>();
-    assert!(installed_text.contains("what's new"));
-    assert!(!installed_text.contains("● what's new"));
+    assert!(!installed_text.contains("update ready"));
 }
 
 #[test]
@@ -1166,7 +1165,7 @@ fn combined_update_and_integration_attention_preserves_both_badges() {
 }
 
 #[test]
-fn current_release_notes_use_whats_new_without_attention_badge() {
+fn release_notes_without_an_update_have_no_menu_entry() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut endpoint_snapshot = snapshot();
     endpoint_snapshot.latest_release_notes_available = true;
@@ -1180,13 +1179,14 @@ fn current_release_notes_use_whats_new_without_attention_badge() {
     state.compose(106, 30).expect("shell frame");
     assert_eq!(state.hits.global_launcher.width, 6);
     state.toggle_global_menu();
-    let menu = state.compose(106, 30).expect("what's new menu");
+    let menu = state.compose(106, 30).expect("menu");
     let text = menu
         .cells
         .iter()
         .map(|cell| cell.symbol.as_str())
         .collect::<String>();
-    assert!(text.contains("what's new"));
+    assert!(text.contains("reload config") && text.contains("detach"));
+    assert!(!text.contains("what's new") && !text.contains("update ready"));
 }
 
 #[test]
