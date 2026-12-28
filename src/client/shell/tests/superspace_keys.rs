@@ -498,3 +498,63 @@ fn a_superspace_is_selected_when_nothing_else_matches() {
     window.state.handle_input_bytes(b"working zebra");
     assert!(header(&mut window).is_empty());
 }
+
+#[test]
+fn the_superspace_of_this_machine_has_its_host_name() {
+    let mut config = with_keys(MERGED);
+    let written = std::mem::take(&mut config.superspaces);
+    let mut window = window(&config);
+    let names = |window: &mut Window| {
+        let rows = header(window);
+        let rows = rows
+            .iter()
+            .skip(1)
+            .map(|row| row.trim_matches([' ', '›', '◆']).to_owned());
+        rows.collect::<Vec<_>>()
+    };
+    assert!(
+        names(&mut window)[1].starts_with("Local "),
+        "no server said it"
+    );
+
+    let mut snapshot = window.state.snapshot.as_deref().expect("snapshot").clone();
+    let facts = crate::protocol::ClientShellResourceFacts {
+        host_label: Some("laptop".into()),
+        ..snapshot.resource_facts.take().unwrap_or_default()
+    };
+    snapshot.resource_facts = Some(facts);
+    window.state.set_snapshot(Box::new(snapshot));
+    assert!(names(&mut window)[1].starts_with("laptop (local) "));
+    assert!(names(&mut window)[2].starts_with("Lab "), "it has its own");
+
+    // The name inside stays: it is what a file and a rule have.
+    choose(&mut window, "Local");
+    assert_eq!(chosen(&window), "Local");
+    assert_eq!(window.agent_names(), ["reviewer", "writer"]);
+    let frame = window.draw();
+    let button = window.state.hits.new_workspace;
+    assert_eq!(text(&frame, button).trim_end(), " new · laptop");
+    window.state.handle_input_bytes(F5);
+    window.state.handle_input_bytes(b"lapt");
+    assert_eq!(picker(&mut window).len(), 4, "one is found");
+    assert!(picker(&mut window)[2].contains("laptop (local)"));
+    window.state.handle_input_bytes(ESC);
+    window.state.handle_input_bytes(ESC);
+    header(&mut window);
+    let fold = window.state.hits.superspaces.fold;
+    click(&mut window, fold);
+    let folded = header(&mut window);
+    assert!(folded[0].starts_with(" ▸ laptop 2 "), "{folded:?}");
+
+    // One from the configuration has the name that it got there.
+    window.state.config.superspaces.apply_live_config(
+        &Config {
+            superspaces: written,
+            ..config
+        },
+        true,
+    );
+    window.state.refresh_superspaces();
+    choose(&mut window, "site");
+    assert!(header(&mut window)[0].starts_with(" ▸ site 2"));
+}

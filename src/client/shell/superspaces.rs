@@ -8,6 +8,7 @@
 //! [`Members`] says which superspaces hold what one machine sent. It is made when
 //! that changes, and read by each draw and each key.
 
+use super::endpoints::LOCAL_LABEL;
 use super::*;
 use crate::config::{SuperspaceConfig, SuperspaceRules, SuperspacesConfig, ALL_SUPERSPACE};
 use crate::workspace::appearance::SpaceAppearance;
@@ -53,6 +54,8 @@ pub(super) struct Superspaces {
     pub(super) last_click: Option<(Option<usize>, std::time::Instant)>,
     looks: look::Chosen<SpaceAppearance>,
     hidden_machines: look::Chosen<bool>,
+    /// The host name of this machine, once its server said it.
+    pub(super) host: Option<String>,
 }
 
 /// What the next window gets from this one.
@@ -148,6 +151,26 @@ impl Superspaces {
     /// The name of the superspace at `place`, or `all`.
     pub(super) fn name(&self, place: Option<usize>) -> &str {
         place.map_or(ALL_SUPERSPACE, |place| &self.list[place].name)
+    }
+
+    /// The host name for the superspace made for this machine: every other machine
+    /// has a name of its own (fork issue 696).
+    fn host_of(&self, place: Option<usize>) -> Option<&str> {
+        let made = self.written.is_empty() && self.name(place) == LOCAL_LABEL;
+        self.host.as_deref().filter(|_| made)
+    }
+
+    /// The name as the person reads it, among others.
+    pub(super) fn title(&self, place: Option<usize>) -> std::borrow::Cow<'_, str> {
+        match self.host_of(place) {
+            Some(host) => format!("{host} (local)").into(),
+            None => self.name(place).into(),
+        }
+    }
+
+    /// The same where it stands alone and room is short.
+    fn short_title(&self, place: Option<usize>) -> &str {
+        self.host_of(place).unwrap_or(self.name(place))
     }
 }
 
@@ -423,6 +446,15 @@ impl<'a> Held<'a> {
 }
 
 impl ClientShellEndpoint {
+    /// The host name of this machine, once its server said it.
+    pub(super) fn local_host(&self) -> Option<&str> {
+        let facts = self.snapshot.as_ref()?.resource_facts.as_ref();
+        facts?
+            .host_label
+            .as_deref()
+            .filter(|_| self.endpoint_id.is_local())
+    }
+
     /// What `superspace` holds of what this machine lists. `None` is everything.
     pub(super) fn held(&self, superspace: Option<usize>) -> Option<Held<'_>> {
         Some(Held::new(superspace?, &self.members))

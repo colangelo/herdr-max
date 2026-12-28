@@ -917,12 +917,12 @@ They show above the spaces, with `all` first:
 
 What a superspace holds:
 
-- `machine` is a list of machine names as the sidebar shows them; upper and lower case are the same. This computer is `Local`. It holds the whole machine, also its spaces without an agent.
+- `machine` is a list of machine names as the sidebar shows them; upper and lower case are the same. This computer is `Local`, whatever its host name. It holds the whole machine, also its spaces without an agent.
 - `folder` is a list of folders on any machine. Each starts with `/` or `~/` and holds the agents that work in it or anywhere below it. `~` is the home folder of any user in `/Users`, `/home`, `/root` or `C:\Users`. Write a folder as `pwd -P` prints it: links are not followed. If a folder has a repository, the agents in the worktrees that Herdr opened for that repository belong to it too, wherever they are. A new agent in the folder joins by itself.
 - The two add up. `not` has the same two lists and takes away.
 - Only agents bring their space along, so with `folder` a space without an agent does not show.
 
-Without a `[[superspaces]]` table each machine gets a superspace, when there is more than one. A table that cannot be read, or that has an unknown key, is left out as a whole, with a warning, so that a mistake never hides an agent.
+Without a `[[superspaces]]` table each machine gets a superspace, when there is more than one. That of this computer shows its host name, `laptop (local)`. A table that cannot be read, or that has an unknown key, is left out as a whole, with a warning, so that a mistake never hides an agent.
 
 A superspace can have **a colour and an icon**, as a space has. Its name takes the colour, and the icon stands before the name. Without them it is red and has no icon.
 

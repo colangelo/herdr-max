@@ -5,7 +5,7 @@ use super::background_order::{machine, two_machines};
 use super::space_appearance::compose;
 use super::*;
 
-const BLOCK: [&str; 5] = ["⣾", "⣽", "⣻", "⢿", "⡿"];
+const BLOCK: [&str; 5] = ["⣾", "⣷", "⣯", "⣟", "⡿"];
 
 fn state_with(snapshot: ClientShellSnapshot, config: &Config) -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(config));

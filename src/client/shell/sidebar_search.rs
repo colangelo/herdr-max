@@ -776,8 +776,8 @@ impl ClientShellState {
         let superspaces = self.config.superspaces.places();
         let superspaces = superspaces.filter(|_| !states.any()).filter_map(|place| {
             let target = SearchTarget::Superspace(self.config.superspaces.choice_at(place));
-            let name = self.config.superspaces.name(place);
-            let score = result_score(query, &[name], &[], &[], &target, search_use)?;
+            let name = self.config.superspaces.title(place);
+            let score = result_score(query, &[&*name], &[], &[], &target, search_use)?;
             Some((score, (target, place)))
         });
         SearchResults {

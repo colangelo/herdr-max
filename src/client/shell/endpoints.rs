@@ -796,6 +796,9 @@ impl ClientShellState {
         endpoint.change_times = super::change_times::change_times(before, &snapshot, now);
         endpoint.snapshot_generation = generation;
         endpoint.snapshot = Some(snapshot);
+        if let Some(host) = endpoint.local_host() {
+            self.config.superspaces.host = Some(host.to_owned());
+        }
         endpoint.refresh_members(&self.config.superspaces);
         let pending_matches =
             endpoint
@@ -904,10 +907,14 @@ pub(super) fn endpoint_status_presentation(
     }
 }
 
+/// The label of the machine whose server this window started with. Rules compare
+/// with it.
+pub(super) const LOCAL_LABEL: &str = "Local";
+
 pub(super) fn local_endpoint() -> ClientShellEndpoint {
     ClientShellEndpoint {
         endpoint_id: ClientEndpointId::Local,
-        label: "Local".into(),
+        label: LOCAL_LABEL.into(),
         status: ClientEndpointStatus::Online,
         snapshot: None,
         snapshot_generation: None,

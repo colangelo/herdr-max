@@ -1,3 +1,4 @@
+use super::endpoints::LOCAL_LABEL;
 use super::render::{display_width, put_right_text, put_text, ShellRenderState};
 use super::superspaces::NO_SPACES;
 use super::*;
@@ -818,7 +819,9 @@ fn active_endpoint_label<'a>(state: &'a ShellRenderState<'_>) -> &'a str {
         .endpoints
         .iter()
         .find(|endpoint| &endpoint.endpoint_id == state.active_endpoint_id)
-        .map_or("Local", |endpoint| endpoint.label.as_str())
+        .map_or(LOCAL_LABEL, |endpoint| {
+            endpoint.local_host().unwrap_or(&endpoint.label)
+        })
 }
 
 /// A machine row's text: its name and, once it has sent a snapshot, how many

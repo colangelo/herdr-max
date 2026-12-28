@@ -49,7 +49,7 @@ impl SuperspacePicker {
         let places = superspaces.places();
         let query = self.query.trim();
         places
-            .filter(|place| matches_query(superspaces.name(*place), query))
+            .filter(|place| matches_query(&superspaces.title(*place), query))
             .collect()
     }
 
@@ -180,8 +180,8 @@ pub(in crate::client::shell) fn render(
     let mut keys = vec![("enter", "go"), ("↑↓", "move"), ("esc", "close")];
     let own = config.keybinds.keybinds.superspace_picker.labels();
     let back = before.map(|before| {
-        let name = before.as_deref().unwrap_or(ALL_SUPERSPACE);
-        format!("back to {name}")
+        let place = superspaces.place_of(before).flatten();
+        format!("back to {}", superspaces.title(place))
     });
     if let (Some(own), Some(back)) = (own.first(), &back) {
         let cells = |(key, label): &(&str, &str)| display_width(key) + display_width(label) + 3;

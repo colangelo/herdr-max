@@ -259,7 +259,7 @@ pub(in crate::client::shell) fn render(
     }
     let Some(page) = header.page else {
         let chosen = superspaces.chosen();
-        let name = superspaces.name(chosen);
+        let name = superspaces.short_title(chosen);
         let count = chosen.map_or(counts.all, |place| counts.each[place]);
         let waiting = counts.elsewhere;
         let notes = if waiting > 0 {
@@ -396,7 +396,7 @@ impl Counts {
             },
             icon: look_of.icon,
             icon_cells: self.icon_cells,
-            name: (superspaces.name(place), name),
+            name: (&superspaces.title(place), name),
             notes,
             count: Some((count.agents, width, dim)),
         }
@@ -495,7 +495,7 @@ pub(in crate::client::shell) fn render_narrow(
     let icon = look
         .icon
         .filter(|icon| 1 + display_width(icon) + waits.map_or(0, display_width) <= area.width);
-    let initial = superspaces.list[chosen].name.chars().next();
+    let initial = superspaces.short_title(Some(chosen)).chars().next();
     let text = match icon {
         Some(icon) => format!("{CHOSEN}{icon}"),
         None => format!("{CHOSEN}{}", initial.unwrap_or(' ')),

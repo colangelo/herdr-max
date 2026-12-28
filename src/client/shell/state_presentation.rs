@@ -237,10 +237,10 @@ impl StatePresentation {
 
 impl ClientShellConfig {
     /// The icon of a space row. `turning`: an agent of the space is in a turn
-    /// of its own, so the gap in a full braille block runs one dot per shared
-    /// tick (fork issue 540). Otherwise the glyph is static.
+    /// of its own, so the gap in a full braille block runs clockwise, one dot
+    /// per shared tick (fork issue 540). Otherwise the glyph is static.
     pub(super) fn space_state_icon(&self, status: AgentStatus, turning: bool) -> &str {
-        const FRAMES: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
+        const FRAMES: [&str; 8] = ["⣾", "⣷", "⣯", "⣟", "⡿", "⢿", "⣻", "⣽"];
         if self.moves(turning) {
             FRAMES[usize::from(self.spinner_frame) % FRAMES.len()]
         } else {

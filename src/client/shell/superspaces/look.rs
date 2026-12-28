@@ -188,12 +188,17 @@ impl ClientShellState {
     }
 
     pub(in crate::client::shell) fn open_superspace_appearance(&mut self, choice: Choice) {
-        let name = choice.as_deref().unwrap_or(ALL_SUPERSPACE).to_owned();
-        let look = self.config.superspaces.appearance(&name).clone();
+        let superspaces = &self.config.superspaces;
+        let name = choice.as_deref().unwrap_or(ALL_SUPERSPACE);
+        let look = superspaces.appearance(name).clone();
+        let title = superspaces
+            .place_of(&choice)
+            .map(|place| superspaces.title(place));
+        let title = title.unwrap_or(name.into()).into_owned();
         self.overlay = Some(ClientShellOverlay::SpaceAppearance(
             ClientSpaceAppearanceOverlay::new(
                 AppearanceOwner::Superspace(choice),
-                name,
+                title,
                 crate::api::schema::AgentStatus::Unknown,
                 look,
             ),
