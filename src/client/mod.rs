@@ -921,9 +921,13 @@ async fn run_client_loop(
 
     // Main event loop.
     let mut client_timer = timer::ClientLoopTimer::new();
-    let mut power_monitor = crate::platform::HostPowerMonitor::start(
-        state.shell.is_some() && !is_remote_client && state.attach_escape.is_none(),
-    );
+    let federated_links =
+        state.shell.is_some() && !is_remote_client && state.attach_escape.is_none();
+    let mut power_monitor = crate::platform::HostPowerMonitor::start(federated_links);
+    let mut network_watch = federated_links
+        .then(crate::platform::NetworkWatch::start)
+        .flatten();
+    supervisors.set_short_wait_after_loss(federated_links);
     #[cfg(windows)]
     let mut stdin_open = true;
     while !should_quit.load(Ordering::Acquire) {
@@ -1022,6 +1026,9 @@ async fn run_client_loop(
             if supervisors.host_power_event(event, now) {
                 write_stream.resume_health(now);
             }
+        }
+        if network_watch.as_mut().is_some_and(|watch| watch.changed()) {
+            supervisors.network_changed(now);
         }
         if let Some(shell) = state.shell.as_mut() {
             for endpoint_id in shell.take_machine_retries() {
@@ -2745,6 +2752,7 @@ async fn run_client_loop(
                             outcome.repaint |= repaint;
                             outcome.actions.extend(actions);
                         }
+                        shell.tick_remembered(now, std::time::SystemTime::now());
                         let (effects, notification_repaint) = shell.tick_notifications(now);
                         outcome.repaint |= notification_repaint
                             | shell.tick_copy_feedback(now)
@@ -2752,6 +2760,7 @@ async fn run_client_loop(
                             | shell.tick_endpoint_error(now)
                             | shell.tick_activity(now)
                             | shell.tick_ghosts(now)
+                            | shell.tick_pane_note(now, |id| supervisors.next_try(id))
                             | shell.tick_sort_motion(now)
                             | shell.tick_pane_labels(now)
                             | shell.tick_repeat_window(now);

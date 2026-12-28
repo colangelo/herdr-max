@@ -118,6 +118,18 @@ issue 630.
 - The machine row says `◐ away 3m`. `! auth` and `! error` go first: they ask for an action.
 - **Back:** the icon is `panel_bg` on `accent`, bold, for five seconds.
 
+## Note over an old picture
+
+The open pane while its machine is away, under `ui.ghosts`. Same origin as the ghosts.
+
+- The last picture and the tabs above it are dim and have no cursor. They stay so until a new picture is
+  there, not only until the link is back.
+- In the middle an overlay box, `accent` on `panel_bg`: the machine in bold and `for 3m` dim on the first row,
+  what a person has to do in yellow, when the next try is in `text`, the rest dim, then the key bar.
+- It is no modal. It takes Enter and a click on itself; the sidebar, the prefix keys and every overlay go on, and
+  an overlay covers it. It takes the place of the `reconnecting` banner.
+- A pane too small for the box is only dim.
+
 ## Search field
 
 The field on top of the sidebar, under `ui.sidebar_search` or while it is in use. Origin:

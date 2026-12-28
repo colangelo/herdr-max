@@ -623,14 +623,26 @@ pub(super) fn present_handoff_unavailable(
     message: String,
     machine: Option<&endpoint::ClientEndpointId>,
 ) {
+    present_unavailable(state, Some(message), machine);
+}
+
+fn present_unavailable(
+    state: &mut ClientState,
+    message: Option<String>,
+    machine: Option<&endpoint::ClientEndpointId>,
+) {
     // An unavailable committed endpoint has no presentation lease. Keep all pane input and late
     // source output blocked, while allowing this client-owned chrome frame through the freeze.
     state.freeze_presentation();
     let frame = state.shell.as_mut().and_then(|shell| {
-        if let Some(machine) = machine {
-            shell.receive_machine_unavailable(machine, message);
-        } else {
-            shell.receive_endpoint_unavailable(message);
+        match (message, machine) {
+            (Some(message), Some(machine)) => {
+                shell.receive_machine_unavailable(machine, message);
+            }
+            (Some(message), None) => {
+                shell.receive_endpoint_unavailable(message);
+            }
+            (None, _) => {}
         }
         shell.compose(state.reported_size.0, state.reported_size.1)
     });
@@ -701,10 +713,15 @@ pub(super) fn handle_endpoint_disconnect(
             shell.cancel_endpoint_request(&request_id);
         }
         shell.mark_endpoint_disconnected_at(endpoint_id, now);
-        endpoint_was_active.then(|| format!("{} {notice}", shell.endpoint_label(endpoint_id)))
+        // Under `ui.ghosts` a short loss shows nothing, and the note over the pane says it
+        // after that.
+        let said_later = shell.loss_is_held(endpoint_id);
+        endpoint_was_active.then(|| {
+            (!said_later).then(|| format!("{} {notice}", shell.endpoint_label(endpoint_id)))
+        })
     });
     if let Some(message) = unavailable {
-        present_handoff_unavailable(state, message, Some(endpoint_id));
+        present_unavailable(state, message, Some(endpoint_id));
     } else if let Some(frame) = state
         .shell
         .as_mut()
@@ -954,7 +971,8 @@ pub(super) fn finish_client_shell_input(
         if hold_for_quiet_link(state, endpoints, &request) {
             continue;
         }
-        if !active_endpoint_online {
+        let old_picture = |shell: &shell::ClientShellState| shell.pane_note_shown();
+        if !active_endpoint_online || state.shell.as_ref().is_some_and(old_picture) {
             continue;
         }
         if pending_activation.is_some() {

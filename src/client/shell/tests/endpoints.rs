@@ -499,6 +499,49 @@ fn selecting_a_reconnecting_machine_retries_it() {
     }
 }
 
+/// A row of a machine that waits for its next attempt asks for one now: the machine,
+/// a space of it or an agent of it, whatever kind of link it has.
+#[test]
+fn choosing_a_row_of_a_waiting_machine_retries_it() {
+    let (mut state, id) = state_with_scrollable_agents();
+    state.mark_endpoint_disconnected(&id);
+    state.compose(110, 40).expect("frame");
+    let agents = &state.hits.endpoint_agents;
+    let agent = agents.iter().find(|(_, endpoint, _)| endpoint == &id);
+    let agent = agent.expect("agent").0;
+    let spaces = &state.hits.workspaces;
+    let space = spaces.iter().find(|hit| hit.endpoint_id == id);
+    let space = space.expect("space").rect;
+    for rect in [agent, space] {
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            state.handle_raw_events(vec![crate::raw_input::RawInputEvent::Mouse(
+                crossterm::event::MouseEvent {
+                    kind,
+                    column: rect.x + 4,
+                    row: rect.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+            )]);
+        }
+        assert_eq!(state.take_machine_retries(), vec![id.clone()]);
+        assert_eq!(state.active_endpoint_id, ClientEndpointId::Local);
+    }
+
+    #[cfg(unix)]
+    {
+        let machine = crate::core_machine::MachineName::parse("loop").expect("name");
+        let id = ClientEndpointId::Core(machine);
+        state.endpoints[1].endpoint_id = id.clone();
+        state.mark_endpoint_disconnected(&id);
+        assert!(!state.activate_endpoint(id.clone(), &mut ClientShellInput::default()));
+        assert_eq!(state.take_machine_retries(), vec![id]);
+        assert!(state.visible_endpoint_notice.is_none());
+    }
+}
+
 fn state_with_scrollable_agents() -> (ClientShellState, ClientEndpointId) {
     let (mut state, remote) = state_with_remote();
     for endpoint_id in [ClientEndpointId::Local, remote.clone()] {

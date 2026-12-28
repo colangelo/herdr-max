@@ -864,10 +864,13 @@ ghosts = "away"   # "off" (default), "away" or "all"
 - **After that** the rows dim in their place and say `away`, from one minute on with the time: `away 3m`. The icon shows the last known state and stands still. The header still counts the row, but no longer its state, and the row has no jump number.
 - **After one minute**, a list with a priority sort (`agent_panel_sort`, `workspace_sort`) puts them below its other rows. A list in another order leaves them where they are.
 - **When the machine is back**, its rows take their places again and their icons are lit for five seconds. An agent that finished in the meantime shows as done and not looked at yet. If the server of that machine started again, this goes for the agents it finds in the first minute.
+- **The open pane**, when it is on that machine, keeps its last picture, dimmed, with a small box: which machine, for how long, when the next try is. Enter, or a click on the box, tries now. What you type goes nowhere and is not kept. The sidebar, the prefix key and the other panels work on, and Herdr never switches to another pane by itself. The box goes when there is a new picture.
 - In the merged spaces list the machine keeps its status row at the end, so you can still click it to connect now. The spaces are under it only once they moved below the others.
 - The rows are never part of the line of [idle agents](#idle-agents). The switcher on a narrow screen does not change.
 
-A connection that Herdr lets sleep because nobody uses the window is not lost, so its rows stay as they are. A machine that has not answered since you opened the window shows as with `"off"`.
+A connection that Herdr lets sleep because nobody uses the window is not lost, so its rows stay as they are.
+
+**After a restart** of the window or of your computer, a saved machine that does not answer is still there: after ten seconds its last known rows show as away, with the time since it was last seen, such as `away 3h`. A click on one tries the machine now. For this Herdr keeps a file in its state directory with the names, folders, states and ids of the spaces and agents of your other machines, readable only by you. It holds nothing from the screen, no terminal titles and no custom tokens. It is written at most every 30 seconds, only when something changed, and when the window closes. With `"off"` it is neither read nor written.
 
 `"all"` is the same as `"away"` for now. It will also keep agents that stopped.
 

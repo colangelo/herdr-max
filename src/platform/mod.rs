@@ -61,6 +61,21 @@ fn monitor_host_power(
     None
 }
 
+/// Nothing tells here when the network changes; the client waits for its next attempt.
+#[cfg(not(target_os = "macos"))]
+pub(crate) enum NetworkWatch {}
+
+#[cfg(not(target_os = "macos"))]
+impl NetworkWatch {
+    pub(crate) fn start() -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn changed(&mut self) -> bool {
+        match *self {}
+    }
+}
+
 pub(crate) struct HostShutdownMonitor {
     task: Option<tokio::task::JoinHandle<()>>,
 }

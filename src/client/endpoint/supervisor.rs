@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{ClientEndpointId, ClientEndpointStatus, EndpointNegotiation, NativeEndpointTransport};
+use crate::client::shell::NextTry;
 use crate::protocol::{ClientSurfaceSize, RenderEncoding};
 use interprocess::TryClone as _;
 
@@ -17,6 +18,13 @@ const STABLE_CONNECTION_PERIOD: Duration = Duration::from_secs(60);
 // Allow Wi-Fi to return without restarting the historical failure ladder.
 const WAKE_RECOVERY_PERIOD: Duration = Duration::from_secs(30);
 const WAKE_RETRY_DELAY: Duration = Duration::from_secs(2);
+/// Between two attempts that did not wait: a person can click fast, and one change of
+/// the network is often told several times.
+const HURRY_SPACING: Duration = Duration::from_secs(2);
+/// A link that was in use is tried at least this often in the first minutes after its
+/// loss: nothing tells this machine that the far one is back.
+const RECENT_RETRY_DELAY: Duration = Duration::from_secs(15);
+const RECENT_RETRY_PERIOD: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Copy)]
 pub(crate) struct EndpointConnectOptions {
@@ -66,6 +74,12 @@ struct ReconnectState {
     generation: Option<u64>,
     ready_since: Option<Instant>,
     retry_after_resume: bool,
+    /// When a link that was in use was lost.
+    lost_at: Option<Instant>,
+    /// When its wait last ended early.
+    hurried_at: Option<Instant>,
+    /// It needs a person, for a login or a host key.
+    attention: bool,
 }
 
 impl ReconnectState {
@@ -80,6 +94,24 @@ impl ReconnectState {
             generation: None,
             ready_since: None,
             retry_after_resume: false,
+            lost_at: None,
+            hurried_at: None,
+            attention: false,
+        }
+    }
+
+    /// Ends the wait and starts the backoff again from its shortest delay, at most
+    /// once every [`HURRY_SPACING`]: what comes sooner is tried after that. An attempt
+    /// in flight goes on, and is followed by the next one soon when it fails.
+    fn hurry(&mut self, now: Instant) {
+        let earliest = self.hurried_at.map(|last| last + HURRY_SPACING);
+        let at = earliest.map_or(now, |earliest| earliest.max(now));
+        if at == now {
+            self.attempts = 0;
+            self.hurried_at = Some(now);
+        }
+        if let Some(next) = &mut self.next_attempt {
+            *next = at.min(*next);
         }
     }
 }
@@ -111,9 +143,15 @@ pub(crate) struct EndpointSupervisors {
     /// This client was started by `herdr --remote`: its local endpoint is a
     /// forwarded socket whose every reconnect opens ssh to the remote.
     local_is_remote: bool,
+    /// The first minutes after a loss have a shorter wait.
+    short_wait_after_loss: bool,
 }
 
 impl EndpointSupervisors {
+    pub(crate) fn set_short_wait_after_loss(&mut self, on: bool) {
+        self.short_wait_after_loss = on;
+    }
+
     pub(crate) fn set_local_is_remote(&mut self, local_is_remote: bool) {
         self.local_is_remote = local_is_remote;
     }
@@ -164,6 +202,7 @@ impl EndpointSupervisors {
             wake_recovery_until: None,
             remotes_dormant: false,
             local_is_remote: false,
+            short_wait_after_loss: false,
         }
     }
 
@@ -346,6 +385,21 @@ impl EndpointSupervisors {
         self.remotes_dormant || self.power_state == Some(crate::platform::HostPowerEvent::Suspend)
     }
 
+    /// When `endpoint_id` is tried next. `None` when it is connected or not retried.
+    pub(crate) fn next_try(&self, endpoint_id: &ClientEndpointId) -> Option<NextTry> {
+        let state = self.endpoints.get(endpoint_id)?;
+        if state.in_flight {
+            return Some(NextTry::Now);
+        }
+        let at = state.next_attempt?;
+        let held = self.remotes_held() && Self::reaches_remote(self.local_is_remote, endpoint_id);
+        Some(if held {
+            NextTry::OnInput
+        } else {
+            NextTry::At(at)
+        })
+    }
+
     fn attempt_due(
         held: bool,
         local_is_remote: bool,
@@ -376,6 +430,7 @@ impl EndpointSupervisors {
         }
         let local_is_remote = self.local_is_remote;
         state.in_flight = false;
+        state.attention = status == ClientEndpointStatus::Attention;
         let retry_after_resume = std::mem::take(&mut state.retry_after_resume);
         match status {
             ClientEndpointStatus::Online => {
@@ -398,10 +453,11 @@ impl EndpointSupervisors {
             }
             ClientEndpointStatus::Connecting | ClientEndpointStatus::Reconnecting => {
                 // A brief maintenance wake can complete a handshake without restoring the link.
-                if state.ready_since.take().is_some_and(|ready| {
-                    now.saturating_duration_since(ready) >= STABLE_CONNECTION_PERIOD
-                }) {
-                    state.attempts = 0;
+                if let Some(ready) = state.ready_since.take() {
+                    state.lost_at = Some(now);
+                    if now.saturating_duration_since(ready) >= STABLE_CONNECTION_PERIOD {
+                        state.attempts = 0;
+                    }
                 }
                 state.attempts = state.attempts.saturating_add(1);
                 let delay = retry_delay(state.attempts);
@@ -409,6 +465,12 @@ impl EndpointSupervisors {
                     Duration::ZERO
                 } else if self.wake_recovery_until.is_some_and(|until| now < until) {
                     delay.min(WAKE_RETRY_DELAY)
+                } else if self.short_wait_after_loss
+                    && state.lost_at.is_some_and(|lost| {
+                        now.saturating_duration_since(lost) < RECENT_RETRY_PERIOD
+                    })
+                {
+                    delay.min(RECENT_RETRY_DELAY)
                 } else {
                     delay
                 };
@@ -468,6 +530,17 @@ impl EndpointSupervisors {
         true
     }
 
+    /// The network of this machine changed, so the machines that wait for another
+    /// attempt can be back. One that needs a person keeps its wait, and dormant ones
+    /// stay so.
+    pub(crate) fn network_changed(&mut self, now: Instant) {
+        for (endpoint_id, state) in &mut self.endpoints {
+            if Self::reaches_remote(self.local_is_remote, endpoint_id) && !state.attention {
+                state.hurry(now);
+            }
+        }
+    }
+
     fn cancel_connecting(&mut self, now: Instant) {
         for state in self.endpoints.values_mut() {
             state.ready_since = None;
@@ -514,16 +587,16 @@ impl EndpointSupervisors {
 
     /// A user asked for this machine now, so skip its pending backoff and restart the ladder.
     /// Returns false when no attempt is waiting: it is online, in flight, or not retried at all.
+    /// Asking again within [`HURRY_SPACING`] does not make more attempts.
     pub(crate) fn retry_now(&mut self, endpoint_id: &ClientEndpointId, now: Instant) -> bool {
         let Some(state) = self.endpoints.get_mut(endpoint_id) else {
             return false;
         };
-        if state.in_flight || state.next_attempt.is_none() {
-            return false;
+        let waits = !state.in_flight && state.next_attempt.is_some();
+        if waits || state.in_flight {
+            state.hurry(now);
         }
-        state.attempts = 0;
-        state.next_attempt = Some(now);
-        true
+        waits
     }
 
     pub(crate) fn disconnected(
@@ -1152,6 +1225,116 @@ mod tests {
         assert!(supervisors.record_status(&id, 2, ClientEndpointStatus::Online, clicked));
         assert!(!supervisors.retry_now(&id, clicked));
         assert!(supervisors.endpoints[&id].next_attempt.is_none());
+    }
+
+    /// A client with one saved machine, whose link was in use for `used` and was lost
+    /// at `now` after nine attempts that failed.
+    fn lost_after(used: Duration, now: Instant) -> (EndpointSupervisors, ClientEndpointId) {
+        let profile = profile();
+        let id = ClientEndpointId::Ssh(profile.id.clone());
+        let connected = now - used;
+        let mut supervisors = EndpointSupervisors::new(&[profile], connected);
+        let state = supervisors.endpoints.get_mut(&id).unwrap();
+        state.generation = Some(2);
+        state.attempts = 9;
+        supervisors.record_status(&id, 2, ClientEndpointStatus::Online, connected);
+        supervisors.mark_ready(&id, 2, connected);
+        assert!(supervisors.disconnected(&id, 2, now));
+        (supervisors, id)
+    }
+
+    #[test]
+    fn a_change_of_the_network_ends_the_wait() {
+        let now = Instant::now();
+        let secs = Duration::from_secs;
+        // A link that was up for a moment keeps its long wait until then.
+        let (mut supervisors, id) = lost_after(secs(5), now);
+        let next =
+            |supervisors: &EndpointSupervisors| supervisors.endpoints[&id].next_attempt.unwrap();
+        assert_eq!(next(&supervisors), now + MAX_RETRY_DELAY);
+
+        let changed = now + secs(20);
+        supervisors.network_changed(changed);
+        assert_eq!(next(&supervisors), changed);
+        assert!(supervisors.reconnects_at_for_test(&id, changed));
+        // One change is told several times. Each attempt fails at once.
+        for _ in 0..3 {
+            assert!(supervisors.disconnected(&id, 2, changed));
+            supervisors.network_changed(changed);
+        }
+        assert_eq!(next(&supervisors), changed + secs(2));
+        // The one that counts can come last.
+        supervisors.network_changed(changed + secs(1));
+        assert_eq!(next(&supervisors), changed + secs(2));
+
+        // An attempt in flight is not doubled, and its failure is not a long wait.
+        let state = supervisors.endpoints.get_mut(&id).unwrap();
+        (state.attempts, state.in_flight, state.next_attempt) = (9, true, None);
+        let changed = changed + secs(60);
+        supervisors.network_changed(changed);
+        assert!(!supervisors.reconnects_at_for_test(&id, changed));
+        assert_eq!(supervisors.endpoints[&id].next_attempt, None);
+        assert!(supervisors.disconnected(&id, 2, changed + secs(10)));
+        assert_eq!(next(&supervisors), changed + secs(10) + INITIAL_RETRY_DELAY);
+    }
+
+    #[test]
+    fn a_change_of_the_network_leaves_the_others_alone() {
+        let now = Instant::now();
+        let changed = now + Duration::from_secs(1);
+        // Dormant remotes stay dormant.
+        let (mut supervisors, id) = lost_after(Duration::ZERO, now);
+        supervisors.set_remotes_dormant(true, now);
+        supervisors.network_changed(changed);
+        assert!(!supervisors.reconnects_at_for_test(&id, changed));
+
+        // One that needs a login waits as before, until a person asks.
+        let (mut supervisors, id) = lost_after(Duration::ZERO, now);
+        supervisors.record_status(&id, 2, ClientEndpointStatus::Attention, now);
+        supervisors.network_changed(changed);
+        let next = |supervisors: &EndpointSupervisors| supervisors.endpoints[&id].next_attempt;
+        assert_eq!(next(&supervisors), Some(now + ATTENTION_RETRY_DELAY));
+        assert!(supervisors.retry_now(&id, changed));
+        assert_eq!(next(&supervisors), Some(changed));
+
+        // A link that is up has nothing to wait for.
+        supervisors.record_status(&id, 2, ClientEndpointStatus::Online, changed);
+        supervisors.network_changed(changed);
+        assert_eq!(next(&supervisors), None);
+    }
+
+    #[test]
+    fn a_person_who_asks_again_and_again_makes_one_attempt_in_two_seconds() {
+        let now = Instant::now();
+        let (mut supervisors, id) = lost_after(Duration::ZERO, now);
+        let mut attempts = Vec::new();
+        for tenth in 0..60 {
+            let at = now + Duration::from_millis(100 * tenth);
+            supervisors.retry_now(&id, at);
+            if supervisors.reconnects_at_for_test(&id, at) {
+                attempts.push(tenth);
+                supervisors.record_status(&id, 2, ClientEndpointStatus::Attention, at);
+            }
+        }
+        assert_eq!(attempts, [0, 20, 40]);
+    }
+
+    #[test]
+    fn the_first_minutes_after_a_loss_have_a_short_wait() {
+        let now = Instant::now();
+        let secs = Duration::from_secs;
+        let (mut supervisors, id) = lost_after(secs(5), now);
+        supervisors.set_short_wait_after_loss(true);
+        let wait = |supervisors: &mut EndpointSupervisors, after| {
+            assert!(supervisors.disconnected(&id, 2, now + after));
+            supervisors.endpoints[&id].next_attempt.unwrap() - (now + after)
+        };
+        assert_eq!(wait(&mut supervisors, secs(1)), RECENT_RETRY_DELAY);
+        assert_eq!(wait(&mut supervisors, secs(299)), RECENT_RETRY_DELAY);
+        assert_eq!(wait(&mut supervisors, secs(300)), MAX_RETRY_DELAY);
+        // A machine that never answered was not lost.
+        supervisors.endpoints.get_mut(&id).unwrap().lost_at = None;
+        assert_eq!(wait(&mut supervisors, secs(2)), MAX_RETRY_DELAY);
     }
 
     #[test]

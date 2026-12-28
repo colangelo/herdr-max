@@ -33,6 +33,7 @@ pub(crate) use asks::parse_event as parse_ask_event;
 pub(crate) use asks::{AskCache, AskChange, AskEntry, AskRecord};
 pub(crate) use bus_env::{load as load_bus_env, BusEnv};
 pub(crate) use cache::{CachedTask, TaskCache};
+pub(crate) use clean::clean;
 pub(crate) use file_store::FileStore;
 pub(crate) use identity::{BackendKind, TaskIdentity};
 pub(crate) use ids::{is_valid_host_id, HostId, Rev, TaskId, TaskKey, WriteId};

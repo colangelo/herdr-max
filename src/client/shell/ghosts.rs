@@ -10,7 +10,7 @@
 //!
 //! [`tick_ghosts`]: ClientShellState::tick_ghosts
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::agent_identity::{same_agent, AgentTraits};
 use super::*;
@@ -75,8 +75,13 @@ impl Presence {
 /// What the window remembers about the link to one machine.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct EndpointLink {
-    /// When the window reported the link as lost.
+    /// When the window reported the link as lost. For a machine it only
+    /// [remembers](super::remembered), when it did.
     lost_since: Option<Instant>,
+    /// How long before that the machine was seen last.
+    lost_before: Duration,
+    /// When it was seen last, in unix seconds. The next tick after a loss sets it.
+    last_seen: Option<u64>,
     /// How long that was ago at the last tick. `None` while `ui.ghosts` is off.
     away_for: Option<Duration>,
     /// When the loss began that made ghosts of the rows. Set until the machine
@@ -101,8 +106,30 @@ struct Missing {
 
 impl EndpointLink {
     fn lose(&mut self, now: Instant) {
+        self.recall(now, Duration::ZERO);
+    }
+
+    /// The machine does not answer at `now`, and was seen last `before` that.
+    pub(super) fn recall(&mut self, now: Instant, before: Duration) {
         self.lost_since = Some(now);
+        self.lost_before = before;
+        self.last_seen = None;
         self.away_for = None;
+    }
+
+    pub(super) fn last_seen(&self) -> Option<u64> {
+        self.last_seen
+    }
+
+    /// Stores when a lost machine was seen last. Soon after the loss, because `now`
+    /// stands still while the computer sleeps.
+    pub(super) fn note_last_seen(&mut self, now: Instant, wall: SystemTime) {
+        if let Some(since) = self.lost_since.filter(|_| self.last_seen.is_none()) {
+            let lost = now.saturating_duration_since(since) + self.lost_before;
+            let seen = wall.checked_sub(lost).unwrap_or(UNIX_EPOCH);
+            let seen = seen.duration_since(UNIX_EPOCH).unwrap_or_default();
+            self.last_seen = Some(seen.as_secs());
+        }
     }
 
     fn regain(&mut self, now: Instant) {
@@ -110,7 +137,12 @@ impl EndpointLink {
         if self.away_for.is_some() {
             self.pass(now);
         }
+        self.found();
+    }
+
+    fn found(&mut self) {
         self.lost_since = None;
+        self.last_seen = None;
         self.away_for = None;
     }
 
@@ -130,6 +162,8 @@ impl EndpointLink {
         if !on {
             *self = Self {
                 lost_since: self.lost_since,
+                lost_before: self.lost_before,
+                last_seen: self.last_seen,
                 ..Self::default()
             };
             return None;
@@ -143,17 +177,33 @@ impl EndpointLink {
         }
         let away = self.pass(now);
         let next = self.lost_since.zip(away);
-        next.map(|(since, away)| since + next_change(away))
+        next.map(|(since, away)| since + self.next_change(away))
             .into_iter()
             .chain(self.lit.values().copied().flatten())
             .chain(self.missing.as_ref().and_then(|missing| missing.until))
             .min()
     }
 
+    /// The rows of a machine that is lost for `away`.
+    fn ghost(&self, away: Duration) -> Presence {
+        Presence::Away {
+            sunk: away + self.lost_before >= SINK,
+        }
+    }
+
+    /// How long after the loss a row that is lost for `away` shows something else.
+    fn next_change(&self, away: Duration) -> Duration {
+        if away < HOLD {
+            return HOLD;
+        }
+        next_change(away + self.lost_before) - self.lost_before
+    }
+
     /// `away 3m`. The first minute has no number, so the row does not count
     /// seconds.
     fn label(&self) -> Option<String> {
         let away = self.away_for.filter(|away| *away >= HOLD)?;
+        let away = away + self.lost_before;
         Some(if away < SINK {
             "away".to_owned()
         } else {
@@ -165,7 +215,8 @@ impl EndpointLink {
     }
 }
 
-/// How long after the loss a row that is away for `away` shows something else.
+/// How long after a machine was seen last its rows show something else than after
+/// `away`.
 fn next_change(away: Duration) -> Duration {
     const HOUR: u64 = 60 * 60;
     if away < HOLD {
@@ -182,11 +233,19 @@ fn next_change(away: Duration) -> Duration {
 impl ClientShellEndpoint {
     pub(super) fn presence(&self) -> Presence {
         match self.link.away_for {
+            // Not even when it is online: it has not sent anything yet.
+            Some(away) if self.remembered.is_some() && away >= HOLD => self.link.ghost(away),
+            Some(_) if self.remembered.is_some() => Presence::without_ghosts(self.status),
             Some(_) if self.status == ClientEndpointStatus::Online => Presence::Online,
             Some(away) if away < HOLD => Presence::Held,
-            Some(away) => Presence::Away { sunk: away >= SINK },
+            Some(away) => self.link.ghost(away),
             None => Presence::without_ghosts(self.status),
         }
+    }
+
+    /// Since when the machine is not there.
+    pub(super) fn lost_since(&self) -> Option<Instant> {
+        self.link.lost_since
     }
 
     /// The status its row shows: a machine lost a moment ago still says online.
@@ -261,8 +320,14 @@ impl ClientShellState {
         next: &ClientShellSnapshot,
     ) -> HashMap<String, AgentStatus> {
         let endpoint = &mut self.endpoints[index];
+        let remembered = endpoint.remembered.take();
+        if remembered.is_some() && endpoint.status == ClientEndpointStatus::Online {
+            endpoint.link.found();
+        }
         if let Some(ghosts_since) = endpoint.link.ghosts_since.take() {
-            endpoint.link.missing = endpoint.snapshot.clone().map(|before| Missing {
+            let remembered = remembered.map(|remembered| remembered.snapshot);
+            let before = endpoint.snapshot.clone().or(remembered);
+            endpoint.link.missing = before.map(|before| Missing {
                 before,
                 ghosts_since,
                 until: None,
@@ -293,8 +358,13 @@ impl ClientShellState {
     ) {
         let endpoint = &mut self.endpoints[index];
         match (before, endpoint.status) {
-            (_, ClientEndpointStatus::Disabled) => endpoint.link = EndpointLink::default(),
+            (_, ClientEndpointStatus::Disabled) => {
+                endpoint.link = EndpointLink::default();
+                endpoint.remembered = None;
+            }
             (ClientEndpointStatus::Online, ClientEndpointStatus::Online) => return,
+            // What it sends makes it return.
+            (_, _) if endpoint.remembered.is_some() => {}
             (_, ClientEndpointStatus::Online) => endpoint.link.regain(now),
             // Without a snapshot there are no rows to keep.
             (ClientEndpointStatus::Online, _) if endpoint.snapshot.is_some() => {
@@ -309,6 +379,11 @@ impl ClientShellState {
     /// `ui.ghosts`.
     pub(super) fn refresh_ghosts(&mut self, now: Instant) {
         let on = self.config.ghosts.on();
+        for endpoint in self.endpoints.iter_mut().filter(|_| !on) {
+            if endpoint.remembered.take().is_some() {
+                endpoint.link = EndpointLink::default();
+            }
+        }
         self.ghost_deadline = self
             .endpoints
             .iter_mut()

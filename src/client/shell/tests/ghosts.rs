@@ -13,20 +13,20 @@ use crate::config::{
 use crate::input::{KeybindAction, KeybindMatch};
 use crate::protocol::{CellData, ClientAgentConversation, ClientAgentIdentity};
 
-const COLS: u16 = 110;
-const ROWS: u16 = 60;
-const LAB: [(&str, AgentStatus, u64); 4] = [
+pub(super) const COLS: u16 = 110;
+pub(super) const ROWS: u16 = 60;
+pub(super) const LAB: [(&str, AgentStatus, u64); 4] = [
     ("asker", AgentStatus::Blocked, 1),
     ("builder", AgentStatus::Working, 2),
     ("waiter", AgentStatus::Working, 3),
     ("resting", AgentStatus::Idle, 4),
 ];
 
-fn secs(secs: u64) -> Duration {
+pub(super) fn secs(secs: u64) -> Duration {
     Duration::from_secs(secs)
 }
 
-fn config(grouping: SpacesGroupingConfig, sort: AgentPanelSortConfig) -> Config {
+pub(super) fn config(grouping: SpacesGroupingConfig, sort: AgentPanelSortConfig) -> Config {
     let mut config = Config::default();
     config.ui.ghosts = GhostsConfig::Away;
     config.ui.spaces_grouping = grouping;
@@ -40,7 +40,7 @@ fn config(grouping: SpacesGroupingConfig, sort: AgentPanelSortConfig) -> Config 
 
 /// The snapshot of the machine that goes away. `waiter` waits for work it left
 /// running.
-fn lab(boot: &str, agents: &[(&str, AgentStatus, u64)]) -> ClientShellSnapshot {
+pub(super) fn lab(boot: &str, agents: &[(&str, AgentStatus, u64)]) -> ClientShellSnapshot {
     let mut snapshot = machine(boot, agents, "waiter");
     let pane = snapshot.panes[0].clone();
     snapshot.panes = agents
@@ -56,15 +56,22 @@ fn lab(boot: &str, agents: &[(&str, AgentStatus, u64)]) -> ClientShellSnapshot {
 }
 
 /// This machine, `Lab`, and `Studio` after it. `Lab` is the one that goes away.
-struct Window {
-    state: ClientShellState,
-    lab: ClientEndpointId,
-    now: Instant,
+pub(super) struct Window {
+    pub(super) state: ClientShellState,
+    pub(super) lab: ClientEndpointId,
+    pub(super) now: Instant,
 }
 
 impl Window {
-    fn new(config: &Config) -> Self {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(config));
+    pub(super) fn new(config: &Config) -> Self {
+        let mut window = Self::start(ClientShellConfig::from_config(config));
+        window.back(lab("boot-2", &LAB));
+        window
+    }
+
+    /// A window that `Lab` has not answered yet.
+    pub(super) fn start(config: ClientShellConfig) -> Self {
+        let mut state = ClientShellState::new(config);
         let profile = |id: char, label: &str| SavedSshEndpoint {
             id: ProfileId::parse(id.to_string().repeat(32)).expect("id"),
             label: label.into(),
@@ -85,13 +92,8 @@ impl Window {
         state.set_snapshot(Box::new(machine("boot-1", &here, "")));
         state.set_pane_surface(surface());
         let far = [("painter", AgentStatus::Idle, 1)];
-        for (id, snapshot) in [
-            (&ids[0], lab("boot-2", &LAB)),
-            (&ids[1], machine("boot-3", &far, "")),
-        ] {
-            state.set_endpoint_status(id, ClientEndpointStatus::Online);
-            state.set_endpoint_snapshot(id, Box::new(snapshot));
-        }
+        state.set_endpoint_status(&ids[1], ClientEndpointStatus::Online);
+        state.set_endpoint_snapshot(&ids[1], Box::new(machine("boot-3", &far, "")));
         Self {
             state,
             lab: ids[0].clone(),
@@ -99,36 +101,36 @@ impl Window {
         }
     }
 
-    fn status(&mut self, status: ClientEndpointStatus) {
+    pub(super) fn status(&mut self, status: ClientEndpointStatus) {
         self.state
             .set_endpoint_status_at(&self.lab, status, self.now);
     }
 
-    fn lose(&mut self) {
+    pub(super) fn lose(&mut self) {
         self.status(ClientEndpointStatus::Reconnecting);
     }
 
     /// Lets time pass as the client loop does. Returns whether to draw again.
-    fn wait(&mut self, time: Duration) -> bool {
+    pub(super) fn wait(&mut self, time: Duration) -> bool {
         self.now += time;
         self.state.tick_ghosts(self.now)
     }
 
     /// `Lab` is back and sends `snapshot`.
-    fn back(&mut self, snapshot: ClientShellSnapshot) {
+    pub(super) fn back(&mut self, snapshot: ClientShellSnapshot) {
         self.status(ClientEndpointStatus::Online);
         self.state
             .set_endpoint_snapshot(&self.lab, Box::new(snapshot));
         self.wait(secs(0));
     }
 
-    fn draw(&mut self) -> FrameData {
+    pub(super) fn draw(&mut self) -> FrameData {
         self.state.compose(COLS, ROWS).expect("frame");
         self.state.compose(COLS, ROWS).expect("frame").frame
     }
 
     /// The drawn agents, first row first.
-    fn agents(&self) -> Vec<(Rect, String)> {
+    pub(super) fn agents(&self) -> Vec<(Rect, String)> {
         let mut rows = self
             .state
             .hits
@@ -140,18 +142,18 @@ impl Window {
         rows
     }
 
-    fn agent_names(&mut self) -> Vec<String> {
+    pub(super) fn agent_names(&mut self) -> Vec<String> {
         self.draw();
         self.agents().into_iter().map(|(_, name)| name).collect()
     }
 
-    fn agent(&self, name: &str) -> Rect {
+    pub(super) fn agent(&self, name: &str) -> Rect {
         let rows = self.agents();
         let row = rows.iter().find(|(_, pane)| pane == name);
         row.unwrap_or_else(|| panic!("no row {name}")).0
     }
 
-    fn space(&self, name: &str) -> Rect {
+    pub(super) fn space(&self, name: &str) -> Rect {
         let id = format!("space_{name}");
         let hits = &self.state.hits.workspaces;
         let hit = hits.iter().find(|hit| hit.workspace_id == id);
@@ -159,7 +161,7 @@ impl Window {
     }
 
     /// The names of the drawn spaces, first row first.
-    fn space_names(&mut self) -> Vec<String> {
+    pub(super) fn space_names(&mut self) -> Vec<String> {
         self.draw();
         let mut hits = self.state.hits.workspaces.iter().collect::<Vec<_>>();
         hits.sort_by_key(|hit| hit.rect.y);
@@ -169,7 +171,7 @@ impl Window {
     }
 
     /// The row of the machine that goes away.
-    fn machine_row(&mut self) -> Option<String> {
+    pub(super) fn machine_row(&mut self) -> Option<String> {
         let frame = self.draw();
         let hits = &self.state.hits.machines;
         let hit = hits.iter().find(|hit| hit.endpoint_id == self.lab)?;
@@ -184,7 +186,7 @@ fn cells(frame: &FrameData, rect: Rect) -> Vec<&CellData> {
         .collect()
 }
 
-fn text(frame: &FrameData, rect: Rect) -> String {
+pub(super) fn text(frame: &FrameData, rect: Rect) -> String {
     let cells = cells(frame, rect);
     let rows = cells.chunks(usize::from(rect.width).max(1));
     rows.map(|row| {
@@ -195,7 +197,7 @@ fn text(frame: &FrameData, rect: Rect) -> String {
     .join("\n")
 }
 
-fn dim(frame: &FrameData, rect: Rect) -> bool {
+pub(super) fn dim(frame: &FrameData, rect: Rect) -> bool {
     let bit = Modifier::DIM.bits();
     let mut written = cells(frame, rect)
         .into_iter()
@@ -204,15 +206,15 @@ fn dim(frame: &FrameData, rect: Rect) -> bool {
 }
 
 /// Whether some cell of `rect` has the lit mark.
-fn lit(window: &Window, frame: &FrameData, rect: Rect) -> bool {
+pub(super) fn lit(window: &Window, frame: &FrameData, rect: Rect) -> bool {
     let accent = crate::protocol::color_to_u32(window.state.config.palette.accent);
     cells(frame, rect).iter().any(|cell| cell.bg == accent)
 }
 
-const PER_HOST: SpacesGroupingConfig = SpacesGroupingConfig::PerHost;
-const MERGED: SpacesGroupingConfig = SpacesGroupingConfig::Merged;
-const SPACES: AgentPanelSortConfig = AgentPanelSortConfig::Spaces;
-const PRIORITY: AgentPanelSortConfig = AgentPanelSortConfig::Priority;
+pub(super) const PER_HOST: SpacesGroupingConfig = SpacesGroupingConfig::PerHost;
+pub(super) const MERGED: SpacesGroupingConfig = SpacesGroupingConfig::Merged;
+pub(super) const SPACES: AgentPanelSortConfig = AgentPanelSortConfig::Spaces;
+pub(super) const PRIORITY: AgentPanelSortConfig = AgentPanelSortConfig::Priority;
 
 /// Every look of the sidebar: grouping, sort, collapsed.
 fn looks() -> Vec<(Config, bool)> {
@@ -443,7 +445,7 @@ fn a_ghost_is_not_counted_and_does_not_move() {
 }
 
 /// What a key does: the pane or space it goes to.
-fn target(window: &mut Window, action: KeybindAction) -> Option<String> {
+pub(super) fn target(window: &mut Window, action: KeybindAction) -> Option<String> {
     let mut outcome = ClientShellInput::default();
     window
         .state
@@ -616,7 +618,7 @@ fn the_order_of_status_and_snapshot_does_not_matter() {
     assert!(lit(&window, &frame, window.agent("asker")));
 }
 
-fn status_of(window: &Window, name: &str) -> AgentStatus {
+pub(super) fn status_of(window: &Window, name: &str) -> AgentStatus {
     let mut endpoints = window.state.endpoints.iter();
     let endpoint = endpoints.find(|endpoint| endpoint.endpoint_id == window.lab);
     let snapshot = endpoint.and_then(|endpoint| endpoint.snapshot.as_deref());

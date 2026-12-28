@@ -249,7 +249,9 @@ impl ClientShellState {
                 },
                 other => other,
             };
-            if self.handle_machine_badge_event(&event, &mut outcome) {
+            if self.handle_machine_badge_event(&event, &mut outcome)
+                || self.handle_pane_note_event(&event, &mut outcome)
+            {
                 continue;
             }
             if let Some(update) = host_theme_update(&event) {
@@ -435,7 +437,10 @@ impl ClientShellState {
                     self.route_key_press(&key, outcome)
                 };
                 self.name_zero_peek_key(lease_key);
-                if let Some(target) = target.as_ref() {
+                if let Some(target) = target
+                    .as_ref()
+                    .filter(|_| !self.pane_note_takes_key(&key, outcome))
+                {
                     self.push_pane_key(target.clone(), key.clone(), outcome);
                 }
                 let resulting_context = self.input_context();

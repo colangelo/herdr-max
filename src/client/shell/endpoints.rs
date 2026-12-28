@@ -24,6 +24,9 @@ pub(crate) struct ClientShellEndpoint {
     pub(crate) agent_view_projection_supported: bool,
     pub(crate) methods: Option<HashSet<String>>,
     pub(super) link: super::ghosts::EndpointLink,
+    /// What the window knew before it started. `None` once the machine sent
+    /// something.
+    pub(super) remembered: Option<super::remembered::Remembered>,
 }
 
 pub(super) struct MachineHit {
@@ -93,6 +96,7 @@ impl ClientShellState {
                 link: previous
                     .map(|endpoint| endpoint.link.clone())
                     .unwrap_or_default(),
+                remembered: previous.and_then(|endpoint| endpoint.remembered.clone()),
             });
         }
 
@@ -182,6 +186,7 @@ impl ClientShellState {
             endpoint.pending_agent_view_projection = None;
             endpoint.agent_view_projection_supported = false;
             endpoint.link = Default::default();
+            endpoint.remembered = None;
         }
     }
 
@@ -877,5 +882,6 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         agent_view_projection_supported: false,
         methods: None,
         link: Default::default(),
+        remembered: None,
     }
 }

@@ -33,6 +33,8 @@ mod host_stats;
 pub(crate) use host_stats::{cpu_sample, load_average, memory_usage, uptime_seconds};
 mod shutdown;
 pub(crate) use shutdown::monitor_host_shutdown;
+mod network;
+pub(crate) use network::NetworkWatch;
 mod power;
 pub(crate) use power::monitor_host_power;
 

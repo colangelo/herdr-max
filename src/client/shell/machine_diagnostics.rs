@@ -85,9 +85,6 @@ impl ClientShellState {
     /// Asks for an immediate connection attempt instead of waiting out the backoff.
     /// Returns false when the machine has no pending reconnect to bring forward.
     pub(super) fn retry_machine(&mut self, id: &ClientEndpointId) -> bool {
-        let ClientEndpointId::Ssh(profile_id) = id else {
-            return false;
-        };
         if !self
             .endpoints
             .iter()
@@ -96,19 +93,37 @@ impl ClientShellState {
             return false;
         }
         // Clear the selected machine's diagnostic or active disconnect notice.
-        let code = machine_diagnostic_code(profile_id);
+        let code = match id {
+            ClientEndpointId::Ssh(profile_id) => Some(machine_diagnostic_code(profile_id)),
+            _ => None,
+        };
         let unavailable = format!("machine-unavailable:{}:", id.storage_key());
         if self.visible_endpoint_notice.as_ref().is_some_and(|notice| {
-            notice.key.code == code || notice.key.code.starts_with(&unavailable)
+            Some(&notice.key.code) == code.as_ref() || notice.key.code.starts_with(&unavailable)
         }) {
             self.visible_endpoint_notice = None;
         }
-        if !self.machine_diagnostics.retry_requests.contains(id) {
-            self.machine_diagnostics.retry_requests.push(id.clone());
-        }
+        self.push_machine_retry(id);
         self.machine_diagnostics.retry_reports.insert(id.clone());
         self.set_endpoint_status(id, ClientEndpointStatus::Connecting);
         true
+    }
+
+    /// As [`retry_machine`](Self::retry_machine), also for Local, whose failure has no
+    /// diagnostic of its own.
+    pub(super) fn retry_open_machine(&mut self) {
+        let id = self.active_endpoint_id.clone();
+        if id.is_local() {
+            self.push_machine_retry(&id);
+        } else {
+            self.retry_machine(&id);
+        }
+    }
+
+    fn push_machine_retry(&mut self, id: &ClientEndpointId) {
+        if !self.machine_diagnostics.retry_requests.contains(id) {
+            self.machine_diagnostics.retry_requests.push(id.clone());
+        }
     }
 
     pub(crate) fn take_machine_retries(&mut self) -> Vec<ClientEndpointId> {

@@ -67,17 +67,22 @@ impl<'a> Machine<'a> {
 }
 
 impl<'a> Lists<'a> {
-    /// The machine at `index`, when it has sent something.
+    /// The machine at `index`, when there is something to list of it.
     pub(super) fn machine(&self, index: usize) -> Option<Machine<'a>> {
         if let Some(shown) = self.shown {
             return Some(Machine::alone(shown));
         }
         let endpoint = &self.endpoints[index];
+        let snapshot = if self.ghosts {
+            endpoint.listed_snapshot()
+        } else {
+            endpoint.snapshot.as_deref()
+        };
         Some(Machine {
             index,
-            snapshot: endpoint.snapshot.as_deref()?,
+            snapshot: snapshot?,
             presence: self.presence(index),
-            times: Some(&endpoint.change_times),
+            times: Some(endpoint.listed_change_times()),
         })
     }
 

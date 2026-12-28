@@ -143,6 +143,8 @@ pub(super) enum ClientMobileTarget {
 #[derive(Default)]
 pub(super) struct ShellHitMap {
     pub(super) pin_markers: Vec<(Rect, ClientEndpointId, crate::api::schema::Method)>,
+    /// The note over the picture of a machine that is away.
+    pub(super) pane_note: Rect,
     /// The floating notification indicator, when chrome draws one; the
     /// bottom-right notification center opens above it.
     pub(super) notification_indicator: Rect,
@@ -1208,6 +1210,8 @@ pub(crate) struct ClientShellState {
     /// When the row of a machine that is away shows something else. `None` while
     /// none is.
     pub(super) ghost_deadline: Option<std::time::Instant>,
+    pub(super) pane_note: Option<super::pane_note::PaneNote>,
+    pub(super) member_file: super::remembered::MemberFile,
     pub(super) selection_repaint_deadline: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
@@ -1435,6 +1439,8 @@ impl ClientShellState {
             resize_focus: None,
             activity_deadline: None,
             ghost_deadline: None,
+            member_file: Default::default(),
+            pane_note: None,
             selection_repaint_deadline: None,
             hits: ShellHitMap::default(),
             endpoints: vec![local_endpoint()],
@@ -1621,6 +1627,7 @@ impl ClientShellState {
             self.mode = ClientShellMode::Terminal;
         }
         self.hits = ShellHitMap::default();
+        self.pane_note = None;
         self.pane_surface = None;
         self.pending_pane_surface = None;
         self.input_leases = ClientInputLeases::default();
@@ -2204,6 +2211,7 @@ impl ClientShellState {
         self.popup_terminal_id = next_popup;
         self.graphics
             .set_scene(std::mem::take(&mut surface.graphics));
+        self.pane_note = None;
         self.pane_surface = Some(surface);
         self.pane_surface_generation = self.active_snapshot_generation;
         self.reconcile_application_scroll_projection();

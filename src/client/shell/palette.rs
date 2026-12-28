@@ -619,7 +619,7 @@ fn render_item(
 }
 
 /// `key label` pairs: the key bold accent, its label dim.
-fn put_key_bar(b: &mut Buffer, row: Rect, pairs: &[(&str, &str)], p: &Palette) {
+pub(super) fn put_key_bar(b: &mut Buffer, row: Rect, pairs: &[(&str, &str)], p: &Palette) {
     let mut x = row.x + 1;
     for (key, label) in pairs {
         for (text, style) in [

@@ -309,10 +309,12 @@ mod move_picker;
 mod navigator_overlays;
 mod notification_center;
 mod palette;
+mod pane_note;
 mod pane_scrollbar;
 mod popup_focus_projection;
 #[cfg(unix)]
 mod quiet_reconnect;
+mod remembered;
 mod search_ranking;
 mod sidebar_search;
 mod space_appearance;

@@ -439,6 +439,7 @@ impl ClientShellState {
             frame.cells[start..start + usize::from(bar.width)].to_vec()
         });
         blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
+        self.dim_old_picture(&mut frame, &[layout.tab_bar, layout.pane_surface]);
         if self.mode != ClientShellMode::Terminal && self.hits.panes.len() > 1 {
             for pane in
                 self.hits.panes.iter().filter(|pane| {
@@ -646,8 +647,14 @@ impl ClientShellState {
             .endpoints
             .iter()
             .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
-            .filter(|endpoint| endpoint.status != ClientEndpointStatus::Online)
-            .map(|endpoint| (endpoint.label.clone(), endpoint.status));
+            .map(|endpoint| {
+                // The note over the pane says it, once it is long enough to be said.
+                let quiet = layout.mobile_header.is_empty()
+                    && (endpoint.presence().looks_online() || self.pane_note_shown());
+                (endpoint, quiet)
+            })
+            .filter(|(endpoint, quiet)| endpoint.status != ClientEndpointStatus::Online && !quiet)
+            .map(|(endpoint, _)| (endpoint.label.clone(), endpoint.status));
         if has_config_diagnostic
             || active_lifecycle.is_some()
             || self.visible_endpoint_notice.is_some()
@@ -811,6 +818,7 @@ impl ClientShellState {
                 ratatui::widgets::Widget::render(block, geometry.outer, &mut composed);
                 frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
                 blit_pane_surface(&mut frame, &popup.frame, geometry.inner);
+                self.dim_old_picture(&mut frame, &[geometry.outer]);
                 self.hits.popup = Some(PaneHit {
                     rect: geometry.outer,
                     inner_rect: geometry.inner,
@@ -824,6 +832,14 @@ impl ClientShellState {
                     pixel_height: popup.pixel_height,
                 });
             }
+        }
+        if self.pane_note_shown() {
+            let mut composed = frame.to_ratatui_buffer()?;
+            if let Some(rect) = self.paint_pane_note(&mut composed, layout.pane_surface) {
+                occlusion.cover(rect);
+                self.hits.pane_note = rect;
+            }
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
         }
         if !layout.mobile_header.is_empty()
             && self.mode == ClientShellMode::Navigate

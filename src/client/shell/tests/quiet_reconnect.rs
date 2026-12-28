@@ -657,6 +657,68 @@ fn a_loss_while_not_dormant_still_shows_the_error() {
     assert_eq!(client.far.received(), before);
 }
 
+/// Fork issue 630: with `ui.ghosts` the same loss shows nothing at first. Keys are
+/// dropped at once, as without it, and never come later. After ten seconds the note
+/// says it, and Enter ends the wait.
+#[test]
+fn a_loss_under_ghosts_is_said_by_the_note_after_ten_seconds() {
+    let mut client = Client::showing_a_saved_machine();
+    let shell = client.state.shell.as_mut().unwrap();
+    shell.config.ghosts = crate::config::GhostsConfig::Away;
+    client.endpoints.fail(
+        &client.remote,
+        io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
+    );
+    client.timer_turn().unwrap();
+    client.state.freeze_presentation();
+    let tick = |client: &mut Client| {
+        let now = client.now();
+        let shell = client.state.shell.as_mut().unwrap();
+        shell.tick_ghosts(now);
+        let supervisors = &client.supervisors;
+        shell.tick_pane_note(now, |id| supervisors.next_try(id));
+        screen_text(&mut client.state)
+    };
+    let before = client.far.received();
+    for _ in 0..9 {
+        client.type_keys("l");
+        let text = tick(&mut client);
+        for said in ["away", "reconnecting", "lost"] {
+            assert!(!text.contains(said), "{said:?} on screen:\n{text}");
+        }
+        assert!(client
+            .state
+            .shell
+            .as_ref()
+            .unwrap()
+            .visible_endpoint_notice
+            .is_none());
+        client.wait(Duration::from_secs(1)).unwrap();
+    }
+    client.wait(Duration::from_secs(1)).unwrap();
+    let text = tick(&mut client);
+    assert!(text.contains("Build is away"), "{text}");
+
+    // Attempts that failed made the wait long.
+    let now = client.now();
+    for _ in 0..8 {
+        client.supervisors.disconnected(&client.remote, 7, now);
+    }
+    assert!(!client
+        .supervisors
+        .reconnects_at_for_test(&client.remote, now));
+    assert!(tick(&mut client).contains("next try in 120s"));
+    client.type_keys("l\n");
+    let shell = client.state.shell.as_mut().unwrap();
+    for id in shell.take_machine_retries() {
+        client.supervisors.retry_now(&id, now);
+    }
+    assert!(client
+        .supervisors
+        .reconnects_at_for_test(&client.remote, now));
+    assert_eq!(client.far.received(), before);
+}
+
 /// A `herdr --remote` client: its only endpoint is Local, a socket its
 /// launcher forwards over ssh.
 fn remote_launcher_client(

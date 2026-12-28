@@ -613,7 +613,7 @@ impl ClientShellState {
             .iter()
             .enumerate()
             .filter(|_| states.any())
-            .filter_map(|(index, endpoint)| Some((index, endpoint.snapshot.as_deref()?)))
+            .filter_map(|(index, endpoint)| Some((index, endpoint.listed_snapshot()?)))
             .flat_map(|(index, snapshot)| {
                 let agents = snapshot.agents.iter();
                 agents
@@ -631,7 +631,7 @@ impl ClientShellState {
         let mut spaces = Vec::new();
         for (index, entry) in self.search_space_entries() {
             let endpoint = &self.endpoints[index];
-            let Some(snapshot) = endpoint.snapshot.as_deref() else {
+            let Some(snapshot) = endpoint.listed_snapshot() else {
                 continue;
             };
             let workspace = &snapshot.workspaces[entry.index];
@@ -676,8 +676,7 @@ impl ClientShellState {
             .enumerate()
             .flat_map(|(index, endpoint)| {
                 endpoint
-                    .snapshot
-                    .as_deref()
+                    .listed_snapshot()
                     .into_iter()
                     .flat_map(move |snapshot| {
                         snapshot.agents.iter().map(move |agent| (index, agent))
@@ -686,7 +685,7 @@ impl ClientShellState {
         let lookups = self
             .endpoints
             .iter()
-            .map(|endpoint| endpoint.snapshot.as_deref().map(Lookup::new))
+            .map(|endpoint| endpoint.listed_snapshot().map(Lookup::new))
             .collect::<Vec<_>>();
         let mut seen = HashSet::new();
         let mut agents = Vec::new();
@@ -695,7 +694,7 @@ impl ClientShellState {
                 continue;
             }
             let endpoint = &self.endpoints[index];
-            let (Some(lookup), Some(snapshot)) = (&lookups[index], endpoint.snapshot.as_deref())
+            let (Some(lookup), Some(snapshot)) = (&lookups[index], endpoint.listed_snapshot())
             else {
                 continue;
             };
@@ -759,8 +758,7 @@ impl ClientShellState {
             .collect::<HashSet<_>>();
         for (endpoint_index, endpoint) in self.endpoints.iter().enumerate() {
             let count = endpoint
-                .snapshot
-                .as_deref()
+                .listed_snapshot()
                 .map_or(0, |snapshot| snapshot.workspaces.len());
             for index in (0..count).filter(|index| !listed.contains(&(endpoint_index, *index))) {
                 entries.push((

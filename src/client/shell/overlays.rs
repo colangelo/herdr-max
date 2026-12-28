@@ -261,7 +261,8 @@ pub(crate) fn render_context_menu(
     })
 }
 
-fn panel(
+/// The frame of every overlay, and the room in it.
+pub(in crate::client::shell) fn panel(
     b: &mut Buffer,
     a: Rect,
     c: ratatui::style::Color,

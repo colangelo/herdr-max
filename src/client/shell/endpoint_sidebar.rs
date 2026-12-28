@@ -75,8 +75,7 @@ pub(super) fn render_collapsed(
                 Row::Workspace { endpoint, entry } => {
                     let endpoint = &state.endpoints[*endpoint];
                     endpoint
-                        .snapshot
-                        .as_deref()
+                        .listed_snapshot()
                         .and_then(|snapshot| snapshot.workspaces.get(entry.index))
                         .is_some_and(|workspace| {
                             target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
@@ -162,7 +161,7 @@ pub(super) fn render_collapsed(
             }
             Row::Workspace { endpoint, entry } => {
                 let endpoint = &state.endpoints[endpoint];
-                let Some(snapshot) = endpoint.snapshot.as_deref() else {
+                let Some(snapshot) = endpoint.listed_snapshot() else {
                     continue;
                 };
                 let workspace = &snapshot.workspaces[entry.index];
@@ -325,7 +324,7 @@ pub(super) fn render_expanded(
         ("spaces", search.spaces().len())
     } else if merged {
         let snapshots = state.endpoints.iter();
-        let snapshots = snapshots.filter_map(|endpoint| endpoint.snapshot.as_deref());
+        let snapshots = snapshots.filter_map(|endpoint| endpoint.listed_snapshot());
         let spaces = snapshots.map(|snapshot| snapshot.workspaces.len());
         ("spaces", spaces.sum())
     } else {
@@ -349,8 +348,7 @@ pub(super) fn render_expanded(
     let any_space_appearance = merged
         && state.endpoints.iter().any(|endpoint| {
             endpoint
-                .snapshot
-                .as_deref()
+                .listed_snapshot()
                 .is_some_and(super::sidebar::has_space_appearance)
         });
     let reserve_space_icon = |snapshot: &crate::protocol::ClientShellSnapshot| {
@@ -375,8 +373,7 @@ pub(super) fn render_expanded(
                 let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                     .unwrap_or(&empty_collapsed_groups);
                 endpoint
-                    .snapshot
-                    .as_deref()
+                    .listed_snapshot()
                     .and_then(|snapshot| {
                         let workspace = snapshot.workspaces.get(entry.index)?;
                         Some(
@@ -429,8 +426,7 @@ pub(super) fn render_expanded(
             Row::Workspace { endpoint, entry } => {
                 let endpoint = &state.endpoints[*endpoint];
                 endpoint
-                    .snapshot
-                    .as_deref()
+                    .listed_snapshot()
                     .and_then(|snapshot| snapshot.workspaces.get(entry.index))
                     .is_some_and(|workspace| {
                         if reveal_navigation {
@@ -477,7 +473,7 @@ pub(super) fn render_expanded(
         .iter()
         .filter(|_| config.color_bars())
         .map(|endpoint| {
-            endpoint.snapshot.as_deref().map(|snapshot| {
+            endpoint.listed_snapshot().map(|snapshot| {
                 super::sidebar_bars::SpaceBarStates::new(
                     snapshot,
                     collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
@@ -493,8 +489,7 @@ pub(super) fn render_expanded(
                 super::sidebar_overflow::item(crate::api::schema::AgentStatus::Unknown, None)
             }
             Row::Workspace { endpoint, entry } => state.endpoints[*endpoint]
-                .snapshot
-                .as_deref()
+                .listed_snapshot()
                 .map(|snapshot| {
                     let workspace = &snapshot.workspaces[entry.index];
                     if state.endpoints[*endpoint].presence().is_away() {
@@ -581,7 +576,7 @@ pub(super) fn render_expanded(
             }
             Row::Workspace { endpoint, entry } => {
                 let endpoint = &state.endpoints[*endpoint];
-                let Some(snapshot) = endpoint.snapshot.as_deref() else {
+                let Some(snapshot) = endpoint.listed_snapshot() else {
                     continue;
                 };
                 let Some(workspace) = snapshot.workspaces.get(entry.index) else {
@@ -800,7 +795,7 @@ fn active_endpoint_label<'a>(state: &'a ShellRenderState<'_>) -> &'a str {
 /// A machine row's text: its name and, once it has sent a snapshot, how many
 /// spaces it has, `▾ Local (13)` (fork issue 259).
 fn endpoint_row_label(marker: &str, endpoint: &ClientShellEndpoint) -> String {
-    match endpoint.snapshot.as_deref() {
+    match endpoint.listed_snapshot() {
         Some(snapshot) => format!(
             " {marker} {} ({})",
             endpoint.label,
