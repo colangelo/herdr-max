@@ -69,7 +69,7 @@ fn names(window: &mut Window) -> Vec<String> {
             .take(18)
             .collect::<String>()
             .replace("🌐 ", "🌐");
-        row.trim_end().to_owned()
+        row.split(" [").next().unwrap_or(&row).to_owned()
     })
     .collect()
 }
@@ -136,7 +136,7 @@ fn the_folded_header_and_the_collapsed_sidebar_have_it() {
         .state
         .toggle_superspaces(&mut ClientShellInput::default());
     let row = header(&mut window).remove(0);
-    assert!(row.replace(' ', "").starts_with("▸🌐site2"), "{row}");
+    assert!(row.replace(' ', "").starts_with("▸🌐site[2]"), "{row}");
     let frame = window.draw();
     let fold = window.state.hits.superspaces.fold;
     assert_eq!(style_of(&frame, fold, "s"), (rgb(GREEN), true));
@@ -295,11 +295,11 @@ fn in_a_narrow_sidebar_the_icon_goes_before_the_name() {
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
-    assert_eq!(line(30), ["🌐", "homepages", "1", "blocked", "4"]);
-    let short = [blocked.as_str(), "1", "4"];
-    // First the note gets short, then the icon goes, then the name.
-    assert_eq!(line(23), [&["🌐", "homepages"][..], &short].concat());
-    let widths = (12..23).rev().map(&mut line).collect::<Vec<_>>();
+    assert_eq!(line(30), ["🌐", "homepages", "[4]", "●", "1"]);
+    let short = ["[4]", blocked.as_str(), "1"];
+    // The name keeps 8 cells before the icon goes, and then gets shorter.
+    assert_eq!(line(24), [&["🌐", "homepages"][..], &short].concat());
+    let widths = (12..24).rev().map(&mut line).collect::<Vec<_>>();
     for row in widths.iter().filter(|row| row[0] == "🌐") {
         assert!(row[1].chars().count() >= 8, "{widths:?}");
     }

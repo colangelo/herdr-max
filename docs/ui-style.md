@@ -70,13 +70,17 @@ Each glyph keeps its colour wherever it appears. Asks pane marks: `☐` open is 
 is green, `!` changed is yellow, `·` closed is dim. Keep the asks glyphs as they are; the asks web
 page and Claude Code's question tool use the same ones. Done items may be struck through and dim
 (todos). Priority bullets (`▲ ● ▼`) keep their colours: shape and colour both carry the priority.
-A scroll hint (`more lines`, `↓ 5 more`) is dim, not yellow.
+A scroll hint (`more lines`, `↓ more (5)`) is dim, not yellow.
 
 ## Colour bars
 
 The look of the bars under `ui.bar_style = "color"`: coloured text and thin rules, no filled chips.
 `"plain"` keeps the dim bars. Origin: `openspec/changes/color-bars` and fork issue 543.
 
+- **Numbers:** a number stands behind its name, in the name's colour, and its brackets say what it counts:
+  `[ ]` agents, `( )` spaces and whatever else a title names (`MACHINES (2)`). When room is short the name is cut,
+  never the number. A glyph with a number and no brackets is how many are in that state. A popup keeps the
+  number with its word at the right of the title (`25 panes`). Origin: fork issue 700.
 - **Section header:** `SPACES (33)     × 1 ◐ 2 · 4 □ 19 ✓ 7`. The name and the count are bold,
   `accent` for spaces and machines and `mauve` for agents. The row under it holds a full line in the
   name's colour, `⎺` (U+23BA), which sits close to the header.
@@ -85,7 +89,8 @@ The look of the bars under `ui.bar_style = "color"`: coloured text and thin rule
   glyph and number in the state's colour; idle is dim and not bold. Leave a zero out.
 - **Narrow:** the blank shrinks to one cell, then the counts go from the right, idle first. The name
   and the sort label go last. An optional label (the host name) goes before any count.
-- **Edge row:** `↓ 15 more  ◐ 1 □ 4`, the text dim, then the same counts. Pin arrows keep their colours.
+- **Edge row:** `↓ more (15)  ◐ 1 □ 4`, the text dim, then the same counts. Pin arrows keep their colours. It counts
+  what is out of sight: the agents behind a closed line too, and no row of a machine.
 - **Buttons:** what adds something is bold `green` (`+ new`, the `+` of the tabs), what opens or
   collapses something is `accent` (`menu`, `«`), and the detail next to it (`on build`) is dim.
 - **Tabs:** the active tab has the icon and the colour of its space, in bold and without a fill, or
@@ -103,8 +108,8 @@ The look of the bars under `ui.bar_style = "color"`: coloured text and thin rule
 The last line of the agent panel under `ui.agent_panel_fold_idle`. Origin: `openspec/changes/fold-idle-agents`
 and fork issue 631.
 
-- `▸ 31 idle` closed, `▾ 31 idle` open with the idle rows under it. All of it is bold `text`, inset like the
-  rows; `2 stopped` looks the same. In the collapsed sidebar it is `▸31`.
+- `▸ idle [31]` closed, `▾ idle [31]` open with the idle rows under it. All of it is bold `text`, inset like the
+  rows; `stopped [2]` looks the same. In the collapsed sidebar it is `▸31`.
 - The whole row takes the click.
 
 ## Ghosts
@@ -136,20 +141,20 @@ The header above the spaces under `ui.superspaces`. Same origin as the ghosts.
 
 - The title ` ▾ superspaces (3)` is bold `red`, and so is the chosen line: the section has a colour of its own.
   One line each follows, then a blank row. `all` is always the first line.
-- **A line:** ` › website        2 blocked  4`. The name is `red`, the number of agents dim and right-aligned.
+- **A line:** ` › website [4]        × 2`. The name and the number of agents are `red`.
   What waits is bold in the colour of the blocked state; `3 away` is dim.
 - **Chosen:** `›` and the name in bold `red`, on the background of an active row.
-- **The open pane** is elsewhere: a dim `◆` in front of the lines that hold it.
-- **Folded:** ` ▸ website 4`, in `red`, with `2 blocked elsewhere` at the right end, or `+2 blocked` or `+2` when
-  the row is narrow.
+- **The open pane** is in another one: a dim `◆` in front of the lines that hold it.
+- **Folded:** ` ▸ website [4]`, in `red`, with `× 2 elsewhere` at the right end, or `× 2` when that would cut the
+  name. Nothing else: the lists show whether they have the open pane.
 - **Collapsed sidebar:** `›w` in `red`, only while a superspace filters the lists.
 - The whole row takes the click.
 - **`+ machine`** at the right end of the open title is bold `green`, as `+ new`, and takes its own click. It is not there without a
   blank cell before it, in the folded line, and while a search filters the lists.
 - **Colour and icon** (`color`, `icon`, or the right-click menu): the name, the icon before it, `›` and the folded line
   have that colour in place of `red`; the title does not. Chosen is still bold, with `›` and the background. If one line
-  has an icon, all names start after the widest one. In a narrow row first the note gets short, then the icon goes, then
-  the name gets shorter than 8 cells. Collapsed: the icon in place of the letter, if the blocked icon has room too.
+  has an icon, all names start after the widest one. In a narrow row first the note gets short, then the name, then
+  the icon goes, and then the name gets shorter than 8 cells. Collapsed: the icon in place of the letter, if the blocked icon has room too.
 - **While a search filters the lists** the header has only the superspaces that match, open even when it is folded, and is
   not there without any. The selected one has the background of a selected result.
 - **Picker** (`keys.superspace_picker`): the box, the search row and the key bar of the command palette, 64 columns wide.

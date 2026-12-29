@@ -20,7 +20,7 @@
 |                                   │                                                                |
 | new · Local                   menu│                                                                |
 |───────────────────────────────────│                                                                |
-| agents (2)                 grouped│                                                                |
+| agents [2]                 grouped│                                                                |
 |                                   │                                                                |
 | ○ Local · website                 │                                                                |
 |   website                         │                                                                |

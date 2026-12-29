@@ -19,7 +19,7 @@
 |                                   │                                                                |
 | new · Local                   menu│                                                                |
 |───────────────────────────────────│                                                                |
-| agents (7)                priority│                                                                |
+| agents [7]                priority│                                                                |
 |                                   │                                                                |
 | ● Local · notes                   │                                                                |
 |   notes                           │                                                                |

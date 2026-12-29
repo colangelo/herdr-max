@@ -8,6 +8,7 @@ use ratatui::{
 };
 
 use super::render::{display_width, put_text};
+use super::sidebar_chrome::Counted;
 use super::state_presentation::Background;
 use super::*;
 use crate::api::schema::AgentStatus;
@@ -84,9 +85,18 @@ pub(super) struct StateCounts([usize; BarState::ALL.len()]);
 
 impl FromIterator<Option<BarState>> for StateCounts {
     fn from_iter<I: IntoIterator<Item = Option<BarState>>>(states: I) -> Self {
+        states.into_iter().map(|state| (state, 1)).collect()
+    }
+}
+
+/// Each state with how many rows have it.
+impl FromIterator<(Option<BarState>, usize)> for StateCounts {
+    fn from_iter<I: IntoIterator<Item = (Option<BarState>, usize)>>(states: I) -> Self {
         let mut counts = Self::default();
-        for state in states.into_iter().flatten() {
-            counts.0[state as usize] += 1;
+        for (state, count) in states {
+            if let Some(state) = state {
+                counts.0[state as usize] += count;
+            }
         }
         counts
     }
@@ -226,7 +236,7 @@ pub(super) fn draw_header(
     buffer: &mut Buffer,
     area: Rect,
     name: (&str, Color),
-    count: usize,
+    (count, counted): (usize, Counted),
     states: &StateCounts,
     end: Option<HeaderEnd<'_>>,
     config: &ClientShellConfig,
@@ -235,7 +245,7 @@ pub(super) fn draw_header(
         return HeaderRects::default();
     }
     let (name, color) = name;
-    let label = super::sidebar_chrome::header_label(config, name, count);
+    let label = super::sidebar_chrome::header_label(config, name, count, counted);
     let name_width = display_width(&label);
     let room = area.width.saturating_sub(name_width + 1);
     let end = end.filter(|end| {

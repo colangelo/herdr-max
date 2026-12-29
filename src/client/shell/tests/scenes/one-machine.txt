@@ -14,7 +14,7 @@
 |                                   │                                                                |
 | new                           menu│                                                                |
 |───────────────────────────────────│                                                                |
-| agents (2)                 grouped│                                                                |
+| agents [2]                 grouped│                                                                |
 |                                   │                                                                |
 | ○ website                         │                                                                |
 |   website                         │                                                                |

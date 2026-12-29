@@ -13,7 +13,7 @@ With `ui.agent_panel_fold_idle` on, the agent panel SHALL replace the agents tha
 #### Scenario: Many idle agents
 
 - **WHEN** the setting is on and the panel has 31 idle agents and 4 working ones
-- **THEN** it shows the 4 working agents and a last line `▸ 31 idle`, and its header counts 35
+- **THEN** it shows the 4 working agents and a last line `▸ idle [31]`, and its header counts 35
 
 #### Scenario: Collapsed sidebar
 
@@ -40,8 +40,8 @@ A click on the line and the key action `toggle_idle_agents` SHALL open and close
 
 #### Scenario: A click
 
-- **WHEN** the user clicks `▸ 31 idle`
-- **THEN** the line reads `▾ 31 idle` and the idle agents show under it
+- **WHEN** the user clicks `▸ idle [31]`
+- **THEN** the line reads `▾ idle [31]` and the idle agents show under it
 
 #### Scenario: Restart
 

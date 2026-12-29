@@ -19,7 +19,7 @@
 |     main                          │                                                                |
 | new · Local                   menu│                                                                |
 |───────────────────────────────────│                                                                |
-| agents (7)                 grouped│                                                                |
+| agents [7]                 grouped│                                                                |
 |                                   │                                                                |
 | ○ Local · website                 │                                                                |
 |   website                         │                                                                |

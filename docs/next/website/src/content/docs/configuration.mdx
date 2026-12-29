@@ -439,6 +439,8 @@ Set `tab_bar_position = "bottom"` under `[ui]` to place the desktop tab row belo
 
 ### Hidden rows
 
+A number in the sidebar stands behind its name, and its brackets say what it counts: `( )` spaces, as in `SPACES (53)`, and `[ ]` agents, as in `AGENTS [55]`. An icon with a number is how many are in that state.
+
 When the Spaces list or the Agents panel has more rows than fit, `sidebar_overflow` says what is scrolled out of view:
 
 ```toml
@@ -446,7 +448,7 @@ When the Spaces list or the Agents panel has more rows than fit, `sidebar_overfl
 sidebar_overflow = "both"   # "both" (default), "rows", "fog", or "off"
 ```
 
-- `rows` puts a dim summary row at each edge that has rows hidden past it: `↑ 2 pinned · 3 more` at the top, with an arrow in the colour of each hidden pin, and `↓ 5 more · ● 1 blocked` at the bottom, with the dot in the colour of the most urgent hidden state (a blocked or finished agent). Click the row to scroll a page toward it. The row takes one row of the list only while rows are hidden on that side, so a list that fits has none.
+- `rows` puts a dim summary row at each edge that has rows hidden past it: `↑ pinned (2) · more (3)` at the top, with an arrow in the colour of each hidden pin, and `↓ more (5) · ● 1 blocked` at the bottom, with the dot in the colour of the most urgent hidden state (a blocked or finished agent). Click the row to scroll a page toward it. The row takes one row of the list only while rows are hidden on that side, so a list that fits has none.
 - `fog` lifts the background of the two rows next to an edge with hidden rows, the nearest by about 17% and the next by about 7%, from the sidebar background (the terminal's own background when the sidebar has none of its own) toward the text colour. The text colour does not change, so contrast drops without dimming the text. When a hidden row is blocked or finished, the lift takes a faint tint of that state. The focused or selected row is never fogged.
 - `sidebar_fog = [17, 7]` sets the lift per row, nearest first, in percent of the way from the background to the text colour: 0 to 2 entries, each 0 to 60, and 0 (or a missing entry) means no fog on that row. `sidebar_fog_tint = 70` sets how much of the hidden state's colour the fog takes, 0 to 100 (0 keeps it neutral). An out-of-range value is clamped and reported. The background it lifts from is the sidebar's own, else the host terminal's, else the theme's panel background.
 - `sidebar_fog_style = "lift"` picks how the fog shows: `lift` (the default) is the lighter background above, `dim` leaves the background and fades the text of those rows toward it instead (as a plain colour change, not the terminal's dim attribute; the strength is `sidebar_fade`), and `both` does both. An unknown value is reported and uses `lift`. `sidebar_fade = [85, 55]` sets how far the text moves toward the fog base for `dim` and `both`, nearest row first, in percent: 0 to 2 entries, each 0 to 95 (clamped and reported), 0 or a missing entry means no fade on that row. At 85 the nearest row is almost the background colour.
@@ -464,7 +466,7 @@ agent_panel_fold_idle = true   # false (default)
 toggle_idle_agents = "prefix+y"   # unset by default
 ```
 
-- The line reads `▸ 31 idle`. Click it, or press `keys.toggle_idle_agents`, to show the idle agents under it (`▾ 31 idle`), and again to fold them. The client remembers which one it was, also after a restart.
+- The line reads `▸ idle [31]`. Click it, or press `keys.toggle_idle_agents`, to show the idle agents under it (`▾ idle [31]`), and again to fold them. The client remembers which one it was, also after a restart.
 - An agent stays out of the fold while it is focused, pinned, blocked, working, done and not looked at yet, or idle with work it launched still running. It leaves the fold as soon as its state changes. The agents of a machine that is not online are not folded.
 - The numbers, `focus_agent`, `previous_agent` and `next_agent` count only the rows on screen, so they skip folded agents. The header still counts every agent.
 - A [sidebar search](/docs/keyboard/#sidebar-search) also finds folded agents, and the switcher on a narrow screen shows them all.
@@ -495,7 +497,7 @@ bar_style = "color"   # "plain" (default) or "color"
 ```
 
 - With `color`, a section header counts its rows by state: `SPACES (33)     × 1 ◐ 2 ■ 4 □ 19 ✓ 7`. The counts are, in this order, blocked, working, held by background work, done, and idle, each with its glyph and colour from `[ui.state_symbols]`, `[ui.state_colors]` and `status_indicators`. A state without rows is left out, and so is a row without a known state, for example a space with no agent. When the header is too narrow, idle goes first, then done, then background. Click the sort label at the right end of the Agents header to change the sort.
-- An edge row of `sidebar_overflow` counts every hidden state in the same way, `↓ 15 more  ◐ 1 □ 4`, instead of only the most urgent one.
+- An edge row of `sidebar_overflow` counts every hidden state in the same way, `↓ more (15)  ◐ 1 □ 4`, instead of only the most urgent one.
 - The row under the Spaces list reads `+ new` and `menu`, with a menu icon that needs a [Nerd Font](https://www.nerdfonts.com). With more than one machine, `+ new on build` names the machine that gets the space. A green line under it closes the list.
 - The active tab takes the icon and the colour of its space.
 - The work, todo and notification counters use icons instead of letters.
@@ -906,7 +908,7 @@ A connection that Herdr lets sleep because nobody uses the window is not lost, s
 
 **After a restart** of the window or of your computer, a saved machine that does not answer is still there: after ten seconds its last known rows show as away, with the time since it was last seen, such as `away 3h`. A click on one tries the machine now. For this Herdr keeps a file in its state directory with the names, folders, states and ids of the spaces and agents of your other machines, readable only by you. It holds nothing from the screen, no terminal titles and no custom tokens. It is written at most every 30 seconds, only when something changed, and when the window closes. With `"off"` it is neither read nor written.
 
-`"all"` does the same, and also keeps agents that stopped, on any machine and in a window on one machine too. When the program of an agent ends or is killed, its row goes to the end of the agents list into one line, `▸ 2 stopped`. A click opens the line: `stopped 3m`, the last one first.
+`"all"` does the same, and also keeps agents that stopped, on any machine and in a window on one machine too. When the program of an agent ends or is killed, its row goes to the end of the agents list into one line, `▸ stopped [2]`. A click opens the line: `stopped 3m`, the last one first.
 
 - **Which ones.** An agent with a name of its own or a pin that ran for at least ten minutes. A name that is only its terminal title does not count. Herdr goes by when a window saw the agent first, or by its last change if that was before.
 - **When.** After ten seconds, and after one minute when the Herdr server on that machine started again, because agents come back one by one then. The agents of a machine that is away stay away; Herdr looks again when it is back.
@@ -941,16 +943,16 @@ They show above the spaces, with `all` first:
 
 ```text
  ▾ superspaces (2)   + machine
- ◆ all             1 blocked  9
-   laptop          1 blocked  5
- › website                    4
+ ◆ all [9]               × 1
+   laptop [5]            × 1
+ › website [4]
 ```
 
 - **Click a line** to choose it. `›` marks the chosen one. The spaces and agents lists, their numbers and the keys for the next, the previous and a numbered space or agent then have only what it holds. With one group of spaces per machine, a machine that it leaves empty has no row. The space with [number 0](#sidebar-row-layouts) stays on top of every superspace.
 - **It is only a filter.** It starts, stops, moves and focuses nothing. The open pane stays open; while the chosen superspace does not hold it, `◆` marks the ones that do. Notifications, scripts and the API do not change. An agent can be in several superspaces.
-- **The numbers** on a line are how many agents it holds on all machines, and how many of them are blocked. If none is, it says how many are `away`, on a machine that does not answer. Agents that [stopped](#machines-that-are-away) follow the same rules but are not counted.
+- **The number** behind the name is how many agents it holds on all machines. The blocked icon at the right end has how many of them are blocked. If none is, the line says how many are `away`, on a machine that does not answer. A long name is cut, its number never is. Agents that [stopped](#machines-that-are-away) follow the same rules but are not counted.
 - **Double-click a line** to choose it and fold the header, so that only this one shows. A click on it opens the list again.
-- **Click the title** to fold the header into one line with the chosen name. That line still says how many agents are blocked outside of the chosen superspace. With many superspaces the header takes a third of the sidebar, and its last line, `↓ 4 more`, turns the page.
+- **Click the title** to fold the header into one line with the chosen name. That line still says how many agents are blocked outside of the chosen superspace. With many superspaces the header takes a third of the sidebar, and its last line, `↓ more (4)`, turns the page.
 - **Click `+ machine`** to [add another computer](/docs/connecting-machines/#in-the-window) to this window. The menu at the bottom of the sidebar and `keys.add_machine` do the same.
 - **The collapsed sidebar** has one row for it while a superspace filters its lists: `›` with the first letter, and the blocked icon when somebody outside of it is blocked. A click opens the sidebar. The switcher on a narrow screen always lists everything, and so does the [sidebar search](#sidebar-search), which also finds superspaces by name.
 - **Keys** are unset by default, see [Superspaces](/docs/keyboard/#superspaces). A key also goes to the pane you last had open in the superspace; a click on a line does not move you.

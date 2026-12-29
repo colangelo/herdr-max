@@ -998,7 +998,7 @@ fn agents_header_counts_agents_and_shows_pane_labels_only_while_held() {
         .map(|cell| cell.symbol.as_str())
         .collect();
     assert!(
-        text.to_lowercase().contains(" agents (1)"),
+        text.to_lowercase().contains(" agents [1]"),
         "header must carry the agent count: {text}"
     );
     let header = state.hits.agent_header;
@@ -1036,7 +1036,12 @@ fn section_header_labels_carry_their_count_in_both_styles() {
     let mut config = ClientShellConfig::from_config(&Config::default());
     config.sidebar_style = crate::config::SidebarStyleConfig::Editorial;
     assert_eq!(
-        super::sidebar_chrome::header_label(&config, "machines", 2),
+        super::sidebar_chrome::header_label(
+            &config,
+            "machines",
+            2,
+            super::sidebar_chrome::Counted::Others
+        ),
         " MACHINES (2)"
     );
     assert!(!super::sidebar_chrome::header_style(&config)
@@ -1044,8 +1049,13 @@ fn section_header_labels_carry_their_count_in_both_styles() {
         .contains(ratatui::style::Modifier::DIM));
     config.sidebar_style = crate::config::SidebarStyleConfig::Default;
     assert_eq!(
-        super::sidebar_chrome::header_label(&config, "agents", 16),
-        " agents (16)"
+        super::sidebar_chrome::header_label(
+            &config,
+            "agents",
+            16,
+            super::sidebar_chrome::Counted::Agents
+        ),
+        " agents [16]"
     );
 }
 

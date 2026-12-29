@@ -210,15 +210,15 @@ fn idle_agents_are_one_last_line_that_a_click_opens_and_closes() {
         ),
     ] {
         let mut state = one(sort);
-        let closed = [shown.as_slice(), &["▸ 2 idle"]].concat();
+        let closed = [shown.as_slice(), &["▸ idle [2]"]].concat();
         assert_eq!(panel(&mut state), closed, "{sort:?}");
-        assert!(header(&mut state).contains("agents (8)"));
+        assert!(header(&mut state).contains("agents [8]"));
 
         let outcome = click_line(&mut state);
         assert!(outcome.repaint && outcome.actions.is_empty());
-        let open = [shown.as_slice(), &["▾ 2 idle"], &idle].concat();
+        let open = [shown.as_slice(), &["▾ idle [2]"], &idle].concat();
         assert_eq!(panel(&mut state), open, "{sort:?}");
-        assert!(header(&mut state).contains("agents (8)"));
+        assert!(header(&mut state).contains("agents [8]"));
 
         click_line(&mut state);
         assert_eq!(panel(&mut state), closed, "{sort:?}");
@@ -242,10 +242,29 @@ fn the_line_is_bright_and_the_coloured_header_counts_what_it_hides() {
         crate::protocol::color_to_u32(state.config.palette.text)
     );
     let header = header(&mut state);
-    assert!(header.contains("agents (8)"), "{header}");
+    assert!(header.contains("agents [8]"), "{header}");
     // `tester`, `reviewer` and `pinned`; `served` counts as background work.
     let idle = state.config.state_icon(AgentStatus::Idle);
     assert!(header.contains(&format!("{idle} 3")), "{header}");
+}
+
+/// The number of the edge row and the rows in view add up to the title, also when the
+/// closed line is out of view (fork issue 700).
+#[test]
+fn a_closed_line_out_of_view_counts_as_the_agents_behind_it() {
+    let mut config = config(SPACES);
+    config.ui.bar_style = BarStyleConfig::Color;
+    let (mut state, _) = state_of(&config);
+    let frame = state.compose(COLS, 24).expect("frame").frame;
+    assert!(state.hits.idle_agents.is_empty(), "the line is out of view");
+    let edges = state.hits.overflow_edges.iter();
+    let edge = edges.filter(|(_, agents, above, _)| *agents && !above);
+    let edge = edge.map(|(rect, ..)| *rect).next().expect("edge row");
+    let edge = &frame_rows(&frame)[usize::from(edge.y)];
+    let hidden = AGENTS.len() - agent_rects(&state).len();
+    assert!(edge.contains(&format!("↓ more [{hidden}]")), "{edge}");
+    let idle = state.config.state_icon(AgentStatus::Idle);
+    assert!(edge.contains(&format!("{idle} 2")), "{edge}");
 }
 
 #[test]
@@ -263,10 +282,10 @@ fn several_machines_fold_into_one_line_and_an_offline_one_stays_out() {
             "finished",
             "unknown",
             "far-writer",
-            "▸ 4 idle"
+            "▸ idle [4]"
         ]
     );
-    assert!(header(&mut state).contains("agents (11)"));
+    assert!(header(&mut state).contains("agents [11]"));
 
     state.set_endpoint_status(&remote, ClientEndpointStatus::Reconnecting);
     assert_eq!(
@@ -281,10 +300,10 @@ fn several_machines_fold_into_one_line_and_an_offline_one_stays_out() {
             "far-idle",
             "far-focused",
             "far-writer",
-            "▸ 2 idle"
+            "▸ idle [2]"
         ]
     );
-    assert!(header(&mut state).contains("agents (11)"));
+    assert!(header(&mut state).contains("agents [11]"));
 }
 
 #[test]
@@ -403,14 +422,14 @@ fn an_agent_leaves_the_fold_when_it_is_focused_or_changes_state() {
     state.set_snapshot(Box::new(snapshot.clone()));
     let rows = panel(&mut state);
     assert!(rows.contains(&"tester".to_owned()), "{rows:?}");
-    assert_eq!(rows.last().map(String::as_str), Some("▸ 1 idle"));
+    assert_eq!(rows.last().map(String::as_str), Some("▸ idle [1]"));
 
     // Without its focus it is back in the fold.
     focus(&mut snapshot, "writer");
     state.set_snapshot(Box::new(snapshot.clone()));
     let rows = panel(&mut state);
     assert!(!rows.contains(&"tester".to_owned()), "{rows:?}");
-    assert_eq!(rows.last().map(String::as_str), Some("▸ 2 idle"));
+    assert_eq!(rows.last().map(String::as_str), Some("▸ idle [2]"));
 
     set_status(&mut snapshot, "tester", AgentStatus::Working);
     set_status(&mut snapshot, "reviewer", AgentStatus::Blocked);
@@ -453,9 +472,9 @@ fn a_search_looks_inside_the_fold() {
         assert_eq!(
             panel(&mut state).last().map(String::as_str),
             Some(if machines == 1 {
-                "▸ 2 idle"
+                "▸ idle [2]"
             } else {
-                "▸ 4 idle"
+                "▸ idle [4]"
             })
         );
         state.handle_input_bytes(b"tester");

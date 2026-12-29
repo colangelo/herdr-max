@@ -301,9 +301,9 @@ fn a_line_says_how_many_agents_there_are_and_who_waits() {
         header(&mut window),
         [
             " ▾ superspaces (2)        + machine",
-            " › all                 1 blocked  7",
-            "   site                           2",
-            "   lab                 1 blocked  4",
+            " › all [7]                      ● 1",
+            "   site [2]",
+            "   lab [4]                      ● 1",
         ]
     );
     // The open pane is not in this one.
@@ -312,9 +312,9 @@ fn a_line_says_how_many_agents_there_are_and_who_waits() {
         header(&mut window),
         [
             " ▾ superspaces (2)        + machine",
-            " ◆ all                 1 blocked  7",
-            " › site                           2",
-            "   lab                 1 blocked  4",
+            " ◆ all [7]                      ● 1",
+            " › site [2]",
+            "   lab [4]                      ● 1",
         ]
     );
     // What was true of an agent that is away says nothing about now.
@@ -323,9 +323,9 @@ fn a_line_says_how_many_agents_there_are_and_who_waits() {
     assert_eq!(
         header(&mut window)[1..],
         [
-            " ◆ all                    4 away  7",
-            " › site                   1 away  2",
-            "   lab                    4 away  4",
+            " ◆ all [7]                   4 away",
+            " › site [2]                  1 away",
+            "   lab [4]                   4 away",
         ]
     );
     assert_eq!(window.agent_names(), ["writer", "builder"]);
@@ -341,25 +341,45 @@ fn the_folded_header_shows_who_waits_elsewhere() {
     window
         .state
         .toggle_superspaces(&mut ClientShellInput::default());
-    assert_eq!(header(&mut window), [" ▸ all 7"]);
+    assert_eq!(header(&mut window), [" ▸ all [7]"]);
     choose(&mut window, "site");
-    assert_eq!(header(&mut window), [" ▸ site 2       1 blocked elsewhere"]);
+    assert_eq!(header(&mut window), [" ▸ site [2]           ● 1 elsewhere"]);
     let mut snapshot = there();
     snapshot.revision += 1;
     snapshot.agents[0].agent_status = AgentStatus::Working;
     window.back(snapshot);
-    assert_eq!(header(&mut window), [" ▸ site 2     ◆ open pane elsewhere"]);
+    assert_eq!(header(&mut window), [" ▸ site [2]"]);
     choose(&mut window, "lab");
-    assert_eq!(header(&mut window), [" ▸ lab 4      ◆ open pane elsewhere"]);
+    assert_eq!(header(&mut window), [" ▸ lab [4]"]);
     // It keeps the number in a narrow sidebar.
     choose(&mut window, "site");
     let mut snapshot = there();
     snapshot.revision += 2;
     window.back(snapshot);
     window.state.sidebar_width = 26;
-    assert_eq!(header(&mut window), [" ▸ site 2      +1 blocked"]);
+    assert_eq!(header(&mut window), [" ▸ site [2] ● 1 elsewhere"]);
     window.state.sidebar_width = 18;
-    assert_eq!(header(&mut window), [" ▸ site 2      +1"]);
+    assert_eq!(header(&mut window), [" ▸ site [2]   ● 1"]);
+}
+
+/// The name goes first, and its number never (fork issue 700).
+#[test]
+fn a_long_name_is_cut_before_its_number() {
+    let long = TABLES.replace("\"site\"", "\"a very long name of a project\"");
+    let mut window = window(&with(sidebar(PER_HOST, SPACES), &long));
+    choose(&mut window, "a very long name of a project");
+    window.state.sidebar_width = 30;
+    let open = header(&mut window);
+    assert!(open[2].starts_with(" › a very long name"), "{open:?}");
+    assert!(open[2].ends_with("… [2]"), "{open:?}");
+    window
+        .state
+        .toggle_superspaces(&mut ClientShellInput::default());
+    for (width, name) in [(30, "… [2]"), (22, "… [2]"), (18, "… [2]")] {
+        window.state.sidebar_width = width;
+        let row = header(&mut window).remove(0);
+        assert!(row.contains(name) && row.contains("● 1"), "{width}: {row}");
+    }
 }
 
 #[test]
@@ -400,7 +420,7 @@ fn an_agent_joins_and_leaves_by_itself() {
     assert_eq!(window.agent_names(), ["writer", "asker", "helper"]);
     assert_eq!(
         header(&mut window)[2],
-        " › site                1 blocked  3"
+        " › site [3]                     ● 1"
     );
 }
 
@@ -603,10 +623,10 @@ fn many_superspaces_come_in_pages() {
         let places = places.map(Some);
         std::iter::once(None).chain(places).collect::<Vec<_>>()
     };
-    assert_eq!(draw(&mut window), (page(0..8), "   ↓ 4 more".to_owned()));
+    assert_eq!(draw(&mut window), (page(0..8), "   ↓ more (4)".to_owned()));
     let more = window.state.hits.superspaces.more.expect("more").0;
     click(&mut window, more);
-    assert_eq!(draw(&mut window), (page(8..12), "   ↓ 8 more".to_owned()));
+    assert_eq!(draw(&mut window), (page(8..12), "   ↓ more (8)".to_owned()));
     let more = window.state.hits.superspaces.more.expect("more").0;
     click(&mut window, more);
     assert_eq!(draw(&mut window).0, page(0..8));
@@ -645,10 +665,7 @@ fn without_a_table_there_is_one_for_each_machine() {
         rows.map(|row| row[4..].split(' ').next().unwrap_or("").to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        header(&mut window)[2],
-        "   Local                          2"
-    );
+    assert_eq!(header(&mut window)[2], "   Local [2]");
     assert_eq!(names(&mut window).len(), 4);
     choose(&mut window, "Lab");
     assert_eq!(window.agent_names().len(), 4);
@@ -716,4 +733,7 @@ fn a_group_of_worktrees_keeps_its_head() {
         .state
         .toggle_collapsed_group(&id, "/work/site/.git".into());
     assert_eq!(window.space_names(), ["main"]);
+    // The title has the hidden one too, as it does for `all`.
+    let rows = frame_rows(&window.draw());
+    assert!(rows.iter().any(|row| row.contains("Lab (2)")), "{rows:#?}");
 }

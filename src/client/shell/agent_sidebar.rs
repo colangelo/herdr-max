@@ -11,6 +11,8 @@ use ratatui::{
 use super::agent_fold::{FoldLine, Folded, PanelRows};
 use super::ghosts::Presence;
 use super::list_order::{Lists, Machine};
+use super::sidebar_bars::BarState;
+use super::sidebar_chrome::Counted;
 use super::state_presentation::Background;
 use super::*;
 
@@ -60,7 +62,10 @@ pub(super) fn agent_edge_item(
 ) -> super::sidebar_overflow::EdgeItem {
     if row.away.is_some() {
         let unknown = crate::api::schema::AgentStatus::Unknown;
-        return super::sidebar_overflow::item(unknown, row.pin_rank);
+        return super::sidebar_overflow::EdgeItem {
+            stands_for: usize::from(row.presence != Presence::Stopped),
+            ..super::sidebar_overflow::item(unknown, row.pin_rank)
+        };
     }
     let mut item = super::sidebar_overflow::item(row.status, row.pin_rank);
     item.bar = row.bar_state();
@@ -215,7 +220,7 @@ fn render_agent_panel_header(
             buffer,
             Rect::new(area.x, area.y + 1, area.width, area.height - 1),
             ("agents", config.palette.mauve),
-            counts.total,
+            (counts.total, Counted::Agents),
             &counts.states,
             Some(super::sidebar_bars::HeaderEnd {
                 text: sort_label,
@@ -249,7 +254,8 @@ fn render_agent_panel_header(
     if area.height < 2 {
         return false;
     }
-    let label = super::sidebar_chrome::header_label(config, "agents", counts.total);
+    let label =
+        super::sidebar_chrome::header_label(config, "agents", counts.total, Counted::Agents);
     put_text(
         buffer,
         area.x,
@@ -399,11 +405,19 @@ fn render_agent_list<T>(
             PanelEntry::Agent(row) => edge_item(row),
             PanelEntry::Line(line) => {
                 use crate::api::schema::AgentStatus;
-                let status = match line.kind {
-                    Folded::Idle => AgentStatus::Idle,
-                    Folded::Stopped => AgentStatus::Unknown,
+                // A closed line hides its agents with it. Stopped ones are in no count.
+                let (status, bar, stands_for) = match line.kind {
+                    Folded::Idle if !line.open => {
+                        (AgentStatus::Idle, Some(BarState::Idle), line.count)
+                    }
+                    Folded::Idle => (AgentStatus::Idle, None, 0),
+                    Folded::Stopped => (AgentStatus::Unknown, None, 0),
                 };
-                super::sidebar_overflow::item(status, None)
+                super::sidebar_overflow::EdgeItem {
+                    bar,
+                    stands_for,
+                    ..super::sidebar_overflow::item(status, None)
+                }
             }
         })
         .collect::<Vec<_>>();

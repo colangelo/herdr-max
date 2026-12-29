@@ -419,7 +419,7 @@ fn a_ghost_is_not_counted_and_does_not_move() {
     assert_eq!(counts(&mut window), online);
     window.wait(secs(1));
     let away = counts(&mut window);
-    assert!(away[1].contains("agents (7)"), "{away:?}");
+    assert!(away[1].contains("agents [7]"), "{away:?}");
     for header in &away {
         assert!(!header.contains(&blocked), "{header}");
         assert!(header.contains(&working(&window, 1)), "{header}");

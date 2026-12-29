@@ -4,16 +4,16 @@
 |   main                           ▕│                                                                |
 | ⣾ Local · reviewer               ▕│                                                                |
 |   main                           ▕│                                                                |
-| ↓ 6 more · ● 2 blocked           ▕│                                                                |
+| ↓ more (5) · ● 2 blocked         ▕│                                                                |
 | new · Local                   menu│                                                                |
 |───────────────────────────────────│                                                                |
-| agents (7)                 grouped│                                                                |
+| agents [7]                 grouped│                                                                |
 |                                   │                                                                |
 | ○ Local · website                ▕│                                                                |
 |   website                        ▕│                                                                |
 | ⢲ Local · reviewer               ▕│                                                                |
 |   reviewer                       ▕│                                                                |
-| ↓ 5 more · ● 2 blocked           «│                                                                |
+| ↓ more [5] · ● 2 blocked         «│                                                                |
 
 |AAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBCDDDEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE|
 |BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
@@ -21,7 +21,7 @@
 |FFFIIIIFFFFFFFFFFFFFFFFFFFFFFFFFFFCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
 |LMNNNNNNNNNOPQRRRRRLLLLLLLLLLLLLLLCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
 |LLLNNNNLLLLLLLLLLLLLLLLLLLLLLLLLLLCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BKKKKKKKKKKKSKKKKKKKKKKBBBBBBBBBBBCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BKKKKKKKKKKKKKSKKKKKKKKKKBBBBBBBBBCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
 |KKKKKKKKKKKKBBBBBBBBBBBBBBBBBBBKKKKCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
 |CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
 |AAAAAAAAAAABBBBBBBBBBBBBBBBBAAAAAAACBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
@@ -30,7 +30,7 @@
 |TTTVVVVVVVTTTTTTTTTTTTTTTTTTTTTTTTCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
 |LMNNNNNNNNNRRRRRRRRLLLLLLLLLLLLLLLCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
 |LLLNNNNNNNNLLLLLLLLLLLLLLLLLLLLLLLCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BKKKKKKKKKKKSKKKKKKKKKKBBBBBBBBBBBKCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BKKKKKKKKKKKKKSKKKKKKKKKKBBBBBBBBBKCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
 
 A fg 026c7086 bg 00000000 mod 0001
 B fg 00000000 bg 00000000 mod 0000

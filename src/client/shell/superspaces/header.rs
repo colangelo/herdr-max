@@ -3,6 +3,7 @@
 //! chosen one only, so these counts are of every agent.
 
 use super::super::render::{display_width, put_right_text, put_text};
+use super::super::sidebar_chrome::Counted;
 use super::super::sidebar_search::SidebarSearch;
 use super::super::{sidebar, sidebar_chrome};
 use super::look::Look;
@@ -18,7 +19,7 @@ const CHOSEN: &str = "›";
 const PANE_HERE: &str = "◆";
 /// What adds a machine, at the right end of the title: the first that fits.
 const ADD: [&str; 2] = ["+ machine", "+"];
-/// What a name keeps of its cells when there is little room.
+/// What a name keeps of its cells when there is little room. Its number stays whole.
 const NAME: u16 = 8;
 
 /// What a click on the header does.
@@ -262,38 +263,31 @@ pub(in crate::client::shell) fn render(
         let name = superspaces.short_title(chosen);
         let count = chosen.map_or(counts.all, |place| counts.each[place]);
         let waiting = counts.elsewhere;
+        let icon = config.state_icon(AgentStatus::Blocked);
         let notes = if waiting > 0 {
             vec![
-                (format!("{waiting} blocked elsewhere"), blocked),
-                (format!("+{waiting} blocked"), blocked),
-                (format!("+{waiting}"), blocked),
-            ]
-        } else if pane.is_some() {
-            vec![
-                (format!("{PANE_HERE} open pane elsewhere"), dim),
-                (format!("{PANE_HERE} elsewhere"), dim),
-                (PANE_HERE.to_owned(), dim),
+                (format!("{icon} {waiting} elsewhere"), blocked),
+                (format!("{icon} {waiting}"), blocked),
             ]
         } else {
             Vec::new()
         };
-        let text = format!("{name} {}", count.agents);
         let look = superspaces.look(chosen, palette);
         let style = accent.fg(look.color);
         Line {
             mark: ("▸", style),
             icon: look.icon,
             icon_cells: look.icon_cells(),
-            name: (&text, style),
+            name: (name, style),
+            count: Some(count.agents),
             notes,
-            count: None,
         }
         .draw(buffer, row(0));
         return hits;
     };
 
     let count = search.map_or(superspaces.list.len(), |search| search.superspaces().len());
-    let label = sidebar_chrome::header_label(config, "superspaces", count);
+    let label = sidebar_chrome::header_label(config, "superspaces", count, Counted::Others);
     put_text(buffer, area.x, area.y, area.width, " ▾", accent);
     put_text(
         buffer,
@@ -329,7 +323,7 @@ pub(in crate::client::shell) fn render(
         at += 1;
     }
     if page.hidden > 0 {
-        let text = format!("   ↓ {} more", page.hidden);
+        let text = format!("   ↓ more {}", Counted::Others.label(page.hidden));
         put_text(buffer, area.x, area.y + at, area.width, &text, dim);
         hits.more = page.next.map(|next| (row(at), next));
     }
@@ -369,10 +363,7 @@ impl Counts {
         let pane = pane.is_some_and(|pane| place.is_none_or(|place| pane.contains(&place)));
         let notes = if count.blocked > 0 {
             let icon = config.state_icon(AgentStatus::Blocked);
-            vec![
-                (format!("{} blocked", count.blocked), blocked),
-                (format!("{icon} {}", count.blocked), blocked),
-            ]
+            vec![(format!("{icon} {}", count.blocked), blocked)]
         } else if count.away > 0 {
             vec![(format!("{} away", count.away), dim)]
         } else {
@@ -387,7 +378,6 @@ impl Counts {
             buffer.set_style(rect, Style::default().bg(background));
         }
         let name = if chosen { own_bold } else { or_bar(own) };
-        let width = display_width(&self.all.agents.to_string());
         Line {
             mark: match (chosen, pane) {
                 (true, _) => (CHOSEN, own_bold),
@@ -397,14 +387,14 @@ impl Counts {
             icon: look_of.icon,
             icon_cells: self.icon_cells,
             name: (&superspaces.title(place), name),
+            count: Some(count.agents),
             notes,
-            count: Some((count.agents, width, dim)),
         }
         .draw(buffer, rect);
     }
 }
 
-/// ` › website        2 blocked  4`.
+/// ` › website [4]        × 2`.
 struct Line<'a> {
     mark: (&'static str, Style),
     /// Before the name, in its look.
@@ -413,11 +403,11 @@ struct Line<'a> {
     /// less than [`NAME`].
     icon_cells: u16,
     name: (&'a str, Style),
+    /// How many agents, behind the name.
+    count: Option<usize>,
     /// The same note, the longest first. The first one that leaves room for the icon
-    /// and a name is drawn, or else the first that does for a name, or the last.
+    /// and the whole name is drawn, or else the last.
     notes: Vec<(String, Style)>,
-    /// The number, the width of its column and its look.
-    count: Option<(usize, u16, Style)>,
 }
 
 impl Line<'_> {
@@ -425,19 +415,16 @@ impl Line<'_> {
         const LEAD: u16 = 3;
         put_text(buffer, rect.x + 1, rect.y, 1, self.mark.0, self.mark.1);
         let mut room = Rect::new(rect.x + LEAD, rect.y, rect.width.saturating_sub(LEAD), 1);
-        if let Some((count, width, style)) = self.count {
-            put_right_text(buffer, room, room.y, &count.to_string(), style);
-            room.width = room.width.saturating_sub(width + 2);
-        }
         let (name, style) = self.name;
-        let least = display_width(name).min(NAME);
-        let note = |least: u16| {
-            let mut notes = self.notes.iter();
-            notes.find(|(note, _)| display_width(note) + 1 + least <= room.width)
-        };
-        let with_icon = note(self.icon_cells + least);
-        let note = with_icon
-            .or_else(|| note(least))
+        let count = self.count.map(|count| Counted::Agents.label(count));
+        let count = count.map_or(String::new(), |count| format!(" {count}"));
+        let count_width = display_width(&count);
+        let least = display_width(name).min(NAME) + count_width;
+        // A shorter note goes before a cut name.
+        let whole = self.icon_cells + display_width(name) + count_width;
+        let mut notes = self.notes.iter();
+        let note = notes
+            .find(|(note, _)| display_width(note) + 1 + whole <= room.width)
             .or_else(|| self.notes.last());
         if let Some((note, style)) = note {
             put_right_text(buffer, room, room.y, note, *style);
@@ -450,8 +437,9 @@ impl Line<'_> {
             room.x += self.icon_cells;
             room.width -= self.icon_cells;
         }
-        let name = truncate_end(name, usize::from(room.width));
-        put_text(buffer, room.x, room.y, room.width, name.as_ref(), style);
+        let name = truncate_end(name, usize::from(room.width.saturating_sub(count_width)));
+        let text = format!("{name}{count}");
+        put_text(buffer, room.x, room.y, room.width, &text, style);
     }
 }
 
@@ -470,8 +458,8 @@ pub(in crate::client::shell) fn render_preview(
         icon: look.icon,
         icon_cells: look.icon_cells(),
         name: (name, style),
-        notes: Vec::new(),
         count: None,
+        notes: Vec::new(),
     }
     .draw(buffer, rect);
 }

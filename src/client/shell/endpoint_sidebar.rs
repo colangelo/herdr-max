@@ -1,5 +1,6 @@
 use super::endpoints::LOCAL_LABEL;
 use super::render::{display_width, put_right_text, put_text, ShellRenderState};
+use super::sidebar_chrome::Counted;
 use super::superspaces::NO_SPACES;
 use super::*;
 
@@ -341,7 +342,8 @@ pub(super) fn render_expanded(
     } else if state.superspace().is_some() {
         // The rows are what the superspace holds.
         if merged {
-            ("spaces", rows.len() - machines)
+            let spaces = state.lists(None, config).space_count(None);
+            ("spaces", spaces)
         } else {
             ("machines", machines)
         }
@@ -359,7 +361,7 @@ pub(super) fn render_expanded(
             workspace_area.x,
             workspace_area.y,
             workspace_area.width,
-            &super::sidebar_chrome::header_label(config, header, header_count),
+            &super::sidebar_chrome::header_label(config, header, header_count, Counted::Others),
             super::sidebar_chrome::header_style(config),
         );
     }
@@ -510,8 +512,15 @@ pub(super) fn render_expanded(
     let items = rows
         .iter()
         .map(|row| match row {
-            Row::Endpoint(_) => {
-                super::sidebar_overflow::item(crate::api::schema::AgentStatus::Unknown, None)
+            // A closed machine hides its spaces with it.
+            Row::Endpoint(index) => {
+                let endpoint = &state.endpoints[*index];
+                let closed = state.collapsed_endpoints.contains(&endpoint.endpoint_id);
+                let spaces = endpoint_space_count(state, config, *index);
+                super::sidebar_overflow::EdgeItem {
+                    stands_for: spaces.filter(|_| closed).unwrap_or(0),
+                    ..super::sidebar_overflow::item(crate::api::schema::AgentStatus::Unknown, None)
+                }
             }
             Row::Workspace { endpoint, entry } => state.endpoints[*endpoint]
                 .listed_snapshot()
@@ -539,7 +548,7 @@ pub(super) fn render_expanded(
             buffer,
             workspace_area,
             (header, palette.accent),
-            header_count,
+            (header_count, Counted::Others),
             &items.iter().map(|item| item.bar).collect(),
             None,
             config,
@@ -577,10 +586,11 @@ pub(super) fn render_expanded(
                 });
                 let collapsed = state.collapsed_endpoints.contains(&endpoint.endpoint_id);
                 let marker = if collapsed { "▸" } else { "▾" };
+                let spaces = endpoint_space_count(state, config, *index);
                 let status_badge = render_endpoint_row(
                     buffer,
                     rect,
-                    &endpoint_row_label(marker, endpoint, state.superspace()),
+                    &endpoint_row_label(marker, endpoint, spaces),
                     endpoint,
                     collapsed && &endpoint.endpoint_id == state.active_endpoint_id,
                     state.machine_diagnostics,
@@ -824,27 +834,35 @@ fn active_endpoint_label<'a>(state: &'a ShellRenderState<'_>) -> &'a str {
         })
 }
 
+/// How many spaces a machine has, once it has sent a snapshot. With a superspace
+/// chosen: how many of them its row has under it.
+fn endpoint_space_count(
+    state: &ShellRenderState<'_>,
+    config: &ClientShellConfig,
+    index: usize,
+) -> Option<usize> {
+    let snapshot = state.endpoints[index].listed_snapshot()?;
+    Some(match state.superspace() {
+        Some(_) => state.lists(None, config).space_count(Some(index)),
+        None => snapshot.workspaces.len(),
+    })
+}
+
 /// A machine row's text: its name and, once it has sent a snapshot, how many
 /// spaces it has, `▾ Local (13)` (fork issue 259).
-/// The name of a machine and how many of its spaces the list has.
 fn endpoint_row_label(
     marker: &str,
     endpoint: &ClientShellEndpoint,
-    superspace: Option<usize>,
+    count: Option<usize>,
 ) -> String {
-    let Some(snapshot) = endpoint.listed_snapshot() else {
+    let Some(count) = count else {
         return format!(" {marker} {}", endpoint.label);
     };
-    let count = match endpoint.held(superspace) {
-        Some(held) => {
-            let spaces = snapshot.workspaces.iter();
-            spaces
-                .filter(|space| held.space(&space.workspace_id))
-                .count()
-        }
-        None => snapshot.workspaces.len(),
-    };
-    format!(" {marker} {} ({count})", endpoint.label)
+    format!(
+        " {marker} {} {}",
+        endpoint.label,
+        Counted::Others.label(count)
+    )
 }
 
 fn render_endpoint_row(

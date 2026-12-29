@@ -154,7 +154,7 @@ fn an_agent_that_ended_is_in_the_last_line() {
         assert!(clock.wait(Duration::from_millis(1)));
         let frame = clock.window.draw();
         let line = clock.window.state.hits.stopped_agents;
-        assert_eq!(text(&frame, line).trim(), "▸ 1 stopped");
+        assert_eq!(text(&frame, line).trim(), "▸ stopped [1]");
         let last = clock
             .window
             .agents()
@@ -165,7 +165,7 @@ fn an_agent_that_ended_is_in_the_last_line() {
         let header = Rect::new(header.x, header.y, 36, 1);
         let counts = text(&frame, header);
         assert_eq!(counts, text(&without, header), "counted nowhere");
-        assert!(counts.contains("agents (6)"), "{counts}");
+        assert!(counts.contains("agents [6]"), "{counts}");
         assert_eq!(clock.window.space_names(), spaces);
 
         assert!(clock.click(line, MouseButton::Left).is_empty());
@@ -407,7 +407,7 @@ fn a_superspace_holds_it_by_the_rules_of_an_agent_that_runs() {
     assert_eq!(clock.window.space_names(), ["builder"], "its space is open");
     let line = clock.window.state.hits.stopped_agents;
     let frame = clock.window.draw();
-    assert_eq!(text(&frame, line).trim(), "▾ 1 stopped");
+    assert_eq!(text(&frame, line).trim(), "▾ stopped [1]");
 
     // The search finds the other one too.
     let state = &mut clock.window.state;

@@ -122,7 +122,7 @@ fn color_headers_count_rows_by_state() {
     );
     assert_eq!(
         row(&buffer, 59, agents_y),
-        format!(" AGENTS (8) {} × 1 ◐ 1 · 2 □ 2 ✓ 1 priority", blank(18))
+        format!(" AGENTS [8] {} × 1 ◐ 1 · 2 □ 2 ✓ 1 priority", blank(18))
     );
 
     let p = state.config.palette.clone();
@@ -150,7 +150,7 @@ fn color_headers_count_rows_by_state() {
     }
 
     // The hit areas are the drawn name and the drawn sort label.
-    assert_eq!(text(&buffer, state.hits.agent_header), " AGENTS (8)");
+    assert_eq!(text(&buffer, state.hits.agent_header), " AGENTS [8]");
     let toggle = state.hits.agent_sort_toggle;
     assert_eq!(text(&buffer, toggle), "priority");
     assert_eq!(buffer[(toggle.x, toggle.y)].fg, p.mauve);
@@ -164,13 +164,13 @@ fn color_headers_count_rows_by_state() {
 fn a_narrow_color_header_drops_idle_first_and_keeps_name_and_sort() {
     let mut state = state_with(eight());
     for (content, expected) in [
-        (40, " AGENTS (8) × 1 ◐ 1 · 2 □ 2 ✓ 1 priority"),
-        (39, " AGENTS (8)    × 1 ◐ 1 · 2 □ 2 priority"),
-        (35, " AGENTS (8)    × 1 ◐ 1 · 2 priority"),
-        (31, " AGENTS (8)    × 1 ◐ 1 priority"),
-        (27, " AGENTS (8)    × 1 priority"),
-        (23, " AGENTS (8)    priority"),
-        (20, " AGENTS (8) priority"),
+        (40, " AGENTS [8] × 1 ◐ 1 · 2 □ 2 ✓ 1 priority"),
+        (39, " AGENTS [8]    × 1 ◐ 1 · 2 □ 2 priority"),
+        (35, " AGENTS [8]    × 1 ◐ 1 · 2 priority"),
+        (31, " AGENTS [8]    × 1 ◐ 1 priority"),
+        (27, " AGENTS [8]    × 1 priority"),
+        (23, " AGENTS [8]    priority"),
+        (20, " AGENTS [8] priority"),
         (16, " AGENT… priority"),
     ] {
         let buffer = draw(&mut state, content);
@@ -220,7 +220,7 @@ fn the_color_headers_of_several_machines_count_every_space_row() {
 
     assert_eq!(
         row(&buffer, 40, state.hits.agent_header.y),
-        format!(" agents (3) {} ● 1 ■ 1 ● 1 priority", " ".repeat(7))
+        format!(" agents [3] {} ● 1 ■ 1 ● 1 priority", " ".repeat(7))
     );
 
     state.config.spaces_grouping = SpacesGroupingConfig::PerHost;
@@ -305,14 +305,23 @@ fn color_overflow_rows_count_every_hidden_state() {
             state.hits.workspaces.len()
         };
         let below = 30 - 6 - shown;
+        let counted = if agents {
+            super::sidebar_chrome::Counted::Agents
+        } else {
+            super::sidebar_chrome::Counted::Others
+        };
         assert_eq!(
             text(&buffer, rects[0]).trim_end(),
-            " ↑ 6 more  ◐ 1 □ 1 ✓ 4",
+            format!(" ↑ more {}  ◐ 1 □ 1 ✓ 4", counted.label(6)),
             "agents: {agents}"
         );
         assert_eq!(
             text(&buffer, rects[1]).trim_end(),
-            format!(" ↓ {below} more  × 2 ◐ 1 · 1 □ 1 ✓ {}", below - 5),
+            format!(
+                " ↓ more {}  × 2 ◐ 1 · 1 □ 1 ✓ {}",
+                counted.label(below),
+                below - 5
+            ),
             "agents: {agents}"
         );
         let y = rects[1].y;
@@ -339,11 +348,11 @@ fn a_color_overflow_row_keeps_its_pins_and_drops_idle_first() {
     let mut state = state_with(snapshot);
     // One cell of the content is the scrollbar's.
     for (content, expected) in [
-        (37, " ↑↑ 2 pinned · 4 more  ◐ 1 □ 1 ✓ 4"),
-        (34, " ↑↑ 2 pinned · 4 more  ◐ 1 □ 1"),
-        (30, " ↑↑ 2 pinned · 4 more  ◐ 1"),
-        (26, " ↑↑ 2 pinned · 4 more"),
-        (16, " ↑↑ 2 pinned ·…"),
+        (39, " ↑↑ pinned (2) · more (4)  ◐ 1 □ 1 ✓ 4"),
+        (36, " ↑↑ pinned (2) · more (4)  ◐ 1 □ 1"),
+        (32, " ↑↑ pinned (2) · more (4)  ◐ 1"),
+        (28, " ↑↑ pinned (2) · more (4)"),
+        (18, " ↑↑ pinned (2) ·…"),
     ] {
         let (buffer, rects) = edges(&mut state, content, false);
         assert_eq!(text(&buffer, rects[0]).trim_end(), expected, "{content}");

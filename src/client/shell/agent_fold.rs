@@ -4,6 +4,7 @@
 //! [`Lists::agents`](super::list_order::Lists::agents) decides which agents they fold.
 
 use super::render::{display_width, put_text};
+use super::sidebar_chrome::Counted;
 use super::*;
 
 /// What a line folds. The lines have this order.
@@ -130,7 +131,7 @@ impl FoldLine {
         }
     }
 
-    /// Draws `▸ 31 idle` in the expanded panel.
+    /// Draws `▸ idle [31]` in the expanded panel.
     pub(super) fn draw(
         self,
         buffer: &mut Buffer,
@@ -146,7 +147,12 @@ impl FoldLine {
             rect.x.saturating_add(indent),
             rect.y,
             rect.width.saturating_sub(indent),
-            &format!("{} {} {}", self.mark(), self.count, self.name()),
+            &format!(
+                "{} {} {}",
+                self.mark(),
+                self.name(),
+                Counted::Agents.label(self.count)
+            ),
             line_style(config),
         );
         self.set_hit(rect, hits);

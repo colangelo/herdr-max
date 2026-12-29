@@ -14,6 +14,7 @@ use ratatui::{
 
 use super::pins::marker_color as pin_marker_color;
 use super::sidebar_bars::{BarState, StateCounts};
+use super::sidebar_chrome::Counted;
 fn state_label(state: crate::detect::AgentState, seen: bool) -> &'static str {
     match (state, seen) {
         (crate::detect::AgentState::Blocked, _) => "blocked",
@@ -100,12 +101,18 @@ pub(crate) struct EdgeItem {
     /// What the row counts as under `ui.bar_style = "color"`. Unset for a row
     /// that is no space or agent, and for the spaces of a plain sidebar.
     pub bar: Option<BarState>,
+    /// How many agents or spaces it is: none for the row of a machine, and all that
+    /// it hides for a closed line.
+    pub stands_for: usize,
 }
 
 /// What the entries hidden past one edge add up to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct EdgeSummary {
+    /// How many rows.
     pub hidden: usize,
+    /// How many agents or spaces they are.
+    pub count: usize,
     /// The pin-marker ranks of the hidden pinned entries.
     pub pin_ranks: Vec<usize>,
     /// The most urgent hidden state that is waiting on the user, and how many
@@ -135,9 +142,13 @@ impl EdgeSummary {
         });
         Self {
             hidden: items.len(),
+            count: items.iter().map(|item| item.stands_for).sum(),
             pin_ranks: items.iter().filter_map(|item| item.pin_rank).collect(),
             urgent,
-            states: items.iter().map(|item| item.bar).collect(),
+            states: items
+                .iter()
+                .map(|item| (item.bar, item.stands_for))
+                .collect(),
         }
     }
 }
@@ -278,11 +289,16 @@ pub(crate) fn fog_color(
 }
 
 /// The start of an edge row: arrows, in the colours of the hidden pins above,
-/// and how many rows are hidden.
-fn edge_row_lead(row: &EdgeRow, dim: Style) -> Vec<Span<'static>> {
+/// and how many agents or spaces are hidden: `↑↑ pinned (2) · more (3)`.
+fn edge_row_lead(row: &EdgeRow, counted: Counted, dim: Style) -> Vec<Span<'static>> {
     let summary = &row.summary;
     let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
     let mut text = String::new();
+    // A row of a machine alone hides nothing that is counted.
+    let more = |count: usize| match count {
+        0 => "more".to_owned(),
+        _ => format!("more {}", counted.label(count)),
+    };
     match row.edge {
         Edge::Above => {
             if summary.pin_ranks.is_empty() {
@@ -294,17 +310,19 @@ fn edge_row_lead(row: &EdgeRow, dim: Style) -> Vec<Span<'static>> {
                         Style::default().fg(pin_marker_color(*rank)),
                     ));
                 }
-                text.push_str(&format!(" {} pinned", summary.pin_ranks.len()));
+                text.push_str(&format!(
+                    " pinned {}",
+                    counted.label(summary.pin_ranks.len())
+                ));
             }
-            let more = summary.hidden.saturating_sub(summary.pin_ranks.len());
-            if more > 0 {
+            if summary.hidden > summary.pin_ranks.len() {
                 text.push_str(if text.is_empty() { " " } else { " · " });
-                text.push_str(&format!("{more} more"));
+                text.push_str(&more(summary.count.saturating_sub(summary.pin_ranks.len())));
             }
         }
         Edge::Below => {
             spans.push(Span::styled("↓", dim));
-            text.push_str(&format!(" {} more", summary.hidden));
+            text.push_str(&format!(" {}", more(summary.count)));
         }
     }
     spans.push(Span::styled(text, dim));
@@ -315,11 +333,12 @@ fn edge_row_lead(row: &EdgeRow, dim: Style) -> Vec<Span<'static>> {
 /// most urgent hidden state closes the row.
 pub(crate) fn edge_row_line(
     row: &EdgeRow,
+    counted: Counted,
     width: u16,
     dim: Style,
     urgent_color: Option<Color>,
 ) -> Line<'static> {
-    let mut spans = edge_row_lead(row, dim);
+    let mut spans = edge_row_lead(row, counted, dim);
     if let Some((state, seen, count)) = row.summary.urgent {
         spans.push(Span::styled(" · ", dim));
         spans.push(Span::styled(
@@ -334,14 +353,15 @@ pub(crate) fn edge_row_line(
     clip(spans, width as usize)
 }
 
-/// The text of an edge row under `ui.bar_style = "color"`: `↓ 15 more  ◐ 1 □ 4`,
+/// The text of an edge row under `ui.bar_style = "color"`: `↓ more (15)  ◐ 1 □ 4`,
 /// every hidden state with its count.
 fn color_edge_row_line(
     row: &EdgeRow,
+    counted: Counted,
     width: u16,
     config: &super::ClientShellConfig,
 ) -> Line<'static> {
-    let mut spans = edge_row_lead(row, edge_text_style(config.palette.overlay0));
+    let mut spans = edge_row_lead(row, counted, edge_text_style(config.palette.overlay0));
     let lead: usize = spans.iter().map(Span::width).sum();
     let room = usize::from(width).saturating_sub(lead + 2);
     let (states, _) = row
@@ -394,6 +414,7 @@ mod tests {
             seen,
             slot: None,
             bar: None,
+            stands_for: 1,
         }
     }
 
@@ -547,33 +568,35 @@ mod tests {
             rect: Rect::new(0, 0, 30, 1),
             summary: EdgeSummary {
                 hidden: 5,
+                count: 5,
                 pin_ranks: vec![0, 1],
                 urgent: None,
                 ..Default::default()
             },
         };
-        let text: String = edge_row_line(&above, 30, dim, None)
+        let text: String = edge_row_line(&above, Counted::Agents, 30, dim, None)
             .spans
             .iter()
             .map(|s| s.content.to_string())
             .collect();
-        assert_eq!(text, " ↑↑ 2 pinned · 3 more");
+        assert_eq!(text, " ↑↑ pinned [2] · more [3]");
         let below = EdgeRow {
             edge: Edge::Below,
             rect: Rect::new(0, 5, 30, 1),
             summary: EdgeSummary {
                 hidden: 5,
+                count: 5,
                 pin_ranks: Vec::new(),
                 urgent: Some((AgentState::Blocked, true, 1)),
                 ..Default::default()
             },
         };
-        let text: String = edge_row_line(&below, 30, dim, Some(Color::Red))
+        let text: String = edge_row_line(&below, Counted::Others, 30, dim, Some(Color::Red))
             .spans
             .iter()
             .map(|s| s.content.to_string())
             .collect();
-        assert_eq!(text, " ↓ 5 more · ● 1 blocked");
+        assert_eq!(text, " ↓ more (5) · ● 1 blocked");
     }
 
     #[test]
@@ -584,12 +607,13 @@ mod tests {
             rect: Rect::new(0, 5, 12, 1),
             summary: EdgeSummary {
                 hidden: 12,
+                count: 12,
                 pin_ranks: Vec::new(),
                 urgent: Some((AgentState::Blocked, true, 3)),
                 ..Default::default()
             },
         };
-        let text: String = edge_row_line(&below, 12, dim, None)
+        let text: String = edge_row_line(&below, Counted::Agents, 12, dim, None)
             .spans
             .iter()
             .map(|s| s.content.to_string())
@@ -685,6 +709,7 @@ pub(super) fn item(status: crate::api::schema::AgentStatus, pin_rank: Option<usi
         pin_rank,
         slot: None,
         bar: None,
+        stands_for: 1,
     }
 }
 fn status(state: AgentState, seen: bool) -> crate::api::schema::AgentStatus {
@@ -705,6 +730,11 @@ pub(super) fn paint(
     page: usize,
 ) {
     use ratatui::widgets::{Paragraph, Widget};
+    let counted = if agents {
+        Counted::Agents
+    } else {
+        Counted::Others
+    };
     let p = &config.palette;
     let base = super::sidebar_bars::sidebar_base(config);
     for band in &plan.fog {
@@ -762,9 +792,15 @@ pub(super) fn paint(
             }
         }
         let line = if config.color_bars() {
-            color_edge_row_line(row, row.rect.width, config)
+            color_edge_row_line(row, counted, row.rect.width, config)
         } else {
-            edge_row_line(row, row.rect.width, edge_text_style(p.overlay0), color)
+            edge_row_line(
+                row,
+                counted,
+                row.rect.width,
+                edge_text_style(p.overlay0),
+                color,
+            )
         };
         Paragraph::new(line).render(row.rect, buffer);
         hits.overflow_edges

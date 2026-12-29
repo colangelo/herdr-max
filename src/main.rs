@@ -441,7 +441,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # order. Reloads live.
 # agent_panel_order = "blocked, working, background, done, idle"
 
-# Fold the idle agents you have seen into one last line of the agent panel, "▸ 31 idle".
+# Fold the idle agents you have seen into one last line of the agent panel, "▸ idle [31]".
 # A click on the line, or keys.toggle_idle_agents, opens and closes it. The focused agent
 # and pinned agents stay out of the fold, and a sidebar search looks inside it.
 # agent_panel_fold_idle = false
@@ -527,7 +527,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # with the time the machine is away, "away 3m"; under a priority sort they go below the
 # other rows after one minute. "all" does the same and also keeps agents that stopped, if
 # they had a name or a pin and ran for ten minutes, in one last line of the agents list,
-# "2 stopped". Reloads live.
+# "▸ stopped [2]". Reloads live.
 # ghosts = "off"
 
 # Show the superspaces above the spaces: named filters over the spaces and agents of
@@ -651,7 +651,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # sidebar_active_border = "off"
 
 # Show what is scrolled out of view in the spaces list and the agent panel.
-# "rows": a summary row at the edge ("↑ 2 pinned · 3 more", "↓ 5 more ·
+# "rows": a summary row at the edge ("↑ pinned (2) · more (3)", "↓ more (5) ·
 # ● 1 blocked"); click it to scroll a page. "fog": the two rows next to the
 # edge get a lighter background. "both" does both, "off" neither.
 # sidebar_overflow = "both"

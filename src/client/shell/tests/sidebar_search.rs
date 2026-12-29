@@ -401,7 +401,7 @@ fn a_query_filters_both_lists_and_an_empty_one_leaves_them() {
     assert_eq!(rows[0], " ⌕ herdr");
     assert_eq!(rows[1], " spaces (1)");
     let header = usize::from(state.hits.agent_header.y);
-    assert!(rows[header].starts_with(" agents (2)"), "{rows:#?}");
+    assert!(rows[header].starts_with(" agents [2]"), "{rows:#?}");
 
     // Every word has to match, in any field.
     keys(&mut state, b" notes");

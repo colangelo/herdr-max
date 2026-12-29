@@ -1426,13 +1426,13 @@
           "key": "ui.agent_panel_fold_idle",
           "type": "boolean",
           "default": "false",
-          "description": "Fold the agents that are idle and seen into one last line of the agent panel, such as \"▸ 31 idle\". A click on the line or keys.toggle_idle_agents opens and closes it. The focused agent, pinned agents and the agents of a machine that is not online stay out of the fold."
+          "description": "Fold the agents that are idle and seen into one last line of the agent panel, such as \"▸ idle [31]\". A click on the line or keys.toggle_idle_agents opens and closes it. The focused agent, pinned agents and the agents of a machine that is not online stay out of the fold."
         },
         {
           "key": "ui.ghosts",
           "type": "enum",
           "default": "\"off\"",
-          "description": "How the rows of a machine that is away show, and whether agents that stopped stay. off dims them as soon as the connection is lost. away keeps them as they are for ten seconds, then dims them in their place with the time the machine is away, such as \"away 3m\"; under a priority sort they go below the other rows after one minute. all does the same and also keeps named or pinned agents that stopped after at least ten minutes, in one last line of the agents list such as \"2 stopped\".",
+          "description": "How the rows of a machine that is away show, and whether agents that stopped stay. off dims them as soon as the connection is lost. away keeps them as they are for ten seconds, then dims them in their place with the time the machine is away, such as \"away 3m\"; under a priority sort they go below the other rows after one minute. all does the same and also keeps named or pinned agents that stopped after at least ten minutes, in one last line of the agents list such as \"▸ stopped [2]\".",
           "values": [
             "off",
             "away",

@@ -138,6 +138,20 @@ impl<'a> Lists<'a> {
         held.some() || (&endpoint.endpoint_id == self.active_endpoint_id && zero())
     }
 
+    /// How many spaces the lists have, with those that a collapsed group or a folded
+    /// machine hides: all of them, or in the list under the row of `machine`.
+    pub(in crate::client::shell) fn space_count(self, machine: Option<usize>) -> usize {
+        let lists = Self {
+            collapsed: CollapsedGroups::None,
+            ..self
+        };
+        lists
+            .spaces()
+            .filter(|list| machine.is_none() || list.machine == machine)
+            .map(|list| list.rows().len())
+            .sum()
+    }
+
     /// The rows of the one list across machines, where the numbers say what a jump
     /// key does. `None` when each machine has a list of its own.
     pub(in crate::client::shell) fn merged_spaces(self) -> Option<Vec<ListedSpace<'a>>> {

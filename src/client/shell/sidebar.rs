@@ -1,3 +1,4 @@
+use super::sidebar_chrome::Counted;
 use super::state_presentation::Background;
 use super::superspaces::NO_SPACES;
 use super::*;
@@ -287,10 +288,14 @@ pub(crate) fn render_sidebar(
             super::super::list_order::held_spaces(snapshot, config, Some(collapsed_groups), held)
         }
     };
-    let header_count = if search.is_some() || state.superspace().is_some() {
-        entries.len()
-    } else {
-        snapshot.workspaces.len()
+    let header_count = match (search, state.superspace()) {
+        (Some(_), _) => entries.len(),
+        // With those that a collapsed group hides, as without a superspace.
+        (None, Some(place)) => {
+            let held = state.endpoints[0].held(Some(place));
+            super::super::list_order::held_spaces(snapshot, config, None, held).len()
+        }
+        (None, None) => snapshot.workspaces.len(),
     };
     if !config.color_bars() {
         put_text(
@@ -298,7 +303,7 @@ pub(crate) fn render_sidebar(
             workspace_area.x,
             workspace_area.y,
             workspace_area.width,
-            &super::sidebar_chrome::header_label(config, "spaces", header_count),
+            &super::sidebar_chrome::header_label(config, "spaces", header_count, Counted::Others),
             super::sidebar_chrome::header_style(config),
         );
         render_host_label(buffer, workspace_area, snapshot, config);
@@ -412,7 +417,7 @@ pub(crate) fn render_sidebar(
             buffer,
             workspace_area,
             ("spaces", palette.accent),
-            header_count,
+            (header_count, Counted::Others),
             &items.iter().map(|item| item.bar).collect(),
             host.as_deref().map(|text| super::sidebar_bars::HeaderEnd {
                 text,

@@ -254,9 +254,9 @@ fn the_picker_shows_the_lines_of_the_header() {
         [
             " superspaces                                    2 superspaces",
             " ⌕ search",
-            " ◆ all                                           1 blocked  7",
-            " › site                                                     2",
-            "   lab                                           1 blocked  4",
+            " ◆ all [7]                                                ● 1",
+            " › site [2]",
+            "   lab [4]                                                ● 1",
             " enter go  ↑↓ move  esc close  f5 back to all",
         ]
     );
@@ -428,10 +428,7 @@ fn the_search_finds_superspaces() {
     assert!(header(&mut window).is_empty(), "none matches");
     window.state.handle_input_bytes(ESC);
     window.state.handle_input_bytes(b"site");
-    assert_eq!(
-        header(&mut window),
-        [" ▾ superspaces (1)", "   site                           2",]
-    );
+    assert_eq!(header(&mut window), [" ▾ superspaces (1)", "   site [2]",]);
     // What the folder of an agent says is found too, and comes first.
     assert_eq!(window.agent_names(), ["writer", "builder"]);
     let outcome = window.state.handle_input_bytes(ENTER);
@@ -544,7 +541,7 @@ fn the_superspace_of_this_machine_has_its_host_name() {
     let fold = window.state.hits.superspaces.fold;
     click(&mut window, fold);
     let folded = header(&mut window);
-    assert!(folded[0].starts_with(" ▸ laptop 2 "), "{folded:?}");
+    assert!(folded[0].starts_with(" ▸ laptop [2]"), "{folded:?}");
 
     // One from the configuration has the name that it got there.
     window.state.config.superspaces.apply_live_config(
@@ -556,5 +553,5 @@ fn the_superspace_of_this_machine_has_its_host_name() {
     );
     window.state.refresh_superspaces();
     choose(&mut window, "site");
-    assert!(header(&mut window)[0].starts_with(" ▸ site 2"));
+    assert!(header(&mut window)[0].starts_with(" ▸ site [2]"));
 }

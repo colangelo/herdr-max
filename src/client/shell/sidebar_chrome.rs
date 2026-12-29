@@ -13,13 +13,37 @@ pub(super) fn header_style(config: &ClientShellConfig) -> Style {
     }
 }
 
-/// A section header's label with its count, `" AGENTS (16)"` or `" agents (16)"`.
-pub(super) fn header_label(config: &ClientShellConfig, name: &str, count: usize) -> String {
-    if config.sidebar_style == SidebarStyleConfig::Editorial {
-        format!(" {} ({count})", name.to_uppercase())
-    } else {
-        format!(" {} ({count})", name.to_lowercase())
+/// What a number in the sidebar counts. It stands behind its name, and its brackets
+/// say which: `SPACES (53)`, `AGENTS [55]` (fork issue 700).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Counted {
+    Agents,
+    /// Spaces, and whatever a title names: machines, superspaces.
+    Others,
+}
+
+impl Counted {
+    pub(super) fn label(self, count: usize) -> String {
+        match self {
+            Self::Agents => format!("[{count}]"),
+            Self::Others => format!("({count})"),
+        }
     }
+}
+
+/// A section header's label with its count, `" SPACES (16)"` or `" spaces (16)"`.
+pub(super) fn header_label(
+    config: &ClientShellConfig,
+    name: &str,
+    count: usize,
+    counted: Counted,
+) -> String {
+    let name = if config.sidebar_style == SidebarStyleConfig::Editorial {
+        name.to_uppercase()
+    } else {
+        name.to_lowercase()
+    };
+    format!(" {name} {}", counted.label(count))
 }
 
 pub(super) fn number_label(symbol: Option<char>, prefix: &str) -> String {
