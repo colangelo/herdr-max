@@ -79,7 +79,7 @@ switch_superspace = "alt+1..9"
 switch_superspace_all = "alt+0"
 ```
 
-- A key also **goes to the pane you last had open** in that superspace. The window remembers one for each superspace and for `all`, until you close it. The first time, or when that pane is closed, the open pane stays if the superspace holds it; if not, the first agent of its list opens. If the machine of the pane does not answer, the same happens and a notice says so.
+- A key, like a click on the line, also **goes to the pane you last had open** in that superspace. The window remembers one for each superspace and for `all`, until you close it. The first time, or when that pane is closed, the open pane stays if the superspace holds it; if not, the first agent of its list opens. If the machine of the pane does not answer, the same happens and a notice says so. When nothing can be opened, the open pane stays, with a notice.
 - The next and the previous one go round: after the last comes `all`.
 - `switch_superspace` goes by the place in the header, `all` not counted. Nothing happens for a place that is empty.
 - Without superspaces, a key that has no prefix goes to the program in the pane.
@@ -90,7 +90,7 @@ The picker (`superspace_picker`) shows the lines of the header in a box, also wh
 - **The same key again** goes back to the superspace you had before, so pressing it twice switches between two.
 - `Esc` clears the query, and closes the picker when it is already empty.
 
-The [sidebar search](#sidebar-search) finds superspaces by name too. They show on top of the spaces, and `Up` from the first result goes to them. `Enter` on one goes to its last pane; a click only chooses it.
+The [sidebar search](#sidebar-search) finds superspaces by name too. They show on top of the spaces, and `Up` from the first result goes to them. `Enter` or a click on one goes to its last pane.
 
 ### Sending a message to a session
 

@@ -1,6 +1,6 @@
-//! The last pane of each superspace, and the keys that go there. A click on the
-//! header only changes the lists; a key, the picker and a result of the search also
-//! open the pane that was last open in the superspace.
+//! The last pane of each superspace. A key, a click on a line of the header, the
+//! picker and a result of the search all go there, so that the lists and the open
+//! pane are of the same superspace (fork issue 704).
 
 use super::super::ghosts::Presence;
 use super::super::last_pane::ShownPane;
@@ -140,6 +140,7 @@ impl ClientShellState {
             Some(_) => None,
             None => self.first_in_superspace(place),
         };
+        let nothing = open.is_none() && first.is_none();
         if let Some(away) = away {
             let instead = match &first {
                 Some((.., name)) => format!("Its machine does not answer. {name} is open instead."),
@@ -151,6 +152,17 @@ impl ClientShellState {
                 "superspace_pane_away",
                 title,
                 instead,
+            );
+        } else if nothing {
+            let title = format!(
+                "Nothing to open in {}",
+                self.config.superspaces.title(place)
+            );
+            outcome.repaint |= self.push_endpoint_notice(
+                ClientEndpointNoticeKind::Rejected,
+                "superspace_pane_away",
+                title,
+                "It is empty, or its machine does not answer. The open pane stays.",
             );
         }
         if let Some((endpoint_id, target, _)) = first {

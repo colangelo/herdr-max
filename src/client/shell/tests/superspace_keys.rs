@@ -97,16 +97,56 @@ fn a_key_goes_to_the_pane_last_open_in_the_superspace() {
 }
 
 #[test]
-fn a_click_moves_nothing_and_a_pane_of_another_superspace_is_not_kept() {
+fn a_click_on_a_line_goes_where_the_key_goes() {
+    let mut window = window(&config(MERGED));
+    let press = |window: &mut Window, line: usize| {
+        window.draw();
+        let line = window.state.hits.superspaces.lines[line].0;
+        // Not the second one of a double click.
+        window.state.config.superspaces.last_click = None;
+        let went = goal(click(window, line).actions.into_iter().next());
+        if let Some(pane) = &went {
+            open(window, pane);
+        }
+        went
+    };
+    assert_eq!(press(&mut window, 2).as_deref(), Some("asker"));
+    assert_eq!(chosen(&window), "lab");
+    open(&mut window, "waiter");
+    assert_eq!(press(&mut window, 1).as_deref(), Some("writer"));
+    assert_eq!(press(&mut window, 2).as_deref(), Some("waiter"));
+    assert_eq!(press(&mut window, 0).as_deref(), Some("reviewer"));
+    assert_eq!(chosen(&window), "all");
+    // Again on the chosen one: its pane is open, or comes back.
+    assert_eq!(press(&mut window, 0), None);
+    assert_eq!(press(&mut window, 2).as_deref(), Some("waiter"));
+    open(&mut window, "writer");
+    assert_eq!(press(&mut window, 2).as_deref(), Some("waiter"));
+}
+
+#[test]
+fn a_pane_of_another_superspace_is_not_kept() {
     let mut window = window(&config(MERGED));
     go(&mut window, SITE);
-    window.draw();
-    let lab = window.state.hits.superspaces.lines[2].0;
-    assert!(click(&mut window, lab).actions.is_empty());
-    assert_eq!(chosen(&window), "lab");
+    choose(&mut window, "lab");
     // The open pane is still `writer`, which is not in `lab`.
     assert!(go(&mut window, SITE).is_none(), "it is open");
     assert_eq!(go(&mut window, THE_LAB).as_deref(), Some("asker"));
+}
+
+#[test]
+fn a_superspace_with_nothing_to_open_says_so() {
+    let mut window = window(&config(MERGED));
+    window.lose();
+    window.wait(HOLD);
+    // It was never open, so there is no pane to name.
+    assert!(go(&mut window, THE_LAB).is_none());
+    assert_eq!(chosen(&window), "lab");
+    let (title, body) = notice(&mut window).expect("notice");
+    assert_eq!(title, "Nothing to open in lab");
+    assert!(body.ends_with("The open pane stays."), "{body}");
+    assert!(go(&mut window, SITE).is_some());
+    assert!(notice(&mut window).is_none());
 }
 
 #[test]
@@ -440,7 +480,7 @@ fn the_search_finds_superspaces() {
 }
 
 #[test]
-fn enter_on_a_superspace_goes_there_and_a_click_only_shows_it() {
+fn enter_and_a_click_on_a_superspace_that_is_found_go_there() {
     let mut window = window(&with_keys(MERGED));
     window.draw();
     window.state.handle_input_bytes(b"\x02\x0b");
@@ -468,7 +508,8 @@ fn enter_on_a_superspace_goes_there_and_a_click_only_shows_it() {
     window.state.handle_input_bytes(b"lab");
     window.draw();
     let line = window.state.hits.superspaces.lines[0].0;
-    assert!(click(&mut window, line).actions.is_empty());
+    let went = goal(click(&mut window, line).actions.into_iter().next());
+    assert_eq!(went.as_deref(), Some("asker"));
     assert!(window.state.sidebar_search().is_none());
     assert_eq!(chosen(&window), "lab");
 }

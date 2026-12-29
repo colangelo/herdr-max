@@ -629,7 +629,8 @@ fn the_header_takes_clicks() {
     let mut window = window(&config(MERGED));
     window.draw();
     let site = window.state.hits.superspaces.lines[1].0;
-    assert!(click(&mut window, site).actions.is_empty());
+    let went = goal(click(&mut window, site).actions.into_iter().next());
+    assert_eq!(went.as_deref(), Some("writer"));
     assert_eq!(window.agent_names(), ["writer", "builder"]);
     let fold = window.state.hits.superspaces.fold;
     click(&mut window, fold);

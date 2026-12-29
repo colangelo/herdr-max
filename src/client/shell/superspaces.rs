@@ -506,7 +506,8 @@ impl ClientShellState {
     }
 
     /// Lists only what the superspace at `place` holds, or with `None` everything.
-    /// It changes nothing but the lists: the open pane stays open.
+    /// It changes nothing but the lists. A person who chooses one also goes there:
+    /// [`go_to_superspace`](Self::go_to_superspace).
     pub(super) fn choose_superspace(
         &mut self,
         place: Option<usize>,
@@ -539,13 +540,13 @@ impl ClientShellState {
         let more = hits.more.filter(|(rect, _)| contains(*rect, point));
         if let Some((_, place)) = line.copied() {
             let now = std::time::Instant::now();
-            // The first click of the two chose it (fork issue 693).
+            // The first click of the two went there (fork issue 693).
             if last_click.is_some_and(|(last, at)| {
                 last == place && now.duration_since(at) <= super::zero_peek::DOUBLE_CLICK
             }) {
                 self.toggle_superspaces(outcome);
             } else {
-                self.choose_superspace(place, outcome);
+                self.go_to_superspace(place, outcome);
                 self.config.superspaces.last_click = Some((place, now));
             }
         } else if let Some((_, page)) = more {
