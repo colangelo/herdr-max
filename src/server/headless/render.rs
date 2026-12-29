@@ -398,18 +398,15 @@ impl HeadlessServer {
         &self,
         pane_id: crate::layout::PaneId,
     ) -> Option<&crate::terminal::TerminalId> {
-        if let Some(popup) = self
-            .app
-            .state
-            .popup_pane
-            .as_ref()
-            .filter(|popup| popup.pane_id == pane_id)
-        {
+        let state = &self.app.state;
+        let mut popups = state.popup_pane.iter().chain(&state.hidden_popup);
+        if let Some(popup) = popups.find(|popup| popup.pane_id == pane_id) {
             return Some(&popup.terminal_id);
         }
         self.app
             .find_pane(pane_id)
             .map(|(_, pane)| &pane.attached_terminal_id)
+            .or_else(|| self.app.spare_terminal(pane_id))
     }
 
     fn any_shell_surface_contains_pane(&self, pane_id: crate::layout::PaneId) -> bool {

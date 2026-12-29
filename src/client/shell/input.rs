@@ -735,7 +735,13 @@ impl ClientShellState {
             return None;
         }
         if let Some(target) = self.popup_input_target() {
-            return Some(target);
+            let Some(binding) = self.open_popup_binding(key) else {
+                return Some(target);
+            };
+            if key.kind == KeyEventKind::Press && !self.popup_pending {
+                self.record_binding(crate::input::KeybindMatch::Command(binding), outcome);
+            }
+            return None;
         }
         if self.popup_pending {
             return None;
@@ -1346,6 +1352,21 @@ impl ClientShellState {
         self.popup_terminal_id
             .as_ref()
             .map(|terminal_id| ClientInputTarget::Popup(terminal_id.clone()))
+    }
+
+    /// The command that opened the popup on screen, when `key` is its direct
+    /// key: the one key that does not go into the popup.
+    fn open_popup_binding(
+        &self,
+        key: &crate::input::TerminalKey,
+    ) -> Option<crate::config::CustomCommandKeybind> {
+        let command_id = self.snapshot.as_deref()?.popup_command_id.as_deref()?;
+        crate::input::resolve_custom_command(
+            &self.config.keybinds.keybinds,
+            key,
+            crate::input::KeybindDispatch::Direct,
+        )
+        .filter(|binding| binding.command == command_id)
     }
 
     fn push_pane_key(

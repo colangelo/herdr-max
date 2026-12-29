@@ -600,6 +600,27 @@ fn open_terminal_device(path: &Path, device: u64) -> std::io::Result<std::fs::Fi
     Ok(file)
 }
 
+/// Whether the line editor of shell `pid` waits for a key: it reads its
+/// terminal key by key and draws them itself. Between two programs of a loop
+/// and in `read` the terminal still collects lines. False when the terminal
+/// cannot be read.
+pub(crate) fn line_editor_active(pid: u32) -> bool {
+    use std::os::fd::AsRawFd;
+
+    let Some((path, device)) = super::controlling_terminal_device(pid) else {
+        return false;
+    };
+    let Ok(file) = open_terminal_device(&path, device) else {
+        return false;
+    };
+    let mut mode = std::mem::MaybeUninit::<libc::termios>::uninit();
+    if unsafe { libc::tcgetattr(file.as_raw_fd(), mode.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    let mode = unsafe { mode.assume_init() };
+    mode.c_lflag & (libc::ICANON | libc::ECHO) == 0
+}
+
 /// Writes all of `bytes` within a bounded wait (interrupts and a full buffer
 /// count alike, 20 x 5 ms at most). A record cut short is closed with ST, so
 /// the terminal does not stay inside an unfinished OSC (security M4).

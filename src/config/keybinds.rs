@@ -134,6 +134,8 @@ pub struct CommandKeybindConfig {
     pub width: Option<PopupSize>,
     /// Optional popup height as cells or a percentage string when type = "popup".
     pub height: Option<PopupSize>,
+    /// Keep one shell started ahead for the next opening when type = "popup".
+    pub spare: bool,
 }
 
 impl Default for CommandKeybindConfig {
@@ -145,6 +147,7 @@ impl Default for CommandKeybindConfig {
             description: None,
             width: None,
             height: None,
+            spare: false,
         }
     }
 }
@@ -448,7 +451,7 @@ fn index_for_jump_symbol(symbol: char) -> Option<usize> {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomCommandKeybind {
     pub bindings: ActionKeybinds,
     pub label: String,
@@ -457,6 +460,7 @@ pub struct CustomCommandKeybind {
     pub description: Option<String>,
     pub width: Option<PopupSize>,
     pub height: Option<PopupSize>,
+    pub spare: bool,
 }
 
 /// Parsed keybinds for Herdr actions.
@@ -1168,17 +1172,17 @@ fn append_custom_command_bindings(
             CommandKeybindType::Popup => CustomCommandAction::Popup,
             CommandKeybindType::PluginAction => CustomCommandAction::PluginAction,
         };
-        let (width, height) = if action == CustomCommandAction::Popup {
-            (command.width, command.height)
+        let (width, height, spare) = if action == CustomCommandAction::Popup {
+            (command.width, command.height, command.spare)
         } else {
-            if command.width.is_some() || command.height.is_some() {
+            if command.width.is_some() || command.height.is_some() || command.spare {
                 let diag = format!(
-                    "popup size on non-popup custom command: keys.command[{index}]; ignoring width and height"
+                    "popup option on non-popup custom command: keys.command[{index}]; ignoring width, height and spare"
                 );
                 warn!(message = %diag, "config diagnostic");
                 diagnostics.push(diag);
             }
-            (None, None)
+            (None, None, false)
         };
         let label = bindings.label().unwrap_or_else(|| "unset".to_string());
         keybinds.custom_commands.push(CustomCommandKeybind {
@@ -1189,6 +1193,7 @@ fn append_custom_command_bindings(
             description: command.description.clone(),
             width,
             height,
+            spare,
         });
     }
 }
@@ -3422,6 +3427,7 @@ command = "lazygit"
 type = "popup"
 width = 90
 height = "80%"
+spare = true
 "#,
         )
         .unwrap();
@@ -3439,6 +3445,7 @@ height = "80%"
             keybinds.custom_commands[0].height,
             Some(PopupSize::Percent(80))
         );
+        assert!(keybinds.custom_commands[0].spare);
     }
 
     #[test]
@@ -3450,15 +3457,17 @@ key = "prefix+g"
 command = "lazygit"
 type = "pane"
 width = "80%"
+spare = true
 "#,
         )
         .unwrap();
 
         let keybinds = config.keybinds();
         assert_eq!(keybinds.custom_commands[0].width, None);
+        assert!(!keybinds.custom_commands[0].spare);
         assert!(config
             .collect_diagnostics()
             .iter()
-            .any(|diag| diag.contains("popup size on non-popup custom command")));
+            .any(|diag| diag.contains("popup option on non-popup custom command")));
     }
 }

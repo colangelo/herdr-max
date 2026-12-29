@@ -193,9 +193,9 @@ pub(crate) fn has_foreign_process(
 }
 
 /// D9's shell check past the prompt: the shell, and a wrapper's nested shell,
-/// are all its sessions hold.
+/// are all its sessions hold. A session that could not be read counts as more.
 pub(crate) fn shell_runs_more(shells: &[u32], members: &[SessionMember]) -> bool {
-    members.iter().any(|member| !shells.contains(&member.pid))
+    members.len() != shells.len() || members.iter().any(|member| !shells.contains(&member.pid))
 }
 
 /// The directory a moved pane's replacement starts in: where the program
@@ -916,16 +916,29 @@ fn agent_pane_has_foreign_process(child_pid: u32, agent_pid: u32) -> bool {
     )
 }
 
-fn shell_pane_busy(child_pid: u32) -> bool {
-    if crate::platform::available_pane_shell(child_pid, crate::detect::is_nested_pty_wrapper)
-        .is_none()
-    {
-        return true;
+pub(super) fn shell_pane_busy(child_pid: u32) -> bool {
+    lone_shell(child_pid).is_none()
+}
+
+/// The shell of a pane that runs nothing else, the one behind a wrapper when
+/// there is one. `None` also when that cannot be found out.
+pub(super) fn lone_shell(child_pid: u32) -> Option<u32> {
+    let wrapped = std::cell::Cell::new(false);
+    crate::platform::available_pane_shell(child_pid, |process| {
+        wrapped.set(crate::detect::is_nested_pty_wrapper(process));
+        wrapped.get()
+    })?;
+    let mut shells = vec![child_pid];
+    if wrapped.get() {
+        shells.push(crate::platform::nested_foreground_job_with_owner(child_pid)?.0);
     }
-    let nested =
-        crate::platform::nested_foreground_job_with_owner(child_pid).map(|(shell, _)| shell);
-    let shells: Vec<u32> = std::iter::once(child_pid).chain(nested).collect();
-    shell_runs_more(&shells, &crate::platform::session_members(&shells))
+    let runs_more = shell_runs_more(&shells, &crate::platform::session_members(&shells))
+        // A child with a terminal of its own (zpty) is in no session above.
+        || shells
+            .iter()
+            .flat_map(|shell| crate::platform::child_pids(*shell))
+            .any(|child| !shells.contains(&child));
+    shells.pop().filter(|_| !runs_more)
 }
 
 #[cfg(test)]
@@ -1100,6 +1113,7 @@ mod tests {
             &[10, 11],
             &[member(10, 1), member(11, 10), member(30, 11)]
         ));
+        assert!(shell_runs_more(&[10, 11], &[member(10, 1)]));
     }
 
     /// One pane, its program a `sleep` in a session of its own that a fake

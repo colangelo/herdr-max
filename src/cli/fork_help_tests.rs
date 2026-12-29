@@ -47,7 +47,10 @@ fn fork_help_preserves_option_descriptions() {
         ),
         (
             &["popup", "close"][..],
-            &["Close the popup only if this plugin opened it"][..],
+            &[
+                "Close the popup only if this plugin opened it",
+                "End the popup its key has hidden",
+            ][..],
         ),
     ] {
         let rendered = help(path);

@@ -279,7 +279,7 @@ height = "80%"
 
 `type = "popup"` opens a session-modal popup without changing the tab layout.
 The popup receives all terminal input, including Escape, until its command
-exits. `width` and `height` are optional; omit them for the default half-size
+exits. The one exception is the [key that opened it](#one-key-for-a-scratch-terminal). `width` and `height` are optional; omit them for the default half-size
 popup, use numbers for terminal cells, or use strings like `"80%"` for a
 percentage of the terminal area. Dimensions include the popup border, and
 values smaller than the popup minimum are clamped. Popup commands do not receive
@@ -300,6 +300,46 @@ height = "80%"
 
 On Windows, use a shell command such as `command = "powershell.exe -NoLogo"`
 instead. Exit the shell to close the popup and restore the tiled terminal view.
+
+### One key for a scratch terminal
+
+A popup command can have a direct key, such as `alt+j`, beside a prefix key. The direct key
+also puts the popup away:
+
+- A shell at its prompt ends. The next press opens a new one.
+- A program that runs, in front or in the background, is not ended, and neither is a shell that waits
+  for input or has no line editor (`dash`). The popup is hidden and the
+  program goes on. The next press, in any tab, shows the popup as it is, with what the program
+  wrote. A hidden popup stays until you show it and close it, also when its program is done.
+
+One popup at a time can be hidden. A held key opens the popup once; this needs a terminal that
+reports key repeats, as Ghostty and kitty do. If a hidden shell exits by itself, as after
+`make; exit`, the popup is gone. `herdr popup close --hidden` ends the hidden popup from the command
+line.
+
+With `spare = true`, Herdr starts the shell for the next opening ahead of time, and the popup
+opens without the wait for your shell setup:
+
+```toml
+[[keys.command]]
+key = ["prefix+t", "alt+j"]
+type = "popup"
+command = "exec \"${SHELL:-sh}\""
+description = "open scratch terminal"
+spare = true
+```
+
+This works with zsh. Add this as the **last** line of `~/.zshrc`:
+
+```zsh
+[[ -z ${HERDR_SPARE_HOOK-} ]] || eval "$HERDR_SPARE_HOOK"
+```
+
+The spare shell sleeps before its first prompt. On opening it changes to the folder of the pane
+you are in and shows its prompt. Herdr keeps one spare. It starts 10 seconds after the server, and
+1 second after an opening or a config reload. A fresh one replaces it after 8 hours. If several
+popup commands ask for a spare, the first one gets it at the start. Without the
+line in `.zshrc` every opening starts a new shell, and the server log says why.
 
 `type = "pane"` opens a temporary zoomed pane and closes it when the command exits.
 

@@ -1782,6 +1782,17 @@ pub fn nested_foreground_job_with_owner(_pid: u32) -> Option<(u32, ForegroundJob
     None
 }
 
+/// Always empty: `available_pane_shell` checks every descendant already.
+pub(crate) fn child_pids(_pid: u32) -> Vec<u32> {
+    Vec::new()
+}
+
+/// Always true: a console mode is not readable from outside, so a shell
+/// without a descendant counts as at its prompt.
+pub(crate) fn line_editor_active(_pid: u32) -> bool {
+    true
+}
+
 /// Not read on Windows: only Unix names Codex daemon threads.
 pub fn process_started_at_ms(_pid: u32) -> Option<i64> {
     None

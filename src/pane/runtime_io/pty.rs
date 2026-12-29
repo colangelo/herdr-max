@@ -203,6 +203,8 @@ fn wait_for_processes_to_exit(
     timeout: std::time::Duration,
 ) -> bool {
     let deadline = std::time::Instant::now() + timeout;
+    // A shell is gone within a few ms, and the caller waits here.
+    let mut pause = std::time::Duration::from_millis(1);
     loop {
         let child_wait_completed =
             child_wait_completed.is_some_and(|flag| flag.load(Ordering::Acquire));
@@ -219,7 +221,8 @@ fn wait_for_processes_to_exit(
         if std::time::Instant::now() >= deadline {
             return false;
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(std::time::Duration::from_millis(20));
     }
 }
 

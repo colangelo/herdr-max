@@ -197,6 +197,8 @@ struct SnapshotJson<'a> {
     /// with each structural action.
     #[serde(skip_serializing_if = "Option::is_none")]
     view_binding: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    popup_command_id: Option<&'a str>,
 }
 
 pub fn snapshot_message(snapshot: &ClientShellSnapshot) -> serde_json::Result<ServerMessage> {
@@ -206,6 +208,7 @@ pub fn snapshot_message(snapshot: &ClientShellSnapshot) -> serde_json::Result<Se
             snapshot,
             resource_facts: &snapshot.resource_facts,
             view_binding: snapshot.view_binding,
+            popup_command_id: snapshot.popup_command_id.as_deref(),
         })?,
     })
 }
@@ -219,6 +222,8 @@ pub fn decode_snapshot(data: &str) -> serde_json::Result<ClientShellSnapshot> {
         resource_facts: Option<serde_json::Value>,
         #[serde(default)]
         view_binding: Option<u64>,
+        #[serde(default)]
+        popup_command_id: Option<String>,
     }
     let mut snapshot: ClientShellSnapshot = serde_json::from_str(data)?;
     let extension: OptionalFacts = serde_json::from_str(data)?;
@@ -227,6 +232,7 @@ pub fn decode_snapshot(data: &str) -> serde_json::Result<ClientShellSnapshot> {
         .as_ref()
         .and_then(super::ClientShellResourceFacts::decode);
     snapshot.view_binding = extension.view_binding;
+    snapshot.popup_command_id = extension.popup_command_id;
     Ok(snapshot)
 }
 
@@ -343,6 +349,7 @@ mod tests {
         ClientShellSnapshot {
             resource_facts: None,
             view_binding: None,
+            popup_command_id: None,
             boot_id: "boot".into(),
             revision: 1,
             config_diagnostic: None,
@@ -367,6 +374,22 @@ mod tests {
             agents: Vec::new(),
             commands: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_popup_command_reaches_a_new_window_and_an_old_one_ignores_it() {
+        let mut named = snapshot();
+        named.popup_command_id = Some("cmd_popup".into());
+        let ServerMessage::EndpointControl { data, .. } = snapshot_message(&named).unwrap() else {
+            panic!("a snapshot");
+        };
+        assert_eq!(decode_snapshot(&data).unwrap(), named);
+        // An old window reads the core fields only.
+        let core: ClientShellSnapshot = serde_json::from_str(&data).unwrap();
+        assert_eq!(core, snapshot());
+        // An old server sends no such field.
+        let old = serde_json::to_string(&snapshot()).unwrap();
+        assert_eq!(decode_snapshot(&old).unwrap().popup_command_id, None);
     }
 
     #[test]

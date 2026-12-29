@@ -84,6 +84,7 @@ mod tests {
         "pane.sync",
         "pane.sync_pair",
         "plugin.popup.close",
+        "popup.close_hidden",
         "tab.sync",
         "workspace.pin",
         "workspace.save_appearance",

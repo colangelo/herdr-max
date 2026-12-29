@@ -45,6 +45,7 @@ mod popup;
 mod runtime;
 pub(crate) mod scrolled_view;
 mod session;
+pub(crate) mod spare;
 pub mod state;
 mod sync_panes;
 mod tab_bar_stats;
@@ -326,6 +327,8 @@ pub struct App {
     pub(crate) config_reloaded_from_disk: bool,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
+    /// The shell that waits for the next popup, if any.
+    pub(crate) spare: Option<spare::Spare>,
     // Drop after terminal runtimes have shut down their processes. Command
     // workers retain their own references until completion.
     // ponytail: server-lifetime pins defer reclamation until restart; use
@@ -889,6 +892,7 @@ impl App {
             ),
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
+            hidden_popup: None,
             plugin_command_logs: Vec::new(),
             next_plugin_command_log_id: 1,
             plugin_commands_in_flight: 0,
@@ -1072,7 +1076,9 @@ impl App {
             config_reloaded_from_disk: false,
             client_shell_keybindings_profile,
             endpoint_commands,
+            spare: None,
         };
+        app.renew_spare(spare::START_AFTER_BOOT);
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
         app.configure_tab_bar_look(config);
         app.configure_window_title(&config.ui.window_title);
@@ -1353,6 +1359,7 @@ impl App {
         };
         self.endpoint_commands =
             custom_commands::EndpointCommandRegistry::new(&self.state.keybinds.custom_commands);
+        self.renew_spare(spare::START_AFTER);
         self.sync_toast_deadline(previous_toast);
         report
     }

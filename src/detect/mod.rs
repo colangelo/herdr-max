@@ -517,6 +517,18 @@ pub fn foreground_job(child_pid: u32) -> Option<crate::platform::ForegroundJob> 
     crate::platform::foreground_job(child_pid)
 }
 
+/// The program in front in the pane whose shell is `child_pid`, or one PTY
+/// down behind a recognised wrapper. `None` when only shells are.
+pub(crate) fn foreground_program_name(child_pid: u32) -> Option<String> {
+    let job = foreground_job(child_pid)?;
+    let job = wrapped_shell_job(&job, crate::platform::nested_foreground_job_with_owner)
+        .map_or(job, |(_, nested)| nested);
+    job.processes
+        .into_iter()
+        .map(|process| process.name)
+        .find(|name| !crate::platform::is_pane_shell_process_name(name))
+}
+
 /// Get the foreground process group leader as a one-process job.
 /// This is cheaper than collecting every process in the foreground job.
 pub fn foreground_group_leader_job(

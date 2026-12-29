@@ -381,12 +381,18 @@ pub fn nested_foreground_job_with_owner(pid: u32) -> Option<(u32, ForegroundJob)
     }
 
     let parent_terminal = controlling_terminal(pid)?;
-    let mut budget = ForegroundScanBudget::for_probe();
-    let children = process_task_ids(pid, &mut budget)
+    let children = child_pids(pid)
         .into_iter()
-        .flat_map(|tid| process_task_children(pid, tid, &mut budget))
         .map(|child| (child, controlling_terminal(child)));
     super::nested_foreground_job_from_children(parent_terminal, children, foreground_job)
+}
+
+pub(crate) fn child_pids(pid: u32) -> Vec<u32> {
+    let mut budget = ForegroundScanBudget::for_probe();
+    process_task_ids(pid, &mut budget)
+        .into_iter()
+        .flat_map(|tid| process_task_children(pid, tid, &mut budget))
+        .collect()
 }
 
 /// Device id of a process's controlling terminal, or `None` when it has none.

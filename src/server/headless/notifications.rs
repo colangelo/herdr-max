@@ -342,6 +342,12 @@ impl HeadlessServer {
             (original, proxy_rx)
         });
         match &ev {
+            // What a shell setup does in the spare is nobody's to hear.
+            AppEvent::TerminalBell { pane_id, .. }
+            | AppEvent::ClipboardWrite {
+                source_pane: Some(pane_id),
+                ..
+            } if self.app.spare_terminal(*pane_id).is_some() => false,
             AppEvent::TerminalBell { pane_id, count } => {
                 if !self.send_to_foreground_client(ServerMessage::TerminalBell { count: *count }) {
                     debug!(

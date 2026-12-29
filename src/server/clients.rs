@@ -389,6 +389,16 @@ impl ClientConnection {
         }
     }
 
+    pub(crate) fn take_shell_inputs_held_for(
+        &mut self,
+        target: &ClientShellInputTarget,
+    ) -> Vec<ClientShellHeldInput> {
+        self.shell_held_inputs
+            .extract_if(|_, held| held.target == *target)
+            .map(|(_, held)| held)
+            .collect()
+    }
+
     pub(crate) fn drain_shell_held_inputs(&mut self) -> Vec<ClientShellHeldInput> {
         self.shell_held_inputs
             .drain()

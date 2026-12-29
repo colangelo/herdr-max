@@ -135,6 +135,21 @@ impl HeadlessServer {
                 )));
             }
         }
+        if let Some(popup) = self.app.state.hidden_popup.as_ref() {
+            let what = self.app.hidden_popup_program(popup);
+            if params.force {
+                warn!(popup = %what, "live handoff forced with a hidden terminal; it will end");
+            } else {
+                self.handoff_in_progress = false;
+                return Err(io::Error::other(format!(
+                    "a hidden terminal is open ({what}), show it with its key and close it, or run `{} popup close --hidden`",
+                    crate::build_info::program_name()
+                )));
+            }
+        }
+        // The spare is in no manifest either, and nobody has seen it. It ends
+        // here; a handoff that fails leaves a new one due.
+        self.app.renew_spare(crate::app::spare::START_AFTER);
         let import_exe = params.import_exe.as_deref().map(std::path::PathBuf::from);
         // A target from before batched descriptors takes them in one message.
         // Refuse a session too big for that now, before anything is paused.

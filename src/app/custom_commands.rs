@@ -132,7 +132,7 @@ impl App {
         }
     }
 
-    fn focus_client_shell_command_target(
+    pub(crate) fn focus_client_shell_command_target(
         &mut self,
         params: &crate::api::schema::CommandInvokeParams,
     ) -> Result<(), (&'static str, String)> {
@@ -225,26 +225,53 @@ impl App {
             crate::config::CustomCommandAction::Pane => {
                 self.spawn_pane_command(&binding.command, Vec::new())
             }
-            crate::config::CustomCommandAction::Popup => self.spawn_custom_popup_command(binding),
+            crate::config::CustomCommandAction::Popup => self.toggle_popup_command(binding),
             crate::config::CustomCommandAction::PluginAction => self
                 .invoke_plugin_action_from_keybind(binding.command.clone(), selected_text)
                 .map_err(io::Error::other),
         }
     }
 
-    fn spawn_custom_popup_command(
-        &mut self,
+    /// The first popup command with `spare = true`.
+    pub(super) fn spare_command(&self) -> Option<&crate::config::CustomCommandKeybind> {
+        let mut entries = self.endpoint_commands.entries.iter();
+        entries
+            .find(|entry| entry.binding.spare)
+            .map(|entry| &entry.binding)
+    }
+
+    /// The manifest id of the command that opened the popup, whose key the
+    /// window sends here instead of into the popup.
+    pub(crate) fn popup_command_id(&self) -> Option<&str> {
+        let popup = self.state.popup_pane.as_ref()?;
+        self.endpoint_commands
+            .entries
+            .iter()
+            .find(|entry| self.is_popup_of(popup, &entry.binding))
+            .map(|entry| entry.id.as_str())
+    }
+
+    /// Whether the key of `binding` belongs to `popup`. Two keys may run the
+    /// same command in two sizes: the popup keeps the key that opened it, and
+    /// gets the other only when a reload took its own away.
+    pub(super) fn is_popup_of(
+        &self,
+        popup: &super::state::PopupPaneState,
         binding: &crate::config::CustomCommandKeybind,
-    ) -> io::Result<()> {
-        self.spawn_popup_shell_command(
-            &binding.command,
-            None,
-            self.custom_command_env().0,
-            crate::app::popup::PopupGeometry {
-                width: binding.width,
-                height: binding.height,
-            },
-        )
+    ) -> bool {
+        let Some(own) = popup.command.as_ref() else {
+            return false;
+        };
+        let same = |other: &crate::config::CustomCommandKeybind| {
+            other.action == own.action && other.command == own.command
+        };
+        same(binding)
+            && (binding.label == own.label
+                || !self
+                    .endpoint_commands
+                    .entries
+                    .iter()
+                    .any(|entry| same(&entry.binding) && entry.binding.label == own.label))
     }
 
     pub(crate) fn custom_command_env(&self) -> (Vec<(String, String)>, Option<std::path::PathBuf>) {
@@ -599,6 +626,7 @@ mod tests {
             description: Some("safe description".into()),
             width: None,
             height: None,
+            spare: false,
         }
     }
 

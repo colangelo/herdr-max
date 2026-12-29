@@ -20,6 +20,9 @@ pub(crate) enum PtyReason {
     Excluded,
     /// The core loss guard gave up on core (D3a).
     GaveUp,
+    /// The shell of a popup command ends with this server
+    /// (openspec/changes/warm-terminal D2).
+    Popup,
 }
 
 /// `[experimental] core_pty_panes`, set at startup and on every reload.

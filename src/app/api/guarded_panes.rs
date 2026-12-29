@@ -782,6 +782,7 @@ mod tests {
             width: None,
             height: None,
             plugin_id: None,
+            command: None,
         });
         let alone = far.id(2);
         let refused = far.call(

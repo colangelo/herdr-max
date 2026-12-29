@@ -1171,6 +1171,23 @@ impl HeadlessServer {
         }
     }
 
+    /// The windows no longer send the releases for a popup off the screen, so
+    /// its program would see a key or a mouse button held for ever.
+    fn release_inputs_held_for_hidden_popup(&mut self) {
+        let Some(popup) = self.app.state.hidden_popup.as_ref() else {
+            return;
+        };
+        let target = ClientShellInputTarget::Popup(popup.terminal_id.to_string());
+        let held: Vec<_> = self
+            .clients
+            .iter_mut()
+            .map(|(&client_id, client)| (client_id, client.take_shell_inputs_held_for(&target)))
+            .collect();
+        for (client_id, held_inputs) in held {
+            self.release_client_shell_inputs(client_id, held_inputs);
+        }
+    }
+
     fn release_client_shell_inputs(
         &mut self,
         client_id: u64,
@@ -3565,6 +3582,7 @@ impl HeadlessServer {
             self.app.start_background_session_save();
         }
         self.app.publish_core_spaces_if_due(now);
+        self.app.tick_spare(now);
 
         if let Some(deadline) = self
             .app

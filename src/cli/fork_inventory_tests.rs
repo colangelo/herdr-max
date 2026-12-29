@@ -141,6 +141,7 @@ fn fork_methods_are_in_the_operations_table() {
         "pane.sync",
         "pane.sync_pair",
         "plugin.popup.close",
+        "popup.close_hidden",
         "tab.sync",
         "task.add",
         "task.bind",

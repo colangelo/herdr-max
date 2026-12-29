@@ -2163,7 +2163,7 @@ impl ClientShellState {
             }
             if let Some(terminal_id) = previous_popup.as_ref() {
                 self.input_leases
-                    .remove_target(&ClientInputTarget::Popup(terminal_id.clone()));
+                    .suppress_target(&ClientInputTarget::Popup(terminal_id.clone()));
             }
             self.mode = ClientShellMode::Terminal;
             self.navigate_workspace_id = None;
@@ -2195,8 +2195,6 @@ impl ClientShellState {
             self.hits.popup = None;
             self.endpoint_error = None;
             self.endpoint_error_deadline = None;
-        }
-        if next_popup.is_some() {
             self.popup_pending = false;
             self.popup_pending_deadline = None;
         }

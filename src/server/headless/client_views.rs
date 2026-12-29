@@ -150,15 +150,19 @@ impl HeadlessServer {
     }
 
     pub(super) fn reconcile_client_shell_locations(&mut self) {
-        if self.app.state.popup_pane.is_none() {
-            self.popup_owner_tab_id = None;
-        } else if self
+        if self
             .popup_owner_tab_id
             .as_deref()
             .is_some_and(|tab_id| self.app.parse_tab_id(tab_id).is_none())
         {
+            // Stays open, on the tab in view, only when it can be neither
+            // ended nor hidden.
             self.popup_owner_tab_id = None;
-            self.app.close_popup_pane();
+            self.app.put_popup_away();
+        }
+        self.release_inputs_held_for_hidden_popup();
+        if self.app.state.popup_pane.is_none() {
+            self.popup_owner_tab_id = None;
         } else if self.popup_owner_tab_id.is_none() {
             self.popup_owner_tab_id = self
                 .default_shell_target()
@@ -1019,8 +1023,18 @@ impl HeadlessServer {
         let navigation_changed =
             self.apply_shell_navigation_request(client_id, &msg.request.method);
         self.set_default_shell_target_from_client(client_id);
-        let popup_before = self.app.state.popup_pane.is_some();
         let popup_owner = self.shell_tab_id_for_client(client_id);
+        if let api::schema::Method::CommandInvoke(params) = &msg.request.method {
+            // Its key, pressed in another tab, moves the popup there.
+            if self.popup_owner_tab_id != popup_owner
+                && self.app.popup_command_id() == Some(params.command_id.as_str())
+                && self.app.focus_client_shell_command_target(params).is_ok()
+            {
+                self.app.put_popup_away();
+                self.release_inputs_held_for_hidden_popup();
+            }
+        }
+        let popup_before = self.app.state.popup_pane.is_some();
         self.set_view_acting_client(Some(client_id));
         let changed = self.handle_api_request_with_shutdown_check_inner(msg, false, true);
         self.set_view_acting_client(None);

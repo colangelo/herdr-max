@@ -191,6 +191,9 @@ operations::define_operations! {
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
     PluginPopupClose(PluginPopupCloseParams) => "plugin.popup.close", true, false;
+    // Fork: ends the popup its key has hidden. Its own method because an older
+    // server would ignore a field of `popup.close` and close the open popup.
+    PopupCloseHidden(EmptyParams) => "popup.close_hidden", true, false;
     // Fork: a stop whose attached clients wait for the server the caller starts
     // next (fork issue 227).
     ServerStopForRestart(EmptyParams) => "server.stop_for_restart", false, false;

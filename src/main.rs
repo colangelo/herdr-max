@@ -282,6 +282,10 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # type = "pane" opens a temporary pane and closes it when the command exits.
 # type = "popup" opens a session-modal terminal without changing the tab layout.
 # Popup width and height accept terminal cells or percentages such as "80%".
+# The direct key of a popup command also closes its popup, or hides it while a program runs in it.
+# spare = true keeps one shell started ahead for the next opening of a popup command that runs a
+# shell. It needs this last line in ~/.zshrc:
+#   [[ -z ${HERDR_SPARE_HOOK-} ]] || eval "$HERDR_SPARE_HOOK"
 # On Windows, command strings run through cmd.exe /d /c.
 # [[keys.command]]
 # key = "prefix+alt+g"

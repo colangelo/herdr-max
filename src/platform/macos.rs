@@ -615,7 +615,7 @@ fn process_group_pids(process_group_id: u32) -> Vec<u32> {
     listed_pids(PROC_PGRP_ONLY, process_group_id)
 }
 
-fn child_pids(parent_pid: u32) -> Vec<u32> {
+pub(crate) fn child_pids(parent_pid: u32) -> Vec<u32> {
     listed_pids(PROC_PPID_ONLY, parent_pid)
 }
 

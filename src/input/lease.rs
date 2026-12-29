@@ -250,16 +250,14 @@ where
         self.remove_keys(keys)
     }
 
-    pub(crate) fn remove_target(&mut self, target: &Target) -> Vec<ForwardedInputLease<Target>> {
-        let keys = self
-            .leases
-            .iter()
-            .filter_map(|(key, lease)| match lease {
-                InputLease::Forwarded(lease) if &lease.target == target => Some(*key),
-                InputLease::Forwarded(_) | InputLease::Consumed(_) => None,
-            })
-            .collect::<Vec<_>>();
-        self.remove_keys(keys)
+    /// For a target that is gone: a key still held for it does nothing more
+    /// until its release, so its repeats never reach what comes into view.
+    pub(crate) fn suppress_target(&mut self, target: &Target) {
+        for lease in self.leases.values_mut() {
+            if matches!(lease, InputLease::Forwarded(lease) if &lease.target == target) {
+                *lease = InputLease::Consumed(ConsumedInputLease::SuppressRepeats);
+            }
+        }
     }
 
     fn remove_keys(
@@ -334,20 +332,27 @@ mod tests {
     }
 
     #[test]
-    fn remove_target_closes_only_forwarded_leases_for_that_target() {
+    fn suppress_target_ends_only_forwarded_leases_for_that_target() {
         let key = TerminalKey::new(KeyCode::Esc, KeyModifiers::empty());
-        let removed_key = InputLeaseKey::new(7, &key);
+        let gone_key = InputLeaseKey::new(7, &key);
         let retained_key = InputLeaseKey::new(8, &key);
         let mut leases = Leases::default();
-        leases.insert_forwarded(removed_key, 10, key.clone());
+        leases.insert_forwarded(gone_key, 10, key.clone());
         leases.insert_forwarded(retained_key, 11, key.clone());
 
+        leases.suppress_target(&10);
+
         assert_eq!(
-            leases.remove_target(&10),
-            vec![ForwardedInputLease { target: 10, key }]
+            leases.remove(&gone_key),
+            Some(InputLease::Consumed(ConsumedInputLease::SuppressRepeats))
         );
-        assert_eq!(leases.len(), 1);
-        assert!(leases.contains(&retained_key));
+        assert_eq!(
+            leases.remove(&retained_key),
+            Some(InputLease::Forwarded(ForwardedInputLease {
+                target: 11,
+                key
+            }))
+        );
     }
 
     #[test]

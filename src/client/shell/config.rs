@@ -399,6 +399,7 @@ impl ClientShellConfig {
                             description: command.description.clone(),
                             width: None,
                             height: None,
+                            spare: false,
                         })
                     })
                     .collect();
@@ -426,6 +427,7 @@ impl ClientShellConfig {
                         description: command.description.clone(),
                         width: None,
                         height: None,
+                        spare: false,
                     });
             }
         }

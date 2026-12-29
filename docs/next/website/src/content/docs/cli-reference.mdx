@@ -666,7 +666,7 @@ herdr integration status [--outdated-only]
 ## Popups
 
 ```bash
-herdr popup close [--plugin ID]
+herdr popup close [--plugin ID | --hidden]
 ```
 
 A session has one popup slot. A popup opened through the API (`plugin pane open`
@@ -675,7 +675,9 @@ with the latest input; with no client attached it belongs to the focused tab. A
 popup opened from a client's own key stays in that client.
 
 `popup close` closes the open popup and prints `popup_not_open` when there is
-none. Use it when a popup is stuck in another window and its key only shows
+none. When there is only one that its key has [hidden](/docs/configuration/#one-key-for-a-scratch-terminal),
+it closes that one if its shell is at the prompt, else it fails with `popup_busy` and names the
+program. `--hidden` ends the hidden popup with the program in it, and never the open one. Use it when a popup is stuck in another window and its key only shows
 `popup already open`. With `--plugin ID` it closes the popup only if that plugin
 opened it: another plugin's popup, or one you opened from a key, stays open and
 the command fails with `popup_not_owned`. `--plugin` uses the

@@ -108,7 +108,7 @@ Raw socket method names use dot notation:
 | Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
 | Tab | `tab.create`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.sync`, `tab.move`, `tab.close` |
 | Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.sync`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_hint`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.clear`, `pane.clear_scrollback`, `pane.mark_seen`, `pane.close`, `pane.close_if_terminal`, `pane.split_if_terminal`, `pane.rename_if_terminal`, `pane.respawn`, `pane.respawn_agent`, `pane.respawn_if_idle`, `pane.wait_for_output`, `pane.orphan.list`, `pane.orphan.adopt`, `pane.orphan.end`, `pane.redraw`, `pane.scroll_to_bottom` |
-| Popup | `popup.close`, `plugin.popup.close` |
+| Popup | `popup.close`, `popup.close_hidden`, `plugin.popup.close` |
 | Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio`, `layout.balance`, `layout.set_preset`, `layout.apply_preset` |
 | Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.message`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.pin`, `agent.unpin`, `agent.start`, `agent.view.set`, `agent.view.clear` |
 | Events | `events.subscribe`, `events.wait` |
@@ -1087,7 +1087,9 @@ through this method belongs to the tab of the foreground client (the one with
 the latest input), or to the focused tab when no client is attached; only
 clients viewing that tab see it. There is one popup slot, so a second popup
 open returns `ui_busy` with a message naming the open popup's tab. `popup.close`
-closes the active popup and returns `popup_not_open` when none exists.
+closes the active popup and returns `popup_not_open` when none exists. When only a popup that its key
+has hidden exists, it closes that one if its shell is at the prompt, else it returns `popup_busy`.
+`popup.close_hidden` ends the hidden popup with the program in it, or returns `popup_not_open`.
 `plugin.popup.close` takes `{"plugin_id": "example.board"}` and closes the
 active popup only when that plugin opened it; it returns `popup_not_open` when
 none exists and `popup_not_owned`, leaving the popup open, when another plugin

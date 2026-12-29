@@ -366,13 +366,7 @@ impl App {
             if self.moved_second_exit.remove(pane_id) && self.exit_is_unreported(*pane_id) {
                 return Vec::new();
             }
-            if self
-                .state
-                .popup_pane
-                .as_ref()
-                .is_some_and(|popup| popup.pane_id == *pane_id)
-            {
-                self.close_popup_pane();
+            if self.popup_program_ended(*pane_id) {
                 return Vec::new();
             }
             if let Some(cause) = exit_reason.suspend_cause() {
@@ -2001,13 +1995,8 @@ impl App {
                     "pane.orphan requests are handled asynchronously by the app runtime",
                 );
             }
-            Method::PopupClose(_) => {
-                return if self.close_popup_pane() {
-                    responses::encode_success(request.id, ResponseResult::Ok {})
-                } else {
-                    responses::encode_error(request.id, "popup_not_open", "no popup is open")
-                };
-            }
+            Method::PopupClose(_) => return self.handle_popup_close(request.id),
+            Method::PopupCloseHidden(_) => return self.handle_popup_close_hidden(request.id),
             Method::PaneSendKeys(params) => return self.handle_pane_send_keys(request.id, params),
             Method::IntegrationList(_) => {
                 return self.handle_integration_list(request.id);

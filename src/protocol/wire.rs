@@ -928,6 +928,11 @@ pub struct ClientShellSnapshot {
     /// omitted from every frozen core codec.
     #[serde(skip)]
     pub view_binding: Option<u64>,
+    /// JSON-only extension (fork issue 692): the command that opened the
+    /// popup on screen, whose direct key goes to the server and not into the
+    /// popup. Omitted from every frozen core codec.
+    #[serde(skip)]
+    pub popup_command_id: Option<String>,
     /// Changes whenever the endpoint process restarts.
     pub boot_id: String,
     /// Monotonic replacement revision within one endpoint boot.
@@ -2840,6 +2845,7 @@ mod tests {
                 ClientShellSnapshot {
                     resource_facts: None,
                     view_binding: None,
+                    popup_command_id: None,
                     boot_id: String::new(),
                     revision: 0,
                     config_diagnostic: None,
@@ -2951,6 +2957,7 @@ mod tests {
         let msg = ServerMessage::ClientShellSnapshot(Box::new(ClientShellSnapshot {
             resource_facts: None,
             view_binding: None,
+            popup_command_id: None,
             boot_id: "boot-1".into(),
             revision: 1,
             config_diagnostic: Some("endpoint config warning".into()),

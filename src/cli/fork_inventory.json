@@ -351,6 +351,20 @@
       "herdr",
       "popup",
       "close",
+      "--hidden"
+    ],
+    "requests": [
+      {
+        "method": "popup.close_hidden",
+        "params": {}
+      }
+    ]
+  },
+  {
+    "argv": [
+      "herdr",
+      "popup",
+      "close",
       "--plugin",
       "desk.asks"
     ],

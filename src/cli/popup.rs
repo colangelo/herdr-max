@@ -41,6 +41,7 @@ mod tests {
             &["--force"][..],
             &["desk.asks"][..],
             &["--plugin", "a", "--plugin", "b"][..],
+            &["--plugin", "a", "--hidden"][..],
         ] {
             assert!(
                 parse_popup_close_args(&args(values)).is_err(),

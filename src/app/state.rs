@@ -23,6 +23,9 @@ pub(crate) struct PopupPaneState {
     /// Plugin that opened this popup through `plugin.pane.open`. `None` for a
     /// popup opened from a keybinding.
     pub plugin_id: Option<String>,
+    /// The popup command that opened it, whose key puts it away and brings
+    /// it back.
+    pub command: Option<crate::config::CustomCommandKeybind>,
 }
 
 use crate::terminal_theme::{HostAppearance, TerminalTheme};
@@ -1293,6 +1296,9 @@ pub struct AppState {
     pub(crate) plugin_panes: std::collections::HashMap<PaneId, PluginPaneRecord>,
     /// Session-modal terminal popup. This is intentionally outside workspace layouts.
     pub(crate) popup_pane: Option<PopupPaneState>,
+    /// A popup its key put away while a program ran in it. Only its key and
+    /// `popup close` touch it.
+    pub(crate) hidden_popup: Option<PopupPaneState>,
     /// Recent plugin action/event command executions.
     pub(crate) plugin_command_logs: Vec<crate::api::schema::PluginCommandLogInfo>,
     pub(crate) next_plugin_command_log_id: u64,
@@ -1576,6 +1582,7 @@ impl AppState {
             installed_plugins: std::collections::HashMap::new(),
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
+            hidden_popup: None,
             plugin_command_logs: Vec::new(),
             next_plugin_command_log_id: 1,
             plugin_commands_in_flight: 0,
@@ -1765,7 +1772,7 @@ impl AppState {
                 "pending agent notification",
             );
         }
-        if let Some(popup) = &self.popup_pane {
+        for popup in self.popup_pane.iter().chain(&self.hidden_popup) {
             assert!(
                 self.terminals.contains_key(&popup.terminal_id),
                 "popup {:?} references missing terminal {}",

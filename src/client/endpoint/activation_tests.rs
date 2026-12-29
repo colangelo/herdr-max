@@ -46,6 +46,7 @@ fn test_snapshot(boot_id: &str, revision: u64) -> crate::protocol::ClientShellSn
     crate::protocol::ClientShellSnapshot {
         resource_facts: None,
         view_binding: None,
+        popup_command_id: None,
         boot_id: boot_id.into(),
         revision,
         config_diagnostic: None,
@@ -416,6 +417,7 @@ fn activation_requires_an_exact_snapshot_surface_revision_pair() {
     let snapshot = crate::protocol::ClientShellSnapshot {
         resource_facts: None,
         view_binding: None,
+        popup_command_id: None,
         boot_id: "remote-boot".into(),
         revision: 2,
         config_diagnostic: None,

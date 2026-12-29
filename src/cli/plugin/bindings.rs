@@ -502,8 +502,23 @@ const POPUP_LEAVES: &[projection::Leaf] = &[projection::Leaf {
     name: "close",
     about: "Close the open popup",
     id: "cli:popup:close",
-    arguments: PluginPopupCloseProjection::arguments,
+    arguments: || {
+        let mut arguments = PluginPopupCloseProjection::arguments();
+        arguments.push(
+            Arg::new("hidden")
+                .long("hidden")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("plugin")
+                .help("End the popup its key has hidden, with the program in it"),
+        );
+        arguments
+    },
     method: |matches| {
+        if matches.get_flag("hidden") {
+            return Ok(Method::PopupCloseHidden(
+                crate::api::schema::EmptyParams::default(),
+            ));
+        }
         if matches.value_source("plugin") == Some(clap::parser::ValueSource::CommandLine) {
             PluginPopupCloseProjection::from_matches(matches).map(Method::PluginPopupClose)
         } else {

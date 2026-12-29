@@ -294,6 +294,7 @@ async fn only_clients_on_the_popups_tab_view_it() {
         width: None,
         height: None,
         plugin_id: None,
+        command: None,
     });
     fixture.server.popup_owner_tab_id = Some(fixture.first_tab_id.clone());
 

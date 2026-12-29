@@ -266,6 +266,16 @@ pub fn nested_foreground_job_with_owner(_pid: u32) -> Option<(u32, ForegroundJob
 }
 
 /// Unsupported platform stub.
+pub(crate) fn child_pids(_pid: u32) -> Vec<u32> {
+    Vec::new()
+}
+
+/// Unsupported platform stub.
+pub(crate) fn line_editor_active(_pid: u32) -> bool {
+    false
+}
+
+/// Unsupported platform stub.
 pub fn process_started_at_ms(_pid: u32) -> Option<i64> {
     None
 }

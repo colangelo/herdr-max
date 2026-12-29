@@ -19,6 +19,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
     ClientShellSnapshot {
         resource_facts: None,
         view_binding: None,
+        popup_command_id: None,
         boot_id: "boot-1".into(),
         revision: 1,
         config_diagnostic: None,

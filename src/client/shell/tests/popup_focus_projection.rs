@@ -313,32 +313,6 @@ fn popup_target_survives_surface_invalidation_during_resize() {
 }
 
 #[test]
-fn popup_close_reprocesses_held_key_repeats_into_the_focused_pane() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(snapshot()));
-    state.set_pane_surface(surface_with_popup());
-
-    let press = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
-        KeyCode::Char('x'),
-        KeyModifiers::empty(),
-    ))]);
-    assert!(matches!(
-        &press.requests[..],
-        [ClientMessage::ClientShellPopupInput { .. }]
-    ));
-
-    state.set_pane_surface(surface());
-    let repeat = state.handle_raw_events(vec![RawInputEvent::Key(
-        crate::input::TerminalKey::new(KeyCode::Char('x'), KeyModifiers::empty())
-            .with_kind(crossterm::event::KeyEventKind::Repeat),
-    )]);
-    assert!(matches!(
-        &repeat.requests[..],
-        [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1"
-    ));
-}
-
-#[test]
 fn pending_popup_suppresses_held_pane_repeats_but_preserves_release() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot()));
@@ -557,6 +531,7 @@ fn popup_command_blocks_underlying_input_until_surface_or_error() {
         description: None,
         width: None,
         height: None,
+        spare: false,
     };
     let mut projection = snapshot();
     projection
@@ -610,6 +585,7 @@ fn popup_command_blocks_underlying_input_until_surface_or_error() {
         description: None,
         width: None,
         height: None,
+        spare: false,
     };
     let mut invoke = ClientShellInput::default();
     state.record_binding(crate::input::KeybindMatch::Command(binding), &mut invoke);
@@ -630,6 +606,129 @@ fn popup_command_blocks_underlying_input_until_surface_or_error() {
     let deadline = state.popup_pending_deadline.expect("pending timeout");
     state.tick_popup_pending(deadline);
     assert!(!state.popup_pending);
+}
+
+/// A window with the popup of `alt+j` on screen; `named` as a server does that
+/// tells which command opened it, older ones do not.
+fn popup_opened_by_alt_j(named: bool) -> ClientShellState {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_host_reports_key_releases(true);
+    let mut projection = snapshot();
+    projection
+        .commands
+        .push(crate::protocol::ClientShellCommand {
+            command_id: "cmd_popup".into(),
+            binding_label: "alt+j".into(),
+            binding_labels: vec!["alt+j".into()],
+            action: crate::protocol::ClientShellCommandAction::Popup,
+            description: None,
+        });
+    projection.popup_command_id = named.then(|| "cmd_popup".into());
+    state.set_snapshot(Box::new(projection));
+    state.set_pane_surface(surface());
+    state
+}
+
+fn popup_surface(revision: u64) -> PaneSurfaceFrame {
+    let mut surface = surface_with_popup();
+    surface.surface_revision = revision;
+    surface
+}
+
+fn alt_j(state: &mut ClientShellState, kind: crossterm::event::KeyEventKind) -> ClientShellInput {
+    let key = crate::input::TerminalKey::new(KeyCode::Char('j'), KeyModifiers::ALT).with_kind(kind);
+    state.handle_raw_events(vec![RawInputEvent::Key(key)])
+}
+
+fn invokes_popup_command(input: &ClientShellInput) -> bool {
+    assert!(input.requests.is_empty(), "nothing goes into the popup");
+    matches!(
+        &input.actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(
+                &request.method,
+                crate::api::schema::Method::CommandInvoke(params) if params.command_id == "cmd_popup"
+            )
+    )
+}
+
+#[test]
+fn a_held_popup_key_opens_once_and_a_new_press_closes() {
+    use crossterm::event::KeyEventKind::{Press, Release, Repeat};
+    let mut state = popup_opened_by_alt_j(true);
+
+    assert!(invokes_popup_command(&alt_j(&mut state, Press)));
+    for revision in 2..5 {
+        assert!(!invokes_popup_command(&alt_j(&mut state, Repeat)));
+        state.set_pane_surface(popup_surface(revision));
+        assert!(!invokes_popup_command(&alt_j(&mut state, Repeat)));
+    }
+    assert!(!invokes_popup_command(&alt_j(&mut state, Release)));
+
+    assert!(invokes_popup_command(&alt_j(&mut state, Press)));
+    // Until the popup is gone, the key does nothing more, also when the
+    // program in it draws a frame.
+    assert!(!invokes_popup_command(&alt_j(&mut state, Repeat)));
+    assert!(!invokes_popup_command(&alt_j(&mut state, Release)));
+    state.set_pane_surface(popup_surface(8));
+    assert!(!invokes_popup_command(&alt_j(&mut state, Press)));
+    let mut closed = surface();
+    closed.surface_revision = 9;
+    state.set_pane_surface(closed);
+    assert!(!state.popup_pending, "the pane has the keyboard again");
+    assert!(!invokes_popup_command(&alt_j(&mut state, Repeat)));
+    assert!(matches!(
+        &state.handle_input_bytes(b"p").requests[..],
+        [ClientMessage::ClientShellPaneInput { .. }]
+    ));
+}
+
+/// Ctrl+d held at a shell's prompt ends the popup, and must not go on to end
+/// the shell under it.
+#[test]
+fn a_key_held_while_the_popup_ends_does_not_reach_the_pane_under_it() {
+    use crossterm::event::KeyEventKind::{Press, Release, Repeat};
+    let ctrl_d = |state: &mut ClientShellState, kind| {
+        let key = crate::input::TerminalKey::new(KeyCode::Char('d'), KeyModifiers::CONTROL)
+            .with_kind(kind);
+        state
+            .handle_raw_events(vec![RawInputEvent::Key(key)])
+            .requests
+    };
+    let mut state = popup_opened_by_alt_j(true);
+    state.set_pane_surface(popup_surface(2));
+    for kind in [Press, Repeat] {
+        assert!(matches!(
+            &ctrl_d(&mut state, kind)[..],
+            [ClientMessage::ClientShellPopupInput { .. }]
+        ));
+    }
+    let mut closed = surface();
+    closed.surface_revision = 3;
+    state.set_pane_surface(closed);
+
+    for kind in [Repeat, Repeat, Release] {
+        assert!(ctrl_d(&mut state, kind).is_empty(), "{kind:?}");
+    }
+
+    assert!(matches!(
+        &ctrl_d(&mut state, Press)[..],
+        [ClientMessage::ClientShellPaneInput { .. }]
+    ));
+}
+
+#[test]
+fn a_popup_takes_its_key_from_a_server_that_does_not_name_the_command() {
+    let mut state = popup_opened_by_alt_j(false);
+    state.set_pane_surface(popup_surface(2));
+
+    let input = alt_j(&mut state, crossterm::event::KeyEventKind::Press);
+
+    assert!(input.actions.is_empty());
+    assert!(matches!(
+        &input.requests[..],
+        [ClientMessage::ClientShellPopupInput { .. }]
+    ));
 }
 
 #[test]

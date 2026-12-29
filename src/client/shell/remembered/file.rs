@@ -337,6 +337,7 @@ impl SavedMachine {
         let snapshot = ClientShellSnapshot {
             resource_facts: Some(facts),
             view_binding: None,
+            popup_command_id: None,
             // A row in motion goes by it, so two machines never share one.
             boot_id: if is_id(boot) {
                 boot.clone()

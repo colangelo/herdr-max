@@ -309,6 +309,7 @@ pub(super) fn snapshot_with_completions(
     let mut shell = protocol::ClientShellSnapshot {
         resource_facts: None,
         view_binding: view_binding(app),
+        popup_command_id: app.popup_command_id().map(str::to_owned),
         boot_id: boot_id.to_owned(),
         revision,
         config_diagnostic: config_diagnostic.map(str::to_owned),
