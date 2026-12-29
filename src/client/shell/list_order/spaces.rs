@@ -116,14 +116,21 @@ impl<'a> Lists<'a> {
     }
 
     /// Whether the row of a machine shows. One of which the chosen superspace holds
-    /// nothing has none, but for the active one with a space numbered 0: its key
-    /// works from everywhere.
+    /// nothing has none, but for the active one with a space numbered 0 that is a guest
+    /// there.
     fn shows(&self, index: usize) -> bool {
         let endpoint = &self.endpoints[index];
         let Some(held) = endpoint.held(self.superspace) else {
             return true;
         };
+        // The number 0 of this machine is a guest in a superspace of folders only.
         let zero = || {
+            if self
+                .superspace
+                .is_some_and(|place| self.config.superspaces.names_machines(place))
+            {
+                return false;
+            }
             let name = self.config.spaces.zero.as_deref();
             let machine = self.machine(index).filter(|_| !self.merged());
             name.zip(machine).is_some_and(|(name, machine)| {
@@ -267,7 +274,9 @@ fn sorted<'a>(
     list: ListKey,
 ) -> Sorted<'a> {
     if let Some(name) = config.spaces.zero.as_deref() {
-        choose_zero(&mut units, name);
+        let mut held = units.iter().filter_map(|unit| unit.machine.held);
+        let guest = held.all(|held| !config.superspaces.names_machines(held.superspace));
+        choose_zero(&mut units, name, guest);
     }
     units.retain(|unit| unit.held || unit.facts.zero);
     for (own, unit) in units.iter_mut().enumerate() {
@@ -289,13 +298,19 @@ fn sorted<'a>(
 /// group (fork issue 550). Across machines it is that of the first one that has
 /// it. The others are pinned for their own lists, where they need the pin to be
 /// number 0: here they are spaces without a pin (fork issue 605).
-fn choose_zero(units: &mut [Unit<'_>], name: &str) {
+///
+/// A chosen superspace has its own: the first one that it holds (fork issue 702).
+/// Without any, one from elsewhere is there as a `guest`, or none.
+fn choose_zero(units: &mut [Unit<'_>], name: &str, guest: bool) {
     let named = |unit: &Unit<'_>| {
         let own_pin = unit.own_pin()?;
         let workspace = &unit.machine.snapshot.workspaces[unit.entries[0].index];
         (workspace.label == name).then_some((unit.facts.machine, unit.facts.pin, own_pin))
     };
-    let Some(zero) = units.iter().filter_map(named).min() else {
+    let own = units.iter().filter(|unit| unit.held);
+    let own = own.filter_map(named).min();
+    let any = || units.iter().filter_map(named).min();
+    let Some(zero) = own.or_else(|| guest.then(any).flatten()) else {
         return;
     };
     for unit in units {

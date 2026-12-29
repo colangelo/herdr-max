@@ -115,9 +115,14 @@ fn a_pinned_space_of_another_machine_keeps_its_name() {
         .expect("snapshot");
     let facts = snapshot.resource_facts.as_mut().expect("facts");
     facts.workspace_pins = Some([("space_reviewer".to_owned(), 1)].into_iter().collect());
+    // The project has agents on the other machine only.
+    snapshot
+        .panes
+        .iter_mut()
+        .for_each(|pane| pane.cwd = Some("/tmp".into()));
     window.state.set_snapshot(snapshot);
-    choose(&mut window, "lab");
-    assert_eq!(window.space_names().len(), LAB.len() + 1);
+    choose(&mut window, "site");
+    assert_eq!(window.space_names(), ["reviewer", "builder"]);
     assert_eq!(with_machine(&mut window), (vec!["reviewer".into()], vec![]));
 }
 

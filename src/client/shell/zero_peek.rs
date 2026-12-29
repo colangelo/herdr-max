@@ -83,7 +83,11 @@ impl ClientShellState {
     }
 
     fn show_zero_space(&mut self, lasts: PeekWhile, outcome: &mut ClientShellInput) {
-        let (Some(from), Some(zero)) = (self.shown_space(), self.zero_space()) else {
+        let zero = match lasts {
+            PeekWhile::ButtonDown => self.status_zero_space(),
+            PeekWhile::KeyDown { .. } | PeekWhile::Until(_) => self.zero_space(),
+        };
+        let (Some(from), Some(zero)) = (self.shown_space(), zero) else {
             return;
         };
         if from != zero && self.focus_space(&zero, outcome) {
@@ -98,14 +102,12 @@ impl ClientShellState {
             .last_status_click
             .take()
             .is_some_and(|last| now.duration_since(last) <= DOUBLE_CLICK);
-        let Some(zero) = self.zero_space() else {
+        let Some(zero) = self.status_zero_space() else {
             return;
         };
         if double {
             if self.shown_space().as_ref() != Some(&zero) {
-                let zero = KeybindAction::SwitchWorkspace(WorkspaceEntry::ZERO);
-                self.record_binding(KeybindMatch::Action(zero), outcome);
-                outcome.repaint = true;
+                self.focus_space(&zero, outcome);
             } else if let Some(before) = self.shown_spaces.before.clone() {
                 if !self.space_is_gone(&before) {
                     self.focus_space(&before, outcome);
@@ -299,6 +301,22 @@ impl ClientShellState {
     fn shown_space(&self) -> Option<Space> {
         let shown = self.snapshot.as_deref()?.focused_workspace_id.clone()?;
         Some((self.active_endpoint_id.clone(), shown))
+    }
+
+    /// The space the status entries lead to. They are of the machine of the open pane,
+    /// so that is its own number 0, and the one of the list when it has none.
+    pub(super) fn status_zero_space(&self) -> Option<Space> {
+        let own = self.snapshot.as_deref().and_then(|snapshot| {
+            let entries = super::list_order::machine_spaces(snapshot, &self.config, None);
+            let mut entries = entries.into_iter();
+            let zero = entries.find(|entry| entry.visible_index == WorkspaceEntry::ZERO)?;
+            let workspace = snapshot.workspaces.get(zero.index)?;
+            Some((
+                self.active_endpoint_id.clone(),
+                workspace.workspace_id.clone(),
+            ))
+        });
+        own.or_else(|| self.zero_space())
     }
 
     /// The space `prefix+0` goes to.

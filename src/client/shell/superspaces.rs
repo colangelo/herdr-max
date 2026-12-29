@@ -141,6 +141,13 @@ impl Superspaces {
         (!narrow && !self.list.is_empty()).then_some(self)
     }
 
+    /// Whether the superspace at `place` is of machines and not only of folders. One
+    /// of folders is a project, which has no machine of its own.
+    pub(super) fn names_machines(&self, place: usize) -> bool {
+        let superspace = self.list.get(place);
+        superspace.is_some_and(|superspace| !superspace.rules.machines.is_empty())
+    }
+
     /// The place in the list of the one that filters the lists. `None` is `all`.
     pub(super) fn chosen(&self) -> Option<usize> {
         let chosen = self.chosen.as_deref()?;
@@ -409,7 +416,8 @@ impl Members {
 /// What one superspace holds of one machine.
 #[derive(Clone, Copy)]
 pub(super) struct Held<'a> {
-    superspace: usize,
+    /// The place of the superspace in the list.
+    pub(super) superspace: usize,
     members: &'a Members,
 }
 

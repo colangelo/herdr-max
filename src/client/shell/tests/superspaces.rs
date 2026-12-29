@@ -491,26 +491,117 @@ fn a_new_window_has_the_choice_of_the_last_one() {
     std::fs::remove_file(path).expect("remove preferences");
 }
 
+/// `snapshot` with the space of `agent` named `hub`, which is number 0 when pinned.
+fn with_hub(mut snapshot: ClientShellSnapshot, agent: &str, pinned: bool) -> ClientShellSnapshot {
+    let id = format!("space_{agent}");
+    let mut spaces = snapshot.workspaces.iter_mut();
+    let space = spaces.find(|space| space.workspace_id == id);
+    space.expect("space").label = "hub".into();
+    let facts = snapshot.resource_facts.as_mut().expect("facts");
+    facts.workspace_pins = pinned.then(|| [(id, 1)].into_iter().collect());
+    snapshot
+}
+
+/// This machine and `Lab` have a `hub`, `Studio` has none.
+fn hubs(grouping: SpacesGroupingConfig) -> Window {
+    let more = r#"
+[[superspaces]]
+name = "studio"
+machine = ["studio"]
+
+[[superspaces]]
+name = "both"
+machine = ["lab", "local"]
+"#;
+    let mut config = with(sidebar(grouping, SPACES), &format!("{TABLES}{more}"));
+    config.ui.sidebar.spaces.zero = Some("hub".into());
+    let mut window = window(&config);
+    let mine = with_hub(here(), "reviewer", true);
+    window.state.set_snapshot(Box::new(mine));
+    let mut far = with_hub(there(), "asker", true);
+    far.revision += 1;
+    window.back(far);
+    window
+}
+
+fn zero(window: &Window) -> Option<String> {
+    window.state.zero_space().map(|(_, space)| space)
+}
+
+/// Every machine can have the space with number 0 (fork issue 702).
 #[test]
-fn number_zero_is_on_top_of_every_superspace() {
-    for grouping in [PER_HOST, MERGED] {
-        let mut config = config(grouping);
-        config.ui.sidebar.spaces.zero = Some("reviewer".into());
-        let mut window = window(&config);
-        let mut snapshot = here();
-        let facts = snapshot.resource_facts.as_mut().expect("facts");
-        facts.workspace_pins = Some([("space_reviewer".to_owned(), 1)].into_iter().collect());
-        window.state.set_snapshot(Box::new(snapshot));
-        choose(&mut window, "lab");
+fn number_zero_is_that_of_the_chosen_superspace() {
+    let mut window = hubs(MERGED);
+    let number = KeybindAction::SwitchWorkspace(crate::config::ZERO_SPACE_INDEX);
+    for (name, first, all) in [
+        ("all", Some("space_reviewer"), 7),
+        ("lab", Some("space_asker"), 4),
+        // The first machine has it. The other one is a space like any other there.
+        ("both", Some("space_reviewer"), 6),
+        // A project has no machine, so that of this one is its guest.
+        ("site", Some("space_reviewer"), 3),
+        ("studio", None, 1),
+    ] {
+        choose(&mut window, name);
+        assert_eq!(zero(&window).as_deref(), first, "{name}");
+        let went = goal(key(&mut window, number));
+        assert_eq!(went.as_deref(), first, "{name}");
         let spaces = window.space_names();
-        assert_eq!((spaces.len(), spaces[0].as_str()), (5, "reviewer"));
-        assert_eq!(window.agent_names(), LAB.map(|(name, ..)| name));
-        let zero = window.state.zero_space().map(|(_, space)| space);
-        assert_eq!(zero.as_deref(), Some("space_reviewer"));
-        let zero = crate::config::ZERO_SPACE_INDEX;
-        let zero = goal(key(&mut window, KeybindAction::SwitchWorkspace(zero)));
-        assert_eq!(zero.as_deref(), Some("space_reviewer"));
+        assert_eq!(spaces.len(), all, "{name}: {spaces:?}");
+        let first = first.map_or("painter", |space| &space["space_".len()..]);
+        assert_eq!(spaces[0], first, "{name}: {spaces:?}");
     }
+    // Without a pin it is no number 0, and nobody else's takes its place.
+    let mut unpinned = with_hub(there(), "asker", false);
+    unpinned.revision += 5;
+    window.back(unpinned);
+    choose(&mut window, "lab");
+    assert_eq!(zero(&window), None);
+    assert_eq!(window.space_names().len(), 4);
+}
+
+#[test]
+fn one_list_per_machine_has_no_row_for_a_number_zero_from_elsewhere() {
+    let mut window = hubs(PER_HOST);
+    window.draw();
+    assert_eq!(window.state.hits.machines.len(), 3);
+    choose(&mut window, "lab");
+    assert_eq!(window.space_names()[0], "asker");
+    assert_eq!(window.space_names().len(), 4);
+    window.draw();
+    assert_eq!(window.state.hits.machines.len(), 1);
+    // The guest of a project keeps the row of its machine.
+    choose(&mut window, "site");
+    assert_eq!(zero(&window).as_deref(), Some("space_reviewer"));
+}
+
+#[test]
+fn number_zero_does_not_jump_to_another_machine_when_its_own_is_away() {
+    let mut window = hubs(MERGED);
+    window.state.config.workspace_sort = WorkspaceSortConfig::Priority;
+    choose(&mut window, "lab");
+    window.lose();
+    window.wait(HOLD);
+    assert_eq!(zero(&window).as_deref(), Some("space_asker"));
+    window.wait(crate::client::shell::ghosts::SINK);
+    assert_eq!(zero(&window), None);
+    assert_eq!(window.space_names()[0], "asker", "first of its own list");
+    assert_eq!(window.space_names().len(), 4);
+}
+
+/// The load in the top bar is of the machine of the open pane.
+#[test]
+fn the_status_entries_lead_to_the_number_zero_of_the_open_pane() {
+    let mut window = hubs(MERGED);
+    let status = |window: &Window| window.state.status_zero_space().map(|(_, space)| space);
+    choose(&mut window, "lab");
+    assert_eq!(zero(&window).as_deref(), Some("space_asker"));
+    assert_eq!(status(&window).as_deref(), Some("space_reviewer"));
+    // This machine has none any more: the one of the list.
+    let mut mine = with_hub(here(), "reviewer", false);
+    mine.revision += 5;
+    window.state.set_snapshot(Box::new(mine));
+    assert_eq!(status(&window).as_deref(), Some("space_asker"));
 }
 
 #[test]

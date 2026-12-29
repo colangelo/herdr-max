@@ -800,7 +800,7 @@ Rules work with text-valued built-ins and custom `$name` tokens in Agent rows, `
 
 `row_gap` controls the blank terminal rows between entries, independently for the Agent and Space panels. It defaults to `0`, which packs entries together; set it to `1` to restore the previous spacing. It does not add spacing between the content lines declared in `rows`. Consecutive indented worktree children remain packed as one Space group.
 
-`zero` names one space that keeps a fixed place. While a space of exactly that name is pinned, it is first in the list with number 0, and `prefix+0` (`keys.switch_workspace_zero`) goes to it. The other spaces count from 1 as if it was not there. Unpin or rename it, and the list is as before. In a merged list with that name pinned on two machines, the first machine's space gets the 0. The other one stays pinned on its own machine, but in this list it sorts and looks like a space without a pin.
+`zero` names one space that keeps a fixed place. While a space of exactly that name is pinned, it is first in the list with number 0, and `prefix+0` (`keys.switch_workspace_zero`) goes to it. The other spaces count from 1 as if it was not there. Unpin or rename it, and the list is as before. In a merged list with that name pinned on two machines, the first machine's space gets the 0. The other one stays pinned on its own machine, but in this list it sorts and looks like a space without a pin. With a [superspace](#superspaces) chosen, the 0 is that of a machine in it.
 
 ```toml
 [ui.sidebar.spaces]
@@ -809,7 +809,7 @@ zero = "monitor"
 
 The panes of that space are never dimmed: `inactive_pane_dim`, `dim_inactive_panes` and `pane_inactive_bg` do not apply there, so a wall of monitors reads as a whole. The border still shows which pane has the focus.
 
-To look at that space and come back, hold the status entries at the right end of the top bar (`tab_bar_right`): it shows until you release the button. `alt+o` (`keys.peek_workspace_zero`) does the same while you hold it. Tap it, and the space shows for `ui.display_panes_ms` or until the next key, which is not passed on; a terminal that does not report key releases always works this way. A click during that time stays where you clicked. Double-click the status entries to go to the space and stay there; double-click them again to go back to the space you came from. While no space has the number 0, `alt+o` belongs to the program in the pane.
+To look at that space and come back, hold the status entries at the right end of the top bar (`tab_bar_right`): it shows until you release the button. They are of the machine of the open pane, so they lead to the space of that name on that machine, if it is pinned there. `alt+o` (`keys.peek_workspace_zero`) does the same while you hold it. Tap it, and the space shows for `ui.display_panes_ms` or until the next key, which is not passed on; a terminal that does not report key releases always works this way. A click during that time stays where you clicked. Double-click the status entries to go to the space and stay there; double-click them again to go back to the space you came from. While no space has the number 0, `alt+o` belongs to the program in the pane.
 
 Override the complete Agent layout for a known agent under `rows_by_agent`:
 
@@ -948,7 +948,7 @@ They show above the spaces, with `all` first:
  › website [4]
 ```
 
-- **Click a line** to choose it. `›` marks the chosen one. The spaces and agents lists, their numbers and the keys for the next, the previous and a numbered space or agent then have only what it holds. With one group of spaces per machine, a machine that it leaves empty has no row. The space with [number 0](#sidebar-row-layouts) stays on top of every superspace.
+- **Click a line** to choose it. `›` marks the chosen one. The spaces and agents lists, their numbers and the keys for the next, the previous and a numbered space or agent then have only what it holds. With one group of spaces per machine, a machine that it leaves empty has no row. The space with [number 0](#sidebar-row-layouts) is one that the superspace holds, the first machine's if there are several. A superspace that names machines and holds none has no number 0; one of folders only has the number 0 of the full list on top.
 - **It is only a filter.** It starts, stops, moves and focuses nothing. The open pane stays open; while the chosen superspace does not hold it, `◆` marks the ones that do. Notifications, scripts and the API do not change. An agent can be in several superspaces.
 - **The number** behind the name is how many agents it holds on all machines. The blocked icon at the right end has how many of them are blocked. If none is, the line says how many are `away`, on a machine that does not answer. A long name is cut, its number never is. Agents that [stopped](#machines-that-are-away) follow the same rules but are not counted.
 - **Double-click a line** to choose it and fold the header, so that only this one shows. A click on it opens the list again.
