@@ -796,9 +796,8 @@ impl ClientShellState {
         endpoint.change_times = super::change_times::change_times(before, &snapshot, now);
         endpoint.snapshot_generation = generation;
         endpoint.snapshot = Some(snapshot);
-        if let Some(host) = endpoint.local_host() {
-            self.config.superspaces.host = Some(host.to_owned());
-        }
+        let host = endpoint.local_host();
+        let news = host.is_some_and(|host| self.config.superspaces.learn_host(host));
         endpoint.refresh_members(&self.config.superspaces);
         let pending_matches =
             endpoint
@@ -828,6 +827,9 @@ impl ClientShellState {
             {
                 endpoint.agent_view_projection = None;
             }
+        }
+        if news {
+            self.refresh_superspaces();
         }
     }
 

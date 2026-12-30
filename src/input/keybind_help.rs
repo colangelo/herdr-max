@@ -339,6 +339,11 @@ pub(crate) fn command_table(
                     "add a machine",
                 ),
                 act(
+                    KeybindAction::AddSuperspace,
+                    binding_label(&keybinds.add_superspace),
+                    "new group of folders (superspace)",
+                ),
+                act(
                     KeybindAction::NewTab,
                     binding_label(&keybinds.new_tab),
                     "new tab",

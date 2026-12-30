@@ -322,7 +322,14 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
         return None;
     }
 
-    let target = config_path()
+    let groups = super::superspace_groups::FILE;
+    let of_groups = |diagnostic: &String| diagnostic.starts_with(&format!("{groups}: "));
+    let path = if diagnostics.iter().all(of_groups) {
+        super::superspace_groups_path()
+    } else {
+        config_path()
+    };
+    let target = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("config.toml")

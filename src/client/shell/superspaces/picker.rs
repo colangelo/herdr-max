@@ -22,12 +22,27 @@ const HEADER_ROWS: u16 = 3;
 const FOOTER_ROWS: u16 = 2;
 const LEAD: &str = " ⌕ ";
 
+/// A row of the picker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::client::shell) enum PickerRow {
+    /// The superspace at this place, or `all`.
+    Line(Option<usize>),
+    /// Opens the form that makes a group. Always the last one.
+    NewGroup,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Selected {
+    Line(Choice),
+    NewGroup,
+}
+
 #[derive(Debug, Default)]
 pub(in crate::client::shell) struct SuperspacePicker {
     query: TextEditor,
     /// `None` until the person moved: then it is the chosen one, or with a query the
     /// first match.
-    selected: Option<Choice>,
+    selected: Option<Selected>,
     /// The first row when the selection was last moved.
     scroll: usize,
     /// The prefix was pressed in it.
@@ -38,29 +53,32 @@ pub(in crate::client::shell) struct SuperspacePicker {
 #[derive(Clone, Default)]
 pub(in crate::client::shell) struct PickerHits {
     pub(in crate::client::shell) outer: Rect,
-    pub(in crate::client::shell) rows: Vec<(Rect, Option<usize>)>,
+    pub(in crate::client::shell) rows: Vec<(Rect, PickerRow)>,
     /// The place of the first row in the list.
     start: usize,
 }
 
 impl SuperspacePicker {
-    /// The superspaces that match, `all` first.
-    fn places(&self, superspaces: &Superspaces) -> Vec<Option<usize>> {
+    /// The superspaces that match, `all` first, and the row for a new one.
+    fn rows(&self, superspaces: &Superspaces) -> Vec<PickerRow> {
         let places = superspaces.places();
         let query = self.query.trim();
         places
             .filter(|place| matches_query(&superspaces.title(*place), query))
+            .map(PickerRow::Line)
+            .chain([PickerRow::NewGroup])
             .collect()
     }
 
-    /// The place in `places` of the selected one.
-    fn at(&self, places: &[Option<usize>], superspaces: &Superspaces) -> usize {
+    /// The place in `rows` of the selected one.
+    fn at(&self, rows: &[PickerRow], superspaces: &Superspaces) -> usize {
         let selected = match &self.selected {
-            Some(choice) => superspaces.place_of(choice),
-            None if self.query.trim().is_empty() => Some(superspaces.chosen()),
+            Some(Selected::Line(choice)) => superspaces.place_of(choice).map(PickerRow::Line),
+            Some(Selected::NewGroup) => Some(PickerRow::NewGroup),
+            None if self.query.trim().is_empty() => Some(PickerRow::Line(superspaces.chosen())),
             None => None,
         };
-        let at = selected.and_then(|selected| places.iter().position(|place| *place == selected));
+        let at = selected.and_then(|selected| rows.iter().position(|row| *row == selected));
         at.unwrap_or(0)
     }
 }
@@ -88,7 +106,7 @@ pub(in crate::client::shell) fn render(
     }
     let width = WIDTH.min(screen.width);
     // It keeps its height while the query leaves lines out.
-    let rows = (superspaces.list.len() + 1).min(MAX_ROWS) as u16;
+    let rows = (superspaces.list.len() + 2).min(MAX_ROWS) as u16;
     let height = (HEADER_ROWS + rows + FOOTER_ROWS + 2).min(screen.height);
     let outer = Rect::new(
         screen.x + (screen.width - width) / 2,
@@ -100,7 +118,7 @@ pub(in crate::client::shell) fn render(
     let on = |color| Style::default().fg(color).bg(palette.panel_bg);
     let dim = on(palette.overlay0);
 
-    let places = picker.places(superspaces);
+    let lines = picker.rows(superspaces);
     let title = on(palette.text).add_modifier(Modifier::BOLD);
     put_text(
         buffer,
@@ -111,10 +129,11 @@ pub(in crate::client::shell) fn render(
         title,
     );
     let all = superspaces.list.len() + 1;
-    let count = if places.len() == all {
+    let found = lines.len() - 1;
+    let count = if found == all {
         format!("{} superspaces", superspaces.list.len())
     } else {
-        format!("{} of {all}", places.len())
+        format!("{found} of {all}")
     };
     let count_width = display_width(&count);
     if count_width + 14 < inner.width {
@@ -146,17 +165,17 @@ pub(in crate::client::shell) fn render(
         inner.height - HEADER_ROWS - FOOTER_ROWS,
     );
     let visible = usize::from(list.height);
-    let at = picker.at(&places, superspaces);
-    let start = reveal_scroll(picker.scroll, at, visible, places.len());
+    let at = picker.at(&lines, superspaces);
+    let start = reveal_scroll(picker.scroll, at, visible, lines.len());
     let counts = Counts::of(superspaces, endpoints);
     let pane = header::pane_elsewhere(superspaces, endpoints, active);
-    let gutter = u16::from(places.len() > visible);
+    let gutter = u16::from(lines.len() > visible);
     let mut hits = PickerHits {
         outer,
         rows: Vec::new(),
         start,
     };
-    for (row, place) in places.iter().skip(start).take(visible).enumerate() {
+    for (row, line) in lines.iter().skip(start).take(visible).enumerate() {
         let rect = Rect::new(list.x, list.y + row as u16, list.width, 1);
         let look = if start + row == at {
             LineLook::Bar
@@ -168,14 +187,28 @@ pub(in crate::client::shell) fn render(
             let bar = Style::default().bg(palette.accent);
             buffer.set_style(rect, bar);
         }
-        counts.draw_line(buffer, text, superspaces, *place, pane, config, look);
-        hits.rows.push((rect, *place));
+        match line {
+            PickerRow::Line(place) => {
+                counts.draw_line(buffer, text, superspaces, *place, pane, config, look);
+            }
+            PickerRow::NewGroup => {
+                let name = match picker.query.trim() {
+                    "" => " + new group".to_owned(),
+                    query => format!(" + new group \u{201c}{query}\u{201d}"),
+                };
+                let name = crate::ui::text::truncate_end(&name, usize::from(text.width));
+                let color = if look == LineLook::Bar {
+                    palette.accent_foreground()
+                } else {
+                    palette.green
+                };
+                let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
+                put_text(buffer, text.x, text.y, text.width, name.as_ref(), style);
+            }
+        }
+        hits.rows.push((rect, *line));
     }
-    render_scrollbar(buffer, list, start, places.len(), palette);
-    if places.is_empty() {
-        let empty = super::super::sidebar_search::NO_MATCH;
-        put_text(buffer, list.x, list.y, list.width, empty, dim);
-    }
+    render_scrollbar(buffer, list, start, lines.len(), palette);
     let footer = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
     let mut keys = vec![("enter", "go"), ("↑↓", "move"), ("esc", "close")];
     let own = config.keybinds.keybinds.superspace_picker.labels();
@@ -194,16 +227,19 @@ pub(in crate::client::shell) fn render(
 }
 
 impl ClientShellState {
-    /// Selects `choice` and leaves the rows where they are drawn.
-    fn select_superspace(&mut self, choice: Choice) -> bool {
+    /// Selects `row` and leaves the rows where they are drawn.
+    fn select_superspace(&mut self, row: PickerRow) -> bool {
+        let selected = Some(match row {
+            PickerRow::Line(place) => Selected::Line(self.config.superspaces.choice_at(place)),
+            PickerRow::NewGroup => Selected::NewGroup,
+        });
         let start = self.hits.superspace_picker.start;
         let Some(picker) = self.superspace_picker_mut() else {
             return false;
         };
         picker.scroll = start;
-        let choice = Some(choice);
-        let other = picker.selected != choice;
-        picker.selected = choice;
+        let other = picker.selected != selected;
+        picker.selected = selected;
         other
     }
 
@@ -263,11 +299,10 @@ impl ClientShellState {
         let Some(ClientShellOverlay::SuperspacePicker(picker)) = self.overlay.as_ref() else {
             return;
         };
-        let places = picker.places(superspaces);
-        let at = chord.target(picker.at(&places, superspaces), visible, places.len());
-        let choice = places.get(at).map(|place| superspaces.choice_at(*place));
-        if let Some(choice) = choice {
-            self.select_superspace(choice);
+        let rows = picker.rows(superspaces);
+        let at = chord.target(picker.at(&rows, superspaces), visible, rows.len());
+        if let Some(row) = rows.get(at) {
+            self.select_superspace(*row);
         }
     }
 
@@ -276,11 +311,14 @@ impl ClientShellState {
         let Some(ClientShellOverlay::SuperspacePicker(picker)) = self.overlay.as_ref() else {
             return;
         };
-        let places = picker.places(superspaces);
-        let place = places.get(picker.at(&places, superspaces)).copied();
-        if let Some(place) = place {
-            self.close_superspace_picker(outcome);
-            self.go_to_superspace(place, outcome);
+        let rows = picker.rows(superspaces);
+        let row = rows.get(picker.at(&rows, superspaces)).copied();
+        let name = picker.query.trim().to_owned();
+        self.close_superspace_picker(outcome);
+        match row {
+            Some(PickerRow::Line(place)) => self.go_to_superspace(place, outcome),
+            Some(PickerRow::NewGroup) => self.open_new_group(&name, outcome),
+            None => {}
         }
     }
 
@@ -362,11 +400,11 @@ impl ClientShellState {
         let point = (mouse.column, mouse.row);
         let mut rows = self.hits.superspace_picker.rows.iter();
         let row = rows.find(|(rect, _)| contains(*rect, point));
-        let row = row.map(|(_, place)| self.config.superspaces.choice_at(*place));
+        let row = row.map(|(_, row)| *row);
         match mouse.kind {
             MouseEventKind::Moved => {
-                if let Some(choice) = row {
-                    outcome.repaint |= self.select_superspace(choice);
+                if let Some(row) = row {
+                    outcome.repaint |= self.select_superspace(row);
                 }
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -375,8 +413,8 @@ impl ClientShellState {
                 outcome.repaint = true;
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(choice) = row {
-                    self.select_superspace(choice);
+                if let Some(row) = row {
+                    self.select_superspace(row);
                     self.accept_superspace_picker(outcome);
                 } else if !contains(self.hits.superspace_picker.outer, point) {
                     self.close_superspace_picker(outcome);

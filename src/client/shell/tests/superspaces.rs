@@ -25,6 +25,8 @@ machine = ["lab"]
 
 pub(super) fn with(mut config: Config, tables: &str) -> Config {
     config.ui.superspaces = true;
+    // The tables alone, so that a test says what it is about.
+    config.ui.superspace_machines = tables.is_empty();
     config.superspaces = toml::from_str::<Config>(tables)
         .expect("tables")
         .superspaces;
@@ -300,7 +302,7 @@ fn a_line_says_how_many_agents_there_are_and_who_waits() {
     assert_eq!(
         header(&mut window),
         [
-            " ▾ superspaces (2)        + machine",
+            " ▾ superspaces (2)            + add",
             " › all [7]                      ● 1",
             "   site [2]",
             "   lab [4]                      ● 1",
@@ -311,7 +313,7 @@ fn a_line_says_how_many_agents_there_are_and_who_waits() {
     assert_eq!(
         header(&mut window),
         [
-            " ▾ superspaces (2)        + machine",
+            " ▾ superspaces (2)            + add",
             " ◆ all [7]                      ● 1",
             " › site [2]",
             "   lab [4]                      ● 1",

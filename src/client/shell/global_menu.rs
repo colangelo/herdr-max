@@ -41,6 +41,12 @@ pub(super) fn global_menu_items(
     if snapshot.update_available.is_some() {
         items.push(("update ready", ClientGlobalMenuAction::Update));
     }
+    if config.superspaces.is_on() {
+        items.push((
+            "new group",
+            ClientGlobalMenuAction::Binding(crate::input::KeybindAction::AddSuperspace),
+        ));
+    }
     if config.has_saved_machines() {
         items.push((
             "add machine",

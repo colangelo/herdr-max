@@ -832,6 +832,7 @@ impl ClientShellState {
             Some(ClientShellOverlay::AddMachine(_)) => {
                 return self.route_add_machine_mouse(mouse, outcome);
             }
+            Some(ClientShellOverlay::Group(_)) => return self.route_group_mouse(mouse, outcome),
             _ => {}
         }
         if matches!(

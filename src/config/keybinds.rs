@@ -521,6 +521,7 @@ pub struct Keybinds {
     pub switch_superspace: Vec<IndexedKeybind>,
     pub switch_superspace_all: ActionKeybinds,
     pub add_machine: ActionKeybinds,
+    pub add_superspace: ActionKeybinds,
     pub new_tab: ActionKeybinds,
     pub rename_tab: ActionKeybinds,
     pub previous_tab: ActionKeybinds,
@@ -795,6 +796,7 @@ impl Config {
             switch_superspace: Vec::new(),
             switch_superspace_all: empty_action!(),
             add_machine: empty_action!(),
+            add_superspace: empty_action!(),
             new_tab: empty_action!(),
             rename_tab: empty_action!(),
             previous_tab: empty_action!(),
@@ -995,6 +997,7 @@ impl Config {
                 source
             );
             apply_action!(keybinds.add_machine, add_machine, source);
+            apply_action!(keybinds.add_superspace, add_superspace, source);
             apply_action!(keybinds.new_tab, new_tab, source);
             apply_action!(keybinds.rename_tab, rename_tab, source);
             apply_action!(keybinds.previous_tab, previous_tab, source);

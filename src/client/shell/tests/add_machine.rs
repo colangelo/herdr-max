@@ -93,39 +93,64 @@ fn tell(window: &mut Window, attempt: &Arc<Attempt>, progress: Progress) -> Clie
     window.state.handle_machine_event(event)
 }
 
+/// A window with a sidebar of `width` cells.
+fn wide(width: u16) -> Window {
+    let mut config = config(MERGED);
+    config.ui.sidebar_min_width = 10;
+    config.ui.sidebar_max_width = 80;
+    config.ui.sidebar_width = width;
+    window(&config)
+}
+
 #[test]
-fn the_title_of_the_superspaces_has_a_button_of_its_own() {
-    let mut window = window(&config(MERGED));
+fn the_title_of_the_superspaces_has_buttons_of_its_own() {
+    let mut window = wide(40);
     assert_eq!(
         header(&mut window)[0],
-        " ▾ superspaces (2)        + machine"
+        " ▾ superspaces (2)   + group  + machine"
     );
     let hits = &window.state.hits.superspaces;
-    let (add, fold) = (hits.add, hits.fold);
+    let (add, group, fold) = (hits.add, hits.add_group, hits.fold);
     assert_eq!((add.width, add.right()), (9, fold.right()));
+    assert_eq!((group.width, group.right() + 2), (7, add.x));
+    assert!(hits.add_menu.is_empty());
     let frame = window.draw();
-    let cell = &frame.cells[usize::from(add.y) * usize::from(COLS) + usize::from(add.x)];
     let green = crate::protocol::color_to_u32(window.state.config.palette.green);
-    assert_eq!(cell.fg, green);
+    for button in [add, group] {
+        let at = usize::from(button.y) * usize::from(COLS) + usize::from(button.x);
+        assert_eq!(frame.cells[at].fg, green);
+    }
 
     click(&mut window, add);
     assert!(is_open(&window));
     press(&mut window, &[ESC]);
     assert!(window.state.overlay.is_none());
+    click(&mut window, group);
+    assert!(matches!(
+        window.state.overlay,
+        Some(ClientShellOverlay::Group(_))
+    ));
+    press(&mut window, &[ESC]);
     click(&mut window, fold);
-    assert!(!is_open(&window));
-    assert!(!header(&mut window)[0].contains("+ machine"));
-    assert!(window.state.hits.superspaces.lines.is_empty(), "folded");
-    assert!(window.state.hits.superspaces.add.is_empty());
+    assert!(window.state.overlay.is_none());
+    assert!(!header(&mut window)[0].contains("+ "));
+    let hits = &window.state.hits.superspaces;
+    assert!(hits.lines.is_empty(), "folded");
+    assert!(hits.add.is_empty() && hits.add_group.is_empty() && hits.add_menu.is_empty());
 }
 
 #[test]
-fn the_button_gets_short_and_a_search_has_none() {
-    for (width, button) in [(29, "+ machine"), (28, "+"), (21, "+"), (20, "")] {
-        let mut config = config(MERGED);
-        config.ui.sidebar_min_width = 10;
-        config.ui.sidebar_width = width;
-        let mut window = window(&config);
+fn in_a_narrow_title_one_button_has_a_menu_and_a_search_has_none() {
+    for (width, button) in [
+        (38, "+ group  + machine"),
+        (37, "+ add"),
+        (25, "+ add"),
+        (24, "+"),
+    ]
+    .into_iter()
+    .chain([(21, "+"), (20, "")])
+    {
+        let mut window = wide(width);
         let title = header(&mut window)[0].clone();
         let rest = title.strip_prefix(" ▾ superspaces (2)").expect("title");
         let shown = rest.trim_start();
@@ -134,16 +159,38 @@ fn the_button_gets_short_and_a_search_has_none() {
             shown.is_empty() || rest.starts_with(' '),
             "{width}: {title}"
         );
-        let add = window.state.hits.superspaces.add;
-        assert_eq!(usize::from(add.width), shown.len(), "{width}");
+        let hits = &window.state.hits.superspaces;
+        let menu = usize::from(hits.add_menu.width);
+        let one = if button.len() > 5 { 0 } else { button.len() };
+        assert_eq!(menu, one, "{width}");
+        assert_eq!(hits.add.is_empty(), button.len() <= 5, "{width}");
     }
     let mut window = window(&config(MERGED));
     window.draw();
+    let menu = window.state.hits.superspaces.add_menu;
+    for (at, open) in [(0, false), (1, true)] {
+        click(&mut window, menu);
+        let Some(ClientShellOverlay::ContextMenu(menu)) = &window.state.overlay else {
+            panic!("no menu");
+        };
+        let labels = menu.items().into_iter().map(|item| item.label.into_owned());
+        assert_eq!(
+            labels.collect::<Vec<_>>(),
+            ["New group...", "Add machine..."]
+        );
+        let mut outcome = ClientShellInput::default();
+        window.state.activate_context_menu_item(at, &mut outcome);
+        assert_eq!(is_open(&window), open);
+        press(&mut window, &[ESC]);
+        assert!(window.state.overlay.is_none());
+    }
+
     let mut outcome = ClientShellInput::default();
     window.state.open_sidebar_search(&mut outcome);
     press(&mut window, &[b"site"]);
-    assert!(!header(&mut window)[0].contains("+ machine"));
-    assert!(window.state.hits.superspaces.add.is_empty());
+    assert!(!header(&mut window)[0].contains("+ "));
+    let hits = &window.state.hits.superspaces;
+    assert!(hits.add.is_empty() && hits.add_menu.is_empty());
 }
 
 fn menu(window: &Window) -> Vec<&'static str> {
@@ -181,7 +228,11 @@ fn a_remote_window_has_a_notice_and_nothing_to_open_it() {
     let mut start = ClientShellConfig::from_config(&config(MERGED));
     start.keybinding_source = ClientShellKeybindingSource::RemoteLocal;
     let mut window = super::superspaces::start(start);
-    assert_eq!(header(&mut window)[0], " ▾ superspaces (2)");
+    assert_eq!(
+        header(&mut window)[0],
+        " ▾ superspaces (2)          + group",
+        "a group is of this window"
+    );
     assert!(!menu(&window).contains(&"add machine"));
     key(&mut window, KeybindAction::AddMachine);
     assert!(window.state.overlay.is_none());

@@ -63,30 +63,41 @@ fn cells(icon: Option<&str>) -> u16 {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Chosen<T> {
     choices: BTreeMap<String, T>,
-    /// The last choice, until the file has it. `None` takes the choice back.
-    unsaved: Option<(String, Option<T>)>,
+    /// The last choices, until the file has them. `None` takes a choice back.
+    unsaved: Vec<(String, Option<T>)>,
 }
 
 impl<T: Clone> Chosen<T> {
     pub(super) fn restore(choices: BTreeMap<String, T>) -> Self {
         Self {
             choices,
-            unsaved: None,
+            unsaved: Vec::new(),
         }
     }
 
     fn choose(&mut self, name: String, choice: Option<T>) {
         apply(&mut self.choices, &name, choice.clone());
-        self.unsaved = Some((name, choice));
+        self.unsaved.push((name, choice));
+    }
+
+    /// A choice goes along with a new name.
+    pub(super) fn rename(&mut self, old: &str, new: &str) {
+        let choice = self.choices.get(old).cloned();
+        self.choose(old.to_owned(), None);
+        self.choose(new.to_owned(), choice);
+    }
+
+    pub(super) fn forget(&mut self, name: &str) {
+        self.choose(name.to_owned(), None);
     }
 
     /// What the file gets. `stored` is what it has now: another window can have
     /// chosen something since this one read it.
     pub(super) fn save_over(&mut self, stored: Option<BTreeMap<String, T>>) -> BTreeMap<String, T> {
-        let unsaved = self.unsaved.take();
+        let unsaved = std::mem::take(&mut self.unsaved);
         if let Some(stored) = stored {
             self.choices = stored;
-            if let Some((name, choice)) = unsaved {
+            for (name, choice) in unsaved {
                 apply(&mut self.choices, &name, choice);
             }
         }
@@ -175,11 +186,14 @@ impl ClientShellState {
         (x, y): (u16, u16),
     ) {
         let name = choice.as_deref();
-        let hides_machine = name.and_then(|name| self.config.superspaces.hides_machine(name));
+        let superspaces = &self.config.superspaces;
+        let hides_machine = name.and_then(|name| superspaces.hides_machine(name));
+        let is_group = name.is_some_and(|name| superspaces.is_group(name));
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Superspace {
                 choice,
                 hides_machine,
+                is_group,
             },
             x,
             y,

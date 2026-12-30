@@ -8,6 +8,7 @@ mod model;
 mod sidebar;
 mod sound;
 mod status_order;
+mod superspace_groups;
 mod superspaces;
 mod tab_bar;
 mod theme;
@@ -18,7 +19,11 @@ pub(crate) use self::io::{home_env, path_env};
 pub(crate) use self::model::{
     HerdrToastConfig, PaletteBusyPolicy, PaletteSendMode, RemotePrefer, TasksBackend, TasksConfig,
 };
-pub(crate) use self::superspaces::ALL_SUPERSPACE;
+pub(crate) use self::superspace_groups::{
+    change_superspace_groups, groups_with_a_taken_name, load_superspace_groups,
+    superspace_groups_path, GroupChange,
+};
+pub(crate) use self::superspaces::{check_superspace_folder, ALL_SUPERSPACE};
 
 pub use self::{
     io::{
@@ -113,7 +118,7 @@ pub const DEFAULT_HEADLESS_COLS: u16 = 120;
 pub const DEFAULT_HEADLESS_ROWS: u16 = 40;
 
 #[cfg(test)]
-pub(crate) use self::io::is_unit_test_scratch;
+pub(crate) use self::io::{is_unit_test_scratch, unit_test_host_dir};
 
 /// `herdr`, or `herdr-dev` for a debug build. Unix builds name core
 /// machines' state folders with it (core-phase5).

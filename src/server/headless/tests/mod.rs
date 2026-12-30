@@ -93,9 +93,9 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
 
 fn test_headless_server_from_app(mut app: crate::app::App) -> HeadlessServer {
     app.state.default_shell = crate::app::exiting_test_command().into();
-    let dir = std::env::temp_dir().join(format!(
-        "hh-{}-{}",
-        std::process::id(),
+    // Below the folder that goes when the test process ends.
+    let dir = crate::config::unit_test_host_dir(&format!(
+        "hh-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())

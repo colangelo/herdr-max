@@ -212,6 +212,7 @@ pub(super) struct ShellHitMap {
     pub(super) move_picker: Option<super::move_picker::MovePickerLayout>,
     pub(super) superspace_picker: super::superspaces::picker::PickerHits,
     pub(super) add_machine: super::add_machine::AddMachineHits,
+    pub(super) group_form: super::superspaces::group::GroupFormHits,
     pub(super) palette: Option<super::palette::PaletteLayout>,
     pub(super) todo_board_layout: Option<super::todo_board::TodoBoardLayout>,
     pub(super) work_panel: Option<super::work_panel::WorkPanelLayout>,
@@ -424,6 +425,7 @@ pub(super) enum ClientShellOverlayKind {
     SidebarSearch,
     SuperspacePicker,
     AddMachine,
+    Group,
 }
 
 #[derive(Debug)]
@@ -684,6 +686,10 @@ pub(super) enum ClientContextMenuAction {
     Appearance,
     /// Hide the name of the machine in the rows of a superspace, or show it.
     ToggleMachineName,
+    NewGroup,
+    EditGroup,
+    RemoveGroup,
+    AddMachine,
     Close,
     NewWorktree,
     OpenWorktree,
@@ -740,7 +746,11 @@ pub(super) enum ClientContextMenuTarget {
         choice: super::superspaces::panes::Choice,
         /// Whether its rows go without the name of its machine. `None`: not a choice.
         hides_machine: Option<bool>,
+        /// A person made it in the window, and can change it there.
+        is_group: bool,
     },
+    /// What the header adds, where it has no room for two buttons.
+    Add,
     /// An agent that stopped, on any machine.
     Stopped {
         endpoint_id: ClientEndpointId,
@@ -870,6 +880,9 @@ pub(super) enum ClientShellOverlay {
     SuperspacePicker(super::superspaces::picker::SuperspacePicker),
     /// The form that adds a machine to this window (fork issue 653).
     AddMachine(Box<super::add_machine::AddMachineOverlay>),
+    /// The form of a group of superspaces, and the question before one goes (fork
+    /// issue 706).
+    Group(Box<super::superspaces::group::GroupOverlay>),
 }
 
 impl ClientShellOverlay {
@@ -899,6 +912,7 @@ impl ClientShellOverlay {
             Self::SidebarSearch(_) => ClientShellOverlayKind::SidebarSearch,
             Self::SuperspacePicker(_) => ClientShellOverlayKind::SuperspacePicker,
             Self::AddMachine(_) => ClientShellOverlayKind::AddMachine,
+            Self::Group(_) => ClientShellOverlayKind::Group,
         }
     }
 }
@@ -1741,11 +1755,13 @@ impl ClientShellState {
         self.endpoint_error_deadline = None;
         self.navigate_workspace_id = None;
         self.pending_workspace_highlight = None;
-        // The add-machine form is about the window, not about the machine it shows.
+        // These forms are about the window, not about the machine it shows.
         self.overlay = match self.config.startup_onboarding {
             true => Some(ClientShellOverlay::Onboarding),
-            false => (self.overlay.take())
-                .filter(|overlay| matches!(overlay, ClientShellOverlay::AddMachine(_))),
+            false => (self.overlay.take()).filter(|overlay| {
+                use ClientShellOverlay::{AddMachine, Group};
+                matches!(overlay, AddMachine(_) | Group(_))
+            }),
         };
         self.pane_mouse_gesture = None;
         self.link_hover = None;

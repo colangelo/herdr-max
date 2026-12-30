@@ -88,7 +88,15 @@ The picker (`superspace_picker`) shows the lines of the header in a box, also wh
 
 - Type a part of the name. `Up`/`Down` or `ctrl+k`/`ctrl+j` move, `Enter` or a click goes there.
 - **The same key again** goes back to the superspace you had before, so pressing it twice switches between two.
+- The last row, `+ new group`, [makes a superspace](/docs/configuration/#groups-made-in-the-window). It takes what you typed as the name.
 - `Esc` clears the query, and closes the picker when it is already empty.
+
+`add_superspace` opens the same form with one key. It is unset by default:
+
+```toml
+[keys]
+add_superspace = "prefix+ctrl+g"
+```
 
 The [sidebar search](#sidebar-search) finds superspaces by name too. They show on top of the spaces, and `Up` from the first result goes to them. `Enter` or a click on one goes to its last pane.
 

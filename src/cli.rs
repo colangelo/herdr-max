@@ -364,7 +364,14 @@ fn config_check(args: &[String]) -> std::io::Result<i32> {
     }
 
     let loaded = crate::config::Config::load();
-    let diagnostics = loaded.diagnostics;
+    let mut diagnostics = loaded.diagnostics;
+    let (groups, problems) =
+        crate::config::load_superspace_groups(&crate::config::superspace_groups_path());
+    diagnostics.extend(problems);
+    diagnostics.extend(crate::config::groups_with_a_taken_name(
+        &loaded.config.superspaces,
+        &groups,
+    ));
     let warnings = loaded.config.keybind_warnings();
     if diagnostics.is_empty() {
         named_println!("config: ok");

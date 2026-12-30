@@ -32,6 +32,25 @@ pub(in crate::client::shell) struct SuperspacePanes {
     on_the_way: bool,
 }
 
+impl SuperspacePanes {
+    /// A superspace has another name.
+    pub(super) fn rename(&mut self, old: &str, new: &str) {
+        let (old, new) = (Some(old.to_owned()), Some(new.to_owned()));
+        if let Some(pane) = self.last.remove(&old) {
+            self.last.insert(new.clone(), pane);
+        }
+        if self.before.as_ref() == Some(&old) {
+            self.before = Some(new);
+        }
+    }
+
+    pub(super) fn forget(&mut self, name: &str) {
+        self.last.remove(&Some(name.to_owned()));
+        self.before
+            .take_if(|before| before.as_deref() == Some(name));
+    }
+}
+
 /// Where the last pane of a superspace is now.
 enum Last {
     Here(ClientEndpointId, String),
@@ -83,11 +102,16 @@ impl ClientShellState {
         }
         let superspaces = &self.config.superspaces;
         if superspaces.list.is_empty() {
+            let text = if superspaces.on {
+                "There is one for each machine, when there are several. \"new group\" in the menu at the bottom of the sidebar makes one of your folders."
+            } else {
+                "Set ui.superspaces to true to use them."
+            };
             outcome.repaint |= self.push_endpoint_notice(
                 ClientEndpointNoticeKind::Rejected,
                 "superspaces",
                 "No superspaces",
-                "Set ui.superspaces to true. Without a [[superspaces]] table there is one for each machine, when there are several.",
+                text,
             );
             return true;
         }

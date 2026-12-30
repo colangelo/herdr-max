@@ -583,6 +583,9 @@ impl ClientShellState {
         if self.insert_superspace_picker_text(text) || self.insert_add_machine_text(text) {
             return true;
         }
+        if self.insert_group_text(text) {
+            return true;
+        }
         if self.insert_todo_board_text(text) {
             return true;
         }
@@ -642,6 +645,7 @@ impl ClientShellState {
             Some(ClientShellOverlay::AddMachine(_)) => {
                 return self.route_add_machine_key(key, outcome)
             }
+            Some(ClientShellOverlay::Group(_)) => return self.route_group_key(key, outcome),
             Some(ClientShellOverlay::WorkPanel(_)) => {
                 return self.route_work_panel_key(key, outcome)
             }

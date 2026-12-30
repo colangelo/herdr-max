@@ -942,29 +942,65 @@ not = { folder = ["~/dev/site/old"] }
 They show above the spaces, with `all` first:
 
 ```text
- ▾ superspaces (2)   + machine
- ◆ all [9]               × 1
-   laptop [5]            × 1
+ ▾ superspaces (3)  + group  + machine
+ ◆ all [9]                         × 1
  › website [4]
+   laptop (local) [5]              × 1
+   studio [4]
 ```
+
+They come in this order: the `[[superspaces]]` tables, the [groups](#groups-made-in-the-window) that you made in the window, and each machine when there is more than one.
 
 - **Click a line** to choose it. It opens the pane you last had open in that superspace, as the [keys](/docs/keyboard/#superspaces) do. `›` marks the chosen one. The spaces and agents lists, their numbers and the keys for the next, the previous and a numbered space or agent then have only what it holds. With one group of spaces per machine, a machine that it leaves empty has no row. The space with [number 0](#sidebar-row-layouts) is one that the superspace holds, the first machine's if there are several. A superspace that names machines and holds none has no number 0; one of folders only has the number 0 of the full list on top.
 - **It is only a filter.** It starts, stops and moves nothing. When nothing in the superspace can be opened, the open pane stays and a notice says so; while the chosen superspace does not hold that pane, `◆` marks the ones that do. Notifications, scripts and the API do not change. An agent can be in several superspaces.
 - **The number** behind the name is how many agents it holds on all machines. The blocked icon at the right end has how many of them are blocked. If none is, the line says how many are `away`, on a machine that does not answer. A long name is cut, its number never is. Agents that [stopped](#machines-that-are-away) follow the same rules but are not counted.
 - **Double-click a line** to choose it and fold the header, so that only this one shows. A click on it opens the list again.
 - **Click the title** to fold the header into one line with the chosen name. That line still says how many agents are blocked outside of the chosen superspace. With many superspaces the header takes a third of the sidebar, and its last line, `↓ more (4)`, turns the page.
+- **Click `+ group`** to [make a superspace](#groups-made-in-the-window) of your folders. Where the title has no room for both buttons there is one, `+ add` or `+`, with a menu of the two.
 - **Click `+ machine`** to [add another computer](/docs/connecting-machines/#in-the-window) to this window. The menu at the bottom of the sidebar and `keys.add_machine` do the same.
 - **The collapsed sidebar** has one row for it while a superspace filters its lists: `›` with the first letter, and the blocked icon when somebody outside of it is blocked. A click opens the sidebar. The switcher on a narrow screen always lists everything, and so does the [sidebar search](#sidebar-search), which also finds superspaces by name.
 - **Keys** are unset by default, see [Superspaces](/docs/keyboard/#superspaces). They go to the pane you last had open in the superspace, as a click on its line does.
 
 What a superspace holds:
 
-- `machine` is a list of machine names as the sidebar shows them; upper and lower case are the same. This computer is `Local`, whatever its host name. It holds the whole machine, also its spaces without an agent.
+- `machine` is a list of machine names as the sidebar shows them; upper and lower case are the same. This computer is `Local`, or its host name as the header shows it. If another machine has that name, the name is that machine. So one configuration can serve two computers that show each other. A superspace holds the whole machine, also its spaces without an agent.
 - `folder` is a list of folders on any machine. Each starts with `/` or `~/` and holds the agents that work in it or anywhere below it. `~` is the home folder of any user in `/Users`, `/home`, `/root` or `C:\Users`. Write a folder as `pwd -P` prints it: links are not followed. If a folder has a repository, the agents in the worktrees that Herdr opened for that repository belong to it too, wherever they are. A new agent in the folder joins by itself.
 - The two add up. `not` has the same two lists and takes away.
 - Only agents bring their space along, so with `folder` a space without an agent does not show.
 
-Without a `[[superspaces]]` table each machine gets a superspace, when there is more than one. That of this computer shows its host name, `laptop (local)`. A table that cannot be read, or that has an unknown key, is left out as a whole, with a warning, so that a mistake never hides an agent.
+**Each machine** has a superspace too, when there is more than one. That of this computer shows its host name, `laptop (local)`. A table that names one machine and no folder takes the place of the line of that machine. `superspace_machines = false` under `[ui]` leaves the lines of the machines out. When a superspace names only machines that this window does not have, its line says `no such machine`.
+
+A table that cannot be read, or that has an unknown key, is left out as a whole, with a warning, so that a mistake never hides an agent.
+
+#### Groups made in the window
+
+**`+ group`** in the title, **new group** in the menu at the bottom of the sidebar, the last row of the [picker](/docs/keyboard/#superspaces) and `keys.add_superspace` open a form:
+
+```text
+ new group
+
+ folders                                                 1 ticked
+ search, or type one: ~/dev/site
+ ✔ ~/dev/site [4]                               laptop (local), studio
+ ☐ ~/dev/site-api [2]                                           studio
+ ☐ ~/notes [1]                                          laptop (local)
+ ☐ everything on studio [6]                                     studio
+
+ name
+ site
+
+ holds 4 agents now, on laptop (local), studio
+
+                       ↵ next    esc cancel
+```
+
+- **The rows** are the folders where agents work now, on every machine, with how many. A folder in the home folder is `~/…`, so that a project has one row for all machines. A repository also holds the worktrees that Herdr opened for it.
+- **Tick** a row with a click, or with `Space` after `Up`/`Down`. Or type a part of its name and press `Enter`, again and again. To add another folder, type it from `/` or `~/` on.
+- **Enter** with an empty search goes on to the name. Left empty, the name is that of the first folder. After `add` the window goes there.
+- **Right-click the line** of a group for **Edit group...**, **Remove group...** and its icon and colour. Removing takes only the line away; its agents and spaces stay.
+- Groups are in `superspaces.toml` beside `config.toml`, as `[[superspaces]]` tables. Herdr changes only the one that you change and keeps the rest of the file, so you can edit it or copy it to another computer. It never writes `config.toml`, and a superspace of that file can only be changed there. Another open window has the change after `herdr server reload-config`, or when you open its form.
+
+#### Colour and icon
 
 A superspace can have **a colour and an icon**, as a space has. Its name takes the colour, and the icon stands before the name. Without them it is red and has no icon.
 

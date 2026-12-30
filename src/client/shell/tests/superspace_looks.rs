@@ -193,6 +193,7 @@ fn the_menu_opens_the_picker_and_its_choice_wins_over_the_table() {
 fn all_and_a_machine_have_it_too_and_none_can_be_chosen() {
     let mut per_machine = config(MERGED);
     per_machine.superspaces = Default::default();
+    per_machine.ui.superspace_machines = true;
     let mut machines = window(&per_machine);
     open_picker(&mut machines, 0);
     for bytes in [&b"rocket"[..], b"\r"] {

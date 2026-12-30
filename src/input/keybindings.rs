@@ -40,6 +40,7 @@ pub(crate) enum KeybindAction {
     SuperspacePicker,
     /// Open the form that adds a machine to this window (fork issue 653).
     AddMachine,
+    AddSuperspace,
     WorkspacePicker,
     PreviousWorkspace,
     NextWorkspace,
@@ -186,6 +187,7 @@ pub(crate) fn resolve_non_indexed_action(
             KeybindAction::SwitchSuperspaceAll,
         ),
         (&keybinds.add_machine, KeybindAction::AddMachine),
+        (&keybinds.add_superspace, KeybindAction::AddSuperspace),
         (&keybinds.new_tab, KeybindAction::NewTab),
         (&keybinds.rename_tab, KeybindAction::RenameTab),
         (&keybinds.previous_tab, KeybindAction::PreviousTab),

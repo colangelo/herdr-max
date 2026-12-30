@@ -5,6 +5,7 @@ use super::ghosts::{text, Window, COLS, LAB, MERGED, PER_HOST};
 use super::superspaces::{choose, click, config, goal, header, key, there, window};
 use super::*;
 use crate::client::shell::ghosts::HOLD;
+use crate::client::shell::superspaces::picker::PickerRow;
 use crate::config::SpacesGroupingConfig;
 use crate::input::KeybindAction;
 
@@ -273,7 +274,10 @@ fn picker(window: &mut Window) -> Vec<String> {
         .collect()
 }
 
-fn selected(window: &mut Window) -> Vec<Option<usize>> {
+const SITE_ROW: PickerRow = PickerRow::Line(Some(0));
+const LAB_ROW: PickerRow = PickerRow::Line(Some(1));
+
+fn selected(window: &mut Window) -> Vec<PickerRow> {
     let frame = window.draw();
     let accent = crate::protocol::color_to_u32(window.state.config.palette.accent);
     let rows = window.state.hits.superspace_picker.rows.iter();
@@ -281,7 +285,7 @@ fn selected(window: &mut Window) -> Vec<Option<usize>> {
         let at = usize::from(rect.y) * usize::from(frame.width) + usize::from(rect.x);
         frame.cells[at].bg == accent
     });
-    rows.map(|(_, place)| *place).collect()
+    rows.map(|(_, row)| *row).collect()
 }
 
 #[test]
@@ -297,10 +301,11 @@ fn the_picker_shows_the_lines_of_the_header() {
             " ◆ all [7]                                                ● 1",
             " › site [2]",
             "   lab [4]                                                ● 1",
+            " + new group",
             " enter go  ↑↓ move  esc close  f5 back to all",
         ]
     );
-    assert_eq!(selected(&mut window), [Some(0)], "the chosen one");
+    assert_eq!(selected(&mut window), [SITE_ROW], "the chosen one");
     window.state.handle_input_bytes(b"LA");
     let rows = picker(&mut window);
     assert_eq!(
@@ -308,19 +313,18 @@ fn the_picker_shows_the_lines_of_the_header() {
         " superspaces                                           1 of 3"
     );
     assert_eq!(rows[1], " ⌕ LA");
-    assert_eq!(rows.len(), 4);
-    assert_eq!(selected(&mut window), [Some(1)]);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(selected(&mut window), [LAB_ROW]);
     // The name after the key goes when there is no room for it.
     window.state.compose(46, 30).expect("frame");
     let frame = window.state.compose(46, 30).expect("frame").frame;
     let rows = text(&frame, window.state.hits.superspace_picker.outer);
     assert!(rows.contains(" f5 go back"), "{rows}");
     window.state.handle_input_bytes(b"x");
-    assert_eq!(picker(&mut window)[2], " no match");
-    assert!(window.state.handle_input_bytes(ENTER).actions.is_empty());
+    assert_eq!(picker(&mut window)[2], " + new group “LAx”");
     // The first one clears the query, the next one closes.
     window.state.handle_input_bytes(ESC);
-    assert_eq!(selected(&mut window), [Some(0)]);
+    assert_eq!(selected(&mut window), [SITE_ROW]);
     window.state.handle_input_bytes(ESC);
     assert!(window.state.overlay.is_none());
     assert_eq!(chosen(&window), "site");
@@ -335,10 +339,12 @@ fn the_picker_goes_there_and_its_own_key_goes_back() {
     let mut window = window(&with_keys(MERGED));
     sends(&mut window, F5);
     window.draw();
-    sends(&mut window, DOWN);
-    sends(&mut window, DOWN);
-    sends(&mut window, DOWN);
-    assert_eq!(selected(&mut window), [Some(1)], "it stops at the end");
+    for _ in 0..5 {
+        sends(&mut window, DOWN);
+    }
+    let last = selected(&mut window);
+    assert_eq!(last, [PickerRow::NewGroup], "it stops at the end");
+    sends(&mut window, UP);
     sends(&mut window, UP);
     assert_eq!(sends(&mut window, ENTER).as_deref(), Some("writer"));
     assert!(window.state.overlay.is_none());
@@ -379,9 +385,9 @@ fn the_picker_takes_the_mouse() {
     window.draw();
     let rows = window.state.hits.superspace_picker.rows.clone();
     mouse(&mut window, MouseEventKind::Moved, rows[1].0);
-    assert_eq!(selected(&mut window), [Some(0)]);
+    assert_eq!(selected(&mut window), [SITE_ROW]);
     mouse(&mut window, MouseEventKind::ScrollDown, rows[1].0);
-    assert_eq!(selected(&mut window), [Some(1)]);
+    assert_eq!(selected(&mut window), [LAB_ROW]);
     let outcome = click(&mut window, rows[1].0);
     assert_eq!(
         goal(outcome.actions.into_iter().next()).as_deref(),
@@ -397,6 +403,7 @@ fn the_picker_takes_the_mouse() {
 
 #[test]
 fn many_superspaces_scroll_in_the_picker() {
+    const NINE: PickerRow = PickerRow::Line(Some(9));
     let tables = (0..30)
         .map(|at| format!("[[superspaces]]\nname = \"project {at}\"\nfolder = \"/srv/{at}\"\n"))
         .collect::<String>();
@@ -407,9 +414,10 @@ fn many_superspaces_scroll_in_the_picker() {
     let mut window = window(&config);
     choose(&mut window, "project 20");
     window.state.handle_input_bytes(F5);
-    assert_eq!(selected(&mut window), [Some(20)]);
+    let twenty = PickerRow::Line(Some(20));
+    assert_eq!(selected(&mut window), [twenty]);
     let rows = window.state.hits.superspace_picker.rows.clone();
-    assert_eq!((rows.len(), rows[15].1), (16, Some(20)));
+    assert_eq!((rows.len(), rows[15].1), (16, twenty));
     // The pointer selects what is under it, and the rows stay.
     let event = crate::raw_input::RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Moved,
@@ -423,7 +431,7 @@ fn many_superspaces_scroll_in_the_picker() {
     // In a low window it has fewer rows, and still the selected one.
     window.state.compose(COLS, 14).expect("frame");
     let rows = &window.state.hits.superspace_picker.rows;
-    assert!(rows.len() < 10 && rows.iter().any(|row| row.1 == Some(9)));
+    assert!(rows.len() < 10 && rows.iter().any(|row| row.1 == NINE));
 
     // The results of the search are cut too, around the selected one.
     window.state.handle_input_bytes(ESC);
@@ -541,6 +549,7 @@ fn a_superspace_is_selected_when_nothing_else_matches() {
 fn the_superspace_of_this_machine_has_its_host_name() {
     let mut config = with_keys(MERGED);
     let written = std::mem::take(&mut config.superspaces);
+    config.ui.superspace_machines = true;
     let mut window = window(&config);
     let names = |window: &mut Window| {
         let rows = header(window);
@@ -574,7 +583,7 @@ fn the_superspace_of_this_machine_has_its_host_name() {
     assert_eq!(text(&frame, button).trim_end(), " new · laptop");
     window.state.handle_input_bytes(F5);
     window.state.handle_input_bytes(b"lapt");
-    assert_eq!(picker(&mut window).len(), 4, "one is found");
+    assert_eq!(picker(&mut window).len(), 5, "one is found");
     assert!(picker(&mut window)[2].contains("laptop (local)"));
     window.state.handle_input_bytes(ESC);
     window.state.handle_input_bytes(ESC);

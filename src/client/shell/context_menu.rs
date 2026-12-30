@@ -65,7 +65,11 @@ impl ClientContextMenuTarget {
                 item("Rename", Action::Rename),
                 item("Close", Action::Close),
             ],
-            ClientContextMenuTarget::Superspace { hides_machine, .. } => {
+            ClientContextMenuTarget::Superspace {
+                hides_machine,
+                is_group,
+                ..
+            } => {
                 let machine = hides_machine.map(|hides| {
                     let label = if hides {
                         "Show machine name"
@@ -75,8 +79,19 @@ impl ClientContextMenuTarget {
                     item(label, Action::ToggleMachineName)
                 });
                 let look = item("Icon & colour...", Action::Appearance);
-                [look].into_iter().chain(machine).collect()
+                let edit = is_group.then(|| item("Edit group...", Action::EditGroup));
+                let remove = is_group.then(|| item("Remove group...", Action::RemoveGroup));
+                [look]
+                    .into_iter()
+                    .chain(edit)
+                    .chain(machine)
+                    .chain(remove)
+                    .collect()
             }
+            ClientContextMenuTarget::Add => vec![
+                item("New group...", Action::NewGroup),
+                item("Add machine...", Action::AddMachine),
+            ],
             ClientContextMenuTarget::Stopped { has_pane, .. } => {
                 let open = has_pane.then(|| item("Go to its pane", Action::OpenStopped));
                 let remove = item("Remove from the list", Action::RemoveStopped);
@@ -487,7 +502,13 @@ impl ClientShellState {
                 ClientContextMenuAction::ToggleMachineName => {
                     self.toggle_superspace_machine(choice, outcome);
                 }
+                ClientContextMenuAction::EditGroup => self.open_edit_group(choice, outcome),
+                ClientContextMenuAction::RemoveGroup => self.open_remove_group(choice, outcome),
                 _ => self.open_superspace_appearance(choice),
+            },
+            ClientContextMenuTarget::Add => match action {
+                ClientContextMenuAction::AddMachine => self.open_add_machine(outcome),
+                _ => self.open_new_group("", outcome),
             },
             ClientContextMenuTarget::Stopped {
                 endpoint_id, row, ..

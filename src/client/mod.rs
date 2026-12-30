@@ -287,11 +287,18 @@ fn run_client_with_mode(
     let client_rendered_shell = attach_request.is_none();
     let socket_path = client_socket_path();
     let keybinding_source = client_shell_keybinding_source();
+    let mut diagnostics = loaded_config.diagnostics.clone();
+    let shell_config = client_rendered_shell.then(|| {
+        let mut config = shell::ClientShellConfig::from_config(&loaded_config.config);
+        let groups = crate::config::superspace_groups_path();
+        diagnostics.extend(config.load_superspace_groups(groups));
+        config
+    });
     let startup_config_diagnostic =
         if keybinding_source == shell::ClientShellKeybindingSource::Endpoint {
-            crate::config::config_diagnostic_summary_without_keybindings(&loaded_config.diagnostics)
+            crate::config::config_diagnostic_summary_without_keybindings(&diagnostics)
         } else {
-            crate::config::config_diagnostic_summary(&loaded_config.diagnostics)
+            crate::config::config_diagnostic_summary(&diagnostics)
         };
     let startup_config_diagnostic = reexec::with_update_notice(startup_config_diagnostic);
     #[cfg(unix)]
@@ -300,8 +307,8 @@ fn run_client_with_mode(
             .ok()
             .as_deref(),
     );
-    let shell_config = client_rendered_shell.then(|| {
-        shell::ClientShellConfig::from_config(&loaded_config.config)
+    let shell_config = shell_config.map(|config| {
+        config
             .with_startup_config_diagnostic(startup_config_diagnostic)
             .with_startup_onboarding(loaded_config.config.should_show_onboarding())
             .with_keybinding_source(keybinding_source)

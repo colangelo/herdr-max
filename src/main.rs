@@ -205,6 +205,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # switch_superspace = ""  # optional indexed binding, e.g. "alt+1..9"; programs in a pane may use these keys
 # switch_superspace_all = "" # optional, e.g. "alt+0"; shows everything again
 # add_machine = ""        # optional, unset by default; add another computer to this window over SSH
+# add_superspace = ""     # optional, unset by default; make a group of folders, a superspace (ui.superspaces)
 # remote_image_paste = "ctrl+v" # only for a pane on another machine; empty disables raw-key image paste
 # new_tab = "prefix+c"
 # rename_tab = "prefix+shift+t"
@@ -531,10 +532,13 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # ghosts = "off"
 
 # Show the superspaces above the spaces: named filters over the spaces and agents of
-# every machine. "all" is always first. They are the [[superspaces]] tables at the end of
-# this file, or without one, each machine. The chosen one decides what both lists, their
-# numbers and their keys have; it starts, stops and moves nothing. Reloads live.
+# every machine. "all" is always first. Then come the [[superspaces]] tables at the end of
+# this file, the groups that you make in the window, and each machine when there are
+# several. The chosen one decides what both lists, their numbers and their keys have; it
+# starts, stops and moves nothing. Reloads live.
 # superspaces = false
+# Give each machine a line of its own next to the tables and the groups.
+# superspace_machines = true
 
 # How priority-sorted lists (spaces, agents panel) apply reorders: "bubble"
 # holds a row in place for sort_motion_settle_ms, then moves it one position
@@ -836,8 +840,9 @@ pane_history = false
 # Matches Ghostty's default scrollback-limit behavior.
 # scrollback_limit_bytes = 10000000
 
-# Superspaces, shown with ui.superspaces = true. `machine` is the name of a machine in
-# the sidebar. `folder` starts with / or ~/ and holds everything in it, on any machine,
+# Superspaces, shown with ui.superspaces = true. "+ group" in the window makes them too, in
+# superspaces.toml beside this file. `machine` is the name of a machine in the sidebar;
+# this computer is "Local" or its host name. `folder` starts with / or ~/ and holds everything in it, on any machine,
 # and the worktrees of a repository in it. All of them add up, and `not` takes away.
 # One that cannot be read is left out, with a warning. `color` (a name or "#rrggbb") and
 # `icon` (one character) are optional; a choice in the right-click menu wins. Reloads live.

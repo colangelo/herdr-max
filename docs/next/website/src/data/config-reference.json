@@ -776,6 +776,12 @@
           "description": "Open the form that adds another computer to this window over SSH. A window started with `--remote` shows a notice instead. Unset by default."
         },
         {
+          "key": "keys.add_superspace",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Open the form that makes a group of folders and machines, a superspace. Needs `ui.superspaces`. Unset by default."
+        },
+        {
           "key": "keys.remote_image_paste",
           "type": "string",
           "default": "\"ctrl+v\"",
@@ -1443,7 +1449,13 @@
           "key": "ui.superspaces",
           "type": "boolean",
           "default": "false",
-          "description": "Show the superspaces above the spaces: named filters over the spaces and agents of every machine, with all first. They are the [[superspaces]] tables, or without one each machine. The chosen one decides what both lists, their numbers and their keys have. It starts, stops and moves nothing. Reloads live."
+          "description": "Show the superspaces above the spaces: named filters over the spaces and agents of every machine, with all first. Then come the [[superspaces]] tables, the groups made in the window, and each machine when there are several. The chosen one decides what both lists, their numbers and their keys have. It starts, stops and moves nothing. Reloads live."
+        },
+        {
+          "key": "ui.superspace_machines",
+          "type": "boolean",
+          "default": "true",
+          "description": "With several machines, give each one a line of its own next to the [[superspaces]] tables and the groups. A table of one machine and no folder is the line of that machine. Reloads live."
         },
         {
           "key": "ui.status_indicators",
@@ -1550,7 +1562,7 @@
           "key": "superspaces",
           "type": "array",
           "default": "[]",
-          "description": "The [[superspaces]] tables that ui.superspaces shows. Each has a name, and machine, folder or both: machine is a list of machine names as the sidebar shows them; folder is a list of folders that start with / or ~/, on any machine, and holds everything in them and the worktrees of a repository in them. They add up. not = { machine = [...], folder = [...] } takes away. color and icon are optional, with the values that a space takes; a wrong one is left out with a warning. hide_machine = true leaves the name of the machine out of the rows while the superspace is chosen and all of them are of one machine. A table that cannot be read is left out with a warning."
+          "description": "The [[superspaces]] tables that ui.superspaces shows. Each has a name, and machine, folder or both: machine is a list of machine names as the sidebar shows them, and this computer is Local or its host name; folder is a list of folders that start with / or ~/, on any machine, and holds everything in them and the worktrees of a repository in them. They add up. not = { machine = [...], folder = [...] } takes away. color and icon are optional, with the values that a space takes; a wrong one is left out with a warning. hide_machine = true leaves the name of the machine out of the rows while the superspace is chosen and all of them are of one machine. A table that cannot be read is left out with a warning."
         }
       ]
     },

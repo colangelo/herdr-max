@@ -17,8 +17,13 @@ const OPEN_ROWS: u16 = 10;
 const CHOSEN: &str = "›";
 /// The open pane is here, and not in the chosen superspace.
 const PANE_HERE: &str = "◆";
-/// What adds a machine, at the right end of the title: the first that fits.
-const ADD: [&str; 2] = ["+ machine", "+"];
+/// What adds a group and a machine, at the right end of the title.
+const ADD_GROUP: &str = "+ group";
+const ADD_MACHINE: &str = "+ machine";
+/// Opens a menu of the two where they have no room: the first that fits.
+const ADD: [&str; 2] = ["+ add", "+"];
+/// Says that a group has nothing to hold, and why.
+const NO_SUCH_MACHINE: &str = "no such machine";
 /// What a name keeps of its cells when there is little room. Its number stays whole.
 const NAME: u16 = 8;
 
@@ -35,6 +40,10 @@ pub(in crate::client::shell) struct HeaderHits {
     pub(in crate::client::shell) more: Option<(Rect, usize)>,
     /// Opens the form that adds a machine.
     pub(in crate::client::shell) add: Rect,
+    /// Opens the form that makes a group.
+    pub(in crate::client::shell) add_group: Rect,
+    /// Opens a menu of the two.
+    pub(in crate::client::shell) add_menu: Rect,
     /// Opens the collapsed sidebar, where the header is.
     pub(in crate::client::shell) unfold: Rect,
 }
@@ -297,16 +306,33 @@ pub(in crate::client::shell) fn render(
         &label,
         accent,
     );
-    if search.is_none() && config.has_saved_machines() {
-        // Not without a blank between it and the title.
-        let room = area.width.saturating_sub(2 + display_width(&label) + 1);
-        let fits = ADD.into_iter().find(|add| display_width(add) <= room);
-        if let Some(add) = fits {
-            let width = display_width(add);
-            hits.add = Rect::new(area.right() - width, area.y, width, 1);
-            let green = Style::default().fg(palette.green);
-            let green = green.add_modifier(Modifier::BOLD);
-            put_text(buffer, hits.add.x, area.y, width, add, green);
+    if search.is_none() {
+        // Not without a blank between them and the title.
+        let start = area.x + 2 + display_width(&label) + 1;
+        let green = Style::default().fg(palette.green);
+        let green = green.add_modifier(Modifier::BOLD);
+        let mut end = area.right();
+        let mut button = |text: &str| {
+            let width = display_width(text);
+            let fits = start + width <= end;
+            fits.then(|| {
+                end -= width;
+                put_text(buffer, end, area.y, width, text, green);
+                let rect = Rect::new(end, area.y, width, 1);
+                end = end.saturating_sub(2);
+                rect
+            })
+        };
+        let both = display_width(ADD_GROUP) + 2 + display_width(ADD_MACHINE);
+        if !config.has_saved_machines() {
+            let group = button(ADD_GROUP).or_else(|| button("+"));
+            hits.add_group = group.unwrap_or_default();
+        } else if start + both <= area.right() {
+            hits.add = button(ADD_MACHINE).unwrap_or_default();
+            hits.add_group = button(ADD_GROUP).unwrap_or_default();
+        } else {
+            let menu = ADD.into_iter().find_map(button);
+            hits.add_menu = menu.unwrap_or_default();
         }
     }
     let mut at = 1;
@@ -366,6 +392,8 @@ impl Counts {
             vec![(format!("{icon} {}", count.blocked), blocked)]
         } else if count.away > 0 {
             vec![(format!("{} away", count.away), dim)]
+        } else if count.agents == 0 && superspaces.no_such_machine(place) {
+            vec![(NO_SUCH_MACHINE.to_owned(), dim), ("?".to_owned(), dim)]
         } else {
             Vec::new()
         };

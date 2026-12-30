@@ -170,7 +170,7 @@ impl SuperspaceRules {
                 .ok_or_else(|| format!("has a `{prefix}{key}` that is not a list of names"))?;
         }
         for folder in &rules.folder {
-            check_folder(folder)
+            check_superspace_folder(folder)
                 .map_err(|problem| format!("has the folder `{folder}`{problem}"))?;
         }
         Ok(rules)
@@ -191,7 +191,7 @@ fn texts(value: toml::Value) -> Option<Vec<String>> {
 }
 
 /// Says why no agent could ever be in `folder`.
-fn check_folder(folder: &str) -> Result<(), &'static str> {
+pub(crate) fn check_superspace_folder(folder: &str) -> Result<(), &'static str> {
     let drive = matches!(folder.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
     let home = folder == "~" || folder.starts_with("~/") || folder.starts_with("~\\");
     if !(drive || home || folder.starts_with('/')) {

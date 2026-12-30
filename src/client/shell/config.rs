@@ -130,11 +130,12 @@ impl ClientShellState {
         match crate::config::load_live_config() {
             Ok(loaded) => {
                 let agent_panel_sort = self.config.agent_panel_sort;
-                let diagnostics = self.config.apply_live_config(
+                let mut diagnostics = self.config.apply_live_config(
                     &loaded.config,
                     &loaded.diagnostics,
                     &loaded.invalid_sections,
                 );
+                diagnostics.extend(self.config.superspaces.reload_groups());
                 self.refresh_host_palette();
                 if !self.sidebar_width_manual {
                     self.sidebar_width = self.config.sidebar_width;
@@ -316,6 +317,12 @@ impl ClientShellConfig {
         } else {
             crate::config::config_diagnostic_summary(diagnostics)
         }
+    }
+
+    /// Takes the groups that a person made in the window, and returns what is wrong
+    /// with their file.
+    pub(crate) fn load_superspace_groups(&mut self, path: std::path::PathBuf) -> Vec<String> {
+        self.superspaces.load_groups(path)
     }
 
     pub(crate) fn with_local_endpoint(self, socket_path: &std::path::Path) -> Self {

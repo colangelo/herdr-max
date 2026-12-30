@@ -5,6 +5,9 @@
 //! machine they run on, or the folder they work in. Nothing here starts, stops or
 //! moves anything, and no server hears of it.
 //!
+//! A person makes groups in the window ([`group`]): they are superspaces in a file of
+//! their own.
+//!
 //! [`Members`] says which superspaces hold what one machine sent. It is made when
 //! that changes, and read by each draw and each key.
 
@@ -14,6 +17,7 @@ use crate::config::{SuperspaceConfig, SuperspaceRules, SuperspacesConfig, ALL_SU
 use crate::workspace::appearance::SpaceAppearance;
 pub(super) use header::HeaderHits;
 
+pub(super) mod group;
 pub(super) mod header;
 pub(super) mod look;
 pub(super) mod panes;
@@ -23,10 +27,24 @@ pub(super) mod picker;
 pub(super) const NO_SPACES: &str = " no spaces here";
 pub(super) const NO_AGENTS: &str = " no agents here";
 
+/// Where a superspace comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    /// A table of `config.toml`.
+    Table,
+    /// A person made it in the window.
+    Group,
+    /// Each machine has one.
+    Machine,
+}
+
 /// A named filter.
 #[derive(Clone, Debug)]
 pub(super) struct Superspace {
     pub(super) name: String,
+    origin: Origin,
+    /// It names only machines that this window does not have.
+    no_such_machine: bool,
     rules: Rules,
     not: Rules,
     /// `color` and `icon` of its table.
@@ -41,6 +59,11 @@ pub(super) struct Superspaces {
     /// `ui.superspaces`.
     on: bool,
     written: SuperspacesConfig,
+    /// The groups of `superspaces.toml`.
+    groups: SuperspacesConfig,
+    groups_path: Option<std::path::PathBuf>,
+    /// `ui.superspace_machines`.
+    machine_lines: bool,
     /// Every superspace but `all`, in the order they show.
     list: Vec<Superspace>,
     /// The name of the one that filters the lists. `None` is `all`. One that is not
@@ -55,7 +78,7 @@ pub(super) struct Superspaces {
     looks: look::Chosen<SpaceAppearance>,
     hidden_machines: look::Chosen<bool>,
     /// The host name of this machine, once its server said it.
-    pub(super) host: Option<String>,
+    host: Option<String>,
 }
 
 /// What the next window gets from this one.
@@ -71,6 +94,7 @@ impl Superspaces {
         Self {
             on: config.ui.superspaces,
             written: config.superspaces.clone(),
+            machine_lines: config.ui.superspace_machines,
             ..Self::default()
         }
     }
@@ -81,7 +105,21 @@ impl Superspaces {
         self.written = config.superspaces.clone();
         if ui {
             self.on = config.ui.superspaces;
+            self.machine_lines = config.ui.superspace_machines;
         }
+    }
+
+    pub(super) fn is_on(&self) -> bool {
+        self.on
+    }
+
+    /// Whether the name of this machine is news.
+    pub(super) fn learn_host(&mut self, host: &str) -> bool {
+        let news = self.host.as_deref() != Some(host);
+        if news {
+            self.host = Some(host.to_owned());
+        }
+        news
     }
 
     /// The choice of the window before this one.
@@ -107,27 +145,40 @@ impl Superspaces {
         }
     }
 
-    /// Makes the list for a window that knows the machines `labels`. Without a table
-    /// in the configuration each machine gets a superspace, when there are several.
+    /// Makes the list for a window that knows the machines `labels`: the tables of the
+    /// configuration, the groups, and each machine when there are several.
     pub(super) fn settle<'a>(&mut self, labels: impl Iterator<Item = &'a str>) {
         self.list.clear();
         if !self.on {
             return;
         }
-        self.list
-            .extend(self.written.readable().map(Superspace::from_config));
-        if !self.written.is_empty() {
-            return;
-        }
+        let mut machines = Vec::new();
         for label in labels {
-            let known = self.list.iter().any(|known| known.name == label);
-            if !known && !label.eq_ignore_ascii_case(ALL_SUPERSPACE) {
-                self.list.push(Superspace::of_machine(label));
+            if !machines.contains(&label) {
+                machines.push(label);
             }
         }
-        if self.list.len() < 2 {
-            self.list.clear();
+        let host = self.host.as_deref();
+        let line = |config, origin| Superspace::from_config(config, origin, &machines, host);
+        let tables = self.written.readable();
+        let mut list = tables
+            .map(|table| line(table, Origin::Table))
+            .collect::<Vec<_>>();
+        for group in self.groups.readable() {
+            if !list.iter().any(|known| known.name == group.name) {
+                list.push(line(group, Origin::Group));
+            }
         }
+        machines.retain(|label| !label.eq_ignore_ascii_case(ALL_SUPERSPACE));
+        if self.machine_lines && machines.len() > 1 {
+            for label in machines {
+                let known = |known: &Superspace| known.name == label || known.is_the_line_of(label);
+                if !list.iter().any(known) {
+                    list.push(Superspace::of_machine(label));
+                }
+            }
+        }
+        self.list = list;
     }
 
     /// Every superspace but `all`. Empty when there is nothing to choose.
@@ -163,14 +214,15 @@ impl Superspaces {
     /// The host name for the superspace made for this machine: every other machine
     /// has a name of its own (fork issue 696).
     fn host_of(&self, place: Option<usize>) -> Option<&str> {
-        let made = self.written.is_empty() && self.name(place) == LOCAL_LABEL;
+        let line = &self.list[place?];
+        let made = line.origin == Origin::Machine && line.name == LOCAL_LABEL;
         self.host.as_deref().filter(|_| made)
     }
 
     /// The name as the person reads it, among others.
     pub(super) fn title(&self, place: Option<usize>) -> std::borrow::Cow<'_, str> {
         match self.host_of(place) {
-            Some(host) => format!("{host} (local)").into(),
+            Some(host) => local_title(host).into(),
             None => self.name(place).into(),
         }
     }
@@ -182,11 +234,20 @@ impl Superspaces {
 }
 
 impl Superspace {
-    fn from_config(config: &SuperspaceConfig) -> Self {
+    fn from_config(
+        config: &SuperspaceConfig,
+        origin: Origin,
+        machines: &[&str],
+        host: Option<&str>,
+    ) -> Self {
+        let rules = Rules::from_config(&config.rules, machines, host);
+        let known = machines.iter().any(|label| rules.name(label));
         Self {
             name: config.name.clone(),
-            rules: Rules::from_config(&config.rules),
-            not: Rules::from_config(&config.not),
+            origin,
+            no_such_machine: rules.folders.is_empty() && !known,
+            rules,
+            not: Rules::from_config(&config.not, machines, host),
             look: config.look.clone(),
             hide_machine: config.hide_machine,
         }
@@ -195,6 +256,8 @@ impl Superspace {
     fn of_machine(label: &str) -> Self {
         Self {
             name: label.to_owned(),
+            origin: Origin::Machine,
+            no_such_machine: false,
             rules: Rules {
                 machines: vec![label.to_owned()],
                 folders: Vec::new(),
@@ -207,6 +270,12 @@ impl Superspace {
 
     fn holds(&self, place: &Place<'_>) -> bool {
         self.rules.take(place) && !self.not.take(place)
+    }
+
+    /// Whether it is a table that a person wrote for one machine.
+    fn is_the_line_of(&self, label: &str) -> bool {
+        let one = self.rules.folders.is_empty() && self.rules.machines.len() == 1;
+        self.origin == Origin::Table && one && self.rules.name(label)
     }
 
     /// Whether it holds a machine as a whole.
@@ -223,7 +292,9 @@ struct Rules {
 }
 
 impl Rules {
-    fn from_config(rules: &SuperspaceRules) -> Self {
+    fn from_config(rules: &SuperspaceRules, machines: &[&str], host: Option<&str>) -> Self {
+        let named = rules.machine.iter();
+        let named = named.map(|name| label_of(name, machines, host).to_owned());
         let home = crate::config::home_env().and_then(|home| home.into_string().ok());
         let own = rules.folder.iter().filter_map(|text| {
             // The home folder of this user can be anywhere.
@@ -235,7 +306,7 @@ impl Rules {
         });
         let anywhere = rules.folder.iter().map(|text| Folder::new(text));
         Self {
-            machines: rules.machine.clone(),
+            machines: named.collect(),
             folders: anywhere.chain(own).collect(),
         }
     }
@@ -253,6 +324,26 @@ impl Rules {
                 .flatten()
                 .any(|path| self.folders.iter().any(|folder| folder.holds(path)))
     }
+}
+
+/// The label of the machine that a person calls `name`. This computer also goes by its
+/// host name, as its line shows it, unless another machine has that label.
+fn label_of<'a>(name: &'a str, machines: &[&str], host: Option<&str>) -> &'a str {
+    let mut machines = machines.iter();
+    let known = machines.any(|label| label.eq_ignore_ascii_case(name));
+    let own = host.is_some_and(|host| {
+        name.eq_ignore_ascii_case(host) || name.eq_ignore_ascii_case(&local_title(host))
+    });
+    if own && !known {
+        LOCAL_LABEL
+    } else {
+        name
+    }
+}
+
+/// This computer among other machines.
+fn local_title(host: &str) -> String {
+    format!("{host} (local)")
 }
 
 /// Where an agent works.
@@ -340,6 +431,26 @@ fn parts(path: &str) -> impl Iterator<Item = &str> {
     parts.filter(|part| !part.is_empty() && *part != ".")
 }
 
+/// Each agent of a machine, and where it works.
+fn agent_places<'a>(
+    machine: &'a str,
+    snapshot: &'a ClientShellSnapshot,
+) -> impl Iterator<Item = (&'a crate::protocol::ClientShellAgent, Place<'a>)> {
+    let spaces = snapshot.workspaces.iter();
+    let spaces = spaces
+        .map(|space| (space.workspace_id.as_str(), space))
+        .collect::<HashMap<_, _>>();
+    let panes = snapshot.panes.iter();
+    let folders = panes
+        .filter_map(|pane| Some((pane.pane_id.as_str(), pane.cwd.as_deref()?)))
+        .collect::<HashMap<_, _>>();
+    snapshot.agents.iter().map(move |agent| {
+        let folder = folders.get(agent.pane_id.as_str()).copied();
+        let space = spaces.get(agent.workspace_id.as_str()).copied();
+        (agent, Place::new(machine, folder, space))
+    })
+}
+
 /// The places of superspaces in [`Superspaces::list`].
 type Places = Vec<usize>;
 
@@ -383,18 +494,7 @@ impl Members {
         let Some(snapshot) = snapshot else {
             return members;
         };
-        let spaces = snapshot.workspaces.iter();
-        let spaces = spaces
-            .map(|space| (space.workspace_id.as_str(), space))
-            .collect::<HashMap<_, _>>();
-        let panes = snapshot.panes.iter();
-        let folders = panes
-            .filter_map(|pane| Some((pane.pane_id.as_str(), pane.cwd.as_deref()?)))
-            .collect::<HashMap<_, _>>();
-        for agent in &snapshot.agents {
-            let folder = folders.get(agent.pane_id.as_str()).copied();
-            let space = spaces.get(agent.workspace_id.as_str()).copied();
-            let place = Place::new(machine, folder, space);
+        for (agent, place) in agent_places(machine, snapshot) {
             let held = that(&|superspace| superspace.holds(&place));
             let space = members.spaces.entry(agent.workspace_id.clone());
             add(space.or_default(), &held);
@@ -554,6 +654,10 @@ impl ClientShellState {
             outcome.repaint = true;
         } else if contains(hits.add, point) {
             self.open_add_machine(outcome);
+        } else if contains(hits.add_group, point) {
+            self.open_new_group("", outcome);
+        } else if contains(hits.add_menu, point) {
+            self.open_add_menu(point, outcome);
         } else if contains(hits.fold, point) {
             self.toggle_superspaces(outcome);
         } else {
@@ -598,8 +702,10 @@ pub(super) mod tests {
         snapshot
     }
 
+    /// Without the lines of the machines next to a table.
     fn superspaces(text: &str) -> Superspaces {
-        let config = toml::from_str::<Config>(text).expect("config");
+        let mut config = toml::from_str::<Config>(text).expect("config");
+        config.ui.superspace_machines = config.superspaces.is_empty();
         let mut superspaces = Superspaces::from_config(&config);
         superspaces.settle(["Local", "Laptop", "Studio"].into_iter());
         superspaces
@@ -658,7 +764,73 @@ pub(super) mod tests {
         superspaces.settle(["Local"].into_iter());
         assert!(superspaces.list().is_empty(), "nothing to choose");
         let written = written("[[superspaces]]\nname = \"site\"\nfolder = \"/srv\"");
-        assert_eq!(names(&written), ["site"]);
+        assert_eq!(
+            names(&written),
+            ["site"],
+            "without the lines of the machines"
+        );
+    }
+
+    /// `tables`, and the lines of the machines `labels` of a computer called `desk`.
+    fn next_to_machines(tables: &str, labels: &[&str]) -> Superspaces {
+        let config = toml::from_str::<Config>(&format!("ui.superspaces = true\n{tables}"));
+        let mut superspaces = Superspaces::from_config(&config.expect("config"));
+        superspaces.learn_host("desk");
+        superspaces.settle(labels.iter().copied());
+        superspaces
+    }
+
+    #[test]
+    fn the_machines_keep_their_lines_below_the_tables() {
+        const SITE: &str = "[[superspaces]]\nname = \"site\"\nfolder = \"/srv\"\n";
+        let machines = ["Local", "Laptop", "Studio"];
+        let superspaces = next_to_machines(SITE, &machines);
+        assert_eq!(names(&superspaces), ["site", "Local", "Laptop", "Studio"]);
+        assert_eq!(superspaces.title(Some(1)), "desk (local)");
+        // With one machine its line would be `all` again.
+        assert_eq!(names(&next_to_machines(SITE, &machines[..1])), ["site"]);
+        // A table of one machine is its line, under the name that the person gave it.
+        for (rules, lines) in [
+            ("machine = \"laptop\"", &["mine", "Local", "Studio"][..]),
+            ("machine = \"desk\"", &["mine", "Laptop", "Studio"]),
+            (
+                "machine = \"laptop\"\nfolder = \"/srv\"",
+                &["mine", "Local", "Laptop", "Studio"],
+            ),
+            (
+                "machine = [\"laptop\", \"studio\"]",
+                &["mine", "Local", "Laptop", "Studio"],
+            ),
+        ] {
+            let table = format!("[[superspaces]]\nname = \"mine\"\n{rules}");
+            assert_eq!(names(&next_to_machines(&table, &machines)), lines);
+        }
+    }
+
+    #[test]
+    fn this_computer_goes_by_its_host_name_too() {
+        let snapshot = sent(&[("writer", "/tmp")]);
+        let holds = |name: &str, labels: &[&str]| {
+            let table = format!("[[superspaces]]\nname = \"mine\"\nmachine = \"{name}\"");
+            let superspaces = next_to_machines(&table, labels);
+            let holding = labels.iter().copied();
+            let holding = holding.filter(|label| {
+                let members = Members::of(&superspaces, label, Some(&snapshot));
+                Held::new(0, &members).agent("writer")
+            });
+            let holding = holding.map(str::to_owned).collect::<Vec<_>>();
+            (holding, superspaces.no_such_machine(Some(0)))
+        };
+        for name in ["Local", "desk", "DESK", "desk (local)"] {
+            assert_eq!(
+                holds(name, &["Local", "Studio"]),
+                (vec!["Local".into()], false),
+                "{name}"
+            );
+        }
+        // Another machine that has this name goes first.
+        assert_eq!(holds("desk", &["Local", "Desk"]).0, ["Desk"]);
+        assert_eq!(holds("dsek", &["Local", "Studio"]), (Vec::new(), true));
     }
 
     #[test]

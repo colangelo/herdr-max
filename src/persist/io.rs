@@ -954,15 +954,14 @@ mod tests {
 
     fn temp_session_path(name: &str) -> PathBuf {
         let unique = format!(
-            "herdr-session-tests-{}-{}-{}",
-            name,
-            std::process::id(),
+            "session-{name}-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         );
-        std::env::temp_dir().join(unique).join("session.json")
+        // Below the folder that goes when the test process ends.
+        crate::config::unit_test_host_dir(&unique).join("session.json")
     }
 
     fn temp_session_paths(name: &str) -> (PathBuf, PathBuf) {

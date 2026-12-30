@@ -149,8 +149,11 @@ The header above the spaces under `ui.superspaces`. Same origin as the ghosts.
   name. Nothing else: the lists show whether they have the open pane.
 - **Collapsed sidebar:** `›w` in `red`, only while a superspace filters the lists.
 - The whole row takes the click.
-- **`+ machine`** at the right end of the open title is bold `green`, as `+ new`, and takes its own click. It is not there without a
-  blank cell before it, in the folded line, and while a search filters the lists.
+- **`+ group  + machine`** at the right end of the open title are bold `green`, as `+ new`, and each takes its own click. Where
+  both do not fit there is `+ add`, and then `+`, with a menu of the two. Nothing is there without a blank cell before it, in the
+  folded line, and while a search filters the lists.
+- **`no such machine`**, dim, at the right end: the line holds nothing because this window has none of its machines. `?` when that would
+  cut the name.
 - **Colour and icon** (`color`, `icon`, or the right-click menu): the name, the icon before it, `›` and the folded line
   have that colour in place of `red`; the title does not. Chosen is still bold, with `›` and the background. If one line
   has an icon, all names start after the widest one. In a narrow row first the note gets short, then the name, then
@@ -159,7 +162,7 @@ The header above the spaces under `ui.superspaces`. Same origin as the ghosts.
   not there without any. The selected one has the background of a selected result.
 - **Picker** (`keys.superspace_picker`): the box, the search row and the key bar of the command palette, 64 columns wide.
   Its rows are the lines of the header; the selected one is bold on an `accent` bar. The key bar ends with the key of
-  the picker and `back to website`.
+  the picker and `back to website`. The last row is `+ new group` in bold `green`.
 
 ## Add-machine form
 
@@ -172,6 +175,18 @@ The header above the spaces under `ui.superspaces`. Same origin as the ghosts.
   yellow, `×` failed is red, and a later one is all dim behind `·`. What there is to say follows after a blank row.
 - **Buttons:** `↵ next`, or `↵ add` in the last field, `↵ open a tab`, `↵ try again`; `esc cancel` while something can be
   stopped, else `esc back`.
+
+## Group form
+
+`new group`, a dialog of 68 by 22 cells. Origin: `openspec/changes/superspaces` and fork issue 706.
+
+- **Fields** as in the add-machine form. The number of ticks is dim at the right end of the label `folders`.
+- **Rows** under the search: `☐` is `text` and `✔` is green, then the folder and `[4]` agents, and dim at the right end the
+  machines, which go before a folder is cut. The selected one is a primary list's bar while the search has the focus. `+` in front of
+  a folder that is typed and not offered.
+- **The line above the buttons** says what the ticks hold now, dim, or what is wrong, in red.
+- **Buttons:** `↵ tick`, `↵ next`, `↵ add` or `↵ save`: what Enter does at that moment. `esc cancel`.
+- **Remove** asks first, in a box with a red frame: `↵ remove`, `esc cancel`.
 
 ## Search field
 

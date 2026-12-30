@@ -2,6 +2,7 @@ use super::*;
 use crate::client::shell::state_presentation::StatePresentation;
 
 mod add_machine_overlay;
+mod group_overlay;
 mod settings_overlay;
 mod worktree_overlays;
 
@@ -28,6 +29,7 @@ pub(crate) struct OverlayRender {
     pub(crate) worktree_search: Rect,
     pub(crate) worktree_rows: Vec<(Rect, usize)>,
     pub(crate) add_machine: super::super::add_machine::AddMachineHits,
+    pub(crate) group_form: super::super::superspaces::group::GroupFormHits,
     pub(crate) help_popup: Rect,
     pub(crate) help_scrollbar: Rect,
     pub(crate) help_scroll_metrics: Option<crate::pane::ScrollMetrics>,
@@ -112,6 +114,7 @@ pub(crate) fn render_client_overlay(
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
         ClientShellOverlay::AddMachine(v) => add_machine_overlay::render(b, v, p),
+        ClientShellOverlay::Group(v) => group_overlay::render(b, v, p),
         ClientShellOverlay::SpaceAppearance(v) => render_space_appearance_overlay(b, v, config, p),
         // Drawn by their own branches in composition: they need the pane
         // geometry this function does not have.
