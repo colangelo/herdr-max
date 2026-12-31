@@ -315,6 +315,7 @@ mod palette;
 mod pane_note;
 mod pane_scrollbar;
 mod popup_focus_projection;
+mod popup_text;
 #[cfg(unix)]
 mod quiet_reconnect;
 mod remembered;

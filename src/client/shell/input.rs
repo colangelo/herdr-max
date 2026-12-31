@@ -279,7 +279,9 @@ impl ClientShellState {
                         self.reconcile_input_source();
                         continue;
                     }
-                    if let Some(target) = self.popup_input_target() {
+                    if self.popup_keys_are_ours() {
+                        // Copy mode has no use for it, and the shell must not get it.
+                    } else if let Some(target) = self.popup_input_target() {
                         super::push_target_event(
                             target,
                             ClientPaneInputEvent::TextCommit(text),
@@ -312,7 +314,9 @@ impl ClientShellState {
                         self.reconcile_input_source();
                         continue;
                     }
-                    if let Some(target) = self.popup_input_target() {
+                    if self.popup_keys_are_ours() {
+                        // Copy mode has no use for it, and the shell must not get it.
+                    } else if let Some(target) = self.popup_input_target() {
                         super::push_target_event(
                             target,
                             ClientPaneInputEvent::Paste(text),
@@ -642,7 +646,7 @@ impl ClientShellState {
 
     pub(super) fn modal_paste_target_active(&self) -> bool {
         if self.popup_pending
-            || self.popup_input_target().is_some()
+            || (self.popup_input_target().is_some() && !self.popup_keys_are_ours())
             || (self.overlay.is_none()
                 && self.mode == ClientShellMode::Navigate
                 && self.workspace_preview_action_blocked())
@@ -736,13 +740,14 @@ impl ClientShellState {
             return None;
         }
         if let Some(target) = self.popup_input_target() {
-            let Some(binding) = self.open_popup_binding(key) else {
-                return Some(target);
-            };
-            if key.kind == KeyEventKind::Press && !self.popup_pending {
-                self.record_binding(crate::input::KeybindMatch::Command(binding), outcome);
+            if let Some(binding) = self.open_popup_binding(key) {
+                if key.kind == KeyEventKind::Press && !self.popup_pending {
+                    self.record_binding(crate::input::KeybindMatch::Command(binding), outcome);
+                }
+                return None;
             }
-            return None;
+            let ours = self.popup_text_key(key, &target, outcome);
+            return (!ours).then_some(target);
         }
         if self.popup_pending {
             return None;
@@ -754,30 +759,8 @@ impl ClientShellState {
         if matches!(key.code, KeyCode::Modifier(_)) {
             return None;
         }
-        self.word_selection_gesture = None;
-        if self.mode != ClientShellMode::Copy
-            && self.copy_or_terminal_mode() != ClientShellMode::Copy
-            && !self.config.copy_on_select
-            && is_retained_selection_copy_key(key)
-            && self
-                .selection
-                .as_ref()
-                .is_some_and(crate::selection::Selection::is_visible)
-        {
-            self.request_selection_copy(outcome, true);
-            self.selection = None;
-            self.stop_selection_autoscroll();
-            self.selection_highlight_clear_deadline = None;
-            outcome.repaint = true;
+        if self.key_ends_selection(key, outcome) {
             return None;
-        }
-        if self.mode != ClientShellMode::Copy
-            && self.copy_or_terminal_mode() != ClientShellMode::Copy
-            && self.selection.take().is_some()
-        {
-            self.stop_selection_autoscroll();
-            self.selection_highlight_clear_deadline = None;
-            outcome.repaint = true;
         }
 
         match self.mode {
@@ -867,16 +850,7 @@ impl ClientShellState {
                 None
             }
             ClientShellMode::Copy => {
-                let searching = self
-                    .copy_mode
-                    .as_ref()
-                    .is_some_and(|copy_mode| copy_mode.search_prompt.is_some());
-                if !searching && self.config.keybinds.matches_prefix(key) {
-                    self.mode = ClientShellMode::Prefix;
-                    outcome.repaint = true;
-                } else if searching || !self.scroll_to_bottom_key(key, outcome) {
-                    self.route_copy_mode_key(key, outcome);
-                }
+                self.copy_mode_key(key, outcome);
                 None
             }
             ClientShellMode::Scroll => {
@@ -886,9 +860,60 @@ impl ClientShellState {
         }
     }
 
+    /// A key takes a kept mark or drops it. True when it did only that.
+    pub(super) fn key_ends_selection(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        self.word_selection_gesture = None;
+        if self.mode != ClientShellMode::Copy
+            && self.copy_or_terminal_mode() != ClientShellMode::Copy
+            && !self.config.copy_on_select
+            && is_retained_selection_copy_key(key)
+            && self
+                .selection
+                .as_ref()
+                .is_some_and(crate::selection::Selection::is_visible)
+        {
+            self.request_selection_copy(outcome, true);
+            self.selection = None;
+            self.stop_selection_autoscroll();
+            self.selection_highlight_clear_deadline = None;
+            outcome.repaint = true;
+            return true;
+        }
+        if self.mode != ClientShellMode::Copy
+            && self.copy_or_terminal_mode() != ClientShellMode::Copy
+            && self.selection.take().is_some()
+        {
+            self.stop_selection_autoscroll();
+            self.selection_highlight_clear_deadline = None;
+            outcome.repaint = true;
+        }
+        false
+    }
+
+    pub(super) fn copy_mode_key(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        outcome: &mut ClientShellInput,
+    ) {
+        let searching = self
+            .copy_mode
+            .as_ref()
+            .is_some_and(|copy_mode| copy_mode.search_prompt.is_some());
+        if !searching && self.config.keybinds.matches_prefix(key) {
+            self.mode = ClientShellMode::Prefix;
+            outcome.repaint = true;
+        } else if searching || !self.scroll_to_bottom_key(key, outcome) {
+            self.route_copy_mode_key(key, outcome);
+        }
+    }
+
     pub(super) fn copy_or_terminal_mode(&self) -> ClientShellMode {
         if self.copy_mode.as_ref().is_some_and(|copy_mode| {
-            self.focused_pane_id().as_deref() == Some(copy_mode.pane_id.as_str())
+            self.text_pane_id().as_deref() == Some(copy_mode.pane_id.as_str())
         }) {
             ClientShellMode::Copy
         } else {
@@ -1285,6 +1310,7 @@ impl ClientShellState {
             .copy_mode
             .as_ref()
             .is_some_and(|copy_mode| copy_mode.search_prompt.is_some())
+            || self.popup_keys_are_ours()
         {
             return None;
         }
@@ -1370,7 +1396,7 @@ impl ClientShellState {
         .filter(|binding| binding.command == command_id)
     }
 
-    fn push_pane_key(
+    pub(super) fn push_pane_key(
         &self,
         target: ClientInputTarget,
         key: crate::input::TerminalKey,

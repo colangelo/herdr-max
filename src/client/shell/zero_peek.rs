@@ -14,7 +14,7 @@ use crate::input::{KeybindAction, KeybindMatch};
 const HOLD: Duration = Duration::from_millis(200);
 pub(super) const DOUBLE_CLICK: Duration = Duration::from_millis(350);
 
-type Space = (ClientEndpointId, String);
+pub(super) type Space = (ClientEndpointId, String);
 /// The space that shows, and the one that showed before it.
 #[derive(Default)]
 pub(super) struct ShownSpaces {
@@ -254,8 +254,8 @@ impl ClientShellState {
         let went_on = self
             .shown_space()
             .is_some_and(|shown| shown != from && shown != zero);
-        if !went_on && !self.space_is_gone(&from) {
-            self.focus_space(&from, outcome);
+        if !went_on && !self.space_is_gone(&from) && self.focus_space(&from, outcome) {
+            self.zero_peek_left = Some(zero);
         }
     }
 
@@ -298,7 +298,7 @@ impl ClientShellState {
         )
     }
 
-    fn shown_space(&self) -> Option<Space> {
+    pub(super) fn shown_space(&self) -> Option<Space> {
         let shown = self.snapshot.as_deref()?.focused_workspace_id.clone()?;
         Some((self.active_endpoint_id.clone(), shown))
     }

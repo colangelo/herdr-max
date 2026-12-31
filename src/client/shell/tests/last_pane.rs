@@ -140,3 +140,99 @@ fn a_peek_at_the_zero_space_is_not_a_move() {
         "still the pane from before the peek"
     );
 }
+
+/// This machine has the spaces `ws_1` with the pane `a` and `mon`, number 0, with `m`.
+fn with_mon(state: &mut ClientShellState) {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.zero = Some("mon".into());
+    config.ui.spaces_grouping = crate::config::SpacesGroupingConfig::Merged;
+    state.config = ClientShellConfig::from_config(&config);
+    let mut projected = machine("boot-1", &["a", "m"]);
+    projected.revision = state.snapshot.as_deref().unwrap().revision + 1;
+    let mut space = projected.workspaces[0].clone();
+    space.workspace_id = "mon".into();
+    space.label = "mon".into();
+    projected.workspaces.push(space);
+    projected.panes[1].workspace_id = "mon".into();
+    projected
+        .resource_facts
+        .get_or_insert_with(Default::default)
+        .workspace_pins = Some([("mon".to_owned(), 1)].into());
+    state.set_snapshot(Box::new(projected));
+}
+
+/// The server's answer to a focus of the space.
+fn shows_space(state: &mut ClientShellState, space: &str, pane: &str) {
+    let mut projected = state.snapshot.as_deref().unwrap().clone();
+    focus(&mut projected, pane);
+    projected.focused_workspace_id = Some(space.into());
+    state.set_snapshot(Box::new(projected));
+}
+
+fn press_status(state: &mut ClientShellState) -> bool {
+    let mut outcome = ClientShellInput::default();
+    state.press_status_entries(Instant::now(), &mut outcome);
+    !outcome.actions.is_empty()
+}
+
+/// Fork issue 711.
+#[test]
+fn the_key_goes_back_after_a_double_click_to_the_zero_space() {
+    let (mut state, _) = two_machines();
+    with_mon(&mut state);
+    assert!(!press_status(&mut state));
+    state.zero_peek = None;
+    assert!(press_status(&mut state), "the second press goes there");
+    shows_space(&mut state, "mon", "m");
+    let back = Some((ClientEndpointId::Local, "a".to_owned()));
+    assert_eq!(press(&mut state), back);
+
+    // From another machine, whose bar shows it: the zero space is of this one.
+    let (mut state, remote) = two_machines();
+    with_mon(&mut state);
+    assert!(state.activate_endpoint_projection(&remote));
+    assert!(!press_status(&mut state));
+    state.zero_peek = None;
+    assert!(press_status(&mut state));
+    // The switch waits for the space to show there.
+    let local = ClientEndpointId::Local;
+    let mut there = state.endpoints[0].snapshot.as_deref().unwrap().clone();
+    focus(&mut there, "m");
+    there.focused_workspace_id = Some("mon".into());
+    state.set_endpoint_snapshot(&local, Box::new(there));
+    assert!(state.activate_endpoint_projection(&local));
+    assert_eq!(press(&mut state).map(|target| target.0), Some(remote));
+}
+
+/// Let go before the server's answer: it shows the zero space for a moment.
+#[test]
+fn a_short_look_at_the_zero_space_is_not_a_move_either() {
+    let (mut state, _) = two_machines();
+    shows(&mut state, "b");
+    with_mon(&mut state);
+    shows_space(&mut state, "ws_1", "a");
+    let before = press(&mut state);
+    let mut outcome = ClientShellInput::default();
+    assert!(!press_status(&mut state));
+    state.tick_zero_peek(Instant::now() + Duration::from_millis(250), &mut outcome);
+    assert!(matches!(state.zero_peek, Some(ZeroPeek::Showing { .. })));
+    state.zero_peek_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::empty(),
+        },
+        &mut outcome,
+    );
+    shows_space(&mut state, "mon", "m");
+    shows_space(&mut state, "ws_1", "a");
+    assert_eq!(press(&mut state), before);
+
+    shows_space(&mut state, "mon", "m");
+    assert_eq!(
+        press(&mut state),
+        Some((ClientEndpointId::Local, "a".into())),
+        "a later visit counts"
+    );
+}

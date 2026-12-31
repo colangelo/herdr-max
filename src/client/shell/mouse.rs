@@ -184,6 +184,8 @@ impl ClientShellState {
                 }
                 false
             }
+            // A popup has no pane info.
+            Ok(crate::api::schema::ResponseResult::Ok {}) if self.is_popup(&pane_id) => false,
             Ok(_) => {
                 self.pane_scroll_queued.remove(&pane_id);
                 self.pane_scroll_targets.remove(&pane_id);
@@ -238,11 +240,7 @@ impl ClientShellState {
                 .filter(|selection| selection.is_in_progress())?
                 .pane_id
         };
-        self.hits
-            .panes
-            .iter()
-            .find(|hit| &hit.pane_id == pane_id)
-            .cloned()
+        self.text_hit(pane_id).cloned()
     }
 
     fn update_selection_cursor_with_metrics(
@@ -401,6 +399,99 @@ impl ClientShellState {
         true
     }
 
+    /// The mouse while something is marked, in a pane or the popup.
+    pub(super) fn selection_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+            let selection_hit = self.active_selection_pane();
+            if let Some(hit) = selection_hit {
+                self.update_selection_drag(&hit, mouse.column, mouse.row, outcome);
+                // Consume every motion, but do not rebuild a frame for every intermediate position.
+                outcome.repaint |= !outcome.actions.is_empty()
+                    || self.request_selection_drag_repaint(std::time::Instant::now());
+                return true;
+            }
+        }
+        if mouse.kind == MouseEventKind::Up(MouseButton::Left)
+            && self.word_selection_gesture.is_some()
+        {
+            self.finish_word_selection(outcome);
+            outcome.repaint = true;
+            return true;
+        }
+        if mouse.kind == MouseEventKind::Up(MouseButton::Left) && self.selection.is_some() {
+            self.stop_selection_autoscroll();
+            let copied = self
+                .selection
+                .as_mut()
+                .is_some_and(crate::selection::Selection::finish);
+            if copied && self.config.copy_on_select {
+                self.request_selection_copy(outcome, true);
+                self.selection = None;
+            } else if self
+                .selection
+                .as_ref()
+                .is_some_and(crate::selection::Selection::is_just_click)
+            {
+                self.selection = None;
+            }
+            if copied {
+                self.last_pane_click = None;
+            }
+            outcome.repaint = true;
+            return true;
+        }
+        self.scroll_in_progress_selection(mouse, outcome)
+    }
+
+    /// Before a new press; the press before it, for a double click.
+    pub(super) fn drop_selection(
+        &mut self,
+        outcome: &mut ClientShellInput,
+    ) -> Option<ClientPaneClick> {
+        outcome.repaint |= self.selection.take().is_some();
+        self.stop_selection_autoscroll();
+        self.selection_highlight_clear_deadline = None;
+        self.word_selection_gesture = None;
+        self.last_pane_click.take()
+    }
+
+    /// A press on text: the start of a mark, or the word under a double click.
+    pub(super) fn begin_selection(
+        &mut self,
+        hit: &PaneHit,
+        mouse: MouseEvent,
+        previous: Option<ClientPaneClick>,
+        outcome: &mut ClientShellInput,
+    ) {
+        let click = ClientPaneClick {
+            pane_id: hit.pane_id.clone(),
+            viewport_row: mouse.row.saturating_sub(hit.inner_rect.y),
+            col: mouse.column.saturating_sub(hit.inner_rect.x),
+            at: std::time::Instant::now(),
+        };
+        if mouse.modifiers.is_empty()
+            && previous
+                .as_ref()
+                .is_some_and(|previous| previous.is_double_click_for(&click))
+        {
+            self.request_word_selection(hit, click.viewport_row, click.col, outcome);
+        } else {
+            if mouse.modifiers.is_empty() {
+                self.last_pane_click = Some(click);
+            }
+            self.selection = Some(crate::selection::Selection::anchor(
+                hit.pane_id.clone(),
+                mouse.row.saturating_sub(hit.inner_rect.y),
+                mouse.column.saturating_sub(hit.inner_rect.x),
+                hit.scroll,
+            ));
+        }
+    }
+
     pub(super) fn request_selection_drag_repaint(&mut self, now: std::time::Instant) -> bool {
         let deadline = self
             .last_composed_at
@@ -443,13 +534,7 @@ impl ClientShellState {
             self.stop_selection_autoscroll();
             return outcome;
         }
-        let Some(hit) = self
-            .hits
-            .panes
-            .iter()
-            .find(|hit| hit.pane_id == autoscroll.pane_id)
-            .cloned()
-        else {
+        let Some(hit) = self.text_hit(&autoscroll.pane_id).cloned() else {
             self.stop_selection_autoscroll();
             return outcome;
         };
@@ -1048,6 +1133,9 @@ impl ClientShellState {
             return;
         }
         if let Some(hit) = self.hits.popup.clone() {
+            if self.popup_text_mouse(&hit, mouse, outcome) {
+                return;
+            }
             if super::contains(hit.inner_rect, point) {
                 match mouse.kind {
                     MouseEventKind::Down(button) => {
@@ -1904,46 +1992,7 @@ impl ClientShellState {
             return;
         }
 
-        if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
-            let selection_hit = self.active_selection_pane();
-            if let Some(hit) = selection_hit {
-                self.update_selection_drag(&hit, mouse.column, mouse.row, outcome);
-                // Consume every motion, but do not rebuild a frame for every intermediate position.
-                outcome.repaint |= !outcome.actions.is_empty()
-                    || self.request_selection_drag_repaint(std::time::Instant::now());
-                return;
-            }
-        }
-        if mouse.kind == MouseEventKind::Up(MouseButton::Left)
-            && self.word_selection_gesture.is_some()
-        {
-            self.finish_word_selection(outcome);
-            outcome.repaint = true;
-            return;
-        }
-        if mouse.kind == MouseEventKind::Up(MouseButton::Left) && self.selection.is_some() {
-            self.stop_selection_autoscroll();
-            let copied = self
-                .selection
-                .as_mut()
-                .is_some_and(crate::selection::Selection::finish);
-            if copied && self.config.copy_on_select {
-                self.request_selection_copy(outcome, true);
-                self.selection = None;
-            } else if self
-                .selection
-                .as_ref()
-                .is_some_and(crate::selection::Selection::is_just_click)
-            {
-                self.selection = None;
-            }
-            if copied {
-                self.last_pane_click = None;
-            }
-            outcome.repaint = true;
-            return;
-        }
-        if self.scroll_in_progress_selection(mouse, outcome) {
+        if self.selection_mouse(mouse, outcome) {
             return;
         }
 
@@ -2145,13 +2194,7 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
-                if self.selection.take().is_some() {
-                    outcome.repaint = true;
-                }
-                self.stop_selection_autoscroll();
-                self.selection_highlight_clear_deadline = None;
-                self.word_selection_gesture = None;
-                let previous_pane_click = self.last_pane_click.take();
+                let previous_pane_click = self.drop_selection(outcome);
                 self.workspace_press = None;
                 self.tab_press = None;
                 self.chrome_drag = None;
@@ -2485,34 +2528,7 @@ impl ClientShellState {
                             last_event: mouse,
                         });
                     } else if super::contains(hit.inner_rect, point) {
-                        let click = ClientPaneClick {
-                            pane_id: hit.pane_id.clone(),
-                            viewport_row: mouse.row.saturating_sub(hit.inner_rect.y),
-                            col: mouse.column.saturating_sub(hit.inner_rect.x),
-                            at: std::time::Instant::now(),
-                        };
-                        if mouse.modifiers.is_empty()
-                            && previous_pane_click
-                                .as_ref()
-                                .is_some_and(|previous| previous.is_double_click_for(&click))
-                        {
-                            self.request_word_selection(
-                                &hit,
-                                click.viewport_row,
-                                click.col,
-                                outcome,
-                            );
-                        } else {
-                            if mouse.modifiers.is_empty() {
-                                self.last_pane_click = Some(click);
-                            }
-                            self.selection = Some(crate::selection::Selection::anchor(
-                                hit.pane_id.clone(),
-                                mouse.row.saturating_sub(hit.inner_rect.y),
-                                mouse.column.saturating_sub(hit.inner_rect.x),
-                                hit.scroll,
-                            ));
-                        }
+                        self.begin_selection(&hit, mouse, previous_pane_click, outcome);
                     }
                     self.push_endpoint_method(
                         crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget {

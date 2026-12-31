@@ -279,7 +279,8 @@ height = "80%"
 
 `type = "popup"` opens a session-modal popup without changing the tab layout.
 The popup receives all terminal input, including Escape, until its command
-exits. The one exception is the [key that opened it](#one-key-for-a-scratch-terminal). `width` and `height` are optional; omit them for the default half-size
+exits. The exceptions are the [key that opened it](#one-key-for-a-scratch-terminal) and the
+[copy keys](/docs/keyboard/#copy-text-in-a-popup) while it shows a shell. `width` and `height` are optional; omit them for the default half-size
 popup, use numbers for terminal cells, or use strings like `"80%"` for a
 percentage of the terminal area. Dimensions include the popup border, and
 values smaller than the popup minimum are clamped. Popup commands do not receive

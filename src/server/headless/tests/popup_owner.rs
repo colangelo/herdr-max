@@ -562,6 +562,87 @@ mod popup_key {
         assert_eq!(client_shell_snapshot(&control).popup_command_id, None);
     }
 
+    /// Fork issue 712.
+    #[tokio::test]
+    async fn the_text_of_the_open_popup_is_read_and_scrolled_as_a_panes() {
+        use crate::api::schema::{PaneScrollParams, PaneSelectionReadParams, PaneTextPoint};
+        let mut fixture = two_clients_with("seq 1 200; exec sleep 600");
+        let server = &mut fixture.server;
+        open_program(server, 31).await;
+        let popup = server.app.state.popup_pane.as_ref().unwrap();
+        let id = popup.terminal_id.to_string();
+        let runtime = server
+            .app
+            .terminal_runtimes
+            .get(&popup.terminal_id)
+            .unwrap();
+        for _ in 0..200 {
+            if runtime.scroll_metrics().unwrap().max_offset_from_bottom > 50 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let scroll = |server: &mut HeadlessServer| {
+            let params = PaneScrollParams {
+                pane_id: id.clone(),
+                offset_from_bottom: 7,
+            };
+            client_request(server, 31, Method::PaneScroll(params))
+        };
+        let read = |server: &mut HeadlessServer| {
+            let at = |col| PaneTextPoint { row: 1, col };
+            let params = PaneSelectionReadParams {
+                pane_id: id.clone(),
+                anchor: at(0),
+                cursor: at(9),
+                content_revision: None,
+            };
+            client_request(server, 31, Method::PaneSelectionRead(params))
+        };
+        let answer = scroll(server);
+        assert!(answer.contains("\"type\":\"ok\""), "{answer}");
+        let popup = &server.app.state.popup_pane.as_ref().unwrap().terminal_id;
+        let metrics = server
+            .app
+            .terminal_runtimes
+            .get(popup)
+            .unwrap()
+            .scroll_metrics();
+        assert_eq!(metrics.unwrap().offset_from_bottom, 7);
+        let answer = read(server);
+        assert!(answer.contains("\"text\":\"2\""), "{answer}");
+
+        press(server, 31);
+        assert!(server.app.state.hidden_popup.is_some());
+        for answer in [read(server), scroll(server)] {
+            assert!(answer.contains("pane_not_found"), "hidden: {answer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_window_that_asks_gets_the_popups_row() {
+        let mut fixture = two_clients_with(RUNS);
+        let server = &mut fixture.server;
+        open_program(server, 31).await;
+        let id = {
+            let popup = server.app.state.popup_pane.as_ref().unwrap();
+            popup.terminal_id.to_string()
+        };
+        let (_control, render) = connect_matching_test_shell(server, 40);
+        let rows = |server: &mut HeadlessServer, asks| {
+            let client = server.clients.get_mut(&40).unwrap();
+            client.shell_popup_pane = asks;
+            client.render_state.request_recompute();
+            server.render_and_stream();
+            let surface = recv_pane_surface(&render, "the popup");
+            assert_eq!(surface.popup.unwrap().terminal_id, id);
+            let own = surface.panes.iter().filter(|pane| pane.pane_id == id);
+            own.count()
+        };
+        assert_eq!(rows(server, false), 0);
+        assert_eq!(rows(server, true), 1);
+    }
+
     #[tokio::test]
     async fn a_live_handoff_waits_for_a_hidden_popup_and_ends_the_spare() {
         let mut fixture = two_clients_with(RUNS);

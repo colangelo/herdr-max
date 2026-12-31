@@ -1246,6 +1246,10 @@ pub(crate) struct ClientShellState {
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
+    /// The popup's text facts, from a server that sends them (fork issue 712).
+    pub(super) popup_pane: Option<crate::protocol::PaneSurfacePane>,
+    /// The prefix over a popup, until the next key tells whose it is.
+    pub(super) popup_prefix: Option<crate::input::TerminalKey>,
     pub(super) sidebar_collapsed: bool,
     pub(super) sidebar_collapsed_manual: bool,
     pub(super) sidebar_width: u16,
@@ -1256,6 +1260,8 @@ pub(crate) struct ClientShellState {
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
     pub(super) last_status_click: Option<std::time::Instant>,
     pub(super) zero_peek: Option<super::zero_peek::ZeroPeek>,
+    /// The zero space that a peek just left; the server may still show it.
+    pub(super) zero_peek_left: Option<super::zero_peek::Space>,
     pub(super) shown_spaces: super::zero_peek::ShownSpaces,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
@@ -1481,6 +1487,8 @@ impl ClientShellState {
                 height_px: 1,
             },
             popup_terminal_id: None,
+            popup_pane: None,
+            popup_prefix: None,
             sidebar_collapsed,
             sidebar_collapsed_manual: preferences.sidebar_collapsed.is_some(),
             sidebar_width,
@@ -1491,6 +1499,7 @@ impl ClientShellState {
             last_sidebar_divider_click: None,
             last_status_click: None,
             zero_peek: None,
+            zero_peek_left: None,
             shown_spaces: Default::default(),
             chrome_drag: None,
             workspace_press: None,
@@ -1724,6 +1733,8 @@ impl ClientShellState {
         self.input_leases = ClientInputLeases::default();
         self.restore_retired_scroll_leases();
         self.popup_terminal_id = None;
+        self.popup_pane = None;
+        self.popup_prefix = None;
         self.chrome_drag = None;
         self.workspace_press = None;
         self.tab_press = None;
@@ -1940,7 +1951,15 @@ impl ClientShellState {
         {
             self.reveal_focused_tab = true;
         }
-        let selection_focus_lost = if let Some(gesture) = self.word_selection_gesture.as_mut() {
+        let popup_id = self.popup_terminal_id.as_deref();
+        let marked = match &self.word_selection_gesture {
+            Some(gesture) => Some(&gesture.pane_id),
+            None => self.selection.as_ref().map(|selection| &selection.pane_id),
+        };
+        let selection_focus_lost = if popup_id.is_some() && marked.map(String::as_str) == popup_id {
+            // Over the popup, which no snapshot lists: its end is in the surface.
+            false
+        } else if let Some(gesture) = self.word_selection_gesture.as_mut() {
             let focused_pane = snapshot.focused_pane_id.as_deref();
             // Remember confirmed focus across intermediate snapshots with no
             // focused pane, without rejecting the gesture's in-flight focus request.
@@ -1973,11 +1992,14 @@ impl ClientShellState {
             .as_ref()
             .map(|copy_mode| copy_mode.pane_id.clone())
         {
-            let pane_exists = snapshot
-                .panes
-                .iter()
-                .any(|pane| pane.pane_id == copy_pane_id);
-            let pane_focused = snapshot.focused_pane_id.as_deref() == Some(copy_pane_id.as_str());
+            let in_popup = self.is_popup(&copy_pane_id);
+            let pane_exists = in_popup
+                || snapshot
+                    .panes
+                    .iter()
+                    .any(|pane| pane.pane_id == copy_pane_id);
+            let pane_focused =
+                in_popup || snapshot.focused_pane_id.as_deref() == Some(copy_pane_id.as_str());
             if !pane_exists {
                 self.copy_mode = None;
                 self.reset_copy_pipeline();
@@ -2022,8 +2044,10 @@ impl ClientShellState {
                 .and_then(|id| self.navigation_target(&self.active_endpoint_id, id));
             self.reveal_mobile_workspace = self.mobile_layout_active();
         }
-        let pane_exists =
-            |pane_id: &String| snapshot.panes.iter().any(|pane| &pane.pane_id == pane_id);
+        let popup_id = self.popup_terminal_id.as_ref();
+        let pane_exists = |pane_id: &String| {
+            popup_id == Some(pane_id) || snapshot.panes.iter().any(|pane| &pane.pane_id == pane_id)
+        };
         self.pane_scroll_in_flight
             .retain(|pane_id, _| pane_exists(pane_id));
         self.pane_scroll_queued
@@ -2166,6 +2190,7 @@ impl ClientShellState {
         if surface.projection_revision != snapshot.revision {
             self.hits = ShellHitMap::default();
         }
+        let popup_pane = super::popup_text::take_popup_pane(&mut surface);
         self.acknowledge_active_surface_agents(&surface);
         let previous_popup = self.popup_terminal_id.clone();
         let next_popup = surface
@@ -2213,21 +2238,18 @@ impl ClientShellState {
             self.endpoint_error_deadline = None;
             self.popup_pending = false;
             self.popup_pending_deadline = None;
+            self.popup_prefix = None;
         }
+        let next_pane = |id: &String| {
+            let mut panes = surface.panes.iter().chain(&popup_pane);
+            panes.find(|pane| &pane.pane_id == id)
+        };
         let selection_pane = match &self.word_selection_gesture {
             Some(gesture) => Some(&gesture.pane_id),
             None => self.selection.as_ref().map(|selection| &selection.pane_id),
         };
         let selection_invalidated = selection_pane.is_some_and(|pane_id| {
-            let Some(previous_surface) = self.pane_surface.as_ref() else {
-                return false;
-            };
-            let previous = previous_surface
-                .panes
-                .iter()
-                .find(|pane| &pane.pane_id == pane_id);
-            let next = surface.panes.iter().find(|pane| &pane.pane_id == pane_id);
-            let (Some(previous), Some(next)) = (previous, next) else {
+            let (Some(previous), Some(next)) = (self.text_pane(pane_id), next_pane(pane_id)) else {
                 return false;
             };
             previous.inner_rect.width != next.inner_rect.width
@@ -2244,7 +2266,7 @@ impl ClientShellState {
             self.stop_selection_autoscroll();
             self.selection_highlight_clear_deadline = None;
         }
-        for pane in &surface.panes {
+        for pane in surface.panes.iter().chain(&popup_pane) {
             let Some(target) = self.pane_scroll_targets.get(&pane.pane_id).copied() else {
                 continue;
             };
@@ -2259,11 +2281,7 @@ impl ClientShellState {
         }
         let mut invalidated_copy_pane = None;
         if let Some(copy_mode) = self.copy_mode.as_mut() {
-            if let Some(pane) = surface
-                .panes
-                .iter()
-                .find(|pane| pane.pane_id == copy_mode.pane_id)
-            {
+            if let Some(pane) = next_pane(&copy_mode.pane_id) {
                 let geometry = (pane.inner_rect.width, pane.inner_rect.height);
                 let coordinates_changed = copy_mode.geometry != geometry
                     || copy_mode.alternate_screen_active != pane.alternate_screen_active;
@@ -2303,6 +2321,7 @@ impl ClientShellState {
             self.selection_highlight_clear_deadline = None;
         }
         self.popup_terminal_id = next_popup;
+        self.popup_pane = popup_pane;
         self.graphics
             .set_scene(std::mem::take(&mut surface.graphics));
         self.pane_note = None;

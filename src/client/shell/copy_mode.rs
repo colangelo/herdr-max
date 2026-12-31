@@ -38,17 +38,16 @@ impl ClientShellState {
         amount: CopyScrollAmount,
         outcome: &mut ClientShellInput,
     ) {
-        if self.try_enter_application_scroll(direction, amount, outcome) {
+        if self.popup_terminal_id.is_none()
+            && self.try_enter_application_scroll(direction, amount, outcome)
+        {
             return;
         }
         // A down gesture resumes a scrolled viewport, but must not open copy
         // mode on an ordinary pane already displaying its live bottom.
         if direction > 0 && self.copy_or_terminal_mode() != ClientShellMode::Copy {
-            let scrolled = self.focused_pane_id().is_some_and(|pane_id| {
-                self.hits
-                    .panes
-                    .iter()
-                    .find(|hit| hit.pane_id == pane_id)
+            let scrolled = self.text_pane_id().is_some_and(|pane_id| {
+                self.text_hit(&pane_id)
                     .and_then(|hit| hit.scroll)
                     .is_some_and(|metrics| metrics.offset_from_bottom > 0)
             });
@@ -75,9 +74,8 @@ impl ClientShellState {
     }
 
     pub(super) fn enter_copy_mode(&mut self, outcome: &mut ClientShellInput) -> bool {
-        let pane_id = match self.focused_pane_id() {
-            Some(pane_id) => pane_id,
-            None => return false,
+        let Some(pane_id) = self.text_pane_id() else {
+            return false;
         };
         if self
             .copy_mode
@@ -90,13 +88,7 @@ impl ClientShellState {
         if self.copy_mode.is_some() {
             self.exit_copy_mode(false, outcome);
         }
-        let Some(hit) = self
-            .hits
-            .panes
-            .iter()
-            .find(|hit| hit.pane_id == pane_id)
-            .cloned()
-        else {
+        let Some(hit) = self.text_hit(&pane_id).cloned() else {
             return false;
         };
         let Some(metrics) = hit.scroll else {
@@ -110,12 +102,12 @@ impl ClientShellState {
             .pane_surface
             .as_ref()
             .and_then(|surface| {
-                let pane = surface.panes.iter().find(|pane| pane.pane_id == pane_id)?;
-                let cursor = surface
-                    .frame
-                    .cursor
-                    .as_ref()
-                    .filter(|cursor| cursor.visible)?;
+                let pane = self.text_pane(&pane_id)?;
+                let frame = match surface.popup.as_deref() {
+                    Some(popup) if hit.popup => &popup.frame,
+                    _ => &surface.frame,
+                };
+                let cursor = frame.cursor.as_ref().filter(|cursor| cursor.visible)?;
                 let inner = pane.inner_rect;
                 (cursor.x >= inner.x
                     && cursor.x < inner.x.saturating_add(inner.width)
@@ -135,11 +127,8 @@ impl ClientShellState {
         self.stop_selection_autoscroll();
         self.selection_highlight_clear_deadline = None;
         self.reset_copy_pipeline();
-        let (content_revision, alternate_screen_active) = self
-            .pane_surface
-            .as_ref()
-            .and_then(|surface| surface.panes.iter().find(|pane| pane.pane_id == pane_id))
-            .map_or((0, false), |pane| {
+        let (content_revision, alternate_screen_active) =
+            self.text_pane(&pane_id).map_or((0, false), |pane| {
                 (pane.content_revision, pane.alternate_screen_active)
             });
         self.copy_mode = Some(ClientCopyModeState {
@@ -395,8 +384,8 @@ impl ClientShellState {
     pub(super) fn insert_copy_search_text(&mut self, text: &str) -> bool {
         if self.mode != ClientShellMode::Copy
             || self.overlay.is_some()
-            || self.popup_terminal_id.is_some()
             || self.popup_pending
+            || (self.popup_terminal_id.is_some() && !self.popup_keys_are_ours())
         {
             return false;
         }
@@ -583,12 +572,7 @@ impl ClientShellState {
     }
 
     fn copy_hit(&self) -> Option<PaneHit> {
-        let pane_id = self.copy_mode.as_ref()?.pane_id.as_str();
-        self.hits
-            .panes
-            .iter()
-            .find(|hit| hit.pane_id == pane_id)
-            .cloned()
+        self.text_hit(&self.copy_mode.as_ref()?.pane_id).cloned()
     }
 
     fn move_copy_cursor(&mut self, row_delta: i16, col_delta: i16, outcome: &mut ClientShellInput) {

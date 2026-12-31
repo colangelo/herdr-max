@@ -347,6 +347,8 @@ pub(super) struct RenderedPaneSurface {
     pub(super) panes: Vec<protocol::PaneSurfacePane>,
     pub(super) splits: Vec<protocol::PaneSurfaceSplit>,
     pub(super) popup: Option<Box<protocol::ClientShellPopupSurface>>,
+    /// The popup's text as a pane has it, under its terminal id, for windows that take it.
+    pub(super) popup_pane: Option<protocol::PaneSurfacePane>,
     pub(super) graphics: protocol::SurfaceGraphicsScene,
     pub(super) graphics_delivery: crate::kitty_graphics::surface::DeliveryCache,
     pub(super) graphics_sources: crate::kitty_graphics::surface::SourceFiles,
@@ -647,13 +649,9 @@ pub(super) fn render_pane_surface(
                             rect: pane.rect.into(),
                             inner_rect: pane.inner_rect.into(),
                             scrollbar_rect: pane.scrollbar_rect.map(Into::into),
-                            scroll: runtime.and_then(|runtime| runtime.scroll_metrics()).map(
-                                |metrics| protocol::PaneSurfaceScrollMetrics {
-                                    offset_from_bottom: metrics.offset_from_bottom as u64,
-                                    max_offset_from_bottom: metrics.max_offset_from_bottom as u64,
-                                    viewport_rows: metrics.viewport_rows as u64,
-                                },
-                            ),
+                            scroll: runtime
+                                .and_then(|runtime| runtime.scroll_metrics())
+                                .map(surface_scroll_metrics),
                             focused: pane.is_focused,
                             mouse_reporting,
                             sgr_pixel_mouse,
@@ -699,9 +697,10 @@ pub(super) fn render_pane_surface(
             })
         })
         .collect();
-    let popup = show_popup
+    let (popup, popup_pane) = show_popup
         .then(|| render_popup_surface(app, area, resize_panes, cell_size))
-        .flatten();
+        .flatten()
+        .unzip();
     let (graphics, next_graphics_delivery, graphics_sources) =
         crate::server::client_shell_graphics::collect(
             app,
@@ -751,6 +750,7 @@ pub(super) fn render_pane_surface(
         panes,
         splits,
         popup,
+        popup_pane,
         graphics,
         graphics_delivery: next_graphics_delivery,
         graphics_sources,
@@ -762,7 +762,10 @@ fn render_popup_surface(
     area: Rect,
     resize_runtime: bool,
     cell_size: crate::kitty_graphics::HostCellSize,
-) -> Option<Box<protocol::ClientShellPopupSurface>> {
+) -> Option<(
+    Box<protocol::ClientShellPopupSurface>,
+    protocol::PaneSurfacePane,
+)> {
     let popup = app.state.popup_pane.as_ref()?;
     let geometry = if resize_runtime {
         resize_popup_runtime(app, area, cell_size)?
@@ -771,6 +774,7 @@ fn render_popup_surface(
     };
     let runtime = app.terminal_runtimes.get(&popup.terminal_id)?;
     let content_area = Rect::new(0, 0, geometry.inner.width, geometry.inner.height);
+    let revision_before = runtime.content_seq();
     let (buffer, cursor) =
         crate::server::render_stream::render_terminal_virtual(runtime, content_area);
     let hyperlinks = runtime.visible_hyperlinks(content_area);
@@ -788,7 +792,7 @@ fn render_popup_surface(
     } else {
         (0, 0)
     };
-    Some(Box::new(protocol::ClientShellPopupSurface {
+    let surface = protocol::ClientShellPopupSurface {
         terminal_id: popup.terminal_id.to_string(),
         title,
         width: popup.width.map(client_popup_size),
@@ -798,7 +802,42 @@ fn render_popup_surface(
         sgr_pixel_mouse: runtime.sgr_pixel_mouse_enabled(),
         pixel_width,
         pixel_height,
-    }))
+    };
+    let pane = protocol::PaneSurfacePane {
+        pane_id: surface.terminal_id.clone(),
+        content_revision: shown_revision(revision_before, runtime.content_seq()),
+        rect: content_area.into(),
+        inner_rect: content_area.into(),
+        scrollbar_rect: None,
+        scroll: runtime.scroll_metrics().map(surface_scroll_metrics),
+        focused: false,
+        mouse_reporting: surface.mouse_reporting,
+        sgr_pixel_mouse: surface.sgr_pixel_mouse,
+        alternate_screen_active: runtime.alternate_screen_active(),
+        pixel_width,
+        pixel_height,
+    };
+    Some((Box::new(surface), pane))
+}
+
+/// The revision of cells drawn between two reads: an odd one, which no request
+/// accepts, when output came in between.
+fn shown_revision(before: u64, after: u64) -> u64 {
+    if before == after && after.is_multiple_of(2) {
+        after
+    } else {
+        after | 1
+    }
+}
+
+fn surface_scroll_metrics(
+    metrics: crate::pane::ScrollMetrics,
+) -> protocol::PaneSurfaceScrollMetrics {
+    protocol::PaneSurfaceScrollMetrics {
+        offset_from_bottom: metrics.offset_from_bottom as u64,
+        max_offset_from_bottom: metrics.max_offset_from_bottom as u64,
+        viewport_rows: metrics.viewport_rows as u64,
+    }
 }
 
 pub(super) fn resize_popup_runtime(

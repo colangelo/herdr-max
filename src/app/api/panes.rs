@@ -252,7 +252,31 @@ impl App {
         }
     }
 
+    /// The open popup's terminal, by its id (fork issue 712). Not a hidden one.
+    fn popup_text(&self, id: &str) -> Option<(PaneId, &crate::terminal::TerminalRuntime)> {
+        let popup = self.state.popup_pane.as_ref()?;
+        (popup.terminal_id.as_str() == id)
+            .then(|| self.terminal_runtimes.get(&popup.terminal_id))
+            .flatten()
+            .map(|runtime| (popup.pane_id, runtime))
+    }
+
+    /// The terminal whose text a window reads: a pane's, or the open popup's.
+    fn text_runtime(&self, id: &str) -> Option<(PaneId, &crate::terminal::TerminalRuntime)> {
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(id) else {
+            return self.popup_text(id);
+        };
+        self.state
+            .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
+            .map(|runtime| (pane_id, runtime))
+    }
+
     pub(super) fn handle_pane_scroll(&mut self, id: String, params: PaneScrollParams) -> String {
+        let offset = usize::try_from(params.offset_from_bottom).unwrap_or(usize::MAX);
+        if let Some((_, runtime)) = self.popup_text(&params.pane_id) {
+            runtime.set_scroll_offset_from_bottom(offset);
+            return encode_success(id, ResponseResult::Ok {});
+        }
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
@@ -262,9 +286,7 @@ impl App {
         else {
             return pane_not_found(id, &params.pane_id);
         };
-        runtime.set_scroll_offset_from_bottom(
-            usize::try_from(params.offset_from_bottom).unwrap_or(usize::MAX),
-        );
+        runtime.set_scroll_offset_from_bottom(offset);
         let Some(pane) = self.pane_info(ws_idx, pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
@@ -295,16 +317,7 @@ impl App {
         &self,
         params: &PaneSelectionReadParams,
     ) -> Result<String, (&'static str, String)> {
-        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
-            return Err((
-                "pane_not_found",
-                format!("pane not found: {}", params.pane_id),
-            ));
-        };
-        let Some(runtime) =
-            self.state
-                .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
-        else {
+        let Some((pane_id, runtime)) = self.text_runtime(&params.pane_id) else {
             return Err((
                 "pane_not_found",
                 format!("pane not found: {}", params.pane_id),
@@ -356,13 +369,7 @@ impl App {
         id: String,
         params: PaneCopyMotionParams,
     ) -> String {
-        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
-            return pane_not_found(id, &params.pane_id);
-        };
-        let Some(runtime) =
-            self.state
-                .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
-        else {
+        let Some((pane_id, runtime)) = self.text_runtime(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
         let before = runtime.content_seq();
@@ -471,13 +478,7 @@ impl App {
         id: String,
         params: PaneCopySearchParams,
     ) -> String {
-        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
-            return pane_not_found(id, &params.pane_id);
-        };
-        let Some(runtime) =
-            self.state
-                .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
-        else {
+        let Some((_, runtime)) = self.text_runtime(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
         const MAX_QUERY_BYTES: usize = 4096;

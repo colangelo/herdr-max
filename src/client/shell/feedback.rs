@@ -97,11 +97,7 @@ impl ClientShellState {
             return None;
         }
         let source = feedback.source_pane.as_deref()?;
-        self.hits
-            .panes
-            .iter()
-            .find(|pane| pane.pane_id == source)
-            .map(|pane| pane.inner_rect)
+        self.text_hit(source).map(|pane| pane.inner_rect)
     }
 }
 

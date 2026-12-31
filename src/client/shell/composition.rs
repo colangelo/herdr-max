@@ -328,13 +328,7 @@ impl ClientShellState {
                         rect.height,
                     )
                 }),
-                scroll: pane.scroll.map(|metrics| crate::pane::ScrollMetrics {
-                    offset_from_bottom: usize::try_from(metrics.offset_from_bottom)
-                        .unwrap_or(usize::MAX),
-                    max_offset_from_bottom: usize::try_from(metrics.max_offset_from_bottom)
-                        .unwrap_or(usize::MAX),
-                    viewport_rows: usize::try_from(metrics.viewport_rows).unwrap_or(usize::MAX),
-                }),
+                scroll: pane_scroll(pane),
                 pane_id: pane.pane_id.clone(),
                 popup: false,
                 mouse_reporting: pane.mouse_reporting,
@@ -553,96 +547,15 @@ impl ClientShellState {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
             for hit in &self.hits.panes {
-                let copy_surface_coherent =
-                    client_copy_surface_coherent(self.copy_mode.as_ref(), hit);
-                if copy_surface_coherent {
-                    render_client_copy_search_highlights(
-                        &mut composed,
-                        self.copy_mode.as_ref(),
-                        hit,
-                        &self.config.palette,
-                        false,
-                        &mut occlusion,
-                    );
-                }
-                let selection_is_stale_copy_projection = !copy_surface_coherent
-                    && self.copy_mode.as_ref().is_some_and(|copy_mode| {
-                        copy_mode.pane_id == hit.pane_id
-                            && self
-                                .selection
-                                .as_ref()
-                                .is_some_and(|selection| selection.pane_id == hit.pane_id)
-                    });
-                if !selection_is_stale_copy_projection {
-                    if let Some(selection) =
-                        self.selection.as_ref().filter(|s| s.pane_id == hit.pane_id)
-                    {
-                        for rect in selection.visible_rects(hit.inner_rect, hit.scroll) {
-                            occlusion.cover(rect);
-                        }
-                    }
-                    crate::ui::render_selection_highlight(
-                        self.selection.as_ref(),
-                        &mut composed,
-                        &hit.pane_id,
-                        hit.inner_rect,
-                        hit.scroll,
-                        &self.config.palette,
-                        crate::terminal_theme::TerminalTheme {
-                            background: self.host_theme.background,
-                            ..Default::default()
-                        },
-                    );
-                }
-                if copy_surface_coherent {
-                    render_client_copy_search_highlights(
-                        &mut composed,
-                        self.copy_mode.as_ref(),
-                        hit,
-                        &self.config.palette,
-                        true,
-                        &mut occlusion,
-                    );
-                }
+                self.paint_text_marks(&mut composed, hit, &mut occlusion);
             }
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         self.render_link_hover(&mut frame, &mut occlusion);
         if self.mode == ClientShellMode::Copy {
             frame.cursor = None;
-            if let Some(copy_mode) = self.copy_mode.as_ref() {
-                if let Some(hit) = self.hits.panes.iter().find(|hit| {
-                    hit.pane_id == copy_mode.pane_id
-                        && client_copy_surface_coherent(Some(copy_mode), hit)
-                }) {
-                    let viewport_top = copy_mode
-                        .max_offset_from_bottom
-                        .saturating_sub(copy_mode.offset_from_bottom)
-                        .min(u32::MAX as usize) as u32;
-                    let viewport_row = copy_mode.cursor.row.saturating_sub(viewport_top);
-                    let x = hit.inner_rect.x.saturating_add(copy_mode.cursor.col);
-                    let y = hit.inner_rect.y.saturating_add(viewport_row as u16);
-                    if viewport_row < u32::from(hit.inner_rect.height)
-                        && copy_mode.cursor.col < hit.inner_rect.width
-                        && x < frame.width
-                        && y < frame.height
-                    {
-                        let mut composed = frame.to_ratatui_buffer()?;
-                        occlusion.cover(Rect::new(x, y, 1, 1));
-                        composed[(x, y)].set_style(
-                            Style::default()
-                                .fg(match self.config.palette.panel_bg {
-                                    ratatui::style::Color::Reset => self.config.palette.surface_dim,
-                                    color => color,
-                                })
-                                .bg(self.config.palette.accent)
-                                .add_modifier(Modifier::BOLD),
-                        );
-                        frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
-                    } else {
-                        frame.cursor = None;
-                    }
-                }
+            for hit in &self.hits.panes {
+                self.paint_copy_cursor(&mut frame, hit, &mut occlusion)?;
             }
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
@@ -763,6 +676,56 @@ impl ClientShellState {
             occlusion.cover(self.hits.notification_toast);
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
+        self.hits.popup = None;
+        if let Some(popup) = surface.popup.as_deref() {
+            let width = popup.width.map(client_popup_size);
+            let height = popup.height.map(client_popup_size);
+            if let Some(geometry) =
+                crate::popup_size::resolve_popup_geometry(width, height, layout.pane_surface)
+            {
+                occlusion.start_popup(geometry.outer);
+                let mut composed = frame.to_ratatui_buffer()?;
+                let block = ratatui::widgets::Block::default()
+                    .borders(ratatui::widgets::Borders::ALL)
+                    .border_style(ratatui::style::Style::default().fg(self.config.palette.accent))
+                    .title(popup.title.clone())
+                    .style(ratatui::style::Style::default().bg(self.config.palette.panel_bg));
+                ratatui::widgets::Widget::render(
+                    ratatui::widgets::Clear,
+                    geometry.outer,
+                    &mut composed,
+                );
+                ratatui::widgets::Widget::render(block, geometry.outer, &mut composed);
+                frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+                blit_pane_surface(&mut frame, &popup.frame, geometry.inner);
+                self.dim_old_picture(&mut frame, &[geometry.outer]);
+                self.hits.popup = Some(PaneHit {
+                    rect: geometry.outer,
+                    inner_rect: geometry.inner,
+                    scrollbar_rect: None,
+                    scroll: self.popup_pane.as_ref().and_then(pane_scroll),
+                    pane_id: popup.terminal_id.clone(),
+                    popup: true,
+                    mouse_reporting: popup.mouse_reporting,
+                    sgr_pixel_mouse: popup.sgr_pixel_mouse,
+                    pixel_width: popup.pixel_width,
+                    pixel_height: popup.pixel_height,
+                });
+                if let Some(hit) = &self.hits.popup {
+                    if has_selection || has_search {
+                        let cursor = frame.cursor.clone();
+                        let mut composed = frame.to_ratatui_buffer()?;
+                        self.paint_text_marks(&mut composed, hit, &mut occlusion);
+                        frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
+                    }
+                    if self.mode == ClientShellMode::Copy {
+                        frame.cursor = None;
+                        self.paint_copy_cursor(&mut frame, hit, &mut occlusion)?;
+                    }
+                }
+            }
+        }
+        // After the popup, which would hide it.
         if let Some(feedback) = self.copy_feedback.as_ref() {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
@@ -803,43 +766,6 @@ impl ClientShellState {
             };
             occlusion.cover(drawn);
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
-        }
-        self.hits.popup = None;
-        if let Some(popup) = surface.popup.as_deref() {
-            let width = popup.width.map(client_popup_size);
-            let height = popup.height.map(client_popup_size);
-            if let Some(geometry) =
-                crate::popup_size::resolve_popup_geometry(width, height, layout.pane_surface)
-            {
-                occlusion.start_popup(geometry.outer);
-                let mut composed = frame.to_ratatui_buffer()?;
-                let block = ratatui::widgets::Block::default()
-                    .borders(ratatui::widgets::Borders::ALL)
-                    .border_style(ratatui::style::Style::default().fg(self.config.palette.accent))
-                    .title(popup.title.clone())
-                    .style(ratatui::style::Style::default().bg(self.config.palette.panel_bg));
-                ratatui::widgets::Widget::render(
-                    ratatui::widgets::Clear,
-                    geometry.outer,
-                    &mut composed,
-                );
-                ratatui::widgets::Widget::render(block, geometry.outer, &mut composed);
-                frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
-                blit_pane_surface(&mut frame, &popup.frame, geometry.inner);
-                self.dim_old_picture(&mut frame, &[geometry.outer]);
-                self.hits.popup = Some(PaneHit {
-                    rect: geometry.outer,
-                    inner_rect: geometry.inner,
-                    scrollbar_rect: None,
-                    scroll: None,
-                    pane_id: popup.terminal_id.clone(),
-                    popup: true,
-                    mouse_reporting: popup.mouse_reporting,
-                    sgr_pixel_mouse: popup.sgr_pixel_mouse,
-                    pixel_width: popup.pixel_width,
-                    pixel_height: popup.pixel_height,
-                });
-            }
         }
         if self.pane_note_shown() {
             let mut composed = frame.to_ratatui_buffer()?;
@@ -1105,6 +1031,114 @@ impl ClientShellState {
         }
         let graphics = self.compose_graphics(layout, &occlusion);
         Some(crate::client::frame_output::ComposedFrame { frame, graphics })
+    }
+}
+
+fn pane_scroll(pane: &crate::protocol::PaneSurfacePane) -> Option<crate::pane::ScrollMetrics> {
+    let count = |value: u64| usize::try_from(value).unwrap_or(usize::MAX);
+    pane.scroll.map(|metrics| crate::pane::ScrollMetrics {
+        offset_from_bottom: count(metrics.offset_from_bottom),
+        max_offset_from_bottom: count(metrics.max_offset_from_bottom),
+        viewport_rows: count(metrics.viewport_rows),
+    })
+}
+
+impl ClientShellState {
+    /// The marked text and the search hits over a pane or the popup.
+    fn paint_text_marks(
+        &self,
+        composed: &mut Buffer,
+        hit: &PaneHit,
+        occlusion: &mut crate::kitty_graphics::surface::Occlusion,
+    ) {
+        let copy_surface_coherent = client_copy_surface_coherent(self.copy_mode.as_ref(), hit);
+        if copy_surface_coherent {
+            render_client_copy_search_highlights(
+                composed,
+                self.copy_mode.as_ref(),
+                hit,
+                &self.config.palette,
+                false,
+                occlusion,
+            );
+        }
+        let selection_is_stale_copy_projection = !copy_surface_coherent
+            && self.copy_mode.as_ref().is_some_and(|copy_mode| {
+                copy_mode.pane_id == hit.pane_id
+                    && self
+                        .selection
+                        .as_ref()
+                        .is_some_and(|selection| selection.pane_id == hit.pane_id)
+            });
+        if !selection_is_stale_copy_projection {
+            if let Some(selection) = self.selection.as_ref().filter(|s| s.pane_id == hit.pane_id) {
+                for rect in selection.visible_rects(hit.inner_rect, hit.scroll) {
+                    occlusion.cover(rect);
+                }
+            }
+            crate::ui::render_selection_highlight(
+                self.selection.as_ref(),
+                composed,
+                &hit.pane_id,
+                hit.inner_rect,
+                hit.scroll,
+                &self.config.palette,
+                crate::terminal_theme::TerminalTheme {
+                    background: self.host_theme.background,
+                    ..Default::default()
+                },
+            );
+        }
+        if copy_surface_coherent {
+            render_client_copy_search_highlights(
+                composed,
+                self.copy_mode.as_ref(),
+                hit,
+                &self.config.palette,
+                true,
+                occlusion,
+            );
+        }
+    }
+
+    /// The cursor of copy mode, when `hit` is what it reads.
+    fn paint_copy_cursor(
+        &self,
+        frame: &mut FrameData,
+        hit: &PaneHit,
+        occlusion: &mut crate::kitty_graphics::surface::Occlusion,
+    ) -> Option<()> {
+        let Some(copy_mode) = self.copy_mode.as_ref().filter(|copy_mode| {
+            hit.pane_id == copy_mode.pane_id && client_copy_surface_coherent(Some(copy_mode), hit)
+        }) else {
+            return Some(());
+        };
+        let viewport_top = copy_mode
+            .max_offset_from_bottom
+            .saturating_sub(copy_mode.offset_from_bottom)
+            .min(u32::MAX as usize) as u32;
+        let viewport_row = copy_mode.cursor.row.saturating_sub(viewport_top);
+        let x = hit.inner_rect.x.saturating_add(copy_mode.cursor.col);
+        let y = hit.inner_rect.y.saturating_add(viewport_row as u16);
+        if viewport_row < u32::from(hit.inner_rect.height)
+            && copy_mode.cursor.col < hit.inner_rect.width
+            && x < frame.width
+            && y < frame.height
+        {
+            let mut composed = frame.to_ratatui_buffer()?;
+            occlusion.cover(Rect::new(x, y, 1, 1));
+            composed[(x, y)].set_style(
+                Style::default()
+                    .fg(match self.config.palette.panel_bg {
+                        ratatui::style::Color::Reset => self.config.palette.surface_dim,
+                        color => color,
+                    })
+                    .bg(self.config.palette.accent)
+                    .add_modifier(Modifier::BOLD),
+            );
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+        }
+        Some(())
     }
 }
 

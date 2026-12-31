@@ -29,6 +29,11 @@ impl ClientShellState {
         ) {
             return;
         }
+        // Its answers can come after the way back was asked for.
+        if self.zero_peek_left.is_some() && self.zero_peek_left == self.shown_space() {
+            return;
+        }
+        self.zero_peek_left = None;
         let Some(shown) = self.snapshot.as_deref().and_then(|snapshot| {
             Some(ShownPane {
                 endpoint_id: self.active_endpoint_id.clone(),

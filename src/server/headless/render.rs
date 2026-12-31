@@ -745,13 +745,21 @@ impl HeadlessServer {
                 ClientConnectionMode::ClientShell => {
                     let crate::server::client_shell::RenderedPaneSurface {
                         frame,
-                        panes,
+                        mut panes,
                         splits,
                         popup,
+                        popup_pane,
                         graphics,
                         graphics_delivery: next_graphics_delivery,
                         graphics_sources,
                     } = shell_render.expect("active shell surface");
+                    if self
+                        .clients
+                        .get(&client_id)
+                        .is_some_and(|client| client.shell_popup_pane)
+                    {
+                        panes.extend(popup_pane);
+                    }
                     surface_parts = Some((
                         panes,
                         splits,

@@ -15,6 +15,7 @@ fn view_server() -> (HeadlessServer, std::sync::mpsc::Receiver<Vec<u8>>, u64) {
         surface_reuse: false,
         surface_delta: false,
         surface_scroll: false,
+        popup_pane: false,
         client_id,
         surface_cols: 80,
         surface_rows: 23,

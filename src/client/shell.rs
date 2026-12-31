@@ -53,6 +53,7 @@ mod other_machine;
 mod overlay_input;
 mod palette;
 mod pane_note;
+mod popup_text;
 pub(crate) use pane_note::NextTry;
 mod pins;
 mod preferences;

@@ -357,6 +357,11 @@ impl ClientShellState {
             copy_mode.entry_offset_from_bottom = 0;
             self.exit_copy_mode(false, outcome);
         }
+        if let Some(popup) = self.popup_terminal_id.clone() {
+            self.push_pane_scroll_offset(popup, 0, outcome);
+            outcome.repaint = true;
+            return;
+        }
         let Some(pane_id) = self.focused_pane_id() else {
             return;
         };

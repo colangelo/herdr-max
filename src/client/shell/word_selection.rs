@@ -38,13 +38,9 @@ impl ClientShellState {
             anchor_bounds: None,
             cursor: (row, col),
             end_col: hit.inner_rect.width.saturating_sub(1),
-            content_revision: self.pane_surface.as_ref().and_then(|surface| {
-                surface
-                    .panes
-                    .iter()
-                    .find(|pane| pane.pane_id == hit.pane_id)
-                    .map(|pane| pane.content_revision)
-            }),
+            content_revision: self
+                .text_pane(&hit.pane_id)
+                .map(|pane| pane.content_revision),
             cached_row: None,
             pending_row: None,
             dragged: false,
@@ -173,10 +169,11 @@ impl ClientShellState {
         {
             return (false, Vec::new());
         }
-        if self
-            .snapshot
-            .as_deref()
-            .is_none_or(|snapshot| !snapshot.panes.iter().any(|pane| pane.pane_id == pane_id))
+        if !self.is_popup(&pane_id)
+            && self
+                .snapshot
+                .as_deref()
+                .is_none_or(|snapshot| !snapshot.panes.iter().any(|pane| pane.pane_id == pane_id))
         {
             self.cancel_word_selection();
             return (true, Vec::new());
