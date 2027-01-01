@@ -7874,6 +7874,9 @@ fn notification_show_uses_client_shell_policy_independent_of_server_delivery() {
             body: Some("plugin body".into()),
             position: Some(crate::config::ToastHerdrPosition::TopLeft),
             sound: api::schema::NotificationShowSound::Done,
+            level: None,
+            keep: false,
+            pane_id: None,
         },
     );
     let response: api::schema::SuccessResponse = serde_json::from_str(&response).unwrap();
@@ -7899,6 +7902,72 @@ fn notification_show_uses_client_shell_policy_independent_of_server_delivery() {
             position: Some(crate::config::ToastHerdrPosition::TopLeft),
         })
     );
+}
+
+/// A note reaches whoever is away (fork issue 725): it is in the log also when
+/// no window is open.
+#[test]
+fn a_note_is_logged_without_a_window_with_its_level_and_pane() {
+    let mut server = test_headless_server();
+    server.app.state.workspaces = vec![crate::workspace::Workspace::test_new("api")];
+    server.app.state.ensure_test_terminals();
+    let pane = server.app.state.workspaces[0].tabs[0].layout.pane_ids()[0];
+    let pane_id = server.app.public_pane_id(0, pane).unwrap();
+    let show = |server: &mut HeadlessServer, pane_id: &str| {
+        server.app.last_api_notification_at = None;
+        server.handle_notification_show_api(
+            "note".into(),
+            api::schema::NotificationShowParams {
+                title: "build failed".into(),
+                body: None,
+                position: None,
+                sound: api::schema::NotificationShowSound::None,
+                level: Some(api::schema::NotificationLevel::Error),
+                keep: true,
+                pane_id: Some(pane_id.to_owned()),
+            },
+        )
+    };
+    assert!(show(&mut server, "nowhere").contains("pane_not_found"));
+    assert!(server.app.state.notification_log.is_empty());
+
+    let response: api::schema::SuccessResponse =
+        serde_json::from_str(&show(&mut server, &pane_id)).unwrap();
+    assert!(matches!(
+        response.result,
+        api::schema::ResponseResult::NotificationShow {
+            shown: false,
+            id: Some(1),
+            ..
+        }
+    ));
+    let facts = |server: &HeadlessServer| {
+        crate::server::client_shell::snapshot(&server.app, "boot", 1, None, None)
+            .resource_facts
+            .and_then(|facts| facts.notifications)
+            .unwrap()
+    };
+    let kept = facts(&server).kept_note.expect("kept");
+    assert_eq!((kept.id, kept.level.as_str()), (1, "error"));
+
+    // A hundred more do not push it out; reading it takes it off the bar.
+    for _ in 0..crate::app::state::NOTIFICATION_LOG_CAPACITY {
+        server.app.state.notification_log.post(
+            &crate::app::state::ToastNotification {
+                kind: crate::app::state::ToastKind::Finished,
+                title: "done".into(),
+                context: String::new(),
+                position: None,
+                target: None,
+                anchor_pane: None,
+            },
+            1,
+        );
+    }
+    assert_eq!(facts(&server).kept_note.map(|note| note.id), Some(1));
+    server.app.state.notification_log.mark_read(1);
+    assert_eq!(facts(&server).kept_note, None);
+    assert_eq!(facts(&server).latest_note.map(|note| note.id), Some(1));
 }
 
 #[test]
@@ -8189,6 +8258,9 @@ fn notification_show_api_forwards_one_semantic_client_notification() {
                         body: body.map(Into::into),
                         position,
                         sound,
+                        level: None,
+                        keep: false,
+                        pane_id: None,
                     },
                 ),
             },
@@ -8206,6 +8278,7 @@ fn notification_show_api_forwards_one_semantic_client_notification() {
             api::schema::ResponseResult::NotificationShow {
                 shown: true,
                 reason: api::schema::NotificationShowReason::Shown,
+                id: Some(1),
             }
         );
         match read_server_message(
@@ -8241,6 +8314,9 @@ fn notification_show_api_validates_empty_title_before_disabled_delivery() {
                 body: None,
                 position: None,
                 sound: api::schema::NotificationShowSound::None,
+                level: None,
+                keep: false,
+                pane_id: None,
             }),
         },
         respond_to,
@@ -8271,6 +8347,9 @@ fn notification_show_api_reports_no_foreground_client() {
                 body: None,
                 position: None,
                 sound: api::schema::NotificationShowSound::Request,
+                level: None,
+                keep: false,
+                pane_id: None,
             }),
         },
         respond_to,
@@ -8287,6 +8366,7 @@ fn notification_show_api_reports_no_foreground_client() {
         api::schema::ResponseResult::NotificationShow {
             shown: false,
             reason: api::schema::NotificationShowReason::NoForegroundClient,
+            id: Some(1),
         }
     );
 }

@@ -1,7 +1,7 @@
 use clap::Command;
 
 use crate::api::schema::common::NotificationShowProjection;
-use crate::api::schema::{EmptyParams, Method, Request};
+use crate::api::schema::{EmptyParams, Method, NotificationMarkSeenParams, Request};
 
 use super::super::projection::{self, Leaf, ParseError};
 
@@ -23,6 +23,26 @@ const LEAVES: &[Leaf] = &[
         method: |_| Ok(Method::NotificationList(EmptyParams::default())),
     },
     Leaf {
+        name: "read",
+        about: "Mark a notification read, or all of them",
+        id: "cli:notification:read",
+        arguments: || {
+            let mut arguments = json_option();
+            arguments.push(
+                clap::Arg::new("id")
+                    .value_name("ID")
+                    .value_parser(clap::value_parser!(u64))
+                    .help("Its number in the list; without one, all of them"),
+            );
+            arguments
+        },
+        method: |matches| {
+            Ok(Method::NotificationMarkSeen(NotificationMarkSeenParams {
+                id: matches.get_one::<u64>("id").copied(),
+            }))
+        },
+    },
+    Leaf {
         name: "clear",
         about: "Clear the notification log",
         id: "cli:notification:clear",
@@ -41,7 +61,11 @@ pub(crate) fn command() -> Command {
         .subcommand_required(true)
         .subcommands(crate::cli::fork_help::ordered(
             LEAVES.iter().map(Leaf::command),
-            &[("list", "show", false), ("clear", "list", true)],
+            &[
+                ("list", "show", false),
+                ("read", "list", false),
+                ("clear", "read", true),
+            ],
         ))
 }
 

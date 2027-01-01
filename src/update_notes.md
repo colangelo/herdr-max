@@ -1,0 +1,21 @@
+<!--
+What each version changes for the person who uses it. After an update the server leaves it as a note.
+
+One section per version, the newest first. The first line says it in one sentence of at most 70 characters; the
+lines after it explain. Plain words: what the person sees, not how it is built. A change that is not released yet
+goes under "## next"; the release gives it its number.
+-->
+
+## 0.44.0
+Every update now leaves a coloured note that says what changed.
+It stays in the tab bar until you read it: click it, or open the notifications and press r. Your own scripts can
+leave one too, with a colour, and for a pane: `herdr-max notification show "build failed" --level error --keep`.
+
+## 0.43.1
+You can type right after you click a space on another machine.
+The text lands in the space you clicked, also when the connection to that machine was asleep. Before, letters got
+lost or went to the pane you came from.
+
+## 0.43.0
+You can type right after you switch to another pane, tab or space.
+The keys wait until the new pane is there. Before, the first ones could still go to the old pane.

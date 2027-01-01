@@ -11,6 +11,8 @@ const MIN_TAB_STRIP_WIDTH: u16 =
 pub(in crate::client::shell) struct TabBarNotification<'a> {
     pub(in crate::client::shell) notification: &'a ClientVisibleNotification,
     pub(in crate::client::shell) snapshot: Option<&'a ClientShellSnapshot>,
+    /// It stays until it is read, also in a bar without a `notification` entry.
+    pub(in crate::client::shell) kept: bool,
 }
 
 pub(crate) fn render_tab_bar(
@@ -27,6 +29,23 @@ pub(crate) fn render_tab_bar(
     let palette = &config.palette;
     // `ui.bar_style = "color"`: coloured text on the bar instead of fills.
     let color = config.bar_style == crate::config::BarStyleConfig::Color;
+    let slot = snapshot
+        .resource_facts
+        .as_ref()
+        .is_some_and(|facts| facts.tab_bar_notification.is_some());
+    let kept = notification
+        .as_ref()
+        .filter(|shown| shown.kept && !slot)
+        .map(|shown| {
+            super::note_chip::pill(
+                &shown.notification.event,
+                shown.snapshot,
+                palette,
+                palette.panel_bg,
+                color,
+                NOTIFICATION_CHIP_MAX_WIDTH.min(usize::from(area.width / 3)),
+            )
+        });
     let chip = notification.map(|shown| {
         if color {
             NotificationChip::Coloured(super::color_top_bar::notification_chip(
@@ -35,7 +54,7 @@ pub(crate) fn render_tab_bar(
                 palette,
             ))
         } else {
-            NotificationChip::filled(shown.notification, palette)
+            NotificationChip::filled(&shown, palette)
         }
     });
     let space = color
@@ -46,7 +65,11 @@ pub(crate) fn render_tab_bar(
         .flatten();
     let block = StatusBlock::new(snapshot, chip);
     buffer.set_style(area, Style::default().bg(palette.panel_bg));
-    let area = super::tab_indicators::paint_bar(buffer, area, snapshot, config, hits);
+    let mut area = super::tab_indicators::paint_bar(buffer, area, snapshot, config, hits);
+    if let Some(spans) = kept {
+        let line = ratatui::text::Line::from(spans);
+        hits.notification_chip = super::tab_indicators::paint_trailing(buffer, &mut area, &line);
+    }
     let tabs = snapshot
         .tabs
         .iter()
@@ -359,18 +382,14 @@ enum NotificationChip {
 pub(in crate::client::shell) const NOTIFICATION_CHIP_MAX_WIDTH: usize = 40;
 
 impl NotificationChip {
-    fn filled(notification: &ClientVisibleNotification, palette: &Palette) -> Self {
-        let event = &notification.event;
+    fn filled(shown: &TabBarNotification<'_>, palette: &Palette) -> Self {
+        let event = &shown.notification.event;
         Self::Filled {
             value: crate::ui::text::truncate_end(
                 &notification_text(event),
                 NOTIFICATION_CHIP_MAX_WIDTH,
             ),
-            colour: match event.kind {
-                SemanticNotificationKind::NeedsAttention => palette.red,
-                SemanticNotificationKind::Finished => palette.blue,
-                _ => palette.accent,
-            },
+            colour: super::note_chip::fill(event, shown.snapshot, palette),
         }
     }
 }

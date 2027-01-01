@@ -519,11 +519,19 @@ Show a user notification through the configured toast delivery:
 
 `title` is required and must contain visible text after control characters and repeated whitespace are removed. `body` is optional. Herdr collapses newlines, tabs, carriage returns, and repeated whitespace into spaces, then trims notification text to 80 characters for `title` and 240 characters for `body`. An empty sanitized `title` returns `invalid_params`. `position` is optional and applies only when `ui.toast.delivery = "herdr"`; desktop positions are relative to the full Herdr frame, and omitted positions use `ui.toast.herdr.position`. Terminal, system, and off delivery ignore `position`. `sound` is optional and can be `none`, `done`, or `request`; it defaults to `none` and plays only when the notification is shown.
 
+Three more optional parameters, which an older server ignores:
+
+- `level` is `info` (the default), `success`, `warning` or `error` and picks the color.
+- `keep: true` keeps the note in the tab bar until it is read.
+- `pane_id` names the pane the note is about. A click goes there. An unknown pane fails with `pane_not_found` and logs nothing.
+
 The response reports whether anything was shown:
 
 ```json
-{"id":"req_notify","result":{"type":"notification_show","shown":true,"reason":"shown"}}
+{"id":"req_notify","result":{"type":"notification_show","shown":true,"reason":"shown","id":12}}
 ```
+
+`id` is the note's entry in the notification log, for `notification.mark_seen`. The note is logged for every reason except `rate_limited`, so `shown: false` with an `id` means that nobody saw it yet.
 
 Possible reasons are `shown`, `disabled`, `rate_limited`, `no_foreground_client`, and `busy`. `disabled` means `ui.toast.delivery = "off"`. `busy` means an existing in-app toast was not replaced. Terminal and system delivery are best-effort through the current foreground attached Herdr client.
 
@@ -546,7 +554,8 @@ List the log newest-first:
 
 `kind` is `needs_attention`, `finished`, or `update_installed`. `workspace_id`
 and `pane_id` are present when the notification targets a pane; `pane_id` is
-omitted when the pane no longer resolves.
+omitted when the pane no longer resolves. `level` is present on notes sent with
+`notification.show` and on the note of an update.
 
 Mark one entry read by `id`, or every entry read with no `id` (idempotent
 either way):

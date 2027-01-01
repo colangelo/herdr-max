@@ -236,6 +236,32 @@ pub struct ClientNotificationSummary {
     /// endpoints send none (0).
     #[serde(default)]
     pub latest_id: u64,
+    /// The newest note, for the level of the one on screen (fork issue 725).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_note: Option<ClientNote>,
+    /// The newest note that stays in the tab bar until it is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_note: Option<ClientNote>,
+}
+
+/// A note of the notification log: sent with `notification.show`, or left by
+/// an update.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientNote {
+    pub id: u64,
+    pub title: String,
+    /// The first line of its text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    /// `info`, `success`, `warning` or `error`; any other name reads as `info`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub level: String,
+    /// It says what an update of the server changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update: bool,
+    /// The pane it is about, while there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
 }
 
 impl ClientShellResourceFacts {

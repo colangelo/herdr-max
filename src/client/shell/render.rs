@@ -294,6 +294,8 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) workspace_drop_indicator_row: Option<u16>,
     /// The notification the tab bar's `notification` entry shows, if any.
     pub(super) tab_bar_notification: Option<&'a ClientVisibleNotification>,
+    /// The note the tab bar keeps until it is read, while nothing else is shown.
+    pub(super) kept_note: Option<&'a ClientVisibleNotification>,
 }
 
 impl<'a> ShellRenderState<'a> {
@@ -490,9 +492,11 @@ pub(super) fn render_shell(
             state.tab_drag_insert_index,
             state
                 .tab_bar_notification
+                .or(state.kept_note)
                 .map(|notification| TabBarNotification {
                     notification,
                     snapshot: state.snapshot_of(&notification.endpoint_id, snapshot),
+                    kept: state.tab_bar_notification.is_none(),
                 }),
             &mut hits,
         );

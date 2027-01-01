@@ -954,7 +954,7 @@ mod tests {
                 "tab",
                 &["list", "create", "get", "focus", "rename", "sync", "close"],
             ),
-            ("notification", &["clear", "show"]),
+            ("notification", &["clear", "read", "show"]),
             (
                 "agent",
                 &[

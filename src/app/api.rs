@@ -1277,6 +1277,7 @@ impl App {
             pane_id,
             posted_at_unix: entry.posted_at_unix,
             read: entry.read,
+            level: entry.note.map(|note| note.level.name().to_owned()),
         }
     }
 
@@ -1309,6 +1310,7 @@ impl App {
             Some(entry_id) => self.state.notification_log.mark_read(entry_id),
             None => self.state.notification_log.mark_all_seen(),
         };
+        self.settle_update_note();
         responses::encode_success(
             id,
             crate::api::schema::ResponseResult::NotificationMarkSeen {
@@ -1333,6 +1335,7 @@ impl App {
             );
         }
         let changed = self.state.notification_log.mark_many_read(&params.ids);
+        self.settle_update_note();
         responses::encode_success(
             id,
             crate::api::schema::ResponseResult::NotificationMarkSeen {
@@ -1344,6 +1347,7 @@ impl App {
 
     fn handle_notification_clear(&mut self, id: String) -> String {
         let cleared = self.state.notification_log.clear() as u64;
+        self.settle_update_note();
         responses::encode_success(
             id,
             crate::api::schema::ResponseResult::NotificationCleared { cleared },
@@ -2061,51 +2065,84 @@ impl App {
         id: String,
         params: crate::api::schema::NotificationShowParams,
     ) -> String {
-        use crate::api::schema::{NotificationShowReason, ResponseResult};
+        use crate::api::schema::NotificationShowReason;
 
-        let Some(title) = sanitized_notification_text(&params.title, 80) else {
-            return responses::encode_error(id, "invalid_params", "notification title is empty");
+        if self.api_notification_rate_limited(Instant::now()) {
+            return responses::encode_success(
+                id,
+                notification_show_result(NotificationShowReason::RateLimited, None),
+            );
+        }
+        let (toast, entry_id) = match self.log_note(&id, &params) {
+            Ok(logged) => logged,
+            Err(response) => return response,
         };
-        let body = params
-            .body
-            .as_deref()
-            .and_then(|body| sanitized_notification_text(body, 240));
-
         let reason = match self.state.toast_config.delivery {
             crate::config::ToastDelivery::Off => NotificationShowReason::Disabled,
+            crate::config::ToastDelivery::Herdr if self.state.toast.is_some() => {
+                NotificationShowReason::Busy
+            }
             crate::config::ToastDelivery::Herdr => {
-                if self.state.toast.is_some() {
-                    NotificationShowReason::Busy
-                } else if self.api_notification_rate_limited(Instant::now()) {
-                    NotificationShowReason::RateLimited
-                } else {
-                    let previous_toast = self.state.toast.clone();
-                    self.mark_api_notification_shown(Instant::now());
-                    self.state
-                        .post_notification(crate::app::state::ToastNotification {
-                            kind: ToastKind::UpdateInstalled,
-                            title,
-                            context: body.unwrap_or_default(),
-                            position: params.position,
-                            target: None,
-                            anchor_pane: None,
-                        });
-                    self.sync_toast_deadline(previous_toast);
-                    NotificationShowReason::Shown
-                }
+                self.state.toast = Some(toast);
+                self.sync_toast_deadline(None);
+                NotificationShowReason::Shown
             }
             crate::config::ToastDelivery::Terminal | crate::config::ToastDelivery::System => {
                 NotificationShowReason::NoForegroundClient
             }
         };
+        responses::encode_success(id, notification_show_result(reason, Some(entry_id)))
+    }
 
-        responses::encode_success(
-            id,
-            ResponseResult::NotificationShow {
-                shown: matches!(reason, NotificationShowReason::Shown),
-                reason,
+    /// Put a note of `notification.show` in the log, where whoever is away now
+    /// still finds it. Returns it as shown, with the id of its entry; `Err` is
+    /// the encoded refusal.
+    pub(crate) fn log_note(
+        &mut self,
+        id: &str,
+        params: &crate::api::schema::NotificationShowParams,
+    ) -> Result<(crate::app::state::ToastNotification, u64), String> {
+        let refuse =
+            |code: &str, message: String| responses::encode_error(id.to_owned(), code, message);
+        let title = sanitized_notification_text(&params.title, 80)
+            .ok_or_else(|| refuse("invalid_params", "notification title is empty".to_owned()))?;
+        let target = match params.pane_id.as_deref() {
+            None => None,
+            Some(pane_id) => {
+                let (ws_idx, pane) = self
+                    .parse_pane_id(pane_id)
+                    .ok_or_else(|| refuse("pane_not_found", format!("pane {pane_id} not found")))?;
+                Some(crate::app::state::ToastTarget {
+                    workspace_id: self.state.workspaces[ws_idx].id.clone(),
+                    pane_id: pane,
+                })
+            }
+        };
+        let toast = crate::app::state::ToastNotification {
+            kind: ToastKind::UpdateInstalled,
+            title,
+            context: params
+                .body
+                .as_deref()
+                .and_then(|body| sanitized_notification_text(body, 240))
+                .unwrap_or_default(),
+            position: params.position,
+            target,
+            anchor_pane: None,
+        };
+        let entry_id = self.state.notification_log.post_note(
+            &toast,
+            crate::app::state::Note {
+                level: params
+                    .level
+                    .unwrap_or(crate::api::schema::NotificationLevel::Info),
+                keep: params.keep,
+                update: false,
             },
-        )
+        );
+        self.mark_api_notification_shown(Instant::now());
+        self.emit_pending_notification_events();
+        Ok((toast, entry_id))
     }
 
     pub(crate) fn api_notification_rate_limited(&self, now: Instant) -> bool {
@@ -2124,6 +2161,17 @@ pub(super) fn core_location(
 ) -> Option<(String, String)> {
     let link = runtime.core_terminal()?;
     Some((link.session, link.address))
+}
+
+pub(crate) fn notification_show_result(
+    reason: crate::api::schema::NotificationShowReason,
+    id: Option<u64>,
+) -> crate::api::schema::ResponseResult {
+    crate::api::schema::ResponseResult::NotificationShow {
+        shown: matches!(reason, crate::api::schema::NotificationShowReason::Shown),
+        reason,
+        id,
+    }
 }
 
 fn sanitized_notification_text(value: &str, max_chars: usize) -> Option<String> {

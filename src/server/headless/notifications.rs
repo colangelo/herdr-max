@@ -246,21 +246,13 @@ impl HeadlessServer {
     ) -> String {
         use api::schema::NotificationShowReason;
 
-        let Some(title) = sanitize_notification_text(&params.title, 80) else {
-            return serde_json::to_string(&api::schema::ErrorResponse {
-                id,
-                error: api::schema::ErrorBody {
-                    code: "invalid_params".into(),
-                    message: "notification title is empty".into(),
-                },
-            })
-            .unwrap_or_else(|_| "{}".to_string());
+        if self.app.api_notification_rate_limited(Instant::now()) {
+            return notification_show_result(id, NotificationShowReason::RateLimited, None);
+        }
+        let (toast, entry_id) = match self.app.log_note(&id, &params) {
+            Ok(logged) => logged,
+            Err(response) => return response,
         };
-
-        let body = params
-            .body
-            .as_deref()
-            .and_then(|body| sanitize_notification_text(body, 240));
         let has_client_shell = self.clients.values().any(ClientConnection::is_shell_client);
         if !has_client_shell {
             let reason = if self.app.state.toast_config.delivery == config::ToastDelivery::Off {
@@ -268,10 +260,7 @@ impl HeadlessServer {
             } else {
                 NotificationShowReason::NoForegroundClient
             };
-            return notification_show_result(id, false, reason);
-        }
-        if self.app.api_notification_rate_limited(Instant::now()) {
-            return notification_show_result(id, false, NotificationShowReason::RateLimited);
+            return notification_show_result(id, reason, Some(entry_id));
         }
         let sound = match params.sound {
             api::schema::NotificationShowSound::None => None,
@@ -282,30 +271,55 @@ impl HeadlessServer {
                 Some(protocol::SemanticNotificationSound::Request)
             }
         };
+        let (workspace_id, tab_id, pane_id) = self.public_place(toast.target.as_ref());
         let shown = self.send_to_client_shells(ServerMessage::SemanticNotification(
             protocol::SemanticNotification {
                 kind: protocol::SemanticNotificationKind::Custom,
-                title,
-                body,
+                title: toast.title,
+                body: non_empty_body(&toast.context),
                 sound,
                 agent: None,
-                workspace_id: None,
-                tab_id: None,
-                pane_id: None,
+                workspace_id,
+                tab_id,
+                pane_id,
                 position: params.position,
             },
         ));
-        if shown {
-            self.app.mark_api_notification_shown(Instant::now());
-        }
         notification_show_result(
             id,
-            shown,
             if shown {
                 NotificationShowReason::Shown
             } else {
                 NotificationShowReason::NoForegroundClient
             },
+            Some(entry_id),
+        )
+    }
+
+    /// The public ids of a note's space, tab and pane.
+    fn public_place(
+        &self,
+        target: Option<&crate::app::state::ToastTarget>,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let Some(target) = target else {
+            return (None, None, None);
+        };
+        let workspaces = &self.app.state.workspaces;
+        let Some(ws_idx) = workspaces
+            .iter()
+            .position(|workspace| workspace.id == target.workspace_id)
+        else {
+            return (None, None, None);
+        };
+        let workspace = &workspaces[ws_idx];
+        let tab_id = workspace
+            .find_tab_index_for_pane(target.pane_id)
+            .and_then(|tab_idx| workspace.public_tab_number(tab_idx))
+            .map(|number| crate::workspace::public_tab_id_for_number(&workspace.id, number));
+        (
+            Some(workspace.id.clone()),
+            tab_id,
+            self.app.public_pane_id(ws_idx, target.pane_id),
         )
     }
 

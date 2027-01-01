@@ -310,11 +310,21 @@ crate::cli::projection::cli_params! {
         pub position: Option<crate::config::ToastHerdrPosition> => notification_cli::position(),
         #[serde(default, skip_serializing_if = "NotificationShowSound::is_none")]
         pub sound: NotificationShowSound => notification_cli::sound(),
+        /// How much it matters, which picks its colour. Without one it is `info`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub level: Option<super::notifications::NotificationLevel> => notification_cli::level(),
+        /// Keep it in the tab bar until it is read.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub keep: bool => notification_cli::keep(),
+        /// The pane it is about: a click goes there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub pane_id: Option<String> => notification_cli::pane(),
     }
 }
 
 mod notification_cli {
     use super::NotificationShowSound;
+    use crate::api::schema::notifications::NotificationLevel;
     use crate::cli::projection::{Field, Input, ParseError};
     use crate::config::ToastHerdrPosition;
 
@@ -353,6 +363,50 @@ mod notification_cli {
                 .ok_or_else(|| ParseError::Usage(format!("invalid position: {value} (expected top-left, top-right, bottom-left, or bottom-right)")))?);
             Ok(())
         }).configure(|arg| arg.value_parser(clap::builder::PossibleValuesParser::new(POSITIONS.iter().map(|(name, _)| *name)))).order(1))
+    }
+
+    pub(super) fn level() -> Field<Option<NotificationLevel>> {
+        Field::new(None).input(
+            Input::value("level", "LEVEL", |slot, value| {
+                *slot = Some(
+                    NotificationLevel::ALL
+                        .into_iter()
+                        .find(|level| level.name() == value)
+                        .ok_or_else(|| {
+                            ParseError::Usage(format!(
+                                "invalid level: {value} (expected info, success, warning, or error)"
+                            ))
+                        })?,
+                );
+                Ok(())
+            })
+            .configure(|arg| {
+                arg.value_parser(clap::builder::PossibleValuesParser::new(
+                    NotificationLevel::ALL.map(NotificationLevel::name),
+                ))
+                .help("How much it matters, which picks its colour [default: info]")
+            })
+            .order(3),
+        )
+    }
+
+    pub(super) fn keep() -> Field<bool> {
+        Field::new(false).input(
+            Input::flag("keep", |slot, _| {
+                *slot = true;
+                Ok(())
+            })
+            .configure(|arg| arg.help("Keep it in the tab bar until it is read"))
+            .order(4),
+        )
+    }
+
+    pub(super) fn pane() -> Field<Option<String>> {
+        Field::new(None).input(
+            crate::cli::projection::optional_text("pane", "PANE")
+                .configure(|arg| arg.help("The pane it is about: a click goes there"))
+                .order(5),
+        )
     }
 
     pub(super) fn sound() -> Field<NotificationShowSound> {

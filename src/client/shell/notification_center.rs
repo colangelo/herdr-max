@@ -2,7 +2,7 @@
 //! e80de3f8, 397e8f23, e37c637d, b61c92cc): the server's retained
 //! notification log as a panel under the tab bar (or above a bottom-right
 //! indicator), with per-entry read state. The entries are drawn as one row per
-//! space in the sections "needs you", "finished" and "updates" (fork issue
+//! space in the sections "needs you", "finished" and "notes" (fork issue
 //! 543).
 //!
 //! The log is the server's: the panel lists it with `notification.list`,
@@ -36,6 +36,11 @@ const ROW_INDENT: u16 = 2;
 const ICON_SLOT: u16 = 3;
 /// The blank cells between the texts of a row.
 const TEXT_GAP: u16 = 2;
+/// Cells of the text under a note: the widest panel, less its frame, the
+/// indent and a blank cell at the end.
+const NOTE_WIDTH: usize = (MAX_WIDTH - 2 - ROW_INDENT - ROW_INDENT - 1) as usize;
+/// Lines of the text under a note, at most.
+const NOTE_LINES: usize = 10;
 
 const MARK_SEEN_MANY: &str = "notification.mark_seen_many";
 
@@ -44,7 +49,7 @@ const MARK_SEEN_MANY: &str = "notification.mark_seen_many";
 enum Section {
     NeedsYou,
     Finished,
-    Updates,
+    Notes,
 }
 
 impl Section {
@@ -52,7 +57,7 @@ impl Section {
         match kind {
             NotificationKind::NeedsAttention => Self::NeedsYou,
             NotificationKind::Finished => Self::Finished,
-            NotificationKind::UpdateInstalled => Self::Updates,
+            NotificationKind::UpdateInstalled => Self::Notes,
         }
     }
 
@@ -60,7 +65,7 @@ impl Section {
         match self {
             Self::NeedsYou => "NEEDS YOU",
             Self::Finished => "FINISHED",
-            Self::Updates => "UPDATES",
+            Self::Notes => "NOTES",
         }
     }
 
@@ -68,7 +73,7 @@ impl Section {
         match self {
             Self::NeedsYou => p.red,
             Self::Finished => p.green,
-            Self::Updates => p.accent,
+            Self::Notes => p.accent,
         }
     }
 }
@@ -77,7 +82,7 @@ impl Section {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Subject {
     Space(String),
-    /// An entry about no space: the same text again is the same row.
+    /// A note, or an entry about no space: the same text again is the same row.
     Note {
         title: String,
         context: String,
@@ -99,6 +104,27 @@ impl CenterRow {
     fn is_read(&self) -> bool {
         self.unread_ids.is_empty()
     }
+
+    /// The text under a note whose text does not fit beside its title; none
+    /// for every other row.
+    fn texts(&self) -> Vec<String> {
+        let Subject::Note { title, context } = &self.subject else {
+            return Vec::new();
+        };
+        if self.section != Section::Notes || context.is_empty() {
+            return Vec::new();
+        }
+        let beside = usize::from(display_width(title) + TEXT_GAP + display_width(context));
+        if !context.contains('\n') && beside + 6 <= NOTE_WIDTH {
+            return Vec::new();
+        }
+        let lines = context.split('\n').collect::<Vec<_>>();
+        super::todo_text::wrap_layout(context, NOTE_WIDTH)
+            .into_iter()
+            .take(NOTE_LINES)
+            .map(|row| lines[row.line][row.start..row.end].to_owned())
+            .collect()
+    }
 }
 
 /// `entries`, newest first, as the rows the panel draws: section by section,
@@ -108,8 +134,8 @@ fn group_entries(entries: Vec<NotificationInfo>) -> Vec<CenterRow> {
     for entry in entries {
         let section = Section::of(entry.kind);
         let subject = match &entry.workspace_id {
-            Some(workspace_id) => Subject::Space(workspace_id.clone()),
-            None => Subject::Note {
+            Some(workspace_id) if section != Section::Notes => Subject::Space(workspace_id.clone()),
+            _ => Subject::Note {
                 title: entry.title.clone(),
                 context: entry.context.clone(),
             },
@@ -142,6 +168,17 @@ enum CenterLine {
     Heading(Section),
     /// An index into the center's rows.
     Row(usize),
+    /// A line of the text under a note: its row and its place in that text.
+    Text(usize, usize),
+}
+
+impl CenterLine {
+    fn row(self) -> Option<usize> {
+        match self {
+            Self::Heading(_) => None,
+            Self::Row(index) | Self::Text(index, _) => Some(index),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -156,6 +193,8 @@ pub(super) struct ClientNotificationCenterOverlay {
     /// The first line shown; headings count.
     scroll: usize,
     hovered_button: Option<NotificationButton>,
+    /// The entry to select once the list lands.
+    reveal: Option<u64>,
 }
 
 impl ClientNotificationCenterOverlay {
@@ -168,6 +207,7 @@ impl ClientNotificationCenterOverlay {
             selected: 0,
             scroll: 0,
             hovered_button: None,
+            reveal: None,
         }
     }
 
@@ -175,11 +215,16 @@ impl ClientNotificationCenterOverlay {
     /// that row is still there, else at its place in the list.
     pub(super) fn set_entries(&mut self, entries: Vec<NotificationInfo>, visible: usize) {
         let rows = group_entries(entries);
+        let revealed = self.reveal.take().and_then(|id| {
+            rows.iter()
+                .position(|row| row.newest.id == id || row.unread_ids.contains(&id))
+        });
         let kept = self.rows.get(self.selected).and_then(|selected| {
             rows.iter()
                 .position(|row| row.section == selected.section && row.subject == selected.subject)
         });
-        self.selected = kept
+        self.selected = revealed
+            .or(kept)
             .unwrap_or(self.selected)
             .min(rows.len().saturating_sub(1));
         self.rows = rows;
@@ -195,6 +240,10 @@ impl ClientNotificationCenterOverlay {
                 lines.push(CenterLine::Heading(row.section));
             }
             lines.push(CenterLine::Row(index));
+            if !row.is_read() || index == self.selected {
+                let texts = 0..row.texts().len();
+                lines.extend(texts.map(|text| CenterLine::Text(index, text)));
+            }
         }
         lines
     }
@@ -211,8 +260,13 @@ impl ClientNotificationCenterOverlay {
     fn window_start(&self, lines: &[CenterLine], visible: usize) -> usize {
         let start = self.scroll.min(lines.len().saturating_sub(visible));
         let selected = self.selected_line(lines);
-        if visible > 0 && selected >= start + visible {
-            selected + 1 - visible
+        // As much of the text under it as there is room for comes along.
+        let last = lines
+            .iter()
+            .rposition(|line| line.row() == Some(self.selected))
+            .unwrap_or(selected);
+        if visible > 0 && last >= start + visible {
+            (last + 1 - visible).min(selected)
         } else {
             start.min(selected)
         }
@@ -275,6 +329,7 @@ impl<'a> RowText<'a> {
             Subject::Note { .. } => None,
         };
         let (name, detail) = match (&row.subject, space) {
+            (Subject::Note { .. }, _) if !row.texts().is_empty() => (newest.title.as_str(), ""),
             (Subject::Note { .. }, _) => (newest.title.as_str(), newest.context.as_str()),
             (Subject::Space(_), Some(space)) => (space.label.as_str(), newest.title.as_str()),
             (Subject::Space(_), None) if newest.context.is_empty() => (newest.title.as_str(), ""),
@@ -283,7 +338,7 @@ impl<'a> RowText<'a> {
         // "Finished" is what the heading says already.
         let detail = match row.section {
             Section::Finished => "",
-            Section::NeedsYou | Section::Updates => detail,
+            Section::NeedsYou | Section::Notes => detail,
         };
         let entries = if row.is_read() {
             row.total
@@ -443,10 +498,15 @@ pub(super) fn notification_center_layout(
         Rect::new(screen.x, screen.y, screen.width, 0)
     };
     let lines = center.lines();
+    let unfolded = lines
+        .iter()
+        .any(|line| matches!(line, CenterLine::Text(..)))
+        .then_some(usize::from(MAX_WIDTH));
     let rows_width = center
         .rows
         .iter()
         .map(|row| RowText::new(row, snapshot).width())
+        .chain(unfolded)
         .max()
         .unwrap_or(EMPTY_CONTENT_WIDTH + usize::from(ROW_INDENT))
         // The frame, and the age with a blank cell on both sides.
@@ -494,10 +554,7 @@ pub(super) fn notification_center_layout(
     let start = center.window_start(&lines, usize::from(list.height));
     let rows = (list.y..list.bottom())
         .zip(&lines[start..])
-        .filter_map(|(y, line)| match line {
-            CenterLine::Heading(_) => None,
-            CenterLine::Row(index) => Some((Rect::new(list.x, y, list.width, 1), *index)),
-        })
+        .filter_map(|(y, line)| Some((Rect::new(list.x, y, list.width, 1), line.row()?)))
         .collect();
     Some(NotificationCenterLayout {
         outer,
@@ -648,6 +705,23 @@ pub(super) fn render_notification_center(
                 let text = RowText::new(row, snapshot);
                 render_row(b, rect, row, &text, index == center.selected, now_unix, p);
             }
+            CenterLine::Text(index, text) => {
+                let row = &center.rows[index];
+                let color = if row.is_read() && index != center.selected {
+                    p.overlay0
+                } else {
+                    p.subtext0
+                };
+                let x = rect.x + ROW_INDENT + ROW_INDENT;
+                put_text(
+                    b,
+                    x,
+                    y,
+                    rect.right().saturating_sub(x),
+                    &row.texts()[text],
+                    Style::default().fg(color),
+                );
+            }
         }
     }
     for (rect, button) in &layout.buttons {
@@ -710,6 +784,14 @@ impl ClientShellState {
             return;
         }
         self.open_notification_center(outcome);
+    }
+
+    /// Open the center on the entry `id`.
+    pub(super) fn open_notification_center_at(&mut self, id: u64, outcome: &mut ClientShellInput) {
+        self.open_notification_center(outcome);
+        if let Some(center) = self.notification_center_mut() {
+            center.reveal = Some(id);
+        }
     }
 
     pub(super) fn open_notification_center(&mut self, outcome: &mut ClientShellInput) {
@@ -852,7 +934,8 @@ impl ClientShellState {
 
     /// Open the selected row: its unread entries are marked read, the panel
     /// closes, and the newest entry's pane is focused when it still exists. A
-    /// row about no space, or about one that is gone, does nothing.
+    /// note about no pane is marked read and stays open; any other row about
+    /// no space, or about one that is gone, does nothing.
     fn activate_notification(&mut self, outcome: &mut ClientShellInput) {
         let Some(row) = self
             .notification_center_mut()
@@ -860,16 +943,19 @@ impl ClientShellState {
         else {
             return;
         };
-        let Subject::Space(workspace_id) = &row.subject else {
-            return;
-        };
-        let workspace_alive = self.snapshot.as_deref().is_some_and(|snapshot| {
-            snapshot
-                .workspaces
-                .iter()
-                .any(|workspace| workspace.workspace_id == *workspace_id)
-        });
-        if !workspace_alive {
+        let space_alive = row
+            .newest
+            .workspace_id
+            .as_ref()
+            .is_some_and(|workspace_id| {
+                self.snapshot.as_deref().is_some_and(|snapshot| {
+                    snapshot
+                        .workspaces
+                        .iter()
+                        .any(|workspace| workspace.workspace_id == *workspace_id)
+                })
+            });
+        if !space_alive && row.section != Section::Notes {
             return;
         }
         // An older server marks one entry at a time: the newest unread one.
@@ -890,6 +976,9 @@ impl ClientShellState {
                 PendingEndpointKind::NotificationMutation,
                 outcome,
             );
+        }
+        if !space_alive {
+            return;
         }
         self.overlay = None;
         self.mode = ClientShellMode::Terminal;

@@ -119,12 +119,12 @@ fn sound_notify_message(sound: crate::sound::Sound) -> &'static str {
 
 fn notification_show_result(
     id: String,
-    shown: bool,
     reason: api::schema::NotificationShowReason,
+    entry_id: Option<u64>,
 ) -> String {
     serde_json::to_string(&api::schema::SuccessResponse {
         id,
-        result: api::schema::ResponseResult::NotificationShow { shown, reason },
+        result: crate::app::notification_show_result(reason, entry_id),
     })
     .unwrap_or_else(|_| "{}".to_string())
 }
@@ -3654,38 +3654,6 @@ async fn sleep_until_or_pending(deadline: Option<Instant>) {
         Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
         None => std::future::pending().await,
     }
-}
-
-fn sanitize_notification_text(value: &str, max_chars: usize) -> Option<String> {
-    let mut sanitized = String::new();
-    let mut previous_space = false;
-    for ch in value.chars() {
-        let replacement = if ch == '\n' || ch == '\r' || ch == '\t' {
-            Some(' ')
-        } else if ch.is_control() {
-            None
-        } else {
-            Some(ch)
-        };
-        let Some(ch) = replacement else {
-            continue;
-        };
-        if ch.is_whitespace() {
-            if previous_space {
-                continue;
-            }
-            previous_space = true;
-            sanitized.push(' ');
-        } else {
-            previous_space = false;
-            sanitized.push(ch);
-        }
-        if sanitized.chars().count() >= max_chars {
-            break;
-        }
-    }
-    let sanitized = sanitized.trim().to_string();
-    (!sanitized.is_empty()).then_some(sanitized)
 }
 
 fn server_config_diagnostic_summaries(diagnostics: &[String]) -> (Option<String>, Option<String>) {

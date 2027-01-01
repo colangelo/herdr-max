@@ -93,6 +93,7 @@ impl ClientShellState {
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
             tab_bar_notification: None,
+            kept_note: None,
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -251,6 +252,12 @@ impl ClientShellState {
             _ => (None, None),
         };
         let search_row = self.sidebar_search_row_shown(layout);
+        let shown_notification = self.visible_notification.as_ref().filter(|notification| {
+            self.visible_endpoint_notice.is_none() && !notification.event.is_pane_note()
+        });
+        let kept_note = self
+            .kept_note()
+            .filter(|_| shown_notification.is_none() && self.visible_endpoint_notice.is_none());
         let mut result_scroll = self.search_result_scroll();
         let (workspace_scroll, agent_scroll) = match result_scroll.as_mut() {
             Some(scroll) => (&mut scroll.spaces, &mut scroll.agents),
@@ -294,11 +301,14 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
-                tab_bar_notification: self.visible_notification.as_ref().filter(|notification| {
-                    self.visible_endpoint_notice.is_none() && !notification.event.is_pane_note()
-                }),
+                tab_bar_notification: shown_notification,
+                kept_note: kept_note.as_ref().map(|(_, note)| note),
             },
         );
+        self.hits.note = kept_note
+            .map(|(id, _)| id)
+            .or_else(|| self.visible_note())
+            .filter(|_| !self.hits.notification_chip.is_empty());
         if let (Some(ClientShellOverlay::SidebarSearch(search)), Some(scroll)) =
             (self.overlay.as_mut(), result_scroll)
         {

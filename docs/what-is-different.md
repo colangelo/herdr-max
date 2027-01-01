@@ -65,8 +65,10 @@ Everything here is on top of [Herdr](https://github.com/herdrdev/herdr) 0.9.5. T
 - The server keeps a bounded log (newest 100) of every in-app toast — needs-attention, finished, update, and `notification.show` injections — with a per-entry read flag.
 - A bell with a count at the right of the tab bar; `prefix+ctrl+n` or a click opens the list: first what needs you, then what finished, one row per space. Opening it does not mark anything read.
 - `Enter` jumps to the notification's pane and marks it read, `r` marks all read, `c` clears the log.
+- An update leaves a colored note in the tab bar that says what changed, until you read it (`ui.toast.update_note`).
+- Scripts and agents leave notes with `herdr-max notification show "deploy failed" --level error --keep --pane "$HERDR_PANE_ID"`: a color by level, kept until read, one click to the pane. They are in the list also when nobody was there.
 - `ui.notification_center_position = "bottom-right"` floats the indicator in the frame corner with the dropdown above it.
-- `notification.list` / `notification.mark_seen` / `notification.clear` socket methods, a `notification.posted` event, and `herdr-max notification list|clear [--json]`.
+- `notification.list` / `notification.mark_seen` / `notification.clear` socket methods, a `notification.posted` event, and `herdr-max notification list|read|clear [--json]`.
 
 ## sidebar
 

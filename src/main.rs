@@ -71,6 +71,7 @@ mod thread_spawn;
 mod ui;
 mod ulid;
 mod update;
+mod update_notes;
 #[cfg(unix)]
 mod view;
 mod workspace;
@@ -716,6 +717,9 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # system = ask the OS notification service directly
 # delivery = "off"
 # delay_seconds = 1
+# After an update, leave a note that says what changed. It stays in the tab bar
+# until you read it.
+# update_note = true
 
 [ui.toast.herdr]
 # In-app toast position: top-left, top-right, bottom-left, bottom-right, or center.

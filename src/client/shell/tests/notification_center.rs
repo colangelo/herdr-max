@@ -33,6 +33,7 @@ fn entry(
         pane_id: target.then(|| "pane_1".into()),
         posted_at_unix: now(),
         read,
+        level: None,
     }
 }
 
@@ -175,7 +176,7 @@ fn the_panel_hangs_under_the_tab_bar_with_its_sections_and_footer() {
             "┌─────────────────────────────────────────┐",
             "│ NEEDS YOU 1 ─────────────────────────── │",
             "│  client-shell  tests failed         now │",
-            "│ UPDATES 1 ───────────────────────────── │",
+            "│ NOTES 1 ─────────────────────────────── │",
             "│  build published                    now │",
             "│                                         │",
             "│ r mark read    c clear all    esc close │",
@@ -214,7 +215,7 @@ fn a_narrow_row_cuts_its_detail_first_then_drops_the_count_then_cuts_the_name() 
         [2, 1]
             .map(|id| NotificationInfo {
                 context: "a long story about what happened".into(),
-                ..entry(id, title, NotificationKind::UpdateInstalled, false, false)
+                ..entry(id, title, NotificationKind::NeedsAttention, false, false)
             })
             .to_vec()
     };
@@ -322,7 +323,7 @@ fn the_center_shows_one_row_per_space_and_kind() {
             "│  ◎  direction  ×3                           2m │",
             "│  ♣  herdr                                  12m │",
             "│  ·  client-shell                            1m │",
-            "│ UPDATES 1 ──────────────────────────────────── │",
+            "│ NOTES 1 ────────────────────────────────────── │",
             "│  ·  reloaded config  using config.toml  ×2 30m │",
             "│                                                │",
             "│    r mark read    c clear all    esc close     │",
@@ -384,7 +385,7 @@ fn sections_and_spaces_have_their_colours_and_read_rows_are_dim() {
     for (row, tint, count_x) in [
         (0, palette.red, 11),
         (2, palette.green, 10),
-        (6, palette.accent, 9),
+        (6, palette.accent, 7),
     ] {
         assert_eq!(cell(1, row).fg, color(tint), "the name of section {row}");
         assert!(bold(1, row));
@@ -794,12 +795,15 @@ fn enter_marks_only_the_activated_entry_read_and_jumps_to_its_pane() {
 }
 
 #[test]
-fn enter_on_a_targetless_entry_is_inert() {
+fn enter_on_a_note_without_a_pane_only_reads_it() {
     let mut state = state();
     open(&mut state, two());
     state.handle_input_bytes(b"j");
 
-    assert!(methods(&state.handle_input_bytes(b"\r")).is_empty());
+    assert!(matches!(
+        methods(&state.handle_input_bytes(b"\r")).as_slice(),
+        [Method::NotificationMarkSeen(params)] if params.id == Some(1)
+    ));
     assert!(is_open(&state));
 }
 
@@ -931,4 +935,43 @@ fn keybind_help_lists_the_notification_center() {
     assert!(global
         .iter()
         .any(|(key, label)| key == "prefix+ctrl+n" && label == "notification center"));
+}
+
+/// A note whose text does not fit beside its title.
+fn long_note(id: u64, read: bool) -> NotificationInfo {
+    NotificationInfo {
+        context: "The first line.\nA second one that goes on for quite a while, so that it has to be wrapped under the title.".into(),
+        ..entry(id, "Updated to 1.2.3", NotificationKind::UpdateInstalled, false, read)
+    }
+}
+
+#[test]
+fn a_note_shows_its_whole_text_while_it_is_unread_or_selected() {
+    let mut state = state();
+    let other = || {
+        entry(
+            1,
+            "tests failed",
+            NotificationKind::NeedsAttention,
+            true,
+            false,
+        )
+    };
+    open(&mut state, vec![long_note(2, false), other()]);
+    assert_eq!(
+        panel(&mut state)[3..8],
+        [
+            "│ NOTES 1 ──────────────────────────────────────────────── │",
+            "│  Updated to 1.2.3                                    now │",
+            "│    The first line.                                       │",
+            "│    A second one that goes on for quite a while, so that  │",
+            "│    it has to be wrapped under the title.                 │",
+        ]
+    );
+
+    // Read, it folds; selected, it opens again.
+    refetch(&mut state, vec![long_note(2, true), other()]);
+    assert!(panel(&mut state)[5].trim_matches(['│', ' ']).is_empty());
+    state.handle_input_bytes(b"j");
+    assert!(panel(&mut state)[5].contains("The first line."));
 }

@@ -106,6 +106,11 @@ impl ClientShellState {
         true
     }
 
+    pub(super) fn dismiss_visible_notification(&mut self) {
+        self.visible_notification = None;
+        self.promote_queued_notification(std::time::Instant::now());
+    }
+
     pub(super) fn focus_visible_notification(&mut self, outcome: &mut ClientShellInput) {
         let Some(notification) = self.visible_notification.as_ref() else {
             return;
@@ -375,6 +380,10 @@ impl ClientShellState {
         endpoint_id: &ClientEndpointId,
         event: &SemanticNotification,
     ) -> NotificationValidation {
+        // A note is about no agent's state, also when it names a pane.
+        if event.kind == SemanticNotificationKind::Custom {
+            return NotificationValidation::Current;
+        }
         let Some(pane_id) = event.pane_id.as_deref() else {
             // Finished notifications carry no independently trustworthy completion state. Without
             // a projected pane to verify as Done, do not emit completion chrome or sound.

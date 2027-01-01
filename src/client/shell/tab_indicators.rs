@@ -122,7 +122,7 @@ fn work_label(summary: &WorkSummary, config: &ClientShellConfig) -> Line<'static
 }
 
 /// Draw `line` at the right end of `area`, which shrinks by its width.
-fn paint_trailing(buffer: &mut Buffer, area: &mut Rect, line: &Line<'_>) -> Rect {
+pub(super) fn paint_trailing(buffer: &mut Buffer, area: &mut Rect, line: &Line<'_>) -> Rect {
     let width = u16::try_from(line.width())
         .unwrap_or(u16::MAX)
         .min(area.width);

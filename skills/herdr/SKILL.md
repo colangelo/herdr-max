@@ -58,6 +58,24 @@ Agent commands accept either a unique live agent name or the pane ID currently h
 
 `idle` and `done` normally indicate the agent is ready for input; neither guarantees that an unfamiliar approval dialog was recognized or that a retained agent is in the foreground. The CLI/API uses the server's seen state to distinguish them; explicit focus commands mark the target seen, while reads do not. Each TUI client tracks viewed completions independently, so its Done badge can differ from the CLI or another client's badge. Antigravity and Grok can be idle while background tasks or subagents keep running, so a settled-state wait is not proof those jobs have finished. `blocked` means Herdr recognized an approval or question UI. `unknown` means an agent is present but Herdr cannot classify it confidently; it does not prove completion.
 
+## Leave the user a note
+
+Use a note to tell the user something they should see although they are not looking at your pane: a long job ended, something broke, something changed. Herdr already reports that an agent is blocked or finished, so do not repeat that.
+
+```bash
+herdr notification show "deploy failed" --body "the health check timed out" --level error --keep --pane "$HERDR_PANE_ID"
+```
+
+- The title says what happened, in at most 40 characters: the tab bar cuts the rest. The body, up to 240 characters, says what it means or what to do.
+- `--level` picks the color: `info` (default), `success`, `warning`, or `error`. Use `error` only for something that failed.
+- `--keep` leaves the note in the tab bar until the user reads it. Only the newest kept note shows there, so keep a note only when it needs the user.
+- `--pane` makes a click go to that pane. Without it, a click opens the note.
+- `--sound request` also plays the sound for a question. Leave it out unless it cannot wait.
+
+`.result.id` is the note's number. When the note is no longer true, take it back with `herdr notification read ID`. `"shown": false` with an `id` means nobody is attached: the note waits in the list, so do not send it again. `"reason": "rate_limited"` means it was not taken: wait a second and send it once more. An older server ignores `--level`, `--keep`, and `--pane` and returns no `id`.
+
+Never run `herdr notification clear`, or `read` without an ID: both touch the notes of everyone.
+
 ## Use IDs and caller context
 
 Public IDs are opaque stable handles:

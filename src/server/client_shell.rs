@@ -538,6 +538,8 @@ fn resource_facts(
             unread: app.state.notification_log.unread_count(),
             unread_attention: Some(app.state.notification_log.unread_attention_count()),
             latest_id: app.state.notification_log.latest_id(),
+            latest_note: client_note(app, |_| true),
+            kept_note: client_note(app, app::state::NotificationEntry::is_kept),
         }),
         workspace_sort: Some(
             match app.state.workspace_sort {
@@ -947,6 +949,35 @@ fn split_hit_rect(
         return None;
     }
     Some(hit)
+}
+
+/// The newest note of the log that is `wanted`, as the clients draw it.
+fn client_note(
+    app: &app::App,
+    wanted: impl Fn(&crate::app::state::NotificationEntry) -> bool,
+) -> Option<protocol::ClientNote> {
+    app.state
+        .notification_log
+        .entries_newest_first()
+        .find(|entry| entry.note.is_some() && wanted(entry))
+        .map(|entry| protocol::ClientNote {
+            id: entry.id,
+            title: entry.title.clone(),
+            body: entry.context.lines().next().unwrap_or_default().to_owned(),
+            level: entry
+                .note
+                .map(|note| note.level.name().to_owned())
+                .unwrap_or_default(),
+            update: entry.note.is_some_and(|note| note.update),
+            pane_id: entry.target.as_ref().and_then(|target| {
+                let ws_idx = app
+                    .state
+                    .workspaces
+                    .iter()
+                    .position(|workspace| workspace.id == target.workspace_id)?;
+                app.public_pane_id(ws_idx, target.pane_id)
+            }),
+        })
 }
 
 #[cfg(test)]

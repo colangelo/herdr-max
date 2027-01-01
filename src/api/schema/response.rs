@@ -235,6 +235,9 @@ pub enum ResponseResult {
     NotificationShow {
         shown: bool,
         reason: NotificationShowReason,
+        /// Its entry in the notification log, for `notification.mark_seen`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
     },
     NotificationList {
         notifications: Vec<super::notifications::NotificationInfo>,

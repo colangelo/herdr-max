@@ -909,6 +909,18 @@ pub struct NotificationEntry {
     /// the entry (or marks all read). Unread is counted from this, not from
     /// a high-water mark, so visiting one notification quiets exactly one.
     pub read: bool,
+    /// Set for a note: one that no agent's change of state caused.
+    pub note: Option<Note>,
+}
+
+/// What a note has on top of its texts (fork issues 724, 725).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Note {
+    pub level: crate::api::schema::NotificationLevel,
+    /// It stays in the tab bar until it is read.
+    pub keep: bool,
+    /// It says what an update of this server changed.
+    pub update: bool,
 }
 
 /// Server-owned bounded notification log with per-entry read flags. Every
@@ -924,8 +936,30 @@ pub struct NotificationLog {
     pending_events: Vec<NotificationEntry>,
 }
 
+impl NotificationEntry {
+    /// A note that stays in the tab bar: kept, and not read yet.
+    pub(crate) fn is_kept(&self) -> bool {
+        !self.read && self.note.is_some_and(|note| note.keep)
+    }
+}
+
 impl NotificationLog {
     pub(crate) fn post(&mut self, toast: &ToastNotification, posted_at_unix: u64) -> u64 {
+        self.append(toast, None, posted_at_unix)
+    }
+
+    /// Append a note, which is a toast nothing but the log and the clients
+    /// draw.
+    pub(crate) fn post_note(&mut self, toast: &ToastNotification, note: Note) -> u64 {
+        self.append(toast, Some(note), now_unix())
+    }
+
+    fn append(
+        &mut self,
+        toast: &ToastNotification,
+        note: Option<Note>,
+        posted_at_unix: u64,
+    ) -> u64 {
         self.last_id += 1;
         let entry = NotificationEntry {
             id: self.last_id,
@@ -935,10 +969,17 @@ impl NotificationLog {
             target: toast.target.clone(),
             posted_at_unix,
             read: false,
+            note,
         };
         self.entries.push_back(entry.clone());
         while self.entries.len() > NOTIFICATION_LOG_CAPACITY {
-            self.entries.pop_front();
+            // What stays until it is read must not be pushed out unread.
+            let oldest = self
+                .entries
+                .iter()
+                .position(|entry| !entry.is_kept())
+                .unwrap_or(0);
+            self.entries.remove(oldest);
         }
         self.pending_events.push(entry);
         self.last_id

@@ -150,14 +150,23 @@ herdr server reload-agent-manifests
 ## Notifications
 
 ```bash
-herdr notification show <title> [--body TEXT] [--position top-left|top-right|bottom-left|bottom-right|center] [--sound none|done|request]
+herdr notification show <title> [--body TEXT] [--position top-left|top-right|bottom-left|bottom-right|center] [--sound none|done|request] [--level info|success|warning|error] [--keep] [--pane PANE]
 herdr notification list [--json]
+herdr notification read [ID] [--json]
 herdr notification clear [--json]
 ```
 
-`notification show` uses the configured `[ui.toast]` delivery. `--position` only affects in-app Herdr toasts. `--sound` defaults to `none`; `done` and `request` play the existing finished and needs-attention sounds only when the notification is shown.
+`notification show` uses the configured `[ui.toast]` delivery. `--position` only affects in-app Herdr toasts. `--sound` defaults to `none`; `done` and `request` play the existing finished and needs-attention sounds only when the notification is shown. `--level` picks the color, `--keep` keeps the note in the tab bar until it is read, and with `--pane` a click or `Enter` on the note goes to that pane. The note is in the log even when nobody is attached; the response's `id` is its number there, so a script can take its own note back with `herdr notification read ID`:
 
-`notification list` prints the server's notification log newest-first — the same feed as the in-app notification center — with unread entries marked `*` and a trailing unread count. An entry reads as unread until it is activated in the notification center or marked via `notification.mark_seen`. Pass `--json` for the raw `notification.list` response, including each entry's `id`, `kind`, `read` flag, target ids, and `posted_at_unix`. The log holds the newest 100 entries in server memory and empties on a cold server restart. `notification clear` empties the log (the same action as the notification center's "Clear all" button) and reports how many entries were removed.
+```bash
+id=$(herdr notification show "deploy failed" --body "the health check timed out" --level error --keep --pane "$HERDR_PANE_ID" | jq .result.id)
+# ... once it works again
+herdr notification read "$id"
+```
+
+At most one note a second is taken; the response says `rate_limited` for the others, which are not logged.
+
+`notification list` prints the server's notification log newest-first — the same feed as the in-app notification center — with unread entries marked `*` and a trailing unread count. An entry reads as unread until it is activated in the notification center or marked via `notification.mark_seen`. Pass `--json` for the raw `notification.list` response, including each entry's `id`, `kind`, `read` flag, target ids, and `posted_at_unix`. The log holds the newest 100 entries in server memory, never drops an unread kept note for a newer entry, and empties when the server restarts or updates. `notification read` marks one entry read, or all of them without an `ID`. `notification clear` empties the log (the same action as the notification center's "Clear all" button) and reports how many entries were removed.
 
 ## Todos
 

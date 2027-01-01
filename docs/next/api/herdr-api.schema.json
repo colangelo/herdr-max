@@ -901,6 +901,13 @@
             "kind": {
               "$ref": "#/schemas/event/$defs/NotificationKind"
             },
+            "level": {
+              "description": "The level of a note sent with `notification.show`: `info`, `success`,\n`warning` or `error`. A name, so that a later level does not make an\nolder client refuse the list.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "pane_id": {
               "type": [
                 "string",
@@ -3563,6 +3570,16 @@
           ],
           "type": "object"
         },
+        "NotificationLevel": {
+          "description": "How much a note of `notification.show` matters.",
+          "enum": [
+            "info",
+            "success",
+            "warning",
+            "error"
+          ],
+          "type": "string"
+        },
         "NotificationMarkSeenManyParams": {
           "description": "Params for `notification.mark_seen_many`: marks the entries with these ids\nread and no others. An unknown id is skipped and an empty list changes\nnothing. A list longer than the log (100 entries) is refused.",
           "properties": {
@@ -3597,6 +3614,28 @@
         "NotificationShowParams": {
           "properties": {
             "body": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "keep": {
+              "description": "Keep it in the tab bar until it is read.",
+              "type": "boolean"
+            },
+            "level": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/NotificationLevel"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How much it matters, which picks its colour. Without one it is `info`."
+            },
+            "pane_id": {
+              "description": "The pane it is about: a click goes there.",
               "type": [
                 "string",
                 "null"
@@ -11645,6 +11684,13 @@
             "kind": {
               "$ref": "#/schemas/success_response/$defs/NotificationKind"
             },
+            "level": {
+              "description": "The level of a note sent with `notification.show`: `info`, `success`,\n`warning` or `error`. A name, so that a later level does not make an\nolder client refuse the list.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "pane_id": {
               "type": [
                 "string",
@@ -14269,6 +14315,15 @@
             },
             {
               "properties": {
+                "id": {
+                  "description": "Its entry in the notification log, for `notification.mark_seen`.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
                 "reason": {
                   "$ref": "#/schemas/success_response/$defs/NotificationShowReason"
                 },

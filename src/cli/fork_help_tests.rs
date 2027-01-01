@@ -102,6 +102,10 @@ fn fork_help_preserves_command_summaries() {
             "List attached clients: foreground, focused tab, input idle time, window focus",
         ),
         (&["notification", "list"][..], "List the notification log"),
+        (
+            &["notification", "read"][..],
+            "Mark a notification read, or all of them",
+        ),
         (&["notification", "clear"][..], "Clear the notification log"),
     ] {
         assert!(help(path).starts_with(summary), "{path:?}: {summary}");

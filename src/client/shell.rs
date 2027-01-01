@@ -46,6 +46,7 @@ mod link_hover;
 mod mobile;
 mod mouse;
 mod move_picker;
+mod note_chip;
 mod notification_center;
 mod notification_policy;
 mod notifications;

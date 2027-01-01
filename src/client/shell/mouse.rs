@@ -1227,6 +1227,12 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         }
+        if self.mode == ClientShellMode::Terminal
+            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && self.open_note_at(point, outcome)
+        {
+            return;
+        }
         if self.overlay.is_none()
             && self.mode == ClientShellMode::Terminal
             && self

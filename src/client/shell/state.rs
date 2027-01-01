@@ -154,6 +154,8 @@ pub(super) struct ShellHitMap {
     pub(super) notification_indicator: Rect,
     /// The `notification` chip in the tab bar, when it is drawn (fork issue 509).
     pub(super) notification_chip: Rect,
+    /// The entry in the log of the note that chip shows.
+    pub(super) note: Option<u64>,
     pub(super) todo_board: Rect,
     /// The tab bar's work count, which opens the work panel.
     pub(super) work_count: Rect,

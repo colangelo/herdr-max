@@ -128,7 +128,17 @@ pub(super) fn notification_chip(
     snapshot: Option<&ClientShellSnapshot>,
     palette: &Palette,
 ) -> ColourChip {
-    let base = Style::default().fg(palette.overlay0).bg(palette.panel_bg);
+    let note = matches!(
+        event.kind,
+        SemanticNotificationKind::UpdateInstalled | SemanticNotificationKind::Custom
+    );
+    // A note is the one thing in this bar that is filled.
+    let base = if note {
+        let fill = note_chip::fill(event, snapshot, palette);
+        Style::default().fg(coin_bar::ink_on(fill)).bg(fill)
+    } else {
+        Style::default().fg(palette.overlay0).bg(palette.panel_bg)
+    };
     let bold = |colour| base.fg(colour).add_modifier(Modifier::BOLD);
     let kind = match event.kind {
         SemanticNotificationKind::NeedsAttention => {
@@ -137,7 +147,9 @@ pub(super) fn notification_chip(
         SemanticNotificationKind::Finished => Some(("finished", " finished", palette.green)),
         SemanticNotificationKind::UpdateInstalled | SemanticNotificationKind::Custom => None,
     };
-    let icon = bold(kind.map_or(palette.accent, |(_, _, colour)| colour));
+    let icon = kind.map_or(base.add_modifier(Modifier::BOLD), |(_, _, colour)| {
+        bold(colour)
+    });
     let named = kind.and_then(|(words, ending, colour)| {
         let agent = event.title.strip_suffix(ending)?;
         let space = SpaceLook::find(snapshot?, event.workspace_id.as_deref()?)?;
@@ -158,6 +170,10 @@ pub(super) fn notification_chip(
             }
             pieces
         }
+        None if note => vec![(
+            render::notification_text(event),
+            base.add_modifier(Modifier::BOLD),
+        )],
         None => vec![(render::notification_text(event), base.fg(palette.text))],
     };
     ColourChip {
@@ -179,7 +195,7 @@ fn tab_of_context<'a>(body: Option<&'a str>, space: &str) -> Option<&'a str> {
 }
 
 /// The pieces as one text of at most `width` cells, cut at its end with `…`.
-fn cut(pieces: Vec<(String, Style)>, width: usize) -> Vec<Span<'static>> {
+pub(super) fn cut(pieces: Vec<(String, Style)>, width: usize) -> Vec<Span<'static>> {
     let whole: String = pieces.iter().map(|(text, _)| text.as_str()).collect();
     let shown = crate::ui::text::truncate_end(&whole, width);
     if shown == whole {

@@ -310,6 +310,7 @@ mod mobile;
 mod mouse_selection;
 mod move_picker;
 mod navigator_overlays;
+mod note_chip;
 mod notification_center;
 mod other_machine;
 mod palette;

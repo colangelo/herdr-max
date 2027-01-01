@@ -72,6 +72,14 @@ Pick from over 270 icons, letters and numbers, or use an emoji. Save the choice 
 
 `prefix+ctrl+n` opens the list. What needs you comes first, then what finished, one row per space. Press Enter to go there.
 
+Your scripts and agents can leave a note too. It gets a colour, stays in the top bar until you read it, and one click takes you to its pane:
+
+```bash
+herdr-max notification show "deploy failed" --body "the health check timed out" --level error --keep --pane "$HERDR_PANE_ID"
+```
+
+After an update, Herdr Max leaves a note of its own that says what changed.
+
 <img src="assets/readme/notes.png" width="100%" alt="The notification list: the space api needs you, billing and mobile are finished">
 
 ## Your machine at a glance

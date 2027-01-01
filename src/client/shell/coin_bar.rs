@@ -18,8 +18,8 @@ use status::{StatusEntries, LEVELS};
 
 /// The round ends of a coin or a sleeve. Ghostty and other terminals draw
 /// these themselves, so they have no seam.
-const LEFT: &str = "\u{e0b6}";
-const RIGHT: &str = "\u{e0b4}";
+pub(super) const LEFT: &str = "\u{e0b6}";
+pub(super) const RIGHT: &str = "\u{e0b4}";
 
 /// Cells of a named tab: at most, still comfortable, at least.
 const NAME_MAX: u16 = 16;
@@ -43,7 +43,7 @@ fn over(top: Color, under: Color, percent: u32) -> Color {
 
 /// Text that reads on `background`: near black or full white. Not the
 /// terminal's own black and white, which a theme makes grey.
-fn ink_on(background: Color) -> Color {
+pub(super) fn ink_on(background: Color) -> Color {
     let dark = match background {
         Color::Rgb(red, green, blue) => {
             u32::from(red) * 299 + u32::from(green) * 587 + u32::from(blue) * 114 <= 125_000
@@ -479,36 +479,50 @@ fn waiting(snapshot: &ClientShellSnapshot, state: &ShellRenderState<'_>) -> usiz
     blocked(snapshot) + others
 }
 
-/// The message: the space and what happened there. `None` without a
-/// `notification` entry in `tab_bar_right`, as in the classic bar.
+/// The message: the space and what happened there, or a note. `None` without a
+/// `notification` entry in `tab_bar_right`, as in the classic bar, unless the
+/// note is kept.
 fn message(
     snapshot: &ClientShellSnapshot,
     state: &ShellRenderState<'_>,
     palette: &Palette,
     bar: Color,
 ) -> Option<Vec<Span<'static>>> {
-    snapshot
+    let slot = snapshot
         .resource_facts
-        .as_ref()?
+        .as_ref()
+        .is_some_and(|facts| facts.tab_bar_notification.is_some());
+    // A kept note needs no entry: whoever sent it asked for it to be seen.
+    let notification = state
         .tab_bar_notification
-        .as_ref()?;
-    let notification = state.tab_bar_notification?;
+        .filter(|_| slot)
+        .or(state.kept_note)?;
     let event = &notification.event;
     let kind = match event.kind {
         SemanticNotificationKind::NeedsAttention => Some(("needs you", palette.red)),
         SemanticNotificationKind::Finished => Some(("finished", palette.green)),
         SemanticNotificationKind::UpdateInstalled | SemanticNotificationKind::Custom => None,
     };
-    let space = event.workspace_id.as_deref().and_then(|id| {
-        SpaceLook::find(state.snapshot_of(&notification.endpoint_id, snapshot)?, id)
-    });
+    let sender = state.snapshot_of(&notification.endpoint_id, snapshot);
+    let space = event
+        .workspace_id
+        .as_deref()
+        .and_then(|id| SpaceLook::find(sender?, id));
     let cut = |text: &str| crate::ui::text::truncate_end(text, render::NOTIFICATION_CHIP_MAX_WIDTH);
     Some(match (kind, space) {
         (Some((words, colour)), Some(space)) => vec![
             piece(format!("{} ", cut(space.name)), palette.subtext0, bar),
             italic(piece(words, colour, bar)),
         ],
-        _ => vec![piece(cut(&notification_text(event)), palette.subtext0, bar)],
+        (Some(_), None) => vec![piece(cut(&notification_text(event)), palette.subtext0, bar)],
+        (None, _) => note_chip::pill(
+            event,
+            sender,
+            palette,
+            bar,
+            true,
+            render::NOTIFICATION_CHIP_MAX_WIDTH,
+        ),
     })
 }
 

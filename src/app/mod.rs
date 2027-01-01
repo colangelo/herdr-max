@@ -16,6 +16,7 @@ mod agents;
 mod pins;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 mod api;
+pub(crate) use api::notification_show_result;
 #[cfg(all(test, unix))]
 pub(crate) use api::test_app_on_fake_core;
 #[cfg(test)]
@@ -183,6 +184,8 @@ pub struct App {
     pub(crate) config_diagnostic_deadline: Option<Instant>,
     pub(crate) toast_deadline: Option<Instant>,
     pub(crate) last_api_notification_at: Option<Instant>,
+    /// The note the last update left, until it is read.
+    pub(crate) update_note: Option<crate::update_notes::Pending>,
     pub(crate) last_git_remote_status_refresh: Instant,
     pub(crate) last_git_repo_discovery_refresh: Instant,
     pub(crate) git_refresh_in_flight: bool,
@@ -958,6 +961,7 @@ impl App {
             config_diagnostic_deadline: None,
             toast_deadline: None,
             last_api_notification_at: None,
+            update_note: None,
             state,
             pixel_mouse_available: false,
             terminal_runtimes: restored_terminal_runtimes,
@@ -1879,6 +1883,9 @@ mod tests {
                         body: Some("api workspace".into()),
                         position: Some(crate::config::ToastHerdrPosition::TopLeft),
                         sound: crate::api::schema::NotificationShowSound::None,
+                        level: None,
+                        keep: false,
+                        pane_id: None,
                     },
                 ),
             });
@@ -1889,6 +1896,7 @@ mod tests {
             crate::api::schema::ResponseResult::NotificationShow {
                 shown: true,
                 reason: crate::api::schema::NotificationShowReason::Shown,
+                id: Some(1),
             }
         );
         let toast = app.state.toast.as_ref().expect("api toast");
@@ -1915,6 +1923,9 @@ mod tests {
                         body: None,
                         position: None,
                         sound: crate::api::schema::NotificationShowSound::None,
+                        level: None,
+                        keep: false,
+                        pane_id: None,
                     },
                 ),
             });
@@ -1925,6 +1936,7 @@ mod tests {
             crate::api::schema::ResponseResult::NotificationShow {
                 shown: false,
                 reason: crate::api::schema::NotificationShowReason::Disabled,
+                id: Some(1),
             }
         );
         assert!(app.state.toast.is_none());
@@ -1952,6 +1964,9 @@ mod tests {
                         body: None,
                         position: None,
                         sound: crate::api::schema::NotificationShowSound::None,
+                        level: None,
+                        keep: false,
+                        pane_id: None,
                     },
                 ),
             });
@@ -1962,6 +1977,7 @@ mod tests {
             crate::api::schema::ResponseResult::NotificationShow {
                 shown: false,
                 reason: crate::api::schema::NotificationShowReason::Busy,
+                id: Some(1),
             }
         );
         assert_eq!(
@@ -2200,6 +2216,9 @@ mod tests {
                     body: Some("api workspace".into()),
                     position: None,
                     sound: crate::api::schema::NotificationShowSound::None,
+                    level: None,
+                    keep: false,
+                    pane_id: None,
                 },
             ),
         });
@@ -2265,6 +2284,9 @@ mod tests {
                         body: None,
                         position: None,
                         sound: crate::api::schema::NotificationShowSound::None,
+                        level: None,
+                        keep: false,
+                        pane_id: None,
                     },
                 ),
             });
@@ -2275,6 +2297,7 @@ mod tests {
             crate::api::schema::ResponseResult::NotificationShow {
                 shown: false,
                 reason: crate::api::schema::NotificationShowReason::RateLimited,
+                id: None,
             }
         );
         assert!(app.state.toast.is_none());

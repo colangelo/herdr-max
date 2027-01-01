@@ -26,6 +26,11 @@ pub(super) fn run_notification_command(args: &[String]) -> std::io::Result<i32> 
             );
             Ok(0)
         }
+        crate::api::schema::Method::NotificationMarkSeen(_) => {
+            let unread = response["result"]["unread_count"].as_u64().unwrap_or(0);
+            println!("{unread} unread");
+            Ok(0)
+        }
         _ => super::print_response(&response),
     }
 }
@@ -58,9 +63,20 @@ fn list_text(response: &serde_json::Value) -> Option<String> {
             now_unix,
             notification["posted_at_unix"].as_u64().unwrap_or(now_unix),
         );
-        let kind = super::target::shown(notification["kind"].as_str().unwrap_or("unknown"));
+        // A note says how much it matters; everything else what it is.
+        let kind = notification["level"]
+            .as_str()
+            .or_else(|| notification["kind"].as_str())
+            .unwrap_or("unknown");
+        let kind = super::target::shown(kind);
         let title = super::target::shown(notification["title"].as_str().unwrap_or(""));
-        let context = super::target::shown(notification["context"].as_str().unwrap_or(""));
+        // One line each; `--json` has the whole text.
+        let context = notification["context"].as_str().unwrap_or("");
+        let context = match context.split_once('\n') {
+            Some((first, _)) => format!("{first} …"),
+            None => context.to_owned(),
+        };
+        let context = super::target::shown(&context);
         let mut line = format!("{marker} {id:>4}  {age:>4}  {kind:<16}  {title}");
         if !context.is_empty() {
             line.push_str(&format!(" — {context}"));
