@@ -6,6 +6,11 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.1
+A shortcut right after a switch now acts on the new place.
+Split, close, next tab and the like wait until the pane, tab or space you switched to is there. Before, they could
+still act on the one you left.
+
 ## 0.44.0
 Every update now leaves a coloured note that says what changed.
 It stays in the tab bar until you read it: click it, or open the notifications and press r. Your own scripts can

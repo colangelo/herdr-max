@@ -827,19 +827,21 @@ fn navigation_highlight_requires_enqueued_focus_and_yields_to_new_intent() {
 #[test]
 fn directional_pane_focus_releases_an_accepted_workspace_highlight() {
     use crate::api::schema::{Method, PaneDirection, ResponseResult};
+    use crate::input::{KeybindAction, KeybindMatch};
 
-    for (key, direction) in [
-        (b'h', PaneDirection::Left),
-        (b'j', PaneDirection::Down),
-        (b'k', PaneDirection::Up),
-        (b'l', PaneDirection::Right),
+    for (action, direction) in [
+        (KeybindAction::FocusPaneLeft, PaneDirection::Left),
+        (KeybindAction::FocusPaneDown, PaneDirection::Down),
+        (KeybindAction::FocusPaneUp, PaneDirection::Up),
+        (KeybindAction::FocusPaneRight, PaneDirection::Right),
     ] {
         for rejected in [false, true] {
             let mut state = local_navigation_state(false);
             let pending_request = request_local_navigation(&mut state, 2);
             assert_local_highlight(&mut state, "ws_3");
-            preview_key(&mut state, &[0x02]);
-            let outcome = state.handle_input_bytes(&[key]);
+            // A key would wait for the switch (fork issue 720).
+            let mut outcome = ClientShellInput::default();
+            state.record_binding(KeybindMatch::Action(action), &mut outcome);
             let [ClientShellAction::Endpoint { request, .. }] = outcome.actions.as_slice() else {
                 panic!("expected a directional pane focus request");
             };

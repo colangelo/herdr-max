@@ -20,7 +20,7 @@ pub(super) struct Window {
 impl Window {
     pub(super) fn new() -> Self {
         let config: Config = toml::from_str(
-            "[ui]\nprompt_new_tab_name = false\n[keys]\nnext_tab = \"f9\"\nlast_pane = \"f8\"\nnew_tab = \"f6\"\nfocus_pane_right = \"f5\"\n[[keys.command]]\nkey = \"f7\"\ntype = \"popup\"\ncommand = \"popup-command\"\n",
+            "[ui]\nprompt_new_tab_name = false\n[keys]\nnext_tab = \"f9\"\nlast_pane = \"f8\"\nswitch_workspace = \"alt+1..9\"\nnew_tab = \"f6\"\nfocus_pane_right = \"f5\"\n[[keys.command]]\nkey = \"f7\"\ntype = \"popup\"\ncommand = \"popup-command\"\n",
         )
         .unwrap();
         let mut projected = snapshot();
@@ -124,6 +124,11 @@ impl Window {
 
     pub(super) fn press(&mut self, code: KeyCode) -> String {
         self.key(code, KeyModifiers::NONE, KeyEventKind::Press)
+    }
+
+    fn prefix(&mut self) {
+        let (b, ctrl) = (KeyCode::Char('b'), KeyModifiers::CONTROL);
+        assert_eq!(self.key(b, ctrl, KeyEventKind::Press), "");
     }
 
     pub(super) fn asks(&mut self, method: Method) {
@@ -335,27 +340,29 @@ fn a_pane_that_the_server_makes_gets_the_text() {
     assert_eq!(window.settles(), "b:ls⏎");
 }
 
+/// What the server says to a pane by direction from `a`. None: there is none on that side.
+fn went(to: Option<&str>) -> Answer {
+    let focus = serde_json::json!({
+        "changed": to.is_some(),
+        "source_pane_id": "a",
+        "focused_pane_id": to,
+        "layout": {
+            "workspace_id": "w1", "tab_id": "t1", "zoomed": false, "focused_pane_id": "a",
+            "area": {"x": 0, "y": 0, "width": 80, "height": 24}, "panes": [], "splits": [],
+        },
+    });
+    Ok(ResponseResult::PaneFocusDirection {
+        focus: serde_json::from_value(focus).unwrap(),
+    })
+}
+
 #[test]
 fn the_pane_on_one_side_gets_the_text() {
-    let answer = |to: Option<&str>| {
-        let focus = serde_json::json!({
-            "changed": to.is_some(),
-            "source_pane_id": "a",
-            "focused_pane_id": to,
-            "layout": {
-                "workspace_id": "w1", "tab_id": "t1", "zoomed": false, "focused_pane_id": "a",
-                "area": {"x": 0, "y": 0, "width": 80, "height": 24}, "panes": [], "splits": [],
-            },
-        });
-        Ok(ResponseResult::PaneFocusDirection {
-            focus: serde_json::from_value(focus).unwrap(),
-        })
-    };
     let mut window = Window::new();
     window.press(KeyCode::F(5));
     assert!(matches!(window.asked[0].1, Method::PaneFocusDirection(_)));
     assert_eq!(window.types("one\r"), "");
-    window.answers(answer(Some("b")));
+    window.answers(went(Some("b")));
     assert_eq!(window.settles(), "");
     window.data_shows("b");
     window.picture();
@@ -365,7 +372,7 @@ fn the_pane_on_one_side_gets_the_text() {
     let mut window = Window::new();
     window.press(KeyCode::F(5));
     assert_eq!(window.types("two\r"), "");
-    window.answers(answer(None));
+    window.answers(went(None));
     assert_eq!(window.settles(), "a:two⏎");
 }
 
@@ -418,6 +425,224 @@ fn a_shortcut_among_the_keys_waits_its_turn() {
     assert_eq!(window.arrives_at("c"), "");
     assert!(matches!(&window.asked[0].1, Method::TabFocus(tab) if tab.tab_id == "t1"));
     assert_eq!(window.arrives_at("a"), "a:y");
+}
+
+/// Herdr's shortcuts for a pane, a tab or a space (fork issue 720).
+#[test]
+fn a_shortcut_for_this_pane_waits_for_the_switch() {
+    let mut window = Window::new();
+    window.clicks("b");
+    window.prefix();
+    assert!(
+        window.state.mode == ClientShellMode::Prefix,
+        "shown at once"
+    );
+    window.press(KeyCode::Char('v'));
+    assert_eq!(
+        window.types("ls\r"),
+        "",
+        "for the pane that the split makes"
+    );
+    assert_eq!(window.asked.len(), 1, "the split is not asked for yet");
+    assert_eq!(window.arrives_at("b"), "");
+    let split = &window.asked[0].1;
+    assert!(
+        matches!(split, Method::PaneSplit(at) if at.target_pane_id.as_deref() == Some("b")),
+        "{split:?}"
+    );
+    assert!(window.state.mode == ClientShellMode::Terminal);
+    assert_eq!(window.notice(), None);
+
+    // The prefix key twice is one of them for the pane.
+    let mut window = Window::new();
+    window.clicks("b");
+    window.prefix();
+    window.prefix();
+    assert_eq!(window.types("x"), "");
+    assert_eq!(window.arrives_at("b"), "b:bx");
+    assert!(window.state.mode == ClientShellMode::Terminal);
+}
+
+#[test]
+fn a_shortcut_that_counts_counts_from_where_the_switch_leads() {
+    let mut window = Window::new();
+    window.press(KeyCode::F(9));
+    window.press(KeyCode::F(9));
+    assert_eq!(window.asked.len(), 1);
+    assert_eq!(window.arrives_at("c"), "");
+    assert!(matches!(&window.asked[0].1, Method::TabFocus(tab) if tab.tab_id == "t1"));
+    assert_eq!(window.arrives_at("a"), "");
+    assert_eq!(window.notice(), None);
+}
+
+#[test]
+fn a_command_of_the_person_gets_the_pane_of_the_switch() {
+    let mut window = Window::new();
+    window.clicks("b");
+    window.press(KeyCode::F(7));
+    assert_eq!(window.asked.len(), 1);
+    assert_eq!(window.arrives_at("b"), "");
+    let command = &window.asked[0].1;
+    assert!(
+        matches!(command, Method::CommandInvoke(at) if at.pane_id.as_deref() == Some("b")),
+        "{command:?}"
+    );
+}
+
+/// The key, and what it asks the server for in the space `w2`, whose only pane is `d`.
+const CLOSES: [(char, &str); 3] = [('x', "d"), ('X', "t3"), ('D', "w2")];
+
+fn closes(window: &Window) -> Vec<&str> {
+    let asked = window.asked.iter().filter_map(|(_, method)| match method {
+        Method::PaneClose(at) => Some(at.pane_id.as_str()),
+        Method::TabClose(at) => Some(at.tab_id.as_str()),
+        Method::WorkspaceClose(at) => Some(at.workspace_id.as_str()),
+        _ => None,
+    });
+    asked.collect()
+}
+
+fn goes_to_d_and_closes(key: char) -> Window {
+    let mut window = Window::new();
+    window.asks(Method::WorkspaceFocus(WorkspaceTarget {
+        workspace_id: "w2".into(),
+    }));
+    window.prefix();
+    window.press(KeyCode::Char(key));
+    assert!(window.state.overlay.is_none() && closes(&window).is_empty());
+    window
+}
+
+#[test]
+fn a_close_is_for_the_place_that_the_switch_leads_to() {
+    for (key, id) in CLOSES {
+        let mut window = goes_to_d_and_closes(key);
+        assert_eq!(window.arrives_at("d"), "");
+        let Some(ClientShellOverlay::ConfirmClose(question)) = &window.state.overlay else {
+            panic!("{key}: the question before the last pane of a space goes");
+        };
+        assert_eq!(question.workspace_id, "w2", "{key}");
+        let tab = question.tab_target.as_ref().map(|at| &*at.tab_id);
+        assert_eq!(tab, (key != 'D').then_some("t3"), "{key}");
+        assert!(closes(&window).is_empty(), "{key}");
+
+        let mut window = goes_to_d_and_closes(key);
+        window.state.config.confirm_close = false;
+        assert_eq!(window.arrives_at("d"), "");
+        assert_eq!(closes(&window), [id]);
+    }
+}
+
+#[test]
+fn a_close_goes_with_a_switch_that_fails() {
+    for (key, _) in CLOSES {
+        for late in [false, true] {
+            let mut window = goes_to_d_and_closes(key);
+            window.state.config.confirm_close = false;
+            if late {
+                assert_eq!(window.settles_after(Duration::from_millis(2100)), "");
+            } else {
+                window.refuses();
+                assert_eq!(window.settles(), "");
+            }
+            window.says_keys_not_sent();
+            assert!(closes(&window).is_empty() && window.state.overlay.is_none());
+            // The next key is no second half of the prefix key.
+            assert!(window.state.mode == ClientShellMode::Terminal);
+        }
+    }
+}
+
+#[test]
+fn a_shortcut_that_is_held_down_does_not_queue() {
+    // The press that began the switch, and one that waits for it.
+    for waits in [false, true] {
+        let mut window = Window::new();
+        if waits {
+            window.clicks("b");
+        }
+        let (f9, plain) = (KeyCode::F(9), KeyModifiers::NONE);
+        window.key(f9, plain, KeyEventKind::Press);
+        for _ in 0..300 {
+            assert_eq!(window.key(f9, plain, KeyEventKind::Repeat), "");
+        }
+        if waits {
+            assert_eq!(window.arrives_at("b"), "");
+        }
+        assert_eq!(window.asked.len(), 1, "one step");
+        // Still down when it gets there: one more.
+        assert_eq!(window.arrives_at("c"), "");
+        assert!(!window.state.switch_under_way());
+        window.key(f9, plain, KeyEventKind::Repeat);
+        assert_eq!(window.asked.len(), 1);
+        window.key(f9, plain, KeyEventKind::Release);
+        assert_eq!(window.arrives_at("a"), "");
+        assert!(window.asked.is_empty(), "the key is up");
+        assert_eq!(window.notice(), None);
+    }
+}
+
+/// After a move by the prefix key its letter alone moves again for a while (`repeat_time_ms`).
+#[test]
+fn a_move_that_waits_is_no_text_when_its_time_is_over() {
+    let mut window = Window::new();
+    window.state.config.repeat_time = Duration::from_millis(200);
+    window.prefix();
+    window.press(KeyCode::Char('h'));
+    assert_eq!(window.types("h"), "");
+    std::thread::sleep(Duration::from_millis(250));
+    window.state.tick_repeat_window(Instant::now());
+    assert_eq!(window.asked.len(), 1);
+    window.answers(went(None));
+    assert_eq!(window.settles(), "");
+    assert!(matches!(
+        &window.asked[..],
+        [(_, Method::PaneFocusDirection(_))]
+    ));
+    assert_eq!(window.notice(), None);
+
+    // Dropped with the switch: the next letter is text again.
+    assert_eq!(window.types("h"), "");
+    window.refuses();
+    assert_eq!(window.settles(), "");
+    window.says_keys_not_sent();
+    assert_eq!(window.types("h"), "a:h");
+}
+
+#[test]
+fn the_two_seconds_are_of_each_key_and_not_of_the_line() {
+    let mut window = Window::new();
+    window.press(KeyCode::F(9));
+    window.press(KeyCode::F(9));
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(window.types("x"), "");
+    // The older key goes, and the text waits for its switch.
+    assert_eq!(window.arrives_at("c"), "");
+    assert_eq!(window.settles_after(Duration::from_secs(1)), "");
+    assert_eq!(window.notice(), None);
+    assert_eq!(window.arrives_at("a"), "a:x");
+
+    // Text that waited behind a key gets no new time when that key goes.
+    window.press(KeyCode::F(9));
+    window.press(KeyCode::F(9));
+    assert_eq!(window.types("x"), "");
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(window.arrives_at("c"), "");
+    assert_eq!(window.notice(), None);
+    assert_eq!(window.settles_after(Duration::from_secs(1)), "");
+    window.says_keys_not_sent();
+    assert_eq!(window.arrives_at("a"), "");
+}
+
+#[test]
+fn a_jump_to_a_fixed_place_takes_the_place_of_the_switch() {
+    let mut window = Window::new();
+    window.clicks("b");
+    window.key(KeyCode::Char('2'), KeyModifiers::ALT, KeyEventKind::Press);
+    assert_eq!(window.asked.len(), 2, "at once");
+    assert_eq!(window.types("x"), "");
+    assert_eq!(window.arrives_at("b"), "");
+    assert_eq!(window.arrives_at("d"), "d:x");
 }
 
 #[test]

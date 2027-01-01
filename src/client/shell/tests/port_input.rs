@@ -253,6 +253,7 @@ fn repeat_window_keeps_moving_within_the_window_and_restarts_it() {
     assert!(is_focus_move(&prefix_then(&mut state, 'l')));
     assert!(state.repeat_window_open());
     for ch in ['l', 'h', 'j'] {
+        move_is_over(&mut state);
         let outcome = press(&mut state, KeyCode::Char(ch), KeyModifiers::empty());
         assert!(is_focus_move(&outcome), "{ch} repeats the move");
         assert!(state.repeat_window_open());

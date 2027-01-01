@@ -1,4 +1,5 @@
-//! Keys typed while a switch is under way (fork issue 682), also to another machine (666).
+//! Keys typed while a switch is under way (fork issue 682), also to another machine (666),
+//! and shortcuts for the place it leads to (720).
 //!
 //! A window knows which pane has the focus from the last data of the server. Between a
 //! switch and the data that shows it, a key would carry the address of the pane the person
@@ -15,7 +16,7 @@ use crossterm::event::KeyEventKind;
 use super::input::LOCAL_INPUT_SOURCE;
 use super::*;
 use crate::api::schema::{Method, ResponseResult};
-use crate::input::{InputLease, InputLeaseKey, TerminalKey};
+use crate::input::{InputLease, InputLeaseKey, KeybindAction, KeybindMatch, TerminalKey};
 use crate::raw_input::RawInputEvent;
 
 /// An Enter that arrives later than this would surprise.
@@ -78,9 +79,9 @@ struct Switch {
 pub(super) struct SwitchHold {
     under_way: Option<Switch>,
     refused: Option<String>,
-    held: VecDeque<RawInputEvent>,
+    /// Each with the time it was typed.
+    held: VecDeque<(Instant, RawInputEvent)>,
     bytes: usize,
-    since: Option<Instant>,
     /// Something typed during this switch was dropped. What follows belongs to it: a text
     /// must not arrive without its start.
     dropping: bool,
@@ -92,7 +93,6 @@ pub(super) struct SwitchHold {
 impl SwitchHold {
     fn forget(&mut self) -> usize {
         self.bytes = 0;
-        self.since = None;
         std::mem::take(&mut self.held).len()
     }
 }
@@ -397,10 +397,8 @@ impl ClientShellState {
         let mut outcomes = Vec::new();
         match progress {
             Progress::Waiting => {
-                let since = self.switch_hold.since;
-                if since
-                    .is_some_and(|since| now.saturating_duration_since(since) >= HELD_FOR_AT_MOST)
-                {
+                let oldest = self.switch_hold.held.front().map(|(at, _)| *at);
+                if oldest.is_some_and(|at| now.saturating_duration_since(at) >= HELD_FOR_AT_MOST) {
                     self.drop_held_keys("It took too long to get there.");
                 }
             }
@@ -436,13 +434,12 @@ impl ClientShellState {
     /// One outcome per event: in an outcome the window sends requests to the server before
     /// keys, so a text and the switch after it must not share one.
     fn replay_held_keys(&mut self) -> Vec<ClientShellInput> {
-        let since = self.switch_hold.since;
         let mut events = std::mem::take(&mut self.switch_hold.held);
         self.switch_hold.forget();
         self.switch_hold.replaying = true;
         let mut outcomes = Vec::new();
         while !self.switch_under_way() {
-            let Some(event) = events.pop_front() else {
+            let Some((_, event)) = events.pop_front() else {
                 break;
             };
             outcomes.push(match event {
@@ -459,15 +456,16 @@ impl ClientShellState {
         self.switch_hold.replaying = false;
         // One of them was a switch of its own: the rest waits for that one.
         if !events.is_empty() {
-            self.switch_hold.bytes = events.iter().map(event_bytes).sum();
+            self.switch_hold.bytes = events.iter().map(|(_, event)| event_bytes(event)).sum();
             self.switch_hold.held = events;
-            self.switch_hold.since = since;
+            self.keep_repeat_window(HELD_FOR_AT_MOST);
         }
         outcomes
     }
 
     /// Whether `key` waits for the switch before anything looks at it. A key that Herdr uses
-    /// itself does not, until something is held: then it waits behind it.
+    /// itself does when it is for the place that the switch leads to, or when something is
+    /// held: then it waits behind it.
     pub(super) fn switch_takes_key(&self, key: &TerminalKey) -> bool {
         let hold = &self.switch_hold;
         if hold.under_way.is_none() || matches!(key.code, KeyCode::Modifier(_)) {
@@ -479,7 +477,7 @@ impl ClientShellState {
         if key.kind == KeyEventKind::Release || still_down {
             // Of a key pressed before the switch, or the one that began it: the release ends
             // what that key began, at once, and its repeats are no typing.
-            return hold.held.iter().any(|event| {
+            return hold.held.iter().any(|(_, event)| {
                 matches!(event, RawInputEvent::Key(press)
                     if press.kind != KeyEventKind::Release && is_release_of(key, press))
             });
@@ -494,6 +492,37 @@ impl ClientShellState {
         let prefix = self.config.keybinds.matches_prefix(key);
         (self.mode == ClientShellMode::Copy && !prefix)
             || (self.popup_pending && self.popup_terminal_id.is_none())
+            || self.is_for_this_place(key)
+    }
+
+    /// Whether `key` is a shortcut for the pane, tab or space with the focus. After the prefix
+    /// key it waits with the prefix mode still on, which then reads it.
+    fn is_for_this_place(&self, key: &TerminalKey) -> bool {
+        let keybinds = &self.config.keybinds;
+        let binding = match self.mode {
+            _ if self.overlay.is_some() || self.popup_input_target().is_some() => None,
+            ClientShellMode::Terminal if self.is_repeat_move(key) => return true,
+            ClientShellMode::Terminal => {
+                crate::input::resolve_direct_binding(&keybinds.keybinds, key)
+            }
+            // Twice the prefix key is for the pane.
+            ClientShellMode::Prefix if keybinds.matches_prefix(key) => return true,
+            ClientShellMode::Prefix => {
+                crate::input::resolve_prefix_binding(&keybinds.keybinds, key)
+            }
+            _ => None,
+        };
+        match binding {
+            Some(KeybindMatch::Action(action)) => acts_on_this_place(action),
+            Some(KeybindMatch::Command(_)) => true,
+            None => false,
+        }
+    }
+
+    /// A shortcut that is held down goes on at the speed of the switches: what it repeats
+    /// during one is no wish of its own, and would run on after the key is up.
+    pub(super) fn switch_skips_repeat(&self, key: &TerminalKey) -> bool {
+        key.kind == KeyEventKind::Repeat && self.switch_under_way() && self.is_for_this_place(key)
     }
 
     pub(super) fn switch_takes_text(&self) -> bool {
@@ -521,9 +550,9 @@ impl ClientShellState {
         let bytes = event_bytes(&event);
         let fits = hold.held.len() < MAX_HELD_EVENTS && hold.bytes + bytes <= MAX_HELD_BYTES;
         if fits && !hold.dropping {
-            hold.since.get_or_insert_with(Instant::now);
             hold.bytes += bytes;
-            hold.held.push_back(event);
+            hold.held.push_back((Instant::now(), event));
+            self.keep_repeat_window(HELD_FOR_AT_MOST);
             return;
         }
         let reason = if fits {
@@ -531,7 +560,7 @@ impl ClientShellState {
         } else {
             "It was too much to keep."
         };
-        hold.held.push_back(event);
+        hold.held.push_back((Instant::now(), event));
         outcome.repaint |= self.drop_held_keys(reason);
     }
 
@@ -543,6 +572,12 @@ impl ClientShellState {
         }
         self.switch_hold.dropping = true;
         self.switch_hold.unsaid = true;
+        self.repeat_until = None;
+        if self.mode == ClientShellMode::Prefix {
+            // The key after the prefix key is gone: the next one is no second half of it.
+            self.mode = self.mode_after_prefix();
+            self.reconcile_input_source();
+        }
         tracing::warn!(dropped, reason, "input typed during a switch was dropped");
         let shown = self.push_endpoint_notice(
             ClientEndpointNoticeKind::Rejected,
@@ -557,6 +592,46 @@ impl ClientShellState {
             }
         }
         true
+    }
+}
+
+/// Whether `action` works on the pane, tab or space with the focus, or counts from it. The
+/// others work at once during a switch: a jump to a fixed place takes the place of the switch.
+/// There is no default on purpose, so that a new action gets its answer here.
+fn acts_on_this_place(action: KeybindAction) -> bool {
+    use KeybindAction::*;
+    match action {
+        NewWorkspace | NewWorktree | OpenWorktree | RemoveWorktree | RenameWorkspace
+        | TogglePinWorkspace | WorkspaceAppearance | CloseWorkspace | TogglePinAgent
+        | PreviousWorkspace | NextWorkspace | PreviousAgent | NextAgent => true,
+        NewTab | RenameTab | SwitchTab(_) | PreviousTab | NextTab | MoveTabPrevious
+        | MoveTabNext | CloseTab => true,
+        RenamePane | BreakPane | MovePaneToTab | MovePaneNextTab | MovePanePrevTab
+        | FocusPaneLeft | FocusPaneDown | FocusPaneUp | FocusPaneRight | SwapPaneLeft
+        | SwapPaneDown | SwapPaneUp | SwapPaneRight | SplitVertical | SplitHorizontal
+        | ClosePane | RespawnPane | OpenPaneTodos | AddPaneTodo | EditScrollback | ClearPane
+        | ClearScrollback | BalancePanes | NextLayout | ToggleSyncPanes | RedrawPanes
+        | TogglePaneSync | Zoom | EnterResizeMode | ResizePaneLeft | ResizePaneDown
+        | ResizePaneUp | ResizePaneRight | CyclePaneNext | CyclePanePrevious | LastPane
+        | DisplayPanes | InfoMode => true,
+        CopyMode | CopyModePageUp | CopyModeHalfPageUp | CopyModeLineUp | CopyModePageDown
+        | CopyModeHalfPageDown | CopyModeLineDown | ScrollToLastAnswer | ScrollToBottom => true,
+        SwitchWorkspace(_) | FocusAgent(_) | SwitchSuperspace(_) | SwitchSuperspaceAll
+        | PreviousSuperspace | NextSuperspace | PeekWorkspaceZero => false,
+        SuperspacePicker
+        | AddMachine
+        | AddSuperspace
+        | WorkspacePicker
+        | OpenTodoBoard
+        | OpenWorkPanel
+        | CommandPalette
+        | SidebarSearch
+        | OpenNavigator
+        | Help
+        | Settings
+        | OpenNotificationTarget
+        | OpenNotificationCenter => false,
+        MarkAllRead | ToggleIdleAgents | ToggleSidebar | ReloadConfig | Detach => false,
     }
 }
 

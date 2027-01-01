@@ -407,6 +407,9 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         outcome.repaint |= self.clear_link_hover();
+        if self.switch_skips_repeat(&key) {
+            return;
+        }
         if self.switch_takes_key(&key) {
             self.hold_for_switch(RawInputEvent::Key(key), outcome);
             return;
@@ -736,6 +739,17 @@ impl ClientShellState {
         true
     }
 
+    pub(super) fn mode_after_prefix(&self) -> ClientShellMode {
+        let copies = self.copy_mode.as_ref().is_some_and(|copy_mode| {
+            self.focused_pane_id().as_deref() == Some(copy_mode.pane_id.as_str())
+        });
+        if copies {
+            ClientShellMode::Copy
+        } else {
+            ClientShellMode::Terminal
+        }
+    }
+
     fn route_key_press(
         &mut self,
         key: &crate::input::TerminalKey,
@@ -830,13 +844,7 @@ impl ClientShellState {
                 self.focused_pane_id().map(ClientInputTarget::Pane)
             }
             ClientShellMode::Prefix => {
-                let return_mode = if self.copy_mode.as_ref().is_some_and(|copy_mode| {
-                    self.focused_pane_id().as_deref() == Some(copy_mode.pane_id.as_str())
-                }) {
-                    ClientShellMode::Copy
-                } else {
-                    ClientShellMode::Terminal
-                };
+                let return_mode = self.mode_after_prefix();
                 if self.config.keybinds.matches_prefix(key) {
                     self.mode = return_mode;
                     outcome.repaint = true;
@@ -1394,7 +1402,7 @@ impl ClientShellState {
             .or_else(|| self.input_leases.remove_sole_text_press(LOCAL_INPUT_SOURCE))
     }
 
-    fn popup_input_target(&self) -> Option<ClientInputTarget> {
+    pub(super) fn popup_input_target(&self) -> Option<ClientInputTarget> {
         self.popup_terminal_id
             .as_ref()
             .map(|terminal_id| ClientInputTarget::Popup(terminal_id.clone()))

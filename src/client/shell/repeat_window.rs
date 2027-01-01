@@ -41,6 +41,27 @@ impl ClientShellState {
         }
     }
 
+    /// A key that waits for a switch is for the window that is open now: it stays open for
+    /// as long as the key can wait. Else the key would reach the pane as text.
+    pub(super) fn keep_repeat_window(&mut self, wait: std::time::Duration) {
+        let now = std::time::Instant::now();
+        if let Some(deadline) = self.repeat_until.as_mut().filter(|at| now < **at) {
+            *deadline = (*deadline).max(now + wait + self.config.repeat_time);
+        }
+    }
+
+    /// Whether `key` moves the pane again in the open window.
+    pub(super) fn is_repeat_move(&self, key: &crate::input::TerminalKey) -> bool {
+        let open = self
+            .repeat_until
+            .is_some_and(|deadline| std::time::Instant::now() < deadline);
+        open && !self.config.repeat_time.is_zero()
+            && matches!(
+                crate::input::resolve_prefix_binding(&self.config.keybinds.keybinds, key),
+                Some(crate::input::KeybindMatch::Action(action)) if repeatable(action)
+            )
+    }
+
     /// In terminal mode with the window open: a pane-move key moves again and
     /// restarts the window (true, key consumed). Any other key ends the window
     /// and is left for normal routing (false).
