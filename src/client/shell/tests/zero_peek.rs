@@ -279,7 +279,7 @@ fn text_during_the_hold_goes_to_the_space_that_was_asked_for() {
         picture.surface_revision = state.pane_surface.as_ref().unwrap().surface_revision + 1;
         picture.panes[0].pane_id = pane.into();
         state.set_pane_surface(picture);
-        let outcomes = state.settle_switch(Instant::now());
+        let outcomes = state.settle_switch(MachineChange::Over, Instant::now());
         outcomes.iter().flat_map(panes).collect()
     }
     let mut state = three_spaces(TabBarStyleConfig::Coins, true);

@@ -233,7 +233,7 @@ fn prefix_then(state: &mut ClientShellState, ch: char) -> ClientShellInput {
 fn move_is_over(state: &mut ClientShellState) {
     let asked = state.pending_requests.keys().next().unwrap().clone();
     state.cancel_endpoint_request(&asked);
-    state.settle_switch(std::time::Instant::now());
+    state.settle_switch(MachineChange::Over, std::time::Instant::now());
 }
 
 #[test]

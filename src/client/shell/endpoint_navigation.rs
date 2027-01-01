@@ -1,3 +1,4 @@
+use super::switch_hold::{place_target, SwitchTarget};
 use super::*;
 
 impl ClientShellState {
@@ -80,15 +81,13 @@ impl ClientShellState {
                 self.collapsed_endpoints.insert(endpoint_id.clone());
             }
             outcome.repaint = true;
-            if !collapse_toggle && endpoint_id.is_local() {
+            if !collapse_toggle && (endpoint_id.is_local() || self.leaves_this_machine()) {
                 self.activate_endpoint(endpoint_id, outcome);
             }
         } else if endpoint_id.is_local() || self.endpoint_is_online(&endpoint_id) {
-            outcome.actions.push(ClientShellAction::ActivateEndpoint {
-                endpoint_id,
-                target: None,
-            });
+            self.go_to_machine(endpoint_id, None, outcome);
         } else {
+            self.refuse_switch(&endpoint_id, SwitchTarget::Machine);
             self.select_unready_machine(&endpoint_id, outcome);
         }
         true
@@ -284,16 +283,15 @@ impl ClientShellState {
         self.pending_agent_reveal = None;
         let online = self.endpoint_is_online(&endpoint_id);
         if !online && !endpoint_id.is_local() {
+            self.refuse_switch(&endpoint_id, SwitchTarget::Machine);
             self.select_unready_machine(&endpoint_id, outcome);
             return false;
         }
         if (endpoint_id.is_local() && (self.multi_endpoint_active() || !online))
             || endpoint_id != self.active_endpoint_id
+            || self.leaves_this_machine()
         {
-            outcome.actions.push(ClientShellAction::ActivateEndpoint {
-                endpoint_id,
-                target: None,
-            });
+            self.go_to_machine(endpoint_id, None, outcome);
         }
         true
     }
@@ -312,13 +310,15 @@ impl ClientShellState {
         self.pending_agent_reveal = None;
         let online = self.endpoint_is_online(&endpoint_id);
         if !online && !endpoint_id.is_local() {
+            self.refuse_switch(&endpoint_id, place_target(&target));
             self.select_unready_machine(&endpoint_id, outcome);
             return false;
         }
-        // Local can still be displayed while a remote activation is pending.
+        // A machine can still be displayed while the activation of another one is pending.
         // Route explicit selections through the runtime so they can cancel that handoff.
         if endpoint_id == self.active_endpoint_id
             && !(endpoint_id.is_local() && (self.multi_endpoint_active() || !online))
+            && !self.leaves_this_machine()
         {
             let method = match target {
                 ClientEndpointFocusTarget::Workspace(workspace_id) => {
@@ -343,13 +343,7 @@ impl ClientShellState {
             };
             self.push_endpoint_method(method, outcome);
         } else {
-            if endpoint_id == self.active_endpoint_id {
-                self.begin_switch(super::switch_hold::place_target(&target), None);
-            }
-            outcome.actions.push(ClientShellAction::ActivateEndpoint {
-                endpoint_id,
-                target: Some(target),
-            });
+            self.go_to_machine(endpoint_id, Some(target), outcome);
         }
         true
     }

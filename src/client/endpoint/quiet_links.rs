@@ -146,6 +146,10 @@ impl QuietLinks {
         self.activation = intent;
     }
 
+    pub(crate) fn holds_activation(&self) -> bool {
+        self.activation.is_some()
+    }
+
     /// The target of the activation held for `endpoint_id`, taken once its link is back.
     pub(crate) fn take_activation_target(
         &mut self,

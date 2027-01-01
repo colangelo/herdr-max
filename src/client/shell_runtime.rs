@@ -918,6 +918,24 @@ pub(super) fn switch_under_way(state: &ClientState) -> bool {
     (state.shell.as_ref()).is_some_and(|shell| shell.switch_under_way())
 }
 
+/// How far this loop is with the machine on screen. Its own switch can also wait for the link
+/// of a machine that sleeps, or for Local to come back.
+fn machine_change(
+    state: &ClientState,
+    endpoints: &endpoint::EndpointRegistry,
+    running: bool,
+) -> shell::MachineChange {
+    let waits = state.deferred_local_activation.is_some() || state.quiet_links.holds_activation();
+    let by_the_loop = (state.shell.as_ref()).is_some_and(|shell| shell.switch_goes_by_the_loop());
+    if running || (waits && by_the_loop) {
+        shell::MachineChange::UnderWay
+    } else if active_endpoint_is_online(state, endpoints) {
+        shell::MachineChange::Over
+    } else {
+        shell::MachineChange::Offline
+    }
+}
+
 /// Lets the keys typed during a switch go on, or drops them (fork issue 682). True when one
 /// of them ends this client.
 pub(super) fn settle_switch(
@@ -929,13 +947,24 @@ pub(super) fn settle_switch(
     scheduled_activation: &mut Option<ClientLoopEvent>,
     now: std::time::Instant,
 ) -> Result<bool, ClientError> {
+    if !switch_under_way(state) {
+        return Ok(false);
+    }
+    let running = pending_activation.is_some() || scheduled_activation.is_some();
+    let change = machine_change(state, endpoints, running);
     let Some(shell) = state.shell.as_mut() else {
         return Ok(false);
     };
-    for outcome in shell.settle_switch(now) {
+    for outcome in shell.settle_switch(change, now) {
         let (cols, rows) = state.reported_size;
         let shell = state.shell.as_mut().filter(|_| outcome.repaint);
-        let frame = shell.and_then(|shell| shell.compose(cols, rows));
+        let mut frame = shell.and_then(|shell| shell.compose(cols, rows));
+        if pending_activation.is_some() {
+            // "Keys not sent" shows at once, over the last picture of the frozen screen.
+            if let Some(frame) = frame.take() {
+                state.present_frozen_chrome(frame);
+            }
+        }
         if finish_client_shell_input(
             state,
             outcome,

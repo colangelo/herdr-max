@@ -77,6 +77,7 @@ mod stopped;
 mod superspaces;
 mod surface_patch;
 mod switch_hold;
+pub(crate) use switch_hold::MachineChange;
 mod text_editor;
 mod todo_board;
 mod todo_edit;

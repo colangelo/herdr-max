@@ -12,13 +12,13 @@ const POPUP: &str = "terminal-popup";
 
 /// Panes `a` and `b` in the tab `t1`, `c` in `t2`, `d` in the space `w2`; `a` is shown.
 /// F9 is the next tab, F7 a popup command.
-struct Window {
-    state: ClientShellState,
-    asked: Vec<(String, Method)>,
+pub(super) struct Window {
+    pub(super) state: ClientShellState,
+    pub(super) asked: Vec<(String, Method)>,
 }
 
 impl Window {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let config: Config = toml::from_str(
             "[ui]\nprompt_new_tab_name = false\n[keys]\nnext_tab = \"f9\"\nlast_pane = \"f8\"\nnew_tab = \"f6\"\nfocus_pane_right = \"f5\"\n[[keys.command]]\nkey = \"f7\"\ntype = \"popup\"\ncommand = \"popup-command\"\n",
         )
@@ -72,7 +72,7 @@ impl Window {
     }
 
     /// What `outcome` sends to panes, as `pane:text`, after noting what it asks.
-    fn take(&mut self, outcome: ClientShellInput) -> String {
+    pub(super) fn take(&mut self, outcome: ClientShellInput) -> String {
         for action in outcome.actions {
             if let ClientShellAction::Endpoint { request, .. } = action {
                 self.asked.push((request.id, request.method));
@@ -94,39 +94,52 @@ impl Window {
                 _ => sent.push((to, text)),
             }
         }
-        let sent = sent.iter().map(|(to, text)| format!("{to}:{text}"));
+        // The same pane id means another pane on another machine.
+        let machine = if self.state.active_endpoint_id.is_local() {
+            ""
+        } else {
+            "far/"
+        };
+        let sent = sent
+            .iter()
+            .map(|(to, text)| format!("{machine}{to}:{text}"));
         sent.collect::<Vec<_>>().join(" ")
     }
 
-    fn types(&mut self, bytes: &str) -> String {
+    pub(super) fn types(&mut self, bytes: &str) -> String {
         let outcome = self.state.handle_input_bytes(bytes.as_bytes());
         self.take(outcome)
     }
 
-    fn key(&mut self, code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> String {
+    pub(super) fn key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        kind: KeyEventKind,
+    ) -> String {
         let key = TerminalKey::new(code, modifiers).with_kind(kind);
         let outcome = self.state.handle_raw_events(vec![RawInputEvent::Key(key)]);
         self.take(outcome)
     }
 
-    fn press(&mut self, code: KeyCode) -> String {
+    pub(super) fn press(&mut self, code: KeyCode) -> String {
         self.key(code, KeyModifiers::NONE, KeyEventKind::Press)
     }
 
-    fn asks(&mut self, method: Method) {
+    pub(super) fn asks(&mut self, method: Method) {
         let mut outcome = ClientShellInput::default();
         self.state.push_endpoint_method(method, &mut outcome);
         self.take(outcome);
     }
 
-    fn clicks(&mut self, pane_id: &str) {
+    pub(super) fn clicks(&mut self, pane_id: &str) {
         self.asks(Method::PaneFocus(PaneTarget {
             pane_id: pane_id.into(),
         }));
     }
 
     /// The server's answer to the oldest request that has none.
-    fn answers(&mut self, answer: Answer) {
+    pub(super) fn answers(&mut self, answer: Answer) {
         let (id, _) = self.asked.remove(0);
         let (_, actions) = self.state.handle_endpoint_result("boot-1", &id, answer);
         self.take(ClientShellInput {
@@ -135,18 +148,18 @@ impl Window {
         });
     }
 
-    fn says_yes(&mut self) {
+    pub(super) fn says_yes(&mut self) {
         self.answers(Ok(ResponseResult::Ok {}));
     }
 
-    fn refuses(&mut self) {
+    pub(super) fn refuses(&mut self) {
         self.answers(Err(ClientShellEndpointError {
             code: Some("pane_not_found".into()),
             message: "pane not found".into(),
         }));
     }
 
-    fn data_shows(&mut self, pane_id: &str) {
+    pub(super) fn data_shows(&mut self, pane_id: &str) {
         let mut projected = self.state.snapshot.as_deref().unwrap().clone();
         let (_, tab, space) = PLACES.into_iter().find(|at| at.0 == pane_id).unwrap();
         projected.revision += 1;
@@ -166,11 +179,11 @@ impl Window {
     }
 
     /// The picture that belongs to the last data.
-    fn picture(&mut self) {
+    pub(super) fn picture(&mut self) {
         self.picture_with(surface());
     }
 
-    fn picture_with(&mut self, mut surface: PaneSurfaceFrame) {
+    pub(super) fn picture_with(&mut self, mut surface: PaneSurfaceFrame) {
         let data = self.state.snapshot.as_deref().unwrap();
         surface.projection_revision = data.revision;
         surface.surface_revision = self
@@ -182,19 +195,23 @@ impl Window {
         self.state.set_pane_surface(surface);
     }
 
-    fn arrives_at(&mut self, pane_id: &str) -> String {
+    pub(super) fn arrives_at(&mut self, pane_id: &str) -> String {
         self.says_yes();
         self.data_shows(pane_id);
         self.picture();
         self.settles()
     }
 
-    fn settles(&mut self) -> String {
+    pub(super) fn settles(&mut self) -> String {
         self.settles_after(Duration::ZERO)
     }
 
-    fn settles_after(&mut self, later: Duration) -> String {
-        let outcomes = self.state.settle_switch(Instant::now() + later);
+    pub(super) fn settles_after(&mut self, later: Duration) -> String {
+        self.settles_while(MachineChange::Over, later)
+    }
+
+    pub(super) fn settles_while(&mut self, change: MachineChange, later: Duration) -> String {
+        let outcomes = self.state.settle_switch(change, Instant::now() + later);
         let sent = outcomes.into_iter().map(|outcome| self.take(outcome));
         let mut sent = sent.filter(|sent| !sent.is_empty()).collect::<Vec<_>>();
         // Neighbours for one pane read as one text.
@@ -210,18 +227,18 @@ impl Window {
     }
 
     /// The title and the words of the notice on screen, which goes away.
-    fn notice(&mut self) -> Option<String> {
+    pub(super) fn notice(&mut self) -> Option<String> {
         let notice = self.state.visible_endpoint_notice.take()?;
         Some(format!("{}: {}", notice.title, notice.body))
     }
 
-    fn says_keys_not_sent(&mut self) {
+    pub(super) fn says_keys_not_sent(&mut self) {
         let notice = self.notice().expect("a notice");
         assert!(notice.starts_with("Keys not sent: "), "{notice}");
     }
 }
 
-const PLACES: [(&str, &str, &str); 4] = [
+pub(super) const PLACES: [(&str, &str, &str); 4] = [
     ("a", "t1", "w1"),
     ("b", "t1", "w1"),
     ("c", "t2", "w1"),
@@ -495,20 +512,6 @@ fn a_request_that_ends_frees_the_window() {
         window.says_keys_not_sent();
         assert!(!window.state.switch_under_way(), "{end}");
     }
-}
-
-#[test]
-fn a_switch_that_the_server_is_never_asked_for_frees_the_window_too() {
-    let mut window = Window::new();
-    let b = crate::client::shell::switch_hold::SwitchTarget::Pane("b".into());
-    window.state.begin_switch(b, None);
-    assert_eq!(window.types("x"), "");
-    assert_eq!(window.settles_after(Duration::from_secs(1)), "");
-    assert!(window.state.switch_under_way());
-    assert_eq!(window.settles_after(Duration::from_millis(2100)), "");
-    window.says_keys_not_sent();
-    assert!(!window.state.switch_under_way());
-    assert_eq!(window.types("y"), "a:y");
 }
 
 #[test]

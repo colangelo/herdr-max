@@ -572,7 +572,7 @@ fn popup_command_blocks_underlying_input_until_surface_or_error() {
     );
     assert!(repaint);
     assert!(!state.popup_pending);
-    state.settle_switch(std::time::Instant::now());
+    state.settle_switch(MachineChange::Over, std::time::Instant::now());
     assert!(matches!(
         &state.handle_input_bytes(b"p").requests[..],
         [ClientMessage::ClientShellPaneInput { .. }]
@@ -683,7 +683,7 @@ fn a_held_popup_key_opens_once_and_a_new_press_closes() {
         let yes = Ok(crate::api::schema::ResponseResult::Ok {});
         state.handle_endpoint_result("boot-1", &id, yes);
     }
-    state.settle_switch(std::time::Instant::now());
+    state.settle_switch(MachineChange::Over, std::time::Instant::now());
     assert!(matches!(
         &state.handle_input_bytes(b"p").requests[..],
         [ClientMessage::ClientShellPaneInput { .. }]

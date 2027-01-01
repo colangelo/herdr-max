@@ -608,7 +608,8 @@ impl ClientShellState {
             view,
         });
         if let Some(target) = switch.or(popup) {
-            self.begin_switch(target, Some(&request_id));
+            let endpoint_id = self.active_endpoint_id.clone();
+            self.begin_switch(&endpoint_id, target, Some(&request_id));
         }
         true
     }

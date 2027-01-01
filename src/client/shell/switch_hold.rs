@@ -1,4 +1,4 @@
-//! Keys typed while a switch is under way (fork issue 682).
+//! Keys typed while a switch is under way (fork issue 682), also to another machine (666).
 //!
 //! A window knows which pane has the focus from the last data of the server. Between a
 //! switch and the data that shows it, a key would carry the address of the pane the person
@@ -21,6 +21,7 @@ use crate::raw_input::RawInputEvent;
 /// An Enter that arrives later than this would surprise.
 const HELD_FOR_AT_MOST: Duration = Duration::from_secs(2);
 const MAX_HELD_EVENTS: usize = 256;
+const OFFLINE: &str = "The machine is not connected.";
 /// The server takes no more in one message.
 const MAX_HELD_BYTES: usize = 1024 * 1024;
 
@@ -34,14 +35,38 @@ pub(super) enum SwitchTarget {
     NamedByAnswer,
     /// Another popup than this one, or none.
     PopupOtherThan(Option<String>),
+    /// Whatever has the focus on that machine.
+    Machine,
+}
+
+/// How far the window's loop is with the machine on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MachineChange {
+    /// None runs, and the machine on screen takes input.
+    Over,
+    UnderWay,
+    /// None runs, and the machine on screen takes no input.
+    Offline,
+}
+
+/// The program that the keys are for. Pane ids are only good on their own machine.
+#[derive(PartialEq, Eq)]
+struct Address {
+    boot_id: String,
+    pane_id: String,
+    terminal_id: Option<String>,
 }
 
 struct Switch {
-    /// None until the window's loop asks the server: with a second machine in the list, a
-    /// click on a place of this one goes through the loop.
+    endpoint_id: ClientEndpointId,
+    /// None while the window's loop goes there: to another machine, or to a place of this
+    /// one when there is a second machine in the list. The loop may still ask this one.
     request_id: Option<String>,
-    started: Instant,
     target: SwitchTarget,
+    /// The loop was on its way to another machine when this one, on screen, was asked for.
+    turned_back: bool,
+    /// What the loop's first picture of the target has the focus on.
+    address: Option<Address>,
     /// When the server said yes to this very request. Until then the data can show the
     /// target from before, or on its way to somewhere else.
     answered: Option<Instant>,
@@ -59,6 +84,8 @@ pub(super) struct SwitchHold {
     /// Something typed during this switch was dropped. What follows belongs to it: a text
     /// must not arrive without its start.
     dropping: bool,
+    /// The notice of a drop is not on screen yet.
+    unsaid: bool,
     replaying: bool,
 }
 
@@ -136,14 +163,62 @@ impl ClientShellState {
         self.switch_hold.under_way.is_some()
     }
 
+    /// Whether the switch under way is one that the window's loop makes, and has not asked
+    /// the machine on screen for.
+    pub(crate) fn switch_goes_by_the_loop(&self) -> bool {
+        let switch = self.switch_hold.under_way.as_ref();
+        switch.is_some_and(|switch| switch.request_id.is_none())
+    }
+
+    /// Whether the window's loop is leaving the machine on screen, or turning back to it. A
+    /// place on it is for the loop then: as a request it would not stop the loop.
+    pub(super) fn leaves_this_machine(&self) -> bool {
+        let switch = self.switch_hold.under_way.as_ref();
+        switch.is_some_and(|switch| {
+            switch.request_id.is_none()
+                && (switch.turned_back || switch.endpoint_id != self.active_endpoint_id)
+        })
+    }
+
     // ---- the switch
+
+    /// The window's loop goes to `endpoint_id`, and to `target` on it.
+    pub(super) fn go_to_machine(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        target: Option<ClientEndpointFocusTarget>,
+        outcome: &mut ClientShellInput,
+    ) {
+        let place = target.as_ref().map_or(SwitchTarget::Machine, place_target);
+        self.begin_switch(&endpoint_id, place, None);
+        outcome.actions.push(ClientShellAction::ActivateEndpoint {
+            endpoint_id,
+            target,
+        });
+    }
+
+    /// The window cannot go to `endpoint_id` now: what comes with the click that asked for
+    /// it is not for the pane on screen.
+    pub(super) fn refuse_switch(&mut self, endpoint_id: &ClientEndpointId, target: SwitchTarget) {
+        self.begin_switch(endpoint_id, target, None);
+        if self.switch_under_way() {
+            let label = self.endpoint_label(endpoint_id).to_owned();
+            self.switch_hold.refused = Some(format!("{label} is not ready."));
+        }
+    }
 
     /// `request_id` asks the server for `target`; without one the window's loop will ask. A
     /// second click on the same target is the same switch; another target takes its place,
     /// and what was typed for the first is gone.
-    pub(super) fn begin_switch(&mut self, target: SwitchTarget, request_id: Option<&str>) {
+    pub(super) fn begin_switch(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        target: SwitchTarget,
+        request_id: Option<&str>,
+    ) {
         let under_way = self.switch_hold.under_way.as_mut();
-        let same = under_way.filter(|switch| switch.target == target);
+        let same = under_way
+            .filter(|switch| switch.target == target && switch.endpoint_id == *endpoint_id);
         if let Some(switch) = same.filter(|_| target != SwitchTarget::NamedByAnswer) {
             if switch.request_id.is_none() {
                 switch.request_id = request_id.map(str::to_owned);
@@ -151,18 +226,22 @@ impl ClientShellState {
             return;
         }
         // The data can only be trusted to show where the focus is when nothing moves it.
-        if !self.switch_under_way() && self.has_focus(&target) {
+        let here = *endpoint_id == self.active_endpoint_id;
+        if here && !self.switch_under_way() && self.has_focus(&target) {
             return;
         }
         if !self.switch_hold.replaying {
             self.drop_held_keys("You went somewhere else before they could be sent.");
         }
+        let turned_back = here && request_id.is_none() && self.leaves_this_machine();
         self.switch_hold.dropping = false;
         self.switch_hold.refused = None;
         self.switch_hold.under_way = Some(Switch {
+            endpoint_id: endpoint_id.clone(),
             request_id: request_id.map(str::to_owned),
-            started: Instant::now(),
             target,
+            turned_back,
+            address: None,
             answered: None,
         });
     }
@@ -205,6 +284,7 @@ impl ClientShellState {
             SwitchTarget::Pane(id) => snapshot.focused_pane_id.as_ref() == Some(id),
             SwitchTarget::NamedByAnswer => false,
             SwitchTarget::PopupOtherThan(before) => self.popup_terminal_id != *before,
+            SwitchTarget::Machine => snapshot.focused_pane_id.is_some(),
         }
     }
 
@@ -220,16 +300,63 @@ impl ClientShellState {
             && (surface.panes.iter()).any(|pane| pane.focused && focused == Some(&*pane.pane_id))
     }
 
-    fn switch_progress(&self, switch: &Switch, now: Instant) -> Progress {
+    fn address_on_screen(&self) -> Option<Address> {
+        let snapshot = self.snapshot.as_deref()?;
+        let pane_id = snapshot.focused_pane_id.clone()?;
+        let there = self.endpoint_input_target(&self.active_endpoint_id);
+        Some(Address {
+            boot_id: snapshot.boot_id.clone(),
+            terminal_id: there
+                .and_then(|there| there.pane_terminals)
+                .and_then(|mut terminals| terminals.remove(&pane_id)),
+            pane_id,
+        })
+    }
+
+    /// The loop's picture of the target is there before its input is: what has the focus in
+    /// the first one is what the person sees and types for.
+    fn note_address(&mut self) {
+        let Some(switch) = &self.switch_hold.under_way else {
+            return;
+        };
+        if switch.request_id.is_some()
+            || switch.address.is_some()
+            || switch.endpoint_id != self.active_endpoint_id
+            || !self.has_focus(&switch.target)
+            || !self.focused_pane_is_drawn()
+        {
+            return;
+        }
+        let address = self.address_on_screen();
+        if let Some(switch) = self.switch_hold.under_way.as_mut() {
+            switch.address = address;
+        }
+    }
+
+    /// How far a switch is that the window's loop makes.
+    fn machine_progress(&self, switch: &Switch, change: MachineChange) -> Progress {
+        let failed = |reason: &str| Progress::Failed(reason.to_owned());
+        if change == MachineChange::UnderWay {
+            return Progress::Waiting;
+        }
+        if switch.endpoint_id != self.active_endpoint_id {
+            return failed("That machine could not be reached.");
+        }
+        if change == MachineChange::Offline {
+            return failed(OFFLINE);
+        }
+        if switch.address.is_none() || switch.address != self.address_on_screen() {
+            return failed("Another pane has the focus there now.");
+        }
+        Progress::Done
+    }
+
+    fn switch_progress(&self, switch: &Switch, change: MachineChange, now: Instant) -> Progress {
         if let Some(reason) = &self.switch_hold.refused {
             return Progress::Failed(reason.clone());
         }
         let Some(request_id) = &switch.request_id else {
-            return if now.saturating_duration_since(switch.started) < HELD_FOR_AT_MOST {
-                Progress::Waiting
-            } else {
-                Progress::Failed("This machine could not be asked.".into())
-            };
+            return self.machine_progress(switch, change);
         };
         let Some(answered) = switch.answered else {
             // Its request ended with no word: the machine restarted, or is another one now.
@@ -241,7 +368,11 @@ impl ClientShellState {
         };
         let popup = matches!(switch.target, SwitchTarget::PopupOtherThan(_));
         if self.has_focus(&switch.target) && (popup || self.focused_pane_is_drawn()) {
-            return Progress::Done;
+            return match change {
+                MachineChange::Over => Progress::Done,
+                MachineChange::UnderWay => Progress::Waiting,
+                MachineChange::Offline => Progress::Failed(OFFLINE.into()),
+            };
         }
         if popup && !self.popup_pending {
             return Progress::Failed("No popup opened.".into());
@@ -253,34 +384,45 @@ impl ClientShellState {
     }
 
     /// Looks how far the switch is. Returns what the held keys do, in order, once it is done.
-    pub(crate) fn settle_switch(&mut self, now: Instant) -> Vec<ClientShellInput> {
+    pub(crate) fn settle_switch(
+        &mut self,
+        change: MachineChange,
+        now: Instant,
+    ) -> Vec<ClientShellInput> {
+        self.note_address();
         let Some(switch) = &self.switch_hold.under_way else {
             return Vec::new();
         };
-        let progress = self.switch_progress(switch, now);
-        let dropped = match progress {
+        let progress = self.switch_progress(switch, change, now);
+        let mut outcomes = Vec::new();
+        match progress {
             Progress::Waiting => {
                 let since = self.switch_hold.since;
-                since.is_some_and(|since| now.saturating_duration_since(since) >= HELD_FOR_AT_MOST)
-                    && self.drop_held_keys("It took too long to get there.")
+                if since
+                    .is_some_and(|since| now.saturating_duration_since(since) >= HELD_FOR_AT_MOST)
+                {
+                    self.drop_held_keys("It took too long to get there.");
+                }
             }
             Progress::Failed(reason) => {
-                let dropped = self.drop_held_keys(&reason);
+                self.drop_held_keys(&reason);
                 self.end_switch();
-                dropped
             }
             Progress::Done => {
                 self.end_switch();
-                return self.replay_held_keys();
+                outcomes = self.replay_held_keys();
             }
-        };
-        if !dropped {
-            return Vec::new();
         }
-        vec![ClientShellInput {
-            repaint: true,
-            ..Default::default()
-        }]
+        // Also of a drop by a key or a click since the last look: the screen can be frozen for
+        // the change of machine, and only the loop can draw on it then.
+        if std::mem::take(&mut self.switch_hold.unsaid) {
+            let repaint = ClientShellInput {
+                repaint: true,
+                ..Default::default()
+            };
+            outcomes.insert(0, repaint);
+        }
+        outcomes
     }
 
     fn end_switch(&mut self) {
@@ -400,6 +542,7 @@ impl ClientShellState {
             return false;
         }
         self.switch_hold.dropping = true;
+        self.switch_hold.unsaid = true;
         tracing::warn!(dropped, reason, "input typed during a switch was dropped");
         let shown = self.push_endpoint_notice(
             ClientEndpointNoticeKind::Rejected,

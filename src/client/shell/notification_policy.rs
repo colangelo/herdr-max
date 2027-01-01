@@ -133,10 +133,8 @@ impl ClientShellState {
                 outcome,
             );
         } else if self.endpoint_is_online(&notification.endpoint_id) {
-            outcome.actions.push(ClientShellAction::ActivateEndpoint {
-                endpoint_id: notification.endpoint_id,
-                target: Some(ClientEndpointFocusTarget::Pane(pane_id)),
-            });
+            let pane = ClientEndpointFocusTarget::Pane(pane_id);
+            self.go_to_machine(notification.endpoint_id, Some(pane), outcome);
         }
     }
 
@@ -343,10 +341,7 @@ impl ClientShellState {
         };
         let mut outcome = ClientShellInput::default();
         if self.notification_target_is_current(&target.endpoint_id, &focus) {
-            outcome.actions.push(ClientShellAction::ActivateEndpoint {
-                endpoint_id: target.endpoint_id,
-                target: Some(focus),
-            });
+            self.go_to_machine(target.endpoint_id, Some(focus), &mut outcome);
         }
         outcome
     }

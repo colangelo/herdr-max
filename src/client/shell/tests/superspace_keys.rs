@@ -631,7 +631,10 @@ fn text_after_a_click_on_a_superspace_or_its_key_goes_to_its_pane() {
         };
         assert!(window.state.handle_input_bytes(b"x").requests.is_empty());
         let now = std::time::Instant::now();
-        assert!(window.state.settle_switch(now).is_empty());
+        assert!(window
+            .state
+            .settle_switch(MachineChange::UnderWay, now)
+            .is_empty());
         let asked = window.state.focus_endpoint_target(target);
         let Some(ClientShellAction::Endpoint { request, .. }) = asked.first() else {
             panic!("the server is asked");
@@ -647,7 +650,9 @@ fn text_after_a_click_on_a_superspace_or_its_key_goes_to_its_pane() {
         picture.surface_revision += 1;
         picture.panes[0].pane_id = "writer".into();
         window.state.set_pane_surface(picture);
-        let sent = window.state.settle_switch(std::time::Instant::now());
+        let sent = window
+            .state
+            .settle_switch(MachineChange::Over, std::time::Instant::now());
         let sent: Vec<_> = sent.iter().flat_map(|outcome| &outcome.requests).collect();
         assert_eq!(sent.len(), 2, "by key: {by_key}");
         assert!(sent.iter().all(|request| matches!(request,
