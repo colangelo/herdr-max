@@ -134,11 +134,16 @@ impl App {
 
         let event_tx = self.event_tx.clone();
         let cache = self.git_status_cache.clone();
+        let folders = self.agent_repositories.to_read(refresh_repo_discovery);
         let mut demand = self.git_refresh_demand();
         if self.git_identity_refresh_requested {
             demand.branch = true;
         }
         let spawned = crate::thread_spawn::spawn_named("herdr-git-refresh", move || {
+            if !folders.is_empty() {
+                let found = super::agent_repositories::read(folders);
+                let _ = event_tx.blocking_send(AppEvent::AgentRepositoriesFound { found });
+            }
             let output =
                 refresh_workspace_git_statuses_with_cache_and_demand(workspaces, &cache, demand);
             let _ = event_tx.blocking_send(AppEvent::GitStatusRefreshed {

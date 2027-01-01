@@ -16,7 +16,7 @@ fn view_binding(_app: &app::App) -> Option<u64> {
 }
 
 #[cfg(test)]
-pub(super) fn snapshot(
+pub(crate) fn snapshot(
     app: &app::App,
     boot_id: &str,
     revision: u64,
@@ -24,6 +24,25 @@ pub(super) fn snapshot(
     location: Option<&crate::server::clients::ClientShellLocation>,
 ) -> protocol::ClientShellSnapshot {
     snapshot_with_completions(app, boot_id, revision, config_diagnostic, location).0
+}
+
+/// The repository of each agent that works in a linked worktree, by its folder.
+fn repositories_of(
+    app: &app::App,
+    agents: &[protocol::ClientShellAgent],
+    panes: &[protocol::ClientShellPane],
+) -> std::collections::BTreeMap<String, String> {
+    let agents = agents.iter().map(|agent| agent.pane_id.as_str());
+    let agents = agents.collect::<std::collections::HashSet<_>>();
+    let panes = panes
+        .iter()
+        .filter(|pane| agents.contains(pane.pane_id.as_str()));
+    let folders = panes.filter_map(|pane| pane.cwd.as_deref());
+    let linked = folders.filter_map(|folder| {
+        let repository = app.agent_repositories.of(folder)?;
+        Some((folder.to_owned(), repository.to_owned()))
+    });
+    linked.collect()
 }
 
 pub(super) fn snapshot_with_completions(
@@ -133,7 +152,7 @@ pub(super) fn snapshot_with_completions(
             }
         })
         .collect();
-    let panes = snapshot
+    let panes: Vec<protocol::ClientShellPane> = snapshot
         .panes
         .into_iter()
         .map(|pane| {
@@ -306,10 +325,13 @@ pub(super) fn snapshot_with_completions(
                 preview: notes.preview,
             });
 
+    let agents: Vec<protocol::ClientShellAgent> = agents;
+    let agent_repositories = repositories_of(app, &agents, &panes);
     let mut shell = protocol::ClientShellSnapshot {
         resource_facts: None,
         view_binding: view_binding(app),
         popup_command_id: app.popup_command_id().map(str::to_owned),
+        agent_repositories,
         boot_id: boot_id.to_owned(),
         revision,
         config_diagnostic: config_diagnostic.map(str::to_owned),

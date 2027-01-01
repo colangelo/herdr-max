@@ -199,6 +199,49 @@ fn every_inactive_surface_method_names_what_it_acts_on() {
     }
 }
 
+/// A window that shows another machine lists the agents of this one, and has to keep
+/// them in their groups (fork issue 715).
+#[tokio::test]
+async fn an_inactive_window_hears_the_repository_of_an_agent_in_a_worktree() {
+    let (base, repository, worktree) =
+        crate::workspace::test_support::create_repo_with_linked_worktree("inactive-window");
+    let mut server = test_headless_server();
+    let state = &mut server.app.state;
+    state.workspaces = vec![crate::workspace::Workspace::test_new("fix")];
+    state.active = Some(0);
+    state.ensure_test_terminals();
+    for terminal in state.terminals.values_mut() {
+        terminal.cwd = worktree.clone();
+        terminal.set_detected_state(
+            Some(crate::detect::Agent::Claude),
+            crate::detect::AgentState::Idle,
+        );
+    }
+    let client_id = 55;
+    let (_control, _render) = connect_matching_test_shell(&mut server, client_id);
+    let client = server.clients.get_mut(&client_id).expect("window");
+    client.shell_surface_active = false;
+    assert!(!server.git_refresh_scheduled());
+
+    server.render_and_stream();
+    assert!(server.git_refresh_scheduled());
+    server.handle_scheduled_tasks_headless(Instant::now(), false);
+    assert!(server.app.git_refresh_in_flight);
+    while server.app.git_refresh_in_flight {
+        let event = server.app.event_rx.recv().await.expect("the worker");
+        server.handle_internal_event_with_forwarding(event);
+    }
+    server.render_and_stream();
+    let sent = server.clients[&client_id].shell_snapshot.as_ref();
+    let sent = &sent.expect("a snapshot").agent_repositories;
+    let key = std::fs::canonicalize(repository.join(".git")).unwrap();
+    let folder = worktree.display().to_string();
+    assert_eq!(sent.get(&folder), Some(&key.display().to_string()));
+    // Then the machine rests again.
+    assert!(!server.git_refresh_scheduled());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 #[tokio::test]
 async fn metadata_only_shell_is_isolated_until_surface_activation() {
     let mut server = test_headless_server();

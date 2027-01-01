@@ -8,6 +8,8 @@
 //! new enum values need an `Unknown` fallback. Unknown named controls are
 //! optional and ignored unless negotiated as part of the core.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::{ClientShellSnapshot, ClientSurfaceSize, ServerMessage};
@@ -203,6 +205,8 @@ struct SnapshotJson<'a> {
     view_binding: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     popup_command_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    agent_repositories: &'a BTreeMap<String, String>,
 }
 
 pub fn snapshot_message(snapshot: &ClientShellSnapshot) -> serde_json::Result<ServerMessage> {
@@ -213,6 +217,7 @@ pub fn snapshot_message(snapshot: &ClientShellSnapshot) -> serde_json::Result<Se
             resource_facts: &snapshot.resource_facts,
             view_binding: snapshot.view_binding,
             popup_command_id: snapshot.popup_command_id.as_deref(),
+            agent_repositories: &snapshot.agent_repositories,
         })?,
     })
 }
@@ -228,6 +233,8 @@ pub fn decode_snapshot(data: &str) -> serde_json::Result<ClientShellSnapshot> {
         view_binding: Option<u64>,
         #[serde(default)]
         popup_command_id: Option<String>,
+        #[serde(default)]
+        agent_repositories: BTreeMap<String, String>,
     }
     let mut snapshot: ClientShellSnapshot = serde_json::from_str(data)?;
     let extension: OptionalFacts = serde_json::from_str(data)?;
@@ -237,6 +244,7 @@ pub fn decode_snapshot(data: &str) -> serde_json::Result<ClientShellSnapshot> {
         .and_then(super::ClientShellResourceFacts::decode);
     snapshot.view_binding = extension.view_binding;
     snapshot.popup_command_id = extension.popup_command_id;
+    snapshot.agent_repositories = extension.agent_repositories;
     Ok(snapshot)
 }
 
@@ -355,6 +363,7 @@ mod tests {
             resource_facts: None,
             view_binding: None,
             popup_command_id: None,
+            agent_repositories: Default::default(),
             boot_id: "boot".into(),
             revision: 1,
             config_diagnostic: None,
@@ -395,6 +404,28 @@ mod tests {
         // An old server sends no such field.
         let old = serde_json::to_string(&snapshot()).unwrap();
         assert_eq!(decode_snapshot(&old).unwrap().popup_command_id, None);
+    }
+
+    #[test]
+    fn the_repositories_of_agents_reach_a_new_window_and_an_old_one_ignores_them() {
+        let mut sent = snapshot();
+        sent.agent_repositories = BTreeMap::from([(
+            "/home/dev/trees/fix".to_owned(),
+            "/home/dev/shop/.git".to_owned(),
+        )]);
+        let ServerMessage::EndpointControl { data, .. } = snapshot_message(&sent).unwrap() else {
+            panic!("a snapshot");
+        };
+        assert_eq!(decode_snapshot(&data).unwrap(), sent);
+        let core: ClientShellSnapshot = serde_json::from_str(&data).unwrap();
+        assert_eq!(core, snapshot());
+        // Nothing is sent when no agent works in a worktree, as by an old server.
+        let ServerMessage::EndpointControl { data, .. } = snapshot_message(&snapshot()).unwrap()
+        else {
+            panic!("a snapshot");
+        };
+        assert!(!data.contains("agent_repositories"));
+        assert_eq!(decode_snapshot(&data).unwrap(), snapshot());
     }
 
     #[test]

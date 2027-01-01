@@ -20,6 +20,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
         resource_facts: None,
         view_binding: None,
         popup_command_id: None,
+        agent_repositories: Default::default(),
         boot_id: "boot-1".into(),
         revision: 1,
         config_diagnostic: None,

@@ -128,6 +128,9 @@ pub(in crate::client::shell) struct SavedAgent {
     pane_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::client::shell) folder: Option<String>,
+    /// The repository that the folder is a linked worktree of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repository: Option<String>,
     pub(in crate::client::shell) state: AgentStatus,
     /// It waits for work it left running, and how much of that there is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -256,6 +259,9 @@ impl Members {
                 tab_name: tab.map(|tab| tab.label.clone()),
                 pane_name: pane.and_then(|pane| pane.label.clone()),
                 folder: pane.and_then(|pane| pane.cwd.clone()),
+                repository: pane
+                    .and_then(|pane| snapshot.agent_repositories.get(pane.cwd.as_ref()?))
+                    .cloned(),
                 state: agent.agent_status,
                 waits: facts
                     .background_activity
@@ -338,6 +344,10 @@ impl SavedMachine {
             resource_facts: Some(facts),
             view_binding: None,
             popup_command_id: None,
+            agent_repositories: agents
+                .iter()
+                .filter_map(|agent| Some((agent.folder.clone()?, agent.repository.clone()?)))
+                .collect(),
             // A row in motion goes by it, so two machines never share one.
             boot_id: if is_id(boot) {
                 boot.clone()
@@ -432,6 +442,7 @@ impl SavedAgent {
         clean_name(&mut self.tab_name);
         clean_name(&mut self.pane_name);
         self.folder.take_if(|folder| !is_id(folder));
+        self.repository.take_if(|repository| !is_id(repository));
         self.pane_key.take_if(|key| !is_id(key));
         self.conversation
             .take_if(|talk| !is_id(&talk.agent) || !is_id(&talk.reference));

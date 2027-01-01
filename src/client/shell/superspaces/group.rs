@@ -439,16 +439,16 @@ impl ClientShellState {
         for (label, snapshot) in self.machines_that_answered() {
             let own = label == LOCAL_LABEL;
             for (_, place) in agent_places(label, snapshot) {
-                let repository = place.repository.map(|mut path| {
+                let mut repositories = place.repositories;
+                for path in &mut repositories {
                     path.parts.pop_if(|last| *last == ".git");
-                    path
-                });
+                }
                 // Inside the repository, both can be meant. A worktree elsewhere goes with it.
                 let folder = place.folder.filter(|folder| {
-                    let of = repository.as_ref();
-                    of.is_none_or(|of| folder.parts.starts_with(&of.parts))
+                    let inside = |of: &Path<'_>| folder.parts.starts_with(&of.parts);
+                    repositories.is_empty() || repositories.iter().any(inside)
                 });
-                for path in repository.iter().chain(&folder) {
+                for path in repositories.iter().chain(&folder) {
                     let Some(folder) = offered(path, own).map(Part::Folder) else {
                         continue;
                     };

@@ -23,6 +23,8 @@ mod tab;
 
 use self::git::git_status_cache_key_for_space;
 #[cfg(test)]
+pub(crate) use self::git::test_support;
+#[cfg(test)]
 pub(crate) use self::tab::SYNC_GRACE;
 pub use self::{
     appearance::SpaceAppearance,

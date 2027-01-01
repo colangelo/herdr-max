@@ -933,6 +933,11 @@ pub struct ClientShellSnapshot {
     /// popup. Omitted from every frozen core codec.
     #[serde(skip)]
     pub popup_command_id: Option<String>,
+    /// JSON-only extension (fork issue 715): the folders of agents that are a
+    /// linked worktree, and the repository of each. Omitted from every frozen
+    /// core codec.
+    #[serde(skip)]
+    pub agent_repositories: std::collections::BTreeMap<String, String>,
     /// Changes whenever the endpoint process restarts.
     pub boot_id: String,
     /// Monotonic replacement revision within one endpoint boot.
@@ -2846,6 +2851,7 @@ mod tests {
                     resource_facts: None,
                     view_binding: None,
                     popup_command_id: None,
+                    agent_repositories: Default::default(),
                     boot_id: String::new(),
                     revision: 0,
                     config_diagnostic: None,
@@ -2958,6 +2964,7 @@ mod tests {
             resource_facts: None,
             view_binding: None,
             popup_command_id: None,
+            agent_repositories: Default::default(),
             boot_id: "boot-1".into(),
             revision: 1,
             config_diagnostic: Some("endpoint config warning".into()),

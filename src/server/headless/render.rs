@@ -639,6 +639,7 @@ impl HeadlessServer {
                     None,
                     location.as_ref(),
                 );
+                self.app.note_agent_folders(&candidate);
                 candidate.config_diagnostic = config_diagnostic;
                 // A view's notice goes beside the config diagnostic, never
                 // in its place (core-phase5 D6).

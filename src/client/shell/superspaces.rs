@@ -317,12 +317,9 @@ impl Rules {
     }
 
     fn take(&self, place: &Place<'_>) -> bool {
-        let paths = [&place.folder, &place.repository];
+        let mut paths = place.folder.iter().chain(&place.repositories);
         self.name(place.machine)
-            || paths
-                .into_iter()
-                .flatten()
-                .any(|path| self.folders.iter().any(|folder| folder.holds(path)))
+            || paths.any(|path| self.folders.iter().any(|folder| folder.holds(path)))
     }
 }
 
@@ -350,8 +347,9 @@ fn local_title(host: &str) -> String {
 struct Place<'a> {
     machine: &'a str,
     folder: Option<Path<'a>>,
-    /// The repository its space is a checkout of. All worktrees share it.
-    repository: Option<Path<'a>>,
+    /// The repository its space is a checkout of, and the one its folder is a worktree
+    /// of. All worktrees share it.
+    repositories: Vec<Path<'a>>,
 }
 
 impl<'a> Place<'a> {
@@ -359,12 +357,17 @@ impl<'a> Place<'a> {
         machine: &'a str,
         folder: Option<&'a str>,
         space: Option<&'a ClientShellWorkspace>,
+        repository: Option<&'a str>,
     ) -> Self {
         let worktree = space.and_then(|space| space.worktree.as_ref());
         Self {
             machine,
             folder: folder.map(Path::new),
-            repository: worktree.map(|worktree| Path::new(&worktree.key)),
+            repositories: {
+                let of_space = worktree.map(|worktree| worktree.key.as_str());
+                let known = of_space.into_iter().chain(repository);
+                known.map(Path::new).collect()
+            },
         }
     }
 }
@@ -447,7 +450,9 @@ fn agent_places<'a>(
     snapshot.agents.iter().map(move |agent| {
         let folder = folders.get(agent.pane_id.as_str()).copied();
         let space = spaces.get(agent.workspace_id.as_str()).copied();
-        (agent, Place::new(machine, folder, space))
+        let repository = folder.and_then(|folder| snapshot.agent_repositories.get(folder));
+        let repository = repository.map(String::as_str);
+        (agent, Place::new(machine, folder, space, repository))
     })
 }
 
@@ -503,7 +508,7 @@ impl Members {
         for space in &snapshot.workspaces {
             let id = &space.workspace_id;
             if !members.spaces.contains_key(id) {
-                let place = Place::new(machine, Some(&space.new_workspace_cwd), Some(space));
+                let place = Place::new(machine, Some(&space.new_workspace_cwd), Some(space), None);
                 let held =
                     that(&|superspace| superspace.rules.name(machine) && superspace.holds(&place));
                 members.spaces.insert(id.clone(), held);
@@ -890,6 +895,34 @@ pub(super) mod tests {
         assert_eq!(
             agents(&superspaces, "Laptop", &snapshot),
             ["main", "linked"]
+        );
+    }
+
+    #[test]
+    fn a_folder_holds_an_agent_in_a_worktree_that_herdr_did_not_open() {
+        let superspaces = written("[[superspaces]]\nname = \"site\"\nfolder = \"~/dev/site\"");
+        let folders = [
+            ("linked", "/Users/dev/trees/fix"),
+            ("other", "/Users/dev/trees/api"),
+            ("unknown", "/Users/dev/trees/old"),
+        ];
+        let mut snapshot = sent(&folders);
+        for (at, repository) in ["site", "site-api"].into_iter().enumerate() {
+            let key = format!("/Users/dev/dev/{repository}/.git");
+            let folder = folders[at].1.to_owned();
+            snapshot.agent_repositories.insert(folder, key);
+        }
+        let both = held(&superspaces, 0, "Laptop", &snapshot);
+        assert_eq!(both, (vec!["linked".into()], vec!["linked".into()]));
+        // Its space can be a checkout of another repository. Both count.
+        snapshot.workspaces[1].worktree = Some(ClientShellWorktree {
+            key: "/Users/dev/dev/site/.git".into(),
+            label: "site".into(),
+            is_linked_worktree: false,
+        });
+        assert_eq!(
+            agents(&superspaces, "Laptop", &snapshot),
+            ["linked", "other"]
         );
     }
 

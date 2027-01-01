@@ -965,7 +965,7 @@ They come in this order: the `[[superspaces]]` tables, the [groups](#groups-made
 What a superspace holds:
 
 - `machine` is a list of machine names as the sidebar shows them; upper and lower case are the same. This computer is `Local`, or its host name as the header shows it. If another machine has that name, the name is that machine. So one configuration can serve two computers that show each other. A superspace holds the whole machine, also its spaces without an agent.
-- `folder` is a list of folders on any machine. Each starts with `/` or `~/` and holds the agents that work in it or anywhere below it. `~` is the home folder of any user in `/Users`, `/home`, `/root` or `C:\Users`. Write a folder as `pwd -P` prints it: links are not followed. If a folder has a repository, the agents in the worktrees that Herdr opened for that repository belong to it too, wherever they are. A new agent in the folder joins by itself.
+- `folder` is a list of folders on any machine. Each starts with `/` or `~/` and holds the agents that work in it or anywhere below it. `~` is the home folder of any user in `/Users`, `/home`, `/root` or `C:\Users`. Write a folder as `pwd -P` prints it: links are not followed. If a folder has a repository, the agents in the Git worktrees of that repository belong to it too, wherever those are and whoever made them. A machine with an older Herdr only knows the worktrees that Herdr opened. A new agent in the folder joins by itself.
 - The two add up. `not` has the same two lists and takes away.
 - Only agents bring their space along, so with `folder` a space without an agent does not show.
 
@@ -995,7 +995,7 @@ A table that cannot be read, or that has an unknown key, is left out as a whole,
                        ↵ next    esc cancel
 ```
 
-- **The rows** are the folders where agents work now, on every machine, with how many. A folder in the home folder is `~/…`, so that a project has one row for all machines. A repository also holds the worktrees that Herdr opened for it.
+- **The rows** are the folders where agents work now, on every machine, with how many. A folder in the home folder is `~/…`, so that a project has one row for all machines. A repository also holds its Git worktrees in other folders.
 - **Tick** a row with a click, or with `Space` after `Up`/`Down`. Or type a part of its name and press `Enter`, again and again. To add another folder, type it from `/` or `~/` on.
 - **Enter** with an empty search goes on to the name. Left empty, the name is that of the first folder. After `add` the window goes there.
 - **Right-click the line** of a group for **Edit group...**, **Remove group...** and its icon and colour. Removing takes only the line away; its agents and spaces stay.

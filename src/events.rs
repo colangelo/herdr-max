@@ -378,6 +378,10 @@ pub enum AppEvent {
         results: Vec<WorkspaceGitStatus>,
         cache_updates: Vec<(std::path::PathBuf, GitStatusCacheEntry)>,
     },
+    /// The same worker looked at the folders where agents work.
+    AgentRepositoriesFound {
+        found: crate::app::agent_repositories::FoundRepositories,
+    },
     /// Background validation of a saved membership after session restore.
     RestoredWorktreeSpaceChecked {
         workspace_id: String,

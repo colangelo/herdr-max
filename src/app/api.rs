@@ -64,6 +64,7 @@ impl App {
                 results,
                 cache_updates,
             } => self.handle_git_status_refreshed(results, cache_updates),
+            AppEvent::AgentRepositoriesFound { found } => self.take_agent_repositories(found),
             AppEvent::TabBarCommandFinished {
                 generation,
                 segment_index,

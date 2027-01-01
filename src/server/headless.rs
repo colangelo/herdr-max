@@ -1111,9 +1111,12 @@ impl HeadlessServer {
     }
 
     /// Periodic Git refresh follows attached clients. A refresh whose worker
-    /// failed to start still retries without one, so restored metadata settles.
+    /// failed to start still retries without one, so restored metadata settles. So
+    /// does a new folder of an agent, for a window that shows another machine.
     fn git_refresh_scheduled(&self) -> bool {
-        self.has_app_client() || self.app.git_refresh_spawn_retry_pending
+        self.has_app_client()
+            || self.app.git_refresh_spawn_retry_pending
+            || self.app.agent_repositories.unread()
     }
 
     fn remove_client(&mut self, client_id: u64) -> bool {

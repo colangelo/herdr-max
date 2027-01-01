@@ -1,6 +1,7 @@
 //! A window that starts while a machine does not answer (`ui.ghosts`, fork issue
 //! 630).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -454,4 +455,21 @@ fn two_windows_share_the_file() {
     // The other window saw it later.
     pass(&mut one, WRITE, at(30));
     assert_eq!(files.lab()["last_seen"], 1_790_000_030);
+}
+
+#[test]
+fn a_remembered_agent_keeps_the_repository_of_its_worktree() {
+    let files = Files::new("repository");
+    let config = config(PER_HOST, SPACES);
+    let mut snapshot = lab("boot-2", &LAB);
+    let key = "/work/shop/.git".to_owned();
+    let repositories = BTreeMap::from([("/work/resting".to_owned(), key)]);
+    snapshot.agent_repositories = repositories.clone();
+    files.seen(&config, snapshot, at(0));
+    let mut window = files.window(&config);
+    pass(&mut window, Duration::ZERO, at(60));
+    let endpoints = window.state.endpoints.iter();
+    let mut remembered = endpoints.filter_map(|endpoint| endpoint.remembered.as_ref());
+    let remembered = remembered.next().expect("the machine is remembered");
+    assert_eq!(remembered.snapshot.agent_repositories, repositories);
 }
