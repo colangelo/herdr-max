@@ -1058,6 +1058,17 @@ async fn run_client_loop(
             &mut write_stream,
             pending_activation.is_some() || scheduled_activation.is_some(),
         );
+        if settle_switch(
+            &mut state,
+            &mut write_stream,
+            &mut pending_activation,
+            &mut endpoint_commands,
+            &mut prefix_input_source,
+            &mut scheduled_activation,
+            now,
+        )? {
+            return Ok(());
+        }
         if let Some(shell) = state.shell.as_ref() {
             supervisors.spawn_due(
                 now,
@@ -1253,7 +1264,8 @@ async fn run_client_loop(
                             ),
                             image_path_from_terminal_drop(&data, bridge),
                             pending_activation.is_none()
-                                && shell_runtime::active_machine_takes_input(&state, &write_stream),
+                                && shell_runtime::active_machine_takes_input(&state, &write_stream)
+                                && !switch_under_way(&state),
                             crate::platform::read_clipboard_image,
                         );
                         if finish_image_paste(&mut state, &mut write_stream, target, paste)? {
@@ -1573,7 +1585,8 @@ async fn run_client_loop(
                             ),
                             image_path_from_client_events(&events, bridge),
                             pending_activation.is_none()
-                                && shell_runtime::active_machine_takes_input(&state, &write_stream),
+                                && shell_runtime::active_machine_takes_input(&state, &write_stream)
+                                && !switch_under_way(&state),
                             crate::platform::read_clipboard_image,
                         );
                         if finish_image_paste(&mut state, &mut write_stream, target, paste)? {

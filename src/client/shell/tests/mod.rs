@@ -330,6 +330,7 @@ mod superspace_keys;
 mod superspace_looks;
 mod superspace_machine_name;
 mod superspaces;
+mod switch_hold;
 mod tab_bar_stats;
 mod todo_board;
 mod todo_overlays;

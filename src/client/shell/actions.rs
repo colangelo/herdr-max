@@ -1,3 +1,4 @@
+use super::switch_hold::{switch_target, SwitchTarget};
 use super::*;
 
 impl ClientShellState {
@@ -539,18 +540,10 @@ impl ClientShellState {
         confirms: Option<String>,
         outcome: &mut ClientShellInput,
     ) -> bool {
-        let changes_focus = match &method {
-            crate::api::schema::Method::WorkspaceFocus(_)
-            | crate::api::schema::Method::TabFocus(_)
-            | crate::api::schema::Method::PaneFocus(_)
-            | crate::api::schema::Method::PaneFocusDirection(_) => true,
-            crate::api::schema::Method::WorkspaceCreate(params) => params.focus,
-            crate::api::schema::Method::TabCreate(params) => params.focus,
-            crate::api::schema::Method::PaneSplit(params) => params.focus,
-            crate::api::schema::Method::PaneMove(params) => params.focus,
-            _ => false,
-        };
-        if changes_focus {
+        let popup = matches!(kind, PendingEndpointKind::PopupCommand)
+            .then(|| SwitchTarget::PopupOtherThan(self.popup_terminal_id.clone()));
+        let switch = switch_target(&method);
+        if switch.is_some() {
             outcome.repaint |= self.pending_workspace_highlight.take().is_some();
         }
         if !self.endpoint_is_online(&self.active_endpoint_id) {
@@ -609,11 +602,14 @@ impl ClientShellState {
             endpoint_id: self.active_endpoint_id.clone(),
             boot_id: snapshot.boot_id.clone(),
             request: Box::new(crate::api::schema::Request {
-                id: request_id,
+                id: request_id.clone(),
                 method,
             }),
             view,
         });
+        if let Some(target) = switch.or(popup) {
+            self.begin_switch(target, Some(&request_id));
+        }
         true
     }
 
@@ -733,6 +729,7 @@ impl ClientShellState {
         request_id: &str,
         result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
     ) -> (bool, Vec<ClientShellAction>) {
+        self.note_switch_answer(request_id, &result);
         let Some(pending) = self.pending_requests.remove(request_id) else {
             return (false, Vec::new());
         };

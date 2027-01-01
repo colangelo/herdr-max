@@ -222,6 +222,7 @@ fn cancelling_popup_request_unblocks_input_and_ignores_late_success() {
         .1
         .is_empty());
     assert!(!state.popup_pending);
+    state.settle_switch(std::time::Instant::now());
     assert!(!state.handle_input_bytes(b"x").requests.is_empty());
 }
 

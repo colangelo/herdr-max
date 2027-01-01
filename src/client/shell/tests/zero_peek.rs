@@ -251,3 +251,58 @@ fn without_a_zero_space_nothing_shows_and_the_key_is_the_panes() {
     assert!(state.zero_peek.is_none());
     assert!(!outcome.requests.is_empty(), "the pane gets the key");
 }
+
+/// Fork issue 682: what is typed while the button is down, once for the way there and once
+/// for the way back.
+#[test]
+fn text_during_the_hold_goes_to_the_space_that_was_asked_for() {
+    fn types(state: &mut ClientShellState, text: &str) -> Vec<String> {
+        panes(&state.handle_input_bytes(text.as_bytes()))
+    }
+    fn panes(outcome: &ClientShellInput) -> Vec<String> {
+        let requests = outcome.requests.iter();
+        requests
+            .filter_map(|request| match request {
+                ClientMessage::ClientShellPaneInput { pane_id, .. } => Some(pane_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+    fn arrives(state: &mut ClientShellState, space: &str, pane: &str) -> Vec<String> {
+        let asked = state.pending_requests.keys().next().unwrap().clone();
+        let yes = Ok(crate::api::schema::ResponseResult::Ok {});
+        state.handle_endpoint_result("boot-1", &asked, yes);
+        state.snapshot.as_mut().unwrap().focused_pane_id = Some(pane.into());
+        shows(state, space);
+        let mut picture = surface();
+        picture.projection_revision = state.snapshot.as_deref().unwrap().revision;
+        picture.surface_revision = state.pane_surface.as_ref().unwrap().surface_revision + 1;
+        picture.panes[0].pane_id = pane.into();
+        state.set_pane_surface(picture);
+        let outcomes = state.settle_switch(Instant::now());
+        outcomes.iter().flat_map(panes).collect()
+    }
+    let mut state = three_spaces(TabBarStyleConfig::Coins, true);
+    let before = state.snapshot.as_deref().unwrap().focused_pane_id.clone();
+    let before = before.unwrap();
+    mouse(&mut state, DOWN);
+    assert_eq!(tick(&mut state, 250), ["mon"]);
+    assert_eq!(types(&mut state, "x"), NOWHERE);
+    assert_eq!(arrives(&mut state, "mon", "zero"), ["zero"]);
+
+    assert_eq!(mouse(&mut state, UP), ["ws_1"]);
+    assert_eq!(types(&mut state, "y"), NOWHERE);
+    assert_eq!(
+        arrives(&mut state, "ws_1", &before),
+        std::slice::from_ref(&before)
+    );
+    assert!(state.visible_endpoint_notice.is_none());
+
+    // The release comes before the space does: the text for it is dropped, and says so.
+    mouse(&mut state, DOWN);
+    assert_eq!(tick(&mut state, 250), ["mon"]);
+    assert_eq!(types(&mut state, "x"), NOWHERE);
+    assert_eq!(mouse(&mut state, UP), ["ws_1"]);
+    let notice = state.visible_endpoint_notice.as_ref().expect("a notice");
+    assert_eq!(notice.title, "Keys not sent");
+}

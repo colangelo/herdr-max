@@ -605,3 +605,52 @@ fn the_superspace_of_this_machine_has_its_host_name() {
     choose(&mut window, "site");
     assert!(header(&mut window)[0].starts_with(" ▸ site [2]"));
 }
+
+/// Fork issue 682.
+#[test]
+fn text_after_a_click_on_a_superspace_or_its_key_goes_to_its_pane() {
+    for by_key in [false, true] {
+        let mut window = window(&config(MERGED));
+        let outcome = if by_key {
+            let mut outcome = ClientShellInput::default();
+            let site = crate::input::KeybindMatch::Action(SITE);
+            window.state.record_binding(site, &mut outcome);
+            outcome
+        } else {
+            window.draw();
+            let line = window.state.hits.superspaces.lines[1].0;
+            click(&mut window, line)
+        };
+        // There is a second machine, so the loop of the window asks the server, a step later.
+        let Some(ClientShellAction::ActivateEndpoint {
+            endpoint_id: ClientEndpointId::Local,
+            target: Some(target),
+        }) = outcome.actions.into_iter().next()
+        else {
+            panic!("a pane of this machine");
+        };
+        assert!(window.state.handle_input_bytes(b"x").requests.is_empty());
+        let now = std::time::Instant::now();
+        assert!(window.state.settle_switch(now).is_empty());
+        let asked = window.state.focus_endpoint_target(target);
+        let Some(ClientShellAction::Endpoint { request, .. }) = asked.first() else {
+            panic!("the server is asked");
+        };
+        let asked = request.id.clone();
+        assert!(window.state.handle_input_bytes(b"\r").requests.is_empty());
+
+        let boot = window.state.snapshot.as_deref().unwrap().boot_id.clone();
+        let yes = Ok(crate::api::schema::ResponseResult::Ok {});
+        window.state.handle_endpoint_result(&boot, &asked, yes);
+        open(&mut window, "writer");
+        let mut picture = window.state.pane_surface.clone().unwrap();
+        picture.surface_revision += 1;
+        picture.panes[0].pane_id = "writer".into();
+        window.state.set_pane_surface(picture);
+        let sent = window.state.settle_switch(std::time::Instant::now());
+        let sent: Vec<_> = sent.iter().flat_map(|outcome| &outcome.requests).collect();
+        assert_eq!(sent.len(), 2, "by key: {by_key}");
+        assert!(sent.iter().all(|request| matches!(request,
+            ClientMessage::ClientShellPaneInput { pane_id, .. } if pane_id == "writer")));
+    }
+}

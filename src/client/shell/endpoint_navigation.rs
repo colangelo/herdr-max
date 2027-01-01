@@ -343,6 +343,9 @@ impl ClientShellState {
             };
             self.push_endpoint_method(method, outcome);
         } else {
+            if endpoint_id == self.active_endpoint_id {
+                self.begin_switch(super::switch_hold::place_target(&target), None);
+            }
             outcome.actions.push(ClientShellAction::ActivateEndpoint {
                 endpoint_id,
                 target: Some(target),

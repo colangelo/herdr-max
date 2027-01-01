@@ -3,7 +3,7 @@ use crate::protocol::ClientPaneInputEvent;
 use crate::raw_input::RawInputEvent;
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 
-const LOCAL_INPUT_SOURCE: u8 = 0;
+pub(super) const LOCAL_INPUT_SOURCE: u8 = 0;
 
 fn is_retained_selection_copy_key(key: &crate::input::TerminalKey) -> bool {
     matches!(key.code, KeyCode::Char('c' | 'C'))
@@ -257,6 +257,12 @@ impl ClientShellState {
             if let Some(update) = host_theme_update(&event) {
                 push_host_theme_update(&mut outcome.requests, update);
             }
+            if matches!(event, RawInputEvent::Text(_) | RawInputEvent::Paste(_))
+                && self.switch_takes_text()
+            {
+                self.hold_for_switch(event, &mut outcome);
+                continue;
+            }
             match event {
                 RawInputEvent::Key(key) => {
                     let key = self.host_erase_key(key);
@@ -401,6 +407,10 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         outcome.repaint |= self.clear_link_hover();
+        if self.switch_takes_key(&key) {
+            self.hold_for_switch(RawInputEvent::Key(key), outcome);
+            return;
+        }
         if self.copy_operation_in_flight {
             self.copy_input_queue.push_back(key);
             return;
@@ -441,6 +451,10 @@ impl ClientShellState {
                     self.route_key_press(&key, outcome)
                 };
                 self.name_zero_peek_key(lease_key);
+                if target.is_some() && self.switch_under_way() {
+                    self.hold_for_switch(RawInputEvent::Key(key), outcome);
+                    return;
+                }
                 if let Some(target) = target
                     .as_ref()
                     .filter(|_| !self.pane_note_takes_key(&key, outcome))
@@ -498,6 +512,7 @@ impl ClientShellState {
                 );
                 self.execute_repeat_plan(lease_key, key, plan, outcome);
             }
+            KeyEventKind::Repeat if self.switch_ends_repeat(&lease_key) => {}
             KeyEventKind::Repeat => {
                 let context = self.input_context();
                 let plan = self
@@ -636,6 +651,10 @@ impl ClientShellState {
                         .with_repeat_count(1)
                         .with_kind(KeyEventKind::Repeat);
                     if let Some(target) = self.route_key_press(&repeated, outcome) {
+                        if self.switch_under_way() {
+                            self.hold_for_switch(RawInputEvent::Key(repeated), outcome);
+                            continue;
+                        }
                         self.push_pane_key(target, repeated, outcome);
                     }
                 }

@@ -205,6 +205,10 @@ where
             .flatten()
     }
 
+    pub(crate) fn get(&self, key: &InputLeaseKey<Source>) -> Option<&InputLease<Context, Target>> {
+        self.leases.get(key)
+    }
+
     #[cfg(test)]
     pub(crate) fn contains(&self, key: &InputLeaseKey<Source>) -> bool {
         self.leases.contains_key(key)

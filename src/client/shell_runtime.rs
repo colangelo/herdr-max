@@ -914,6 +914,44 @@ pub(super) fn active_machine_takes_input(
             .is_some_and(|shell| shell.pane_note_shown())
 }
 
+pub(super) fn switch_under_way(state: &ClientState) -> bool {
+    (state.shell.as_ref()).is_some_and(|shell| shell.switch_under_way())
+}
+
+/// Lets the keys typed during a switch go on, or drops them (fork issue 682). True when one
+/// of them ends this client.
+pub(super) fn settle_switch(
+    state: &mut ClientState,
+    endpoints: &mut endpoint::EndpointRegistry,
+    pending_activation: &mut Option<endpoint::PendingEndpointActivation>,
+    endpoint_commands: &mut endpoint_commands::EndpointCommands,
+    prefix_input_source: &mut impl crate::platform::PrefixInputSource,
+    scheduled_activation: &mut Option<ClientLoopEvent>,
+    now: std::time::Instant,
+) -> Result<bool, ClientError> {
+    let Some(shell) = state.shell.as_mut() else {
+        return Ok(false);
+    };
+    for outcome in shell.settle_switch(now) {
+        let (cols, rows) = state.reported_size;
+        let shell = state.shell.as_mut().filter(|_| outcome.repaint);
+        let frame = shell.and_then(|shell| shell.compose(cols, rows));
+        if finish_client_shell_input(
+            state,
+            outcome,
+            frame,
+            endpoints,
+            pending_activation,
+            endpoint_commands,
+            prefix_input_source,
+            scheduled_activation,
+        )? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn finish_client_shell_input(
     state: &mut ClientState,
     outcome: shell::ClientShellInput,

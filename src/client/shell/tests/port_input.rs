@@ -229,11 +229,19 @@ fn prefix_then(state: &mut ClientShellState, ch: char) -> ClientShellInput {
     press(state, KeyCode::Char(ch), KeyModifiers::empty())
 }
 
+/// What is typed before that waits for it (fork issue 682).
+fn move_is_over(state: &mut ClientShellState) {
+    let asked = state.pending_requests.keys().next().unwrap().clone();
+    state.cancel_endpoint_request(&asked);
+    state.settle_switch(std::time::Instant::now());
+}
+
 #[test]
 fn repeat_window_is_off_by_default_so_a_second_move_key_reaches_the_pane() {
     let mut state = repeat_state(0);
     assert!(is_focus_move(&prefix_then(&mut state, 'l')));
     assert!(!state.repeat_window_open());
+    move_is_over(&mut state);
     let outcome = press(&mut state, KeyCode::Char('l'), KeyModifiers::empty());
     assert!(outcome.actions.is_empty());
     assert!(!outcome.requests.is_empty(), "the key is pane input");
@@ -255,6 +263,7 @@ fn repeat_window_keeps_moving_within_the_window_and_restarts_it() {
 fn repeat_window_ends_after_the_deadline_and_the_key_goes_to_the_pane() {
     let mut state = repeat_state(60_000);
     prefix_then(&mut state, 'l');
+    move_is_over(&mut state);
     state.repeat_until = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
     let outcome = press(&mut state, KeyCode::Char('l'), KeyModifiers::empty());
     assert!(outcome.actions.is_empty());
@@ -276,6 +285,7 @@ fn repeat_window_tick_closes_it_and_asks_for_a_repaint() {
 fn repeat_window_ends_on_a_non_move_key_which_is_delivered_normally() {
     let mut state = repeat_state(60_000);
     prefix_then(&mut state, 'l');
+    move_is_over(&mut state);
     let outcome = press(&mut state, KeyCode::Char('x'), KeyModifiers::empty());
     assert!(outcome.actions.is_empty());
     assert!(!outcome.requests.is_empty(), "x is pane input");

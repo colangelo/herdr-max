@@ -76,6 +76,7 @@ mod state_words;
 mod stopped;
 mod superspaces;
 mod surface_patch;
+mod switch_hold;
 mod text_editor;
 mod todo_board;
 mod todo_edit;

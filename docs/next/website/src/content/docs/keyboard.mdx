@@ -248,6 +248,10 @@ Pane input follows the keyboard modes requested by the app. Plain shells receive
 
 On non-Latin layouts, Ctrl-only shortcuts such as Ctrl+W can use the physical base key reported by a Kitty-capable host. Latin layout characters, Ctrl+Shift chords, and AltGr keep their layout meaning. Terminals that do not report physical keys cannot provide the same layout-independent shortcuts.
 
+### Typing during a switch
+
+You can go on typing while Herdr changes to another pane, tab or space, or opens a popup. What you type waits until the new place is on screen and then goes there, in order. When the switch fails, or takes more than two seconds, Herdr drops all of it and says "Keys not sent"; it never goes to the pane you left.
+
 ## Editing text fields
 
 Herdr's naming dialogs, worktree branch fields, filters, and copy-mode search support editing at the cursor. These shortcuts apply to Herdr-owned fields, not to the shell or agent inside a pane.
