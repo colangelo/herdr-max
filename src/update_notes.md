@@ -6,6 +6,11 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.10
+Enter in the sidebar search goes to the best match, also an agent.
+It always took the first space, also when you typed a word from the title of an agent. In Go to you can now mix the name
+of a space and a word from a title, as in the sidebar search.
+
 ## 0.44.9
 After the prefix key the lists stand still until your next key.
 An agent that changed its state could move the rows between the moment you read a number and the moment you pressed it,

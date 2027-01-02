@@ -7,6 +7,11 @@ use super::state_words::StateWords;
 use super::*;
 use crate::protocol::{ClientShellAgent, ClientShellPane, ClientShellTab, ClientShellWorkspace};
 
+/// What is left of the score of a pane that matches only together with its space. The
+/// best of these (`search_use::PICK_BOOST` times a whole name) is below the least of
+/// those that match alone, letters in a name.
+const WITH_SPACE: f64 = 0.01;
+
 /// How well a space matches a search by its own name or branch.
 pub(super) fn space_quality(query: &str, workspace: &ClientShellWorkspace) -> Option<f64> {
     quality(
@@ -24,9 +29,11 @@ pub(super) fn space_quality(query: &str, workspace: &ClientShellWorkspace) -> Op
     )
 }
 
-/// How well a pane matches a search. `label` is the name its row shows.
+/// How well a pane matches a search. `label` is the name its row shows. With a
+/// `space`, a word can also be in the name or the branch of that.
 pub(super) fn pane_quality(
     query: &str,
+    space: Option<&ClientShellWorkspace>,
     label: &str,
     tab: &ClientShellTab,
     pane: &ClientShellPane,
@@ -66,6 +73,11 @@ pub(super) fn pane_quality(
             field(text(pane.foreground_cwd.as_ref()), FieldKind::Detail),
             field(text(pane.cwd.as_ref()), FieldKind::Detail),
             field(&pane.pane_id, FieldKind::Detail),
+            field(space.map_or("", |space| &space.label), FieldKind::Name),
+            field(
+                text(space.and_then(|space| space.branch.as_ref())),
+                FieldKind::Title,
+            ),
         ],
     )
 }
@@ -180,6 +192,7 @@ pub(super) fn navigator_rows(
                 });
                 let mut best = own_score;
                 let mut children = Vec::new();
+                let mut with_space_only = Vec::new();
                 let workspace_tabs = tabs_by_workspace
                     .get(workspace.workspace_id.as_str())
                     .map(Vec::as_slice)
@@ -239,7 +252,12 @@ pub(super) fn navigator_rows(
                         if !filter(status) || !admitted {
                             continue;
                         }
-                        let pane_quality = pane_quality(query, &label, tab, pane, agent);
+                        let quality = |space| pane_quality(query, space, &label, tab, pane, agent);
+                        let alone = quality(None);
+                        let pane_quality = alone.or_else(|| {
+                            let space = (!workspace_matches).then_some(workspace)?;
+                            Some(quality(Some(space))? * WITH_SPACE)
+                        });
                         if workspace_matches || pane_quality.is_some() {
                             let pane_score =
                                 pane_quality.filter(|_| searching).map_or(0.0, |quality| {
@@ -247,7 +265,12 @@ pub(super) fn navigator_rows(
                                     score(quality, navigator.search_use.boost(query, &key))
                                 });
                             best = best.max(pane_score);
-                            children.push(ClientNavigatorRow {
+                            let rows = if workspace_matches || alone.is_some() {
+                                &mut children
+                            } else {
+                                &mut with_space_only
+                            };
+                            rows.push(ClientNavigatorRow {
                                 depth: 1 + depth_offset,
                                 label,
                                 meta: meta.to_owned(),
@@ -276,6 +299,7 @@ pub(super) fn navigator_rows(
                         }
                     }
                 }
+                children.append(&mut with_space_only);
                 if !filtering
                     || !children.is_empty()
                     || (navigator.filter.is_none()

@@ -76,9 +76,19 @@ impl SearchTarget {
     }
 }
 
+/// How good a result is.
+#[derive(Clone, Copy, Debug)]
+struct Rank {
+    /// How well the query matches its texts.
+    quality: f64,
+    /// That, times what use makes of it. A list is sorted by this.
+    score: f64,
+}
+
 #[derive(Debug)]
 pub(super) struct SpaceResult {
     target: SearchTarget,
+    rank: Rank,
     /// Its machine is online. A result of another machine cannot be opened.
     online: bool,
     pub(super) endpoint: usize,
@@ -89,6 +99,7 @@ pub(super) struct SpaceResult {
 #[derive(Debug)]
 struct AgentResult {
     target: SearchTarget,
+    rank: Rank,
     online: bool,
     /// It can be selected. An agent that stopped can be, on any machine.
     opens: bool,
@@ -203,25 +214,35 @@ impl SidebarSearch {
         };
     }
 
-    /// Selects the first result when the selected one is gone. Who asks for a
-    /// state looks for an agent, so there that is the first agent. A superspace is
-    /// it only when nothing else matches.
+    /// Selects the best result when the selected one is gone. A superspace is it
+    /// only when nothing else matches.
     fn settle(&mut self) {
         let gone = self
             .selected
             .as_ref()
             .is_none_or(|selected| !self.results.targets().any(|target| target == selected));
         if gone {
-            let (states, _) = StateWords::split(&self.query);
-            let agent = self.results.agents.iter().find(|row| row.online);
+            let agent = self.better_agent().map(|row| &row.target);
             self.selected = agent
-                .filter(|_| states.any())
-                .map(|row| &row.target)
                 .or_else(|| self.results.rows().next())
                 .or_else(|| self.results.targets().next())
                 .cloned();
             self.scroll.reveal = true;
         }
+    }
+
+    /// The first agent, when its texts match better than those of any space and its
+    /// score is above that of the first one. An agent also matches by the name of its
+    /// space, so equal is not better, and neither is one that is only used more. Who
+    /// asks for a state looks for an agent.
+    fn better_agent(&self) -> Option<&AgentResult> {
+        let agent = self.results.agents.iter().find(|row| row.online)?;
+        let mut spaces = self.results.spaces.iter().filter(|row| row.online);
+        let (states, _) = StateWords::split(&self.query);
+        let better = spaces.all(|space| {
+            agent.rank.quality > space.rank.quality && agent.rank.score > space.rank.score
+        });
+        (better || states.any()).then_some(agent)
     }
 
     /// The next or previous agent, past the spaces. From a space, or from no
@@ -267,16 +288,15 @@ impl SidebarSearch {
     }
 }
 
-/// The score of one result, `None` when it does not match: how well the query
-/// matches its texts, times what use makes of it.
-fn result_score(
+/// The rank of one result, `None` when it does not match.
+fn result_rank(
     query: &str,
     names: &[&str],
     titles: &[&str],
     details: &[&str],
     target: &SearchTarget,
     search_use: &SearchUseAt,
-) -> Option<f64> {
+) -> Option<Rank> {
     let fields = [
         (names, FieldKind::Name),
         (titles, FieldKind::Title),
@@ -287,17 +307,18 @@ fn result_score(
     .collect::<Vec<_>>();
     let quality = quality(query, &fields)?;
     let boost = target.use_key().map(|key| search_use.boost(query, &key));
-    Some(score(quality, boost.unwrap_or(1.0)))
+    let score = score(quality, boost.unwrap_or(1.0));
+    Some(Rank { quality, score })
 }
 
-fn space_score(
+fn space_rank(
     query: &str,
     snapshot: &ClientShellSnapshot,
     workspace: &ClientShellWorkspace,
     machine: Option<&str>,
     target: &SearchTarget,
     search_use: &SearchUseAt,
-) -> Option<f64> {
+) -> Option<Rank> {
     let head = snapshot
         .resource_facts
         .as_ref()
@@ -320,7 +341,7 @@ fn space_score(
         Some(workspace.workspace_id.as_str()),
         machine,
     ];
-    result_score(
+    result_rank(
         query,
         &present(&names),
         &present(&titles),
@@ -353,14 +374,14 @@ impl<'a> Lookup<'a> {
     }
 }
 
-fn agent_score(
+fn agent_rank(
     query: &str,
     lookup: &Lookup<'_>,
     agent: &ClientShellAgent,
     machine: Option<&str>,
     target: &SearchTarget,
     search_use: &SearchUseAt,
-) -> Option<f64> {
+) -> Option<Rank> {
     let workspace = lookup.workspaces.get(agent.workspace_id.as_str());
     let tab = lookup.tabs.get(agent.tab_id.as_str());
     let pane = lookup.panes.get(agent.pane_id.as_str());
@@ -386,7 +407,7 @@ fn agent_score(
         Some(agent.pane_id.as_str()),
         machine,
     ];
-    result_score(
+    result_rank(
         query,
         &present(&names),
         &present(&titles),
@@ -674,7 +695,7 @@ impl ClientShellState {
                 workspace_id: workspace.workspace_id.clone(),
             };
             let machine = machine(endpoint);
-            if let Some(score) = space_score(
+            if let Some(rank) = space_rank(
                 query,
                 snapshot,
                 workspace,
@@ -683,9 +704,10 @@ impl ClientShellState {
                 search_use,
             ) {
                 spaces.push((
-                    score,
+                    rank.score,
                     SpaceResult {
                         target,
+                        rank,
                         online: online(endpoint),
                         endpoint: index,
                         entry,
@@ -755,7 +777,7 @@ impl ClientShellState {
                 pane_id: agent.pane_id.clone(),
             };
             let machine = machine(endpoint);
-            if let Some(score) = agent_score(
+            if let Some(rank) = agent_rank(
                 query,
                 lookup,
                 agent,
@@ -764,9 +786,10 @@ impl ClientShellState {
                 search_use,
             ) {
                 agents.push((
-                    score,
+                    rank.score,
                     AgentResult {
                         target,
+                        rank,
                         online: online(endpoint) && !stopped,
                         opens: online(endpoint) || stopped,
                     },
@@ -777,8 +800,8 @@ impl ClientShellState {
         let superspaces = superspaces.filter(|_| !states.any()).filter_map(|place| {
             let target = SearchTarget::Superspace(self.config.superspaces.choice_at(place));
             let name = self.config.superspaces.title(place);
-            let score = result_score(query, &[&*name], &[], &[], &target, search_use)?;
-            Some((score, (target, place)))
+            let rank = result_rank(query, &[&*name], &[], &[], &target, search_use)?;
+            Some((rank.score, (target, place)))
         });
         SearchResults {
             superspaces: ranked(superspaces.collect(), |_| true),
@@ -840,7 +863,7 @@ impl ClientShellState {
         entries
     }
 
-    /// The query changed: its first result is selected.
+    /// The query changed: its best result is selected.
     fn search_query_changed(&mut self) {
         if let Some(search) = self.sidebar_search_mut() {
             search.selected = None;

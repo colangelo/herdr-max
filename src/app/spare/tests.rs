@@ -471,6 +471,19 @@ async fn a_shell_between_two_programs_or_in_read_is_not_alone() {
         fixture.alone()
     })
     .await;
+    // One of them can still be on its way, and takes the line that is typed after it.
+    let (mut tries, mut next) = (0, Instant::now());
+    wait("a line that is read", || {
+        if Instant::now() >= next {
+            tries += 1;
+            fixture.type_text(&format!("print re\"\"ad {tries}.\r"));
+            next += Duration::from_secs(1);
+        }
+        let last = format!("read {tries}.");
+        fixture.popup().visible_text().contains(&last)
+    })
+    .await;
+    wait("alone again", || fixture.alone()).await;
 
     for (reads, answer) in [("read line", "x\r"), ("read -k line", "x")] {
         fixture.type_text(&format!("print as\"\"ks {reads}; {reads}\r"));

@@ -37,7 +37,7 @@ A command with no key shows `unset` and still runs from the bar. The bar reads t
 
 ### Sidebar search
 
-`prefix+ctrl+k` (`keys.sidebar_search`) focuses the search field on top of the sidebar. Type to filter: the Spaces list and the Agents panel show only what matches, best match first, over every machine. Every word you type has to match, and a space or an agent matches by its name, title, branch, folder, or machine. A collapsed group or machine and an agent view do not hide a match. A list without one says `no match`.
+`prefix+ctrl+k` (`keys.sidebar_search`) focuses the search field on top of the sidebar. Type to filter: the Spaces list and the Agents panel show only what matches, best match first, over every machine. Every word you type has to match, and a space or an agent matches by its name, title, branch, folder, or machine. A collapsed group or machine and an agent view do not hide a match. A list without one says `no match`. The best match of both lists is selected, so `Enter` goes to an agent when its title fits better than any space.
 
 `@` and a state keeps only the agents in that state, and the spaces that hold one: `@blocked`, `@working` (or `@running`), `@done` (or `@unread`: finished, and you have not looked yet), `@idle`, and `@background` (or `@bg`: the turn is over, and work it launched still runs). The first letters are enough, so `@b` is `@blocked` and `@ba` is `@background`. Two states mean either one (`@b @d`), `!` leaves a state out (`!@i`), and words next to them still have to match (`@w core`). With a state in the query the first agent is selected, so `@b` and `Enter` go to an agent that waits for you.
 

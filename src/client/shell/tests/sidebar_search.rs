@@ -3,6 +3,7 @@
 use super::background_order::machine;
 use super::*;
 use crate::client::endpoint::{ProfileId, SavedSshEndpoint};
+use crate::client::shell::search_use::UseKey;
 use crate::config::{BarStyleConfig, SidebarCollapsedModeConfig, SpacesGroupingConfig};
 
 const COLS: u16 = 100;
@@ -566,6 +567,190 @@ fn the_keys_move_across_the_lists_and_open_the_result() {
     keys(&mut state, b"-");
     assert_eq!(selected(&mut state), ["space_herdr-core"]);
     assert_eq!(focused(&keys(&mut state, b"\r")), ["space_herdr-core"]);
+}
+
+/// Fork issue 549.
+#[test]
+fn the_best_match_of_both_lists_is_selected_first() {
+    let mut snapshot = local();
+    snapshot.workspaces[0].new_workspace_cwd = "/work/notes/daily".into();
+    let mut state = state_of(&config(false), snapshot);
+    for (query, expected) in [
+        // The title of an agent, and the folder of a space.
+        ("notes", "infra"),
+        ("for", "infra"),
+        // The name of a space, and the title of an agent.
+        ("herdr", "space_herdr-core"),
+        // An agent matches by the name of its space too.
+        ("infra", "space_infra"),
+        ("infra notes", "infra"),
+        ("daily", "space_direction"),
+    ] {
+        keys(&mut state, OPEN);
+        keys(&mut state, query.as_bytes());
+        assert_eq!(selected(&mut state), [expected], "{query}");
+        assert_eq!(focused(&keys(&mut state, b"\r")), [expected], "{query}");
+    }
+    keys(&mut state, OPEN);
+    keys(&mut state, b"notes");
+    assert_eq!(
+        spaces(&mut state),
+        ["space_direction"],
+        "it is there, a step up"
+    );
+    keys(&mut state, UP);
+    assert_eq!(selected(&mut state), ["space_direction"]);
+}
+
+/// Use orders a list. Between the lists it takes more: what is opened every day
+/// does not come before a name that fits better.
+#[test]
+fn use_alone_puts_no_agent_before_a_space() {
+    let used = |state: &mut ClientShellState, key: fn(&ClientEndpointId, &str) -> UseKey, id| {
+        for _ in 0..30 {
+            let now = std::time::SystemTime::now();
+            state
+                .search_use
+                .opened(key(&ClientEndpointId::Local, id), now);
+        }
+    };
+    let mut state = one(false);
+    used(&mut state, UseKey::pane, "infra");
+    used(&mut state, UseKey::pane, "herdr-core");
+    keys(&mut state, OPEN);
+    keys(&mut state, b"herdr");
+    assert_eq!(selected(&mut state), ["space_herdr-core"]);
+
+    // A space that is used every day stays before a title that fits a little better.
+    let mut snapshot = local();
+    snapshot.workspaces[0].label = "footnotes".into();
+    snapshot.agents[2].title = Some("daily notes".into());
+    let mut state = state_of(&config(false), snapshot);
+    for (days, expected) in [(0, "infra"), (30, "space_direction")] {
+        if days > 0 {
+            used(&mut state, UseKey::space, "space_direction");
+        }
+        keys(&mut state, OPEN);
+        keys(&mut state, b"notes");
+        assert_eq!(selected(&mut state), [expected]);
+        keys(&mut state, b"\x1b\x1b");
+    }
+}
+
+/// The user types the name of a space and wants the space.
+#[test]
+fn a_space_that_the_text_names_is_before_an_agent_with_it_in_the_title() {
+    let mut snapshot = local();
+    snapshot.agents[2].title = Some("direction".into());
+    snapshot.workspaces[1].label = "direction-clipper".into();
+    let mut state = state_of(&config(false), snapshot);
+    for query in ["d", "dire", "direction"] {
+        keys(&mut state, OPEN);
+        keys(&mut state, query.as_bytes());
+        assert_eq!(selected(&mut state), ["space_direction"], "{query}");
+        keys(&mut state, b"\x1b\x1b");
+    }
+    // Other places are used every day: a space is first all the same.
+    for _ in 0..30 {
+        let now = std::time::SystemTime::now();
+        for pane in ["infra", "direction"] {
+            let key = UseKey::pane(&ClientEndpointId::Local, pane);
+            state.search_use.opened(key, now);
+        }
+        let key = UseKey::space(&ClientEndpointId::Local, "space_herdr-core");
+        state.search_use.opened(key, now);
+    }
+    keys(&mut state, OPEN);
+    keys(&mut state, b"direction");
+    let first = selected(&mut state).remove(0);
+    assert!(first.starts_with("space_"), "{first}");
+}
+
+/// It is chosen when the text changes: no change of a list moves it under Enter.
+#[test]
+fn a_better_match_that_comes_later_is_not_selected() {
+    let mut state = one(false);
+    keys(&mut state, OPEN);
+    keys(&mut state, b"herd");
+    assert_eq!(selected(&mut state), ["space_herdr-core"]);
+    let mut snapshot = local();
+    snapshot.agents[0].name = Some("herd".into());
+    snapshot.agents[0].agent_status = AgentStatus::Blocked;
+    snapshot.revision = 2;
+    let mut next = surface();
+    next.projection_revision = 2;
+    state.set_snapshot(Box::new(snapshot));
+    state.set_pane_surface(next);
+    assert_eq!(agents(&mut state)[0], "direction");
+    assert_eq!(selected(&mut state), ["space_herdr-core"]);
+
+    // The same text typed again takes it.
+    keys(&mut state, b"\x15herd");
+    assert_eq!(selected(&mut state), ["direction"]);
+}
+
+/// In the other list, after both were scrolled.
+#[test]
+fn the_best_match_is_scrolled_into_view() {
+    let mut snapshot = many();
+    snapshot.agents[15].title = Some("space needle".into());
+    let mut state = state_of(&config(false), snapshot);
+    keys(&mut state, OPEN);
+    keys(&mut state, b"space");
+    draw(&mut state);
+    for _ in 0..12 {
+        for body in [state.hits.workspace_body, state.hits.agent_body] {
+            mouse(&mut state, MouseEventKind::ScrollDown, body);
+            draw(&mut state);
+        }
+    }
+    assert_ne!(agents(&mut state)[0], "space10");
+    keys(&mut state, b" needle");
+    assert_eq!(selected(&mut state), ["space25"]);
+
+    // Also when the selected one ends, and the best is another.
+    keys(&mut state, b"\x15space");
+    assert_eq!(selected(&mut state), ["space_space10"]);
+    for _ in 0..12 {
+        let body = state.hits.workspace_body;
+        mouse(&mut state, MouseEventKind::ScrollDown, body);
+        draw(&mut state);
+    }
+    assert!(selected(&mut state).is_empty(), "scrolled out of view");
+    let mut less = many();
+    less.workspaces.remove(0);
+    less.agents.remove(0);
+    less.revision = 2;
+    let mut next = surface();
+    next.projection_revision = 2;
+    state.set_snapshot(Box::new(less));
+    state.set_pane_surface(next);
+    assert_eq!(selected(&mut state), ["space_space11"]);
+}
+
+#[test]
+fn an_agent_of_a_machine_that_is_gone_is_not_selected_first() {
+    let (mut state, remote) = two(SpacesGroupingConfig::Merged);
+    let mut snapshot = state.endpoints[1].snapshot.as_deref().expect("it").clone();
+    snapshot.agents[0].title = Some("needle".into());
+    snapshot.revision += 1;
+    state.set_endpoint_snapshot(&remote, Box::new(snapshot));
+    let mut here = local();
+    here.workspaces[0].new_workspace_cwd = "/work/needle".into();
+    here.revision = 2;
+    let mut next = surface();
+    next.projection_revision = 2;
+    state.set_snapshot(Box::new(here));
+    state.set_pane_surface(next);
+    let agent = state.endpoints[1].snapshot.as_deref().expect("it").agents[0]
+        .pane_id
+        .clone();
+    keys(&mut state, OPEN);
+    keys(&mut state, b"needle");
+    assert_eq!(selected(&mut state), [agent]);
+    state.set_endpoint_status(&remote, ClientEndpointStatus::Attention);
+    keys(&mut state, b"\x15needle");
+    assert_eq!(selected(&mut state), ["space_direction"]);
 }
 
 /// Fork issue 564.

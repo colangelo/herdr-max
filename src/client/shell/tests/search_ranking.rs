@@ -213,6 +213,74 @@ fn go_to_scores_a_space_by_its_best_pane_and_joins_words_across_a_pane() {
     assert_eq!(listed(&mut state, "needle review"), ["ws_2"]);
 }
 
+/// As the field on the sidebar does (fork issue 549).
+#[test]
+fn go_to_joins_words_across_a_space_and_its_pane() {
+    let mut session = spaces(&[("one", "/a"), ("two", "/b"), ("two", "/c")]);
+    session.workspaces[1].branch = Some("fix/login".into());
+    session.panes[1].label = Some("needle".into());
+    session.panes[2].label = Some("thread".into());
+    let mut state = state_at(None, session);
+    assert_eq!(listed(&mut state, "two needle"), ["ws_2"]);
+    assert_eq!(listed(&mut state, "needle login"), ["ws_2"]);
+    assert_eq!(listed(&mut state, "two"), ["ws_2", "ws_3"]);
+    assert_eq!(listed(&mut state, "one needle"), [""; 0]);
+    assert_eq!(listed(&mut state, "two needle thread"), [""; 0]);
+
+    // What matches without the space comes first, however good the other is, and is
+    // what Enter takes.
+    let mut mixed = spaces(&[("two", "/b"), ("one", "/work/needle/two")]);
+    let mut weak = mixed.panes[0].clone();
+    weak.pane_id = "pane_3".into();
+    weak.cwd = Some("/work/needle/two".into());
+    weak.foreground_cwd = None;
+    mixed.panes[0].label = Some("needle".into());
+    mixed.panes.push(weak);
+    for pane in ["pane_1", "pane_2", "pane_3"] {
+        let agent = [(pane, AgentStatus::Idle, 1)];
+        let agents = super::background_order::machine("boot", &agent, "").agents;
+        mixed.agents.extend(agents);
+    }
+    let mut state_of_both = state_at(None, mixed.clone());
+    let pane = UseKey::pane(&LOCAL, "pane_1");
+    for _ in 0..30 {
+        state_of_both
+            .search_use
+            .opened(pane.clone(), SystemTime::now());
+    }
+    let (rows, at) = typed(&mut state_of_both, b"needle two");
+    assert_eq!(rows, ["ws_1", "pane_3", "pane_1", "ws_2", "pane_2"]);
+    assert_eq!(rows[at], "pane_3");
+    mixed.panes.pop();
+    mixed.agents.pop();
+    let (rows, at) = typed(&mut state_at(None, mixed), b"needle two");
+    assert_eq!(rows, ["ws_2", "pane_2", "ws_1", "pane_1"]);
+    assert_eq!(rows[at], "pane_2");
+
+    // Only the pane that has the other word is there, and Enter takes it.
+    let (rows, at) = typed(&mut state, b"two needle");
+    assert_eq!(rows, ["ws_2", "pane_2"]);
+    assert_eq!(rows[at], "pane_2");
+}
+
+/// The rows that Go to lists for what is typed, and the one that is selected.
+fn typed(state: &mut ClientShellState, query: &[u8]) -> (Vec<String>, usize) {
+    state.open_navigator_overlay();
+    state.handle_input_bytes(query);
+    let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_ref() else {
+        panic!("expected the navigator");
+    };
+    let rows =
+        render::client_navigator_rows(&state.endpoints, &state.active_endpoint_id, navigator);
+    let at = super::super::aggregate_navigation::navigator_selected_index(&rows, navigator);
+    let rows = rows.into_iter().map(|row| match row.target {
+        ClientNavigatorTarget::Workspace { workspace_id, .. } => workspace_id,
+        ClientNavigatorTarget::Pane { pane_id, .. } => pane_id,
+        _ => "another".into(),
+    });
+    (rows.collect(), at.expect("a selection"))
+}
+
 #[test]
 fn picking_in_go_to_puts_the_target_first_the_next_time() {
     let dir = TempDir::new("pick");
