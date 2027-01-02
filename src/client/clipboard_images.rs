@@ -147,6 +147,35 @@ pub(super) fn images_go_to_another_machine(
     remote_client_process || !endpoint_id.is_local()
 }
 
+/// Whether `event` is an image paste key for a pane that cannot read this
+/// computer's clipboard.
+pub(super) fn needs_this_clipboard(
+    event: &super::ClientLoopEvent,
+    state: &super::ClientState,
+    remote_client_process: bool,
+    endpoints: &super::endpoint::EndpointRegistry,
+) -> bool {
+    if !images_go_to_another_machine(remote_client_process, endpoints.active_id()) {
+        return false;
+    }
+    let is_paste_key = match event {
+        #[cfg(unix)]
+        super::ClientLoopEvent::StdinInput { data, .. } => {
+            should_bridge_clipboard_image_paste(data, true, state.remote_image_paste_key)
+        }
+        #[cfg(windows)]
+        super::ClientLoopEvent::StdinEvents(events) => {
+            should_bridge_clipboard_image_events(events, true, state.remote_image_paste_key)
+        }
+        _ => false,
+    };
+    is_paste_key
+        && state
+            .shell
+            .as_ref()
+            .is_none_or(|shell| shell.clipboard_image_target().is_some())
+}
+
 #[cfg(unix)]
 pub(super) fn should_bridge_clipboard_image_paste(
     data: &[u8],

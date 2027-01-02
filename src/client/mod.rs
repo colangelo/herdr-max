@@ -38,6 +38,7 @@ mod loop_config;
 mod machine_setup;
 mod notifications;
 mod own_config;
+mod paste_hold;
 mod quiet_reconnect;
 mod reexec;
 mod rex_resume;
@@ -212,6 +213,7 @@ use attach::AttachEscapeState;
 use attach::{write_attach_semantic_action, AttachInputAction};
 use clipboard_images::{
     client_remote_image_paste_key, finish_image_paste, image_paste, images_go_to_another_machine,
+    needs_this_clipboard,
 };
 #[cfg(windows)]
 use clipboard_images::{image_path_from_client_events, should_bridge_clipboard_image_events};
@@ -766,6 +768,7 @@ async fn run_client_loop(
     }
 
     let mut endpoint_commands = endpoint_commands::EndpointCommands::default();
+    let mut paste_hold = paste_hold::PasteHold::default();
 
     // Spawn the stdin reader thread.
     let will_query_host_terminal_theme = state.attach_escape.is_none();
@@ -1093,7 +1096,12 @@ async fn run_client_loop(
                 shell.timer_delay(std::time::Instant::now())
             });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
-        let immediate_event = scheduled_activation.take();
+        let mut clipboard_answer = None;
+        let immediate_event = scheduled_activation.take().or_else(|| {
+            let (event, answer) = paste_hold.next()?;
+            clipboard_answer = answer;
+            Some(event)
+        });
         #[cfg(windows)]
         let event = if let Some(event) = immediate_event {
             event
@@ -1128,8 +1136,22 @@ async fn run_client_loop(
         if let Some(shell) = state.shell.as_mut() {
             shell.tick_popup_pending(now);
         }
+        let Some(event) = paste_hold.hold(event) else {
+            continue;
+        };
+        if clipboard_answer.is_none()
+            && needs_this_clipboard(&event, &state, is_remote_client, &write_stream)
+        {
+            paste_hold.start(
+                event,
+                event_tx.clone(),
+                crate::platform::read_clipboard_image,
+            );
+            continue;
+        }
 
         match event {
+            ClientLoopEvent::ClipboardImageRead(answer) => paste_hold.finish(answer),
             ClientLoopEvent::HostPower(event) => {
                 if supervisors.host_power_event(event, now) {
                     write_stream.resume_health(now);
@@ -1266,7 +1288,11 @@ async fn run_client_loop(
                             pending_activation.is_none()
                                 && shell_runtime::active_machine_takes_input(&state, &write_stream)
                                 && !switch_under_way(&state),
-                            crate::platform::read_clipboard_image,
+                            || {
+                                clipboard_answer
+                                    .take()
+                                    .unwrap_or_else(crate::platform::read_clipboard_image)
+                            },
                         );
                         if finish_image_paste(&mut state, &mut write_stream, target, paste)? {
                             continue;
@@ -1400,7 +1426,11 @@ async fn run_client_loop(
                     ),
                     image_path_from_terminal_drop(&data, bridge),
                     write_stream.active_surface_available(),
-                    crate::platform::read_clipboard_image,
+                    || {
+                        clipboard_answer
+                            .take()
+                            .unwrap_or_else(crate::platform::read_clipboard_image)
+                    },
                 );
                 if finish_image_paste(
                     &mut state,
@@ -1587,7 +1617,11 @@ async fn run_client_loop(
                             pending_activation.is_none()
                                 && shell_runtime::active_machine_takes_input(&state, &write_stream)
                                 && !switch_under_way(&state),
-                            crate::platform::read_clipboard_image,
+                            || {
+                                clipboard_answer
+                                    .take()
+                                    .unwrap_or_else(crate::platform::read_clipboard_image)
+                            },
                         );
                         if finish_image_paste(&mut state, &mut write_stream, target, paste)? {
                             continue;

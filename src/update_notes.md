@@ -6,6 +6,11 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.4
+Ctrl+V into a pane on another Mac no longer freezes the window.
+Herdr looked for a picture in the clipboard first, and everything stood still for about a quarter of a second, also
+when you pasted text. Now the window goes on, and what you type meanwhile comes after the paste.
+
 ## 0.44.3
 Closing panes or sending a long message no longer freezes the windows.
 Before, every window stood still while herdr ended the programs of a closed space, or while an agent typed a long

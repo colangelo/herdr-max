@@ -1868,6 +1868,129 @@ fn client_exits_cleanly_when_terminal_hangs_up() {
     );
 }
 
+// #670: the window asked the clipboard on its own loop, so nothing was drawn
+// until it answered. macOS only: there the clipboard is read with `osascript`,
+// and the test puts its own in front, so it never sees the real clipboard.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_image_paste_key_lets_the_window_draw_while_the_clipboard_is_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _lock = test_lock();
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let api_socket = runtime_dir.join("herdr.sock");
+    let client_socket = runtime_dir.join("herdr-client.sock");
+    let server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
+    wait_for_socket(&api_socket);
+    wait_for_socket(&client_socket);
+
+    // The clipboard holds a picture, and says so once `answer` exists.
+    let bin = base.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(base.join("picture"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let clipboard = bin.join("osascript");
+    fs::write(
+        &clipboard,
+        format!(
+            r#"#!/bin/sh
+echo asked >> '{base}/asked'
+n=0
+while [ ! -e '{base}/answer' ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+cp '{base}/picture' "$(printf %s "$2" | sed -n 's/.*POSIX file "\([^"]*\)".*/\1/p')"
+"#,
+            base = base.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&clipboard, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let created = send_json_request(
+        &api_socket,
+        &serde_json::json!({
+            "id": "create-paste-workspace",
+            "method": "workspace.create",
+            "params": {"cwd": base, "focus": true},
+        })
+        .to_string(),
+    );
+    let pane_id = created["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .expect("root pane id")
+        .to_string();
+    // The pane keeps what it gets, and prints a word once `print` exists. A
+    // script of its own: on a busy Mac the shell of the pane could not hand
+    // the terminal to `stty` ("child setpgid: Operation not permitted").
+    fs::write(
+        base.join("pane.sh"),
+        "stty raw -echo || exit
+(until [ -e print ]; do sleep 0.05; done; printf 'drawn-%s' now) &
+printf 'pane-%s' ready
+exec cat > got
+",
+    )
+    .unwrap();
+    send_pane_shell_command(&api_socket, &pane_id, "exec /bin/sh pane.sh");
+
+    let mut client = spawn_client_process_with_args_and_env(
+        &config_home,
+        &runtime_dir,
+        &api_socket,
+        &["client"],
+        &[
+            ("HERDR_REMOTE_KEYBINDINGS", "server"),
+            (
+                "PATH",
+                &format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()),
+            ),
+        ],
+    );
+    let master = client._master.as_ref().expect("client master");
+    let output = spawn_pty_drain(master.try_clone_reader().expect("client reader"));
+    let mut keys = master.take_writer().expect("client writer");
+    let shows = |word: &str| {
+        wait_until(Duration::from_secs(8), Duration::from_millis(10), || {
+            let bytes = output.lock().unwrap().bytes.clone();
+            terminal_screen::text(&bytes, 80, 24).contains(word)
+        })
+    };
+    assert!(shows("pane-ready"), "{:?}", read_output(&output));
+
+    keys.write_all(b"\x16").unwrap();
+    assert!(
+        wait_until(Duration::from_secs(8), Duration::from_millis(10), || base
+            .join("asked")
+            .exists()),
+        "the clipboard was not asked"
+    );
+    keys.write_all(b"typed-after").unwrap();
+    fs::write(base.join("print"), "").unwrap();
+    assert!(shows("drawn-now"), "nothing was drawn during the read");
+    let got = || fs::read_to_string(base.join("got")).unwrap_or_default();
+    assert_eq!(got(), "", "the paste comes first");
+
+    fs::write(base.join("answer"), "").unwrap();
+    wait_until(Duration::from_secs(20), Duration::from_millis(10), || {
+        got().ends_with("typed-after")
+    });
+    assert!(
+        got().ends_with(".pngtyped-after"),
+        "{:?}, the window:\n{}",
+        got(),
+        terminal_screen::text(&output.lock().unwrap().bytes, 80, 24)
+    );
+    assert_eq!(
+        fs::read_to_string(base.join("asked")).unwrap(),
+        "asked\n",
+        "one paste asks once"
+    );
+
+    support::stop_spawned_herdr(&mut *client.child);
+    cleanup_spawned_herdr(client, base.clone());
+    cleanup_spawned_herdr(server, base);
+}
+
 #[test]
 fn client_receives_pane_surface_after_pane_output() {
     let _lock = test_lock();

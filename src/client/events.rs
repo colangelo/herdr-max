@@ -27,6 +27,8 @@ pub(super) enum ClientLoopEvent {
     OwnConfigChanged,
     Resize(u16, u16, u32, u32, bool),
     TerminalUnavailable(io::Error),
+    /// The clipboard's answer to an image paste key (`paste_hold`).
+    ClipboardImageRead(paste_hold::ClipboardAnswer),
     ServerMessage {
         endpoint_id: endpoint::ClientEndpointId,
         generation: u64,
@@ -53,4 +55,14 @@ pub(super) enum ClientLoopEvent {
         force: bool,
     },
     Timer,
+}
+
+impl ClientLoopEvent {
+    /// Keys, pastes and the mouse: what a person does, in order.
+    pub(super) fn is_typed_input(&self) -> bool {
+        #[cfg(unix)]
+        return matches!(self, Self::StdinInput { .. } | Self::PixelMouse(..));
+        #[cfg(windows)]
+        return matches!(self, Self::StdinEvents(_));
+    }
 }
