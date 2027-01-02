@@ -534,6 +534,7 @@ impl PtyIoActorRunner {
             }
 
             self.apply_pending_controls();
+            let submitting = self.active_submission.is_some();
 
             if !self.pending_writes.is_empty() {
                 match self.flush_pending_writes_once() {
@@ -546,7 +547,9 @@ impl PtyIoActorRunner {
                 }
             }
             self.schedule_submission_enter();
-            if self.active_submission.is_none() && self.pending_handoff.is_some() {
+            // Nobody wakes the poll for what was queued behind a submission
+            // that is done now, so look again first.
+            if self.active_submission.is_none() && (submitting || self.pending_handoff.is_some()) {
                 continue;
             }
 
@@ -1284,6 +1287,46 @@ mod tests {
                 | std::io::ErrorKind::ConnectionReset
                 | std::io::ErrorKind::WriteZero
         ));
+    }
+
+    // #669: with the wake for the second submission already used up while the
+    // first was on its way, the actor slept a whole idle poll before it.
+    #[test]
+    fn a_submission_that_waited_for_another_starts_when_that_one_is_done() {
+        let (handle, mut peer, _read_rx) = actor_with_socket_pair(false);
+        let (looking_tx, looking) = std_mpsc::channel();
+        let (go_on, go_on_rx) = std_mpsc::channel::<()>();
+        let go_on_rx = Mutex::new(go_on_rx);
+        let gate: crate::pty::SubmitGate = Arc::new(move || {
+            let _ = looking_tx.send(());
+            let _ = go_on_rx.lock().unwrap().recv();
+            Ok(())
+        });
+        let first = handle
+            .queue_user_input_submission_gated(
+                Bytes::new(),
+                Bytes::from_static(b"a"),
+                Duration::ZERO,
+                Some(gate),
+            )
+            .expect("first submission queues");
+        looking.recv().expect("the first one is on its way");
+        let second = handle
+            .queue_user_input_submission(Bytes::new(), Bytes::from_static(b"b"), Duration::ZERO)
+            .expect("second submission queues");
+
+        let started = Instant::now();
+        go_on.send(()).expect("the first one goes on");
+        for done in [first, second] {
+            done.recv().expect("an answer").expect("it is written");
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(ACTOR_IDLE_POLL_MS as u64),
+            "no idle poll between the two"
+        );
+        let mut received = [0; 2];
+        peer.read_exact(&mut received).expect("peer receives both");
+        assert_eq!(received, *b"ab");
     }
 
     #[test]

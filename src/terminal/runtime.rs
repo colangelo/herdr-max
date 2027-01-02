@@ -776,15 +776,12 @@ impl TerminalRuntime {
         self.0.detected_verdict_reader()
     }
 
-    pub(crate) fn queue_user_input_submission_gated(
+    pub(crate) fn queue_paced_input(
         &self,
-        text: Bytes,
-        enter: Bytes,
-        delay: std::time::Duration,
+        writes: Vec<crate::pane::PacedWrite>,
         gate: crate::pty::SubmitGate,
-    ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
-        self.0
-            .queue_user_input_submission_gated(text, enter, delay, None, Some(gate))
+    ) -> crate::pane::PacedInput {
+        self.0.queue_paced_input(writes, gate)
     }
 
     pub fn try_send_paste_from(

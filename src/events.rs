@@ -158,6 +158,8 @@ pub enum AppEvent {
         pane_id: PaneId,
         exit_reason: crate::platform::ChildExitReason,
     },
+    /// herdr-core did not confirm that a closed pane's program ended.
+    CoreProgramUnended(crate::pane::UnendedCoreProgram),
     /// A worktree-removal runtime could not be restored normally.
     WorktreeRuntimeRestoreFailed { pane_id: PaneId, operation_id: u64 },
     /// Process detection identified an agent before its screen state was confirmed.

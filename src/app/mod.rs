@@ -41,6 +41,7 @@ mod default_workspace;
 mod git_refresh;
 pub(crate) mod idle_move;
 mod ids;
+mod pane_closes;
 mod pane_resume;
 mod pane_suspension;
 mod popup;
@@ -334,6 +335,8 @@ pub struct App {
     endpoint_commands: custom_commands::EndpointCommandRegistry,
     /// The shell that waits for the next popup, if any.
     pub(crate) spare: Option<spare::Spare>,
+    /// The programs of closed panes that are being ended.
+    pub(crate) pane_closes: pane_closes::PaneCloses,
     // Drop after terminal runtimes have shut down their processes. Command
     // workers retain their own references until completion.
     // ponytail: server-lifetime pins defer reclamation until restart; use
@@ -1084,6 +1087,7 @@ impl App {
             client_shell_keybindings_profile,
             endpoint_commands,
             spare: None,
+            pane_closes: pane_closes::PaneCloses::default(),
         };
         app.renew_spare(spare::START_AFTER_BOOT);
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
@@ -4021,6 +4025,68 @@ mod tests {
             Some(value) => std::env::set_var("SHELL", value),
             None => std::env::remove_var("SHELL"),
         }
+    }
+
+    // #669: the main loop does not look whether a reported folder is there.
+    // One that goes before the loop hears of it gives the next pane the same
+    // start as one that goes right after.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pane_whose_folder_is_gone_still_splits_as_before() {
+        let mut started_in = Vec::new();
+        for gone_before_the_report in [false, true] {
+            let mut app = test_app();
+            app.state.default_shell = "/bin/cat".into();
+            app.state.workspaces = vec![Workspace::test_new("gone-folder")];
+            app.state.ensure_test_terminals();
+            app.state.active = Some(0);
+            let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+            let folder = std::env::temp_dir().join(format!(
+                "herdr-gone-{}-{gone_before_the_report}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&folder).unwrap();
+            if gone_before_the_report {
+                std::fs::remove_dir(&folder).unwrap();
+            }
+            app.handle_internal_event(AppEvent::TerminalCwdReported {
+                pane_id,
+                cwd: folder.clone(),
+            });
+            let _ = std::fs::remove_dir(&folder);
+
+            let response = app.handle_api_request(crate::api::schema::Request {
+                id: "split".into(),
+                method: crate::api::schema::Method::PaneSplit(
+                    crate::api::schema::PaneSplitParams {
+                        workspace_id: None,
+                        target_pane_id: Some(app.pane_info(0, pane_id).unwrap().pane_id),
+                        direction: crate::api::schema::SplitDirection::Right,
+                        ratio: None,
+                        cwd: None,
+                        focus: false,
+                        right_click: Default::default(),
+                        env: Default::default(),
+                        on: None,
+                    },
+                ),
+            });
+            let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+            assert_eq!(response["result"]["type"], "pane_info", "{response}");
+            let (_, runtime) = app.terminal_runtimes.drain().next().expect("a new pane");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let cwd = loop {
+                if let Some(cwd) = runtime.cwd() {
+                    break cwd;
+                }
+                assert!(Instant::now() < deadline, "the new pane's program runs");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            runtime.shutdown();
+            assert!(cwd.is_dir(), "{}", cwd.display());
+            started_in.push(cwd);
+        }
+        assert_eq!(started_in[0], started_in[1]);
     }
 
     #[tokio::test]

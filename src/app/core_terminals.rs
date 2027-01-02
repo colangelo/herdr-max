@@ -102,6 +102,8 @@ impl App {
             .filter_map(|runtime| runtime.core_terminal())
             .chain(waiting)
             .map(|link| (link.session, link.address))
+            // A closed pane's terminal is being ended: it is no orphan.
+            .chain(self.pane_closes.core_terminals())
             .collect()
     }
 }

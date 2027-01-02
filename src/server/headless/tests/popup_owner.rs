@@ -504,6 +504,7 @@ mod popup_key {
             server.app.state.hidden_popup.is_none(),
             "the shell was alone"
         );
+        server.app.pane_closes.all().wait_for_all();
         assert!(!crate::platform::process_running(pid));
     }
 
@@ -524,6 +525,7 @@ mod popup_key {
             let state = &fixture.server.app.state;
             assert!(state.popup_pane.is_none(), "{command}");
             assert_eq!(state.hidden_popup.is_some(), survives, "{command}");
+            fixture.server.app.pane_closes.all().wait_for_all();
             assert_eq!(crate::platform::process_running(pid), survives);
         }
     }

@@ -2114,6 +2114,31 @@ fn queue_finished(client: &CoreClient, address: &str, events: &StreamSink) {
     let _ = events.send(StreamEvent::Close(record));
 }
 
+/// Sends a submission: its text, unless it has none, and after `delay` its
+/// Enter, when `gate` lets it.
+fn submit(
+    shared: &Shared,
+    input_kind: u8,
+    text: &Bytes,
+    enter: &Bytes,
+    delay: Duration,
+    gate: Option<crate::pty::SubmitGate>,
+) -> std::io::Result<()> {
+    let send = |bytes: &Bytes| {
+        shared
+            .send(input_kind, bytes.to_vec())
+            .map_err(std::io::Error::other)
+    };
+    if !text.is_empty() {
+        send(text)?;
+    }
+    std::thread::sleep(delay);
+    if let Some(gate) = gate {
+        gate()?;
+    }
+    send(enter)
+}
+
 fn spawn_writer(
     shared: Arc<Shared>,
     mut rx: mpsc::Receiver<WriteCmd>,
@@ -2156,18 +2181,7 @@ fn spawn_writer(
                         gate,
                         reply,
                     } => {
-                        let result = shared
-                            .send(kind::DATA, text.to_vec())
-                            .map_err(std::io::Error::other)
-                            .and_then(|()| {
-                                std::thread::sleep(delay);
-                                if let Some(gate) = &gate {
-                                    gate()?;
-                                }
-                                shared
-                                    .send(kind::DATA, enter.to_vec())
-                                    .map_err(std::io::Error::other)
-                            });
+                        let result = submit(&shared, kind::DATA, &text, &enter, delay, gate);
                         let _ = reply.send(result);
                     }
                     WriteCmd::Resize {
@@ -2270,18 +2284,7 @@ fn view_writer(shared: &Shared, view: &ViewIo, mut rx: mpsc::Receiver<WriteCmd>)
                         "the far terminal at this address is another program now",
                     ))
                 } else {
-                    shared
-                        .send(kind::AUTOMATIC_INPUT, text.to_vec())
-                        .map_err(std::io::Error::other)
-                        .and_then(|()| {
-                            std::thread::sleep(delay);
-                            if let Some(gate) = &gate {
-                                gate()?;
-                            }
-                            shared
-                                .send(kind::AUTOMATIC_INPUT, enter.to_vec())
-                                .map_err(std::io::Error::other)
-                        })
+                    submit(shared, kind::AUTOMATIC_INPUT, &text, &enter, delay, gate)
                 };
                 let _ = reply.send(result);
             }
@@ -4053,6 +4056,40 @@ mod tests {
             "{:?}",
             core.received()
         );
+        pane.shutdown();
+    }
+
+    // #669: a submission with no text is one write after its pause. Core gets
+    // no empty frame for the text, and a key typed meanwhile comes after.
+    #[test]
+    fn a_submission_without_text_sends_one_frame_after_its_pause() {
+        let core = FakeCore::start();
+        let pid = AtomicU32::new(0);
+        let pane = ignore_pane(
+            StartedCore::start(spawn_for("w1-p6"), &pid, connector_to(&core)).expect("start"),
+        );
+        let sent = pane
+            .queue_user_input_submission(
+                Bytes::new(),
+                Bytes::from_static(b"piece"),
+                Duration::from_millis(20),
+            )
+            .expect("queued");
+        pane.try_send_bytes(Bytes::from_static(b"key"))
+            .expect("queued");
+        assert!(matches!(
+            sent.recv_timeout(Duration::from_secs(5)),
+            Ok(Ok(()))
+        ));
+        let typed = || -> Vec<Vec<u8>> {
+            core.received()
+                .into_iter()
+                .filter(|frame| frame.channel != 0 && frame.kind == kind::DATA)
+                .map(|frame| frame.payload)
+                .collect()
+        };
+        wait_for("the key reached core", || typed().len() >= 2);
+        assert_eq!(typed(), vec![b"piece".to_vec(), b"key".to_vec()]);
         pane.shutdown();
     }
 

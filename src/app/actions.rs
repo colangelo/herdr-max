@@ -1459,6 +1459,8 @@ impl AppState {
                 Vec::new()
             }
             AppEvent::WorktreeRuntimeRestoreFailed { .. } => Vec::new(),
+            // The app posts the notice.
+            AppEvent::CoreProgramUnended(_) => Vec::new(),
             // The task store feeds the app's task service, not this state.
             AppEvent::TaskStore { .. } | AppEvent::TaskStatusDue { .. } => Vec::new(),
             AppEvent::UpdateReady {
@@ -1863,7 +1865,10 @@ impl AppState {
             AppEvent::TerminalBell { .. } => Vec::new(),
             AppEvent::ClipboardWrite { .. } => Vec::new(),
             AppEvent::TerminalCwdReported { pane_id, cwd } => {
-                if !cwd.is_absolute() || !cwd.is_dir() {
+                // The pane's own thread looked whether the folder is there
+                // (`publish_reported_cwd`). Not again here: on a disk that
+                // hangs, that look would stop every pane.
+                if !cwd.is_absolute() {
                     return Vec::new();
                 }
                 let Some(terminal_id) = self.workspaces.iter().find_map(|ws| {
@@ -4862,6 +4867,25 @@ mod tests {
         assert_eq!(state.terminals.get(&terminal_id).unwrap().cwd, cwd);
         assert!(state.session_dirty);
         let _ = std::fs::remove_dir_all(cwd);
+    }
+
+    // #669: the pane's thread looked at the folder already; a second look
+    // here would stop the whole server on a disk that hangs.
+    #[test]
+    fn a_reported_cwd_is_taken_without_a_look_at_the_disk() {
+        let mut state = app_with_workspaces(&["active"]);
+        let pane_id = *state.workspaces[0].panes.keys().next().unwrap();
+        let terminal_id = state.workspaces[0]
+            .pane_state(pane_id)
+            .unwrap()
+            .attached_terminal_id
+            .clone();
+        let gone = std::env::temp_dir().join(format!("herdr-no-such-dir-{}", std::process::id()));
+        state.handle_app_event(AppEvent::TerminalCwdReported {
+            pane_id,
+            cwd: gone.clone(),
+        });
+        assert_eq!(state.terminals.get(&terminal_id).unwrap().cwd, gone);
     }
 
     // Fork issue 131: a notification names the agent, explicit name first,

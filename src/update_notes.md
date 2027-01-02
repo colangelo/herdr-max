@@ -6,6 +6,11 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.3
+Closing panes or sending a long message no longer freezes the windows.
+Before, every window stood still while herdr ended the programs of a closed space, or while an agent typed a long
+message to another one. With herdr-core hanging, that could take 10 seconds.
+
 ## 0.44.2
 Herdr draws and scrolls faster when many Claude panes are open.
 In a test with 55 Claude panes, drawing the screen took a quarter of the time. The wait showed most when you scrolled.

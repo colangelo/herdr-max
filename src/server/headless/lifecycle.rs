@@ -121,6 +121,15 @@ impl HeadlessServer {
                 "{moving} pane(s) are being moved; retry once they land"
             )));
         }
+        // A closed pane's program that still ends would be an orphan to the
+        // next server. It takes a moment, unless herdr-core hangs.
+        let closing = self.app.pane_closes.all().wait(Duration::from_secs(1));
+        if closing > 0 {
+            self.handoff_in_progress = false;
+            return Err(io::Error::other(format!(
+                "{closing} closed pane(s) are still ending their programs; retry once they have"
+            )));
+        }
         // An open popup is outside the manifest: it has no pane in any tab, so
         // no fd is passed and the commit drops its runtime, which ends the
         // program (fork issue 445). Refuse unless the caller forces it.

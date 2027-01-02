@@ -258,6 +258,112 @@ fn a_live_handoff_waits_for_resumes_in_flight() {
     shutdown_test_runtimes(&mut server);
 }
 
+/// A server whose one workspace has two panes, each with its program in the
+/// fake herdr-core `core` (`t1`, `t2`), and the second pane's public id.
+#[cfg(unix)]
+fn server_on_fake_core(core: &crate::pane::FakeCore) -> (HeadlessServer, String) {
+    let mut workspace = crate::workspace::Workspace::test_new("closes");
+    let first = workspace.tabs[0].root_pane;
+    let second = workspace.test_split(ratatui::layout::Direction::Vertical);
+    let app = crate::app::test_app_on_fake_core(core, vec![workspace], &[first, second]);
+    let id = app.public_pane_id(0, second).expect("a public id");
+    (test_headless_server_from_app(app), id)
+}
+
+// #669: a caller that closes a pane and then uses its port or its folder
+// gets the answer only once the program is gone, though the loop goes on.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_is_answered_once_its_program_is_gone() {
+    let core = crate::pane::FakeCore::start_with(|config| config.distinct_addresses = true);
+    let (mut server, pane_id) = server_on_fake_core(&core);
+    core.hold_replies(vec!["terminal.get"]);
+    let (respond_to, answers) = std::sync::mpsc::channel();
+    server.handle_api_request_with_shutdown_check(crate::api::ApiRequestMessage {
+        request: crate::api::schema::Request {
+            id: "close".into(),
+            method: crate::api::schema::Method::PaneClose(crate::api::schema::PaneCloseParams {
+                pane_id,
+                force: false,
+            }),
+        },
+        respond_to,
+        response_write_complete: None,
+    });
+    assert!(answers
+        .recv_timeout(std::time::Duration::from_millis(150))
+        .is_err());
+    assert_eq!(core.terminal("t2").expect("t2")["state"], "live");
+
+    core.release_replies();
+    let answer = answers
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("an answer");
+    assert!(answer.contains("result"), "{answer}");
+    assert_eq!(core.terminal("t2").expect("t2")["state"], "finished");
+    shutdown_test_runtimes(&mut server);
+}
+
+// #669: the next server would find a closed pane's program that still ends,
+// with no pane, and call it an orphan.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_handoff_waits_for_closes_in_flight() {
+    let core = crate::pane::FakeCore::start_with(|config| config.distinct_addresses = true);
+    let (mut server, pane_id) = server_on_fake_core(&core);
+    core.hold_replies(vec!["terminal.get"]);
+    server
+        .app
+        .handle_api_request_after_internal_events_drained(crate::api::schema::Request {
+            id: "close".into(),
+            method: crate::api::schema::Method::PaneClose(crate::api::schema::PaneCloseParams {
+                pane_id,
+                force: false,
+            }),
+        });
+    let err = server
+        .perform_live_handoff(Default::default())
+        .expect_err("refused while a program is being ended");
+    assert!(err.to_string().contains("1 closed pane(s)"), "{err}");
+    assert!(!server.handoff_in_progress);
+    core.release_replies();
+    shutdown_test_runtimes(&mut server);
+}
+
+// #669: a program that never ends refuses a handoff for as long as a close
+// can take, not for good.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_that_never_ends_blocks_no_later_handoff() {
+    let mut server = test_headless_server();
+    let given_up = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    server
+        .app
+        .pane_closes
+        .add_endless(std::time::Duration::from_secs(4));
+    let mut handoff_to_nowhere = || {
+        server
+            .perform_live_handoff(crate::api::schema::ServerLiveHandoffParams {
+                import_exe: Some("/nonexistent/herdr".into()),
+                ..Default::default()
+            })
+            .expect_err("no such program")
+            .to_string()
+    };
+    let refused = handoff_to_nowhere();
+    assert!(refused.contains("1 closed pane(s)"), "{refused}");
+
+    std::thread::sleep(given_up.saturating_duration_since(std::time::Instant::now()));
+    let failed = handoff_to_nowhere();
+    assert!(!failed.contains("closed pane"), "{failed}");
+
+    // Nor does the server's own end wait for it.
+    let started = std::time::Instant::now();
+    drop(std::mem::take(&mut server.app.pane_closes));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    shutdown_test_runtimes(&mut server);
+}
+
 // Fork issue 302: a move whose agent is being stopped has signalled it
 // already, so a live handoff is refused until the move lands.
 #[cfg(unix)]

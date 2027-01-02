@@ -2181,6 +2181,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(repo);
     }
 
+    // #669: the workspace's programs end beside the loop, and the folder goes
+    // only after them: one that still writes would bring it back.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_forced_worktree_remove_waits_for_the_workspaces_programs() {
+        let repo = create_committed_repo("api-worktree-remove-waits-repo");
+        let checkout = unique_temp_path("api-worktree-remove-waits-checkout");
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "worktree/api-remove-waits",
+                checkout.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        let core = crate::pane::FakeCore::start_with(|config| config.distinct_addresses = true);
+        let mut child = Workspace::test_new("child");
+        child.identity_cwd = checkout.clone();
+        child.worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
+            key: crate::workspace::git_space_metadata(&repo).unwrap().key,
+            label: "api-worktree-remove-waits-repo".into(),
+            repo_root: repo.clone(),
+            checkout_path: checkout.clone(),
+            is_linked_worktree: true,
+        });
+        let workspace_id = child.id.clone();
+        let pane = child.tabs[0].root_pane;
+        let mut app = crate::app::test_app_on_fake_core(
+            &core,
+            vec![child, Workspace::test_new("other")],
+            &[pane],
+        );
+        core.hold_replies(vec!["terminal.get"]);
+
+        let (respond_to, answers) = response_channel();
+        app.handle_deferred_worktree_api_request(
+            Request {
+                id: "req".into(),
+                method: crate::api::schema::Method::WorktreeRemove(WorktreeRemoveParams {
+                    workspace_id,
+                    force: true,
+                    trust_repository: false,
+                }),
+            },
+            respond_to,
+            false,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(checkout.exists(), "its program has not ended yet");
+
+        core.release_replies();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let answer = loop {
+            while let Ok(event) = app.event_rx.try_recv() {
+                app.handle_internal_event(event);
+            }
+            if let Ok(answer) = answers.try_recv() {
+                break answer;
+            }
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        serde_json::from_str::<SuccessResponse>(&answer).expect(&answer);
+        assert!(!checkout.exists());
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
     #[test]
     fn api_worktree_remove_emits_close_event_and_drains_runtime_shutdowns() {
         let repo = create_committed_repo("api-worktree-remove-event-repo");

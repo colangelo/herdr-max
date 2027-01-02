@@ -3277,6 +3277,7 @@ impl HeadlessServer {
             // refusal names where it is.
             self.app.popup_location_hint = self.popup_location_label();
         }
+        let closes_before = self.app.pane_closes.mark();
         let mut response = if matches!(
             &msg.request.method,
             api::schema::Method::ServerReloadConfig(_)
@@ -3335,7 +3336,8 @@ impl HeadlessServer {
                 }
             }
         }
-        let _ = msg.respond_to.send(response);
+        self.app
+            .answer_after_closes(&closes_before, msg.respond_to, response);
 
         // Forward new toast state only when a client-local delivery mode is selected.
         // Herdr delivery renders the toast in-frame and must not ask clients to

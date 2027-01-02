@@ -363,12 +363,15 @@ impl App {
             }
         }
 
+        let closes_before = self.pane_closes.mark();
         let shutdown_panes =
             if Self::should_shutdown_workspace_terminal_runtimes_for_worktree_remove(params.force) {
                 self.shutdown_workspace_terminal_runtimes_for_worktree_remove(ws_idx)
             } else {
                 Vec::new()
             };
+
+        let closes = self.pane_closes.since(&closes_before);
 
         let operation_id = self.next_api_worktree_operation_id();
         self.pending_api_worktree_removes
@@ -406,6 +409,8 @@ impl App {
             "herdr-worktree-remove",
             finished,
             move |mut finished| {
+                // No program of the workspace may still work in the folder.
+                closes.wait_for_all();
                 finished.result = crate::worktree::run_worktree_remove_command_with_recovery(
                     &command,
                     &repo_root,

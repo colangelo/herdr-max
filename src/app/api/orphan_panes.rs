@@ -407,6 +407,8 @@ mod tests {
     use crate::layout::PaneId;
     use crate::pane::FakeCore;
 
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(5);
+
     struct Session {
         app: App,
         core: FakeCore,
@@ -456,7 +458,32 @@ mod tests {
             if method.starts_with("pane.orphan.") {
                 return self.call_deferred(request);
             }
-            serde_json::from_str(&self.app.handle_api_request(request)).expect("json")
+            // The server answers once the closed panes' programs are gone.
+            let before = self.app.pane_closes.mark();
+            let response = self.app.handle_api_request(request);
+            let (respond_to, answers) = std::sync::mpsc::channel();
+            self.app.answer_after_closes(&before, respond_to, response);
+            let answer = answers
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("an answer");
+            self.handle_events_until(|session| session.app.pane_closes.all().wait(WAIT) == 0);
+            serde_json::from_str(&answer).expect("json")
+        }
+
+        /// Handles the loop's events until `done`, and those left after it.
+        fn handle_events_until(&mut self, done: impl Fn(&Self) -> bool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                let finished = done(self);
+                while let Ok(event) = self.app.event_rx.try_recv() {
+                    self.app.handle_internal_event(event);
+                }
+                if finished {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "never done");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
         }
 
         /// A `pane.orphan.*` request as the server runs it: handed to its
@@ -490,6 +517,27 @@ mod tests {
         /// The fake core's state of terminal `address` (`live`, `finished`).
         fn state(&self, address: &str) -> Value {
             self.core.terminal(address).expect("a terminal")["state"].clone()
+        }
+
+        /// Answers the held `method` calls once `count` of them came.
+        fn release_once_asked(&self, method: &str, count: usize) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while self.core.methods().iter().filter(|m| *m == method).count() < count {
+                assert!(std::time::Instant::now() < deadline, "{method} not asked");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            self.core.release_replies();
+        }
+
+        /// The runtime of the `nth` pane, as a close takes it.
+        fn take_runtime(&mut self, nth: usize) -> crate::terminal::TerminalRuntime {
+            let (ws, pane) = self.app.find_pane(self.panes[nth]).expect("a pane");
+            let _ = ws;
+            let terminal = pane.attached_terminal_id.clone();
+            self.app
+                .terminal_runtimes
+                .remove(&terminal)
+                .expect("a runtime")
         }
 
         fn kills_of(&self, address: &str) -> usize {
@@ -571,6 +619,7 @@ mod tests {
         let closed = session.call("pane.close", json!({"pane_id": pane}));
         assert!(closed["result"].is_object(), "{closed}");
         assert_eq!(session.kills_of("t2"), 1);
+        session.handle_events_until(|session| session.app.state.toast.is_some());
         let toast = session.app.state.toast.clone().expect("a notice");
         assert!(toast.context.contains("t2"), "{}", toast.context);
         assert!(
@@ -578,6 +627,70 @@ mod tests {
             "{}",
             toast.context
         );
+    }
+
+    // #669: closing a space with six panes stopped every window for 0.2 s,
+    // and a herdr-core that hangs for 10 s. The close gives the loop back at
+    // once, before core has ended anything, and the ending terminals are no
+    // orphans.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_close_gives_the_loop_back_before_core_ends_the_programs() {
+        let mut session = session();
+        session.core.hold_replies(vec!["terminal.get"]);
+        let workspace = session.app.public_workspace_id(0);
+        let request: Request = serde_json::from_value(json!({"id": "t:1",
+            "method": "workspace.close", "params": {"workspace_id": workspace, "force": true}}))
+        .expect("a request");
+        let closed = session.app.handle_api_request(request);
+        assert!(closed.contains("result"), "{closed}");
+        assert_eq!(session.app.state.workspaces.len(), 1, "the panes are gone");
+        assert_eq!(session.state("t1"), "live", "core has not answered yet");
+        assert_eq!(session.app.pane_closes.all().wait(WAIT), 2);
+        let claims = session.app.core_terminal_claims();
+        for address in ["t1", "t2"] {
+            assert!(
+                claims.iter().any(|(_, claimed)| claimed == address),
+                "{address} would be listed as an orphan: {claims:?}"
+            );
+        }
+
+        session.release_once_asked("terminal.get", 2);
+        let long = std::time::Duration::from_secs(30);
+        assert_eq!(session.app.pane_closes.all().wait(long), 0);
+        assert_eq!((session.kills_of("t1"), session.kills_of("t2")), (1, 1));
+        assert_eq!(session.app.core_terminal_claims().len(), 1);
+    }
+
+    // #669: a close whose thread cannot start ends the program itself.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_close_without_a_thread_ends_the_program_on_the_loop() {
+        let mut session = session();
+        let runtime = session.take_runtime(1);
+        crate::thread_spawn::test_hook::fail_next_spawns(1);
+        session.app.end_closed_runtime(runtime);
+        assert_eq!(session.kills_of("t2"), 1);
+        assert_eq!(session.state("t2"), "finished");
+        assert_eq!(session.app.pane_closes.all().wait(WAIT), 0);
+    }
+
+    // #669: a server that ends waits for its closes, or a closed pane's
+    // program would run on with no pane.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_ends_waits_for_its_closes() {
+        let mut session = session();
+        session.core.hold_replies(vec!["terminal.get"]);
+        let runtime = session.take_runtime(1);
+        session.app.end_closed_runtime(runtime);
+        std::thread::scope(|scope| {
+            let core = &session.core;
+            scope.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                core.release_replies();
+            });
+            // What dropping the app does with them.
+            drop(std::mem::take(&mut session.app.pane_closes));
+        });
+        assert_eq!(session.state("t2"), "finished");
     }
 
     // Row 2: a move to another workspace keeps the pane and its program,

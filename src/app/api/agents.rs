@@ -53,20 +53,28 @@ impl MidSendStop {
         }
     }
 
-    fn message(self, target: &str, written: usize, count: usize, last_typed: bool) -> String {
+    fn message(self, target: &str, written: usize, count: usize) -> String {
         let what = match self {
             Self::Blocked => "turned blocked on a prompt",
             Self::AgentChanged => "is no longer the same agent",
         };
-        let typed = match (written, last_typed) {
-            (0, _) => "nothing was typed".to_owned(),
-            (_, true) => format!("all {count} pieces were typed, the last one included"),
-            _ => format!("{written} of {count} pieces were typed, the last not"),
-        };
+        let typed = typed_so_far(written, count);
         format!(
             "agent {target} {what} while the message was being sent: {typed}; no Enter was sent \
              and nothing more will be. Any text already typed still sits in its input"
         )
+    }
+}
+
+/// How far a message got that was stopped; `written` of its `count` pieces
+/// are in the agent's input.
+fn typed_so_far(written: usize, count: usize) -> String {
+    if written == 0 {
+        "nothing was typed".to_owned()
+    } else if written >= count {
+        format!("all {count} pieces were typed, the last one included")
+    } else {
+        format!("{written} of {count} pieces were typed, the last not")
     }
 }
 
@@ -400,9 +408,50 @@ impl App {
             return respond(encode_error(id, "viewer_draft", held));
         }
 
-        let mut interrupted = false;
-        if params.busy == AgentMessageBusy::Interrupt && agent.agent_status == AgentStatus::Working
-        {
+        let pieces = crate::ui::text::split_utf8_chunks(&params.text, AGENT_SEND_PIECE_BYTES);
+        let count = pieces.len();
+        let interrupted = params.busy == AgentMessageBusy::Interrupt
+            && agent.agent_status == AgentStatus::Working;
+        let result = sent(count, true, interrupted);
+
+        // The thread that answers starts before anything is typed, so a
+        // refused one fails the message while the agent's input is untouched.
+        let (sending_tx, sending_rx) = std::sync::mpsc::channel::<crate::pane::PacedInput>();
+        let waiter_id = id.clone();
+        let waiter_target = params.target.clone();
+        let waiter_respond_to = respond_to.clone();
+        let spawned = crate::thread_spawn::spawn_named("herdr-agent-send", move || {
+            let Ok(sending) = sending_rx.recv() else {
+                return;
+            };
+            // The Enter is the last write, so `written` can be one over.
+            let response = match sending.wait() {
+                (_, Ok(())) => encode_success(waiter_id, result),
+                (written, Err(err)) => match mid_send_stop_of(&err) {
+                    Some(stop) => encode_error(
+                        waiter_id,
+                        stop.code(),
+                        stop.message(&waiter_target, written, count),
+                    ),
+                    None => encode_error(
+                        waiter_id,
+                        "agent_send_failed",
+                        format!("{err}: {}; no Enter was sent", typed_so_far(written, count)),
+                    ),
+                },
+            };
+            let _ = waiter_respond_to.send(response);
+        });
+        if let Err(err) = spawned {
+            tracing::warn!(err = %err, "failed to spawn agent send thread");
+            return respond(encode_error(
+                id,
+                "agent_send_failed",
+                format!("could not start send completion waiter: {err}"),
+            ));
+        }
+
+        if interrupted {
             let bytes = match key_bytes("esc") {
                 Ok(bytes) => bytes,
                 Err(key) => {
@@ -416,96 +465,40 @@ impl App {
             if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
                 return respond(encode_error(id, "agent_send_failed", err.to_string()));
             }
-            interrupted = true;
-            std::thread::sleep(AGENT_SEND_PIECE_GAP);
         }
 
         // Raw writes, not a bracketed paste: the point is that the text
-        // arrives as typed. Every piece but the last goes out now; the last
-        // goes with Enter, which the pty actor delays after it.
-        let pieces = crate::ui::text::split_utf8_chunks(&params.text, AGENT_SEND_PIECE_BYTES);
-        let count = pieces.len();
-        let Some((last, head)) = pieces.split_last() else {
-            return respond(encode_error(
-                id,
-                "empty_agent_send",
-                "agent message must not be empty",
-            ));
-        };
-        // Re-checked before every piece and again before the Enter (fork
+        // arrives as typed. The pane's writer waits out the pauses, so this
+        // thread, which draws every pane and takes every key, does not.
+        let mut writes: Vec<crate::pane::PacedWrite> = pieces
+            .iter()
+            .enumerate()
+            .map(|(index, piece)| crate::pane::PacedWrite {
+                after: if index > 0 || interrupted {
+                    AGENT_SEND_PIECE_GAP
+                } else {
+                    Duration::ZERO
+                },
+                bytes: Bytes::copy_from_slice(piece.as_bytes()),
+            })
+            .collect();
+        let (_, enter) = super::super::api_helpers::encode_api_submission_parts(runtime, "");
+        writes.push(crate::pane::PacedWrite {
+            after: AGENT_PROMPT_SUBMIT_DELAY,
+            bytes: Bytes::from(enter),
+        });
+        // Looked at before every piece and again before the Enter (fork
         // issue 514): a permission prompt that opens mid-send must not get
         // the rest of the text, and above all not the Enter, which confirms
-        // its highlighted option. Detector verdicts reach `AppState` only as
-        // events the app thread applies, and this loop holds the app thread,
-        // so it reads the detector's own latest verdict instead.
+        // its highlighted option. The writer's thread runs it, so it reads
+        // the detector's own latest verdict.
         let verdict = runtime.detected_verdict_reader();
-        let stopped = |written: usize| -> Option<String> {
-            let stop = MidSendStop::of(verdict(), expected_agent)?;
-            Some(encode_error(
-                id.clone(),
-                stop.code(),
-                stop.message(&params.target, written, count, false),
-            ))
-        };
-        for (written, piece) in head.iter().enumerate() {
-            if let Some(refusal) = stopped(written) {
-                return respond(refusal);
-            }
-            if let Err(err) = runtime.try_send_bytes(Bytes::copy_from_slice(piece.as_bytes())) {
-                return respond(encode_error(id, "agent_send_failed", err.to_string()));
-            }
-            std::thread::sleep(AGENT_SEND_PIECE_GAP);
-        }
-        if let Some(refusal) = stopped(head.len()) {
-            return respond(refusal);
-        }
-        let (_, enter) = super::super::api_helpers::encode_api_submission_parts(runtime, "");
-        // The pty writer runs this after the delay that follows the last
-        // piece, right before it writes the Enter.
-        let enter_gate: crate::pane::SubmitGate = {
-            let verdict = runtime.detected_verdict_reader();
+        let gate: crate::pane::SubmitGate =
             std::sync::Arc::new(move || match MidSendStop::of(verdict(), expected_agent) {
                 Some(stop) => Err(std::io::Error::new(crate::pane::SUBMIT_GATE_REFUSED, stop)),
                 None => Ok(()),
-            })
-        };
-        let completion = match runtime.queue_user_input_submission_gated(
-            Bytes::copy_from_slice(last.as_bytes()),
-            Bytes::from(enter),
-            AGENT_PROMPT_SUBMIT_DELAY,
-            enter_gate,
-        ) {
-            Ok(completion) => completion,
-            Err(err) => return respond(encode_error(id, "agent_send_failed", err.to_string())),
-        };
-        let result = sent(count, true, interrupted);
-        let waiter_id = id.clone();
-        let waiter_target = params.target.clone();
-        let waiter_respond_to = respond_to.clone();
-        let spawned = crate::thread_spawn::spawn_named("herdr-agent-send", move || {
-            let response = match completion.recv() {
-                Ok(Ok(())) => encode_success(waiter_id, result),
-                Ok(Err(err)) => match mid_send_stop_of(&err) {
-                    // Every piece is typed; only the Enter was held back.
-                    Some(stop) => encode_error(
-                        waiter_id,
-                        stop.code(),
-                        stop.message(&waiter_target, count, count, true),
-                    ),
-                    None => encode_error(waiter_id, "agent_send_failed", err.to_string()),
-                },
-                Err(_) => encode_error(waiter_id, "agent_send_failed", "pty actor closed"),
-            };
-            let _ = waiter_respond_to.send(response);
-        });
-        if let Err(err) = spawned {
-            tracing::warn!(err = %err, "failed to spawn agent send thread");
-            respond(encode_error(
-                id,
-                "agent_send_failed",
-                format!("could not start send completion waiter: {err}"),
-            ));
-        }
+            });
+        let _ = sending_tx.send(runtime.queue_paced_input(writes, gate));
     }
 
     /// A note goes to the agent through the configured note command
@@ -1758,6 +1751,96 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().len(), 100);
         assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"\r"));
         assert!(started.elapsed() >= AGENT_PROMPT_SUBMIT_DELAY);
+    }
+
+    // #669: the pauses of a long message added up to 260 ms in which no pane
+    // drew and no key arrived.
+    #[tokio::test]
+    async fn a_long_agent_send_gives_the_app_thread_back_before_it_is_typed() {
+        let mut app = app_with_agent();
+        let pane_id = named_agent(&mut app, Agent::Claude, AgentState::Idle);
+        let (runtime, mut rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                80, 24, 0, b"", 16,
+            );
+        app.state.insert_test_runtime(pane_id, runtime);
+
+        let text = "a".repeat(AGENT_SEND_MAX_BYTES);
+        let pieces = text.len().div_ceil(AGENT_SEND_PIECE_BYTES);
+        let pauses = AGENT_SEND_PIECE_GAP * (pieces as u32 - 1);
+        // One quick return is the proof; a busy computer may spoil a try.
+        let mut quickest = Duration::MAX;
+        for _ in 0..5 {
+            let (respond_to, response_rx) = std::sync::mpsc::channel();
+            let started = std::time::Instant::now();
+            assert!(app.handle_deferred_agent_api_request(
+                crate::api::schema::Request {
+                    id: "send".into(),
+                    method: crate::api::schema::Method::AgentMessage(params(&text)),
+                },
+                respond_to,
+            ));
+            quickest = quickest.min(started.elapsed());
+
+            let response = response_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("agent send responds");
+            serde_json::from_str::<SuccessResponse>(&response).expect(&response);
+            let typed: Vec<u8> = std::iter::from_fn(|| rx.try_recv().ok())
+                .flatten()
+                .collect();
+            assert_eq!(typed, format!("{text}\r").into_bytes());
+            if quickest < pauses / 2 {
+                break;
+            }
+        }
+        assert!(
+            quickest < pauses / 2,
+            "{quickest:?}, and the pauses take {pauses:?}"
+        );
+    }
+
+    // #436: an answer of "failed" used to hide what was typed already, so a
+    // caller that tried again typed the head twice.
+    #[tokio::test]
+    async fn an_agent_send_that_fails_midway_says_how_much_was_typed() {
+        let mut app = app_with_agent();
+        let pane_id = named_agent(&mut app, Agent::Claude, AgentState::Idle);
+        let (runtime, mut rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                80, 24, 0, b"", 2,
+            );
+        app.state.insert_test_runtime(pane_id, runtime);
+
+        let response = send(&mut app, params(&"a".repeat(1000)));
+        assert_eq!(error_code(&response), "agent_send_failed");
+        assert!(
+            response.contains("2 of 4 pieces were typed") && response.contains("no Enter"),
+            "{response}"
+        );
+        assert_eq!(rx.try_recv().unwrap().len(), 300);
+        assert_eq!(rx.try_recv().unwrap().len(), 300);
+        assert!(rx.try_recv().is_err(), "nothing after the gap");
+    }
+
+    #[tokio::test]
+    async fn an_agent_send_with_no_thread_to_answer_it_types_nothing() {
+        let mut app = app_with_agent();
+        let pane_id = named_agent(&mut app, Agent::Claude, AgentState::Working);
+        let (runtime, mut rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                80, 24, 0, b"", 16,
+            );
+        app.state.insert_test_runtime(pane_id, runtime);
+
+        crate::thread_spawn::test_hook::fail_next_spawns(1);
+        let mut refused = params("first");
+        refused.busy = AgentMessageBusy::Interrupt;
+        assert_eq!(error_code(&send(&mut app, refused)), "agent_send_failed");
+        // The next message is answered once it is typed, and whatever the
+        // refused one had sent would be in front of it.
+        send(&mut app, params("second"));
+        assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"second"));
     }
 
     /// Plays the detection task for a send test: forwards what reaches the

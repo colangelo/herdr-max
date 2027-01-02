@@ -391,9 +391,12 @@ mod windows {
                         }
                         .await
                     };
-                    let failed = result
-                        .as_ref()
-                        .is_err_and(|err| err.kind() != std::io::ErrorKind::TimedOut);
+                    let failed = result.as_ref().is_err_and(|err| {
+                        !matches!(
+                            err.kind(),
+                            std::io::ErrorKind::TimedOut | crate::pty::SUBMIT_GATE_REFUSED
+                        )
+                    });
                     let _ = reply.send(result);
                     if failed {
                         break;

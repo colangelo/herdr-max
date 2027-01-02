@@ -526,6 +526,7 @@ mod tests {
             "{:?}",
             core.methods()
         );
+        app.pane_closes.all().wait_for_all();
         assert_eq!(kills(&core), 0, "{:?}", core.methods());
     }
 
@@ -563,6 +564,7 @@ mod tests {
         app.handle_core_machines(&[connected("loop")], Instant::now());
         assert!(has_runtime(&app, pane), "attached once core lists it");
         assert_eq!(why(&app, pane), None);
+        app.pane_closes.all().wait_for_all();
         assert_eq!(kills(&core), 0, "{:?}", core.methods());
         assert!(
             !core.methods().iter().any(|method| method == "terminal.run"),
@@ -587,6 +589,7 @@ mod tests {
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();
         }
+        app.pane_closes.all().wait_for_all();
         assert_eq!(kills(&core), 0, "{:?}", core.methods());
     }
 
@@ -887,6 +890,7 @@ mod tests {
         let stopped = app.shutdown_workspace_terminal_runtimes_for_worktree_remove(0);
         assert!(!stopped.contains(&pane), "{stopped:?}");
         assert!(has_runtime(&app, pane));
+        app.pane_closes.all().wait_for_all();
         assert_eq!(kills(&core), 0, "{:?}", core.methods());
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.set_keep_core_terminal(true);
@@ -925,6 +929,7 @@ mod tests {
             why(&app, pane),
             Some(CoreWaitReason::MachineAway { .. })
         ));
+        app.pane_closes.all().wait_for_all();
         assert_eq!(kills(&core), 0, "{:?}", core.methods());
     }
 
@@ -947,6 +952,7 @@ mod tests {
             );
         }
         assert!(has_runtime(&app, pane), "left running");
+        app.pane_closes.all().wait_for_all();
         assert_eq!(kills(&core), 0, "{:?}", core.methods());
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();

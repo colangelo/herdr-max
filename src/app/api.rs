@@ -154,6 +154,10 @@ impl App {
                     exit_reason: crate::platform::ChildExitReason::Exited,
                 }
             }
+            AppEvent::CoreProgramUnended(program) => {
+                self.report_unended_core_program(Some(program));
+                return Vec::new();
+            }
             ev => ev,
         };
         if matches!(
