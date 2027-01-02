@@ -6,6 +6,11 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.5
+Herdr uses less power when your panes are quiet.
+Once a second it searched through the programs of every pane to learn its folder. Now it does that every ten seconds,
+and in between it asks only the program you are in. A new pane still opens in the folder you are in at that moment.
+
 ## 0.44.4
 Ctrl+V into a pane on another Mac no longer freezes the window.
 Herdr looked for a picture in the clipboard first, and everything stood still for about a quarter of a second, also

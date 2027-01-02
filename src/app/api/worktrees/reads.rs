@@ -127,7 +127,7 @@ impl App {
             membership: ws.worktree_space().cloned(),
             git_space: ws.git_space().cloned(),
             cwd: if ws.worktree_space().is_none() && ws.git_space().is_none() {
-                ws.resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
+                ws.opening_cwd_from(&self.state.terminals, &self.terminal_runtimes)
             } else {
                 None
             },

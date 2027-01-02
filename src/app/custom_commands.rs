@@ -302,7 +302,11 @@ impl App {
                         env.push(("HERDR_ACTIVE_PANE_ID".to_string(), public_pane_id));
                     }
                     if let Some(pane_cwd) = workspace.active_tab().and_then(|tab| {
-                        tab.cwd_for_pane(pane_id, &self.state.terminals, &self.terminal_runtimes)
+                        tab.opening_cwd_for_pane(
+                            pane_id,
+                            &self.state.terminals,
+                            &self.terminal_runtimes,
+                        )
                     }) {
                         env.push((
                             "HERDR_ACTIVE_PANE_CWD".to_string(),
@@ -419,6 +423,7 @@ impl App {
             .focused_pane_id()
             .ok_or_else(|| std::io::Error::other("no focused pane"))?;
         let previous_zoomed = ws.active_tab().map(|tab| tab.zoomed).unwrap_or(false);
+        // `custom_command_env` has just looked where the pane is.
         let cwd = ws.active_tab().and_then(|tab| {
             tab.cwd_for_pane(
                 previous_focus,
@@ -497,7 +502,7 @@ impl App {
             .ok_or_else(|| std::io::Error::other("no focused pane"))?;
         let cwd = cwd.or_else(|| {
             ws.active_tab().and_then(|tab| {
-                tab.cwd_for_pane(
+                tab.opening_cwd_for_pane(
                     previous_focus,
                     &self.state.terminals,
                     &self.terminal_runtimes,

@@ -1324,7 +1324,10 @@ impl App {
                 let identity_cwd = self
                     .terminal_runtimes
                     .get(&source_terminal_id)
-                    .and_then(|runtime| runtime.cwd())
+                    .and_then(|runtime| {
+                        runtime.refresh_cwd();
+                        runtime.cwd()
+                    })
                     .or_else(|| {
                         self.state
                             .terminals

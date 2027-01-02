@@ -873,6 +873,16 @@ impl TerminalRuntime {
         self.0.cwd()
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn test_last_seen_in(&self, child: u32, cwd: std::path::PathBuf) {
+        self.0.test_last_seen_in(child, cwd);
+    }
+
+    /// See [`crate::pane::PaneRuntime::refresh_cwd`].
+    pub fn refresh_cwd(&self) {
+        self.0.refresh_cwd();
+    }
+
     pub fn cached_cwd(&self) -> Option<std::path::PathBuf> {
         self.0.cached_cwd()
     }

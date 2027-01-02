@@ -50,7 +50,22 @@ impl App {
             .resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
     }
 
+    /// Where a pane created from this one starts, as it is now.
     pub(super) fn launch_cwd_for_pane_in_workspace(
+        &self,
+        ws_idx: usize,
+        pane_id: crate::layout::PaneId,
+    ) -> Option<PathBuf> {
+        let workspace = self.state.workspaces.get(ws_idx)?;
+        let terminal_id = workspace.terminal_id(pane_id)?;
+        if let Some(runtime) = self.terminal_runtimes.get(terminal_id) {
+            runtime.refresh_cwd();
+        }
+        self.known_launch_cwd_for_pane_in_workspace(ws_idx, pane_id)
+    }
+
+    /// The same from what the pane knows, for a redraw.
+    fn known_launch_cwd_for_pane_in_workspace(
         &self,
         ws_idx: usize,
         pane_id: crate::layout::PaneId,
@@ -75,7 +90,18 @@ impl App {
         resolve_new_terminal_cwd(&self.state.new_terminal_cwd, follow_cwd)
     }
 
+    /// Where a workspace created from this one starts, as it is now.
     pub(crate) fn resolved_new_workspace_cwd_from(&self, ws_idx: usize) -> PathBuf {
+        if let Some(workspace) = self.state.workspaces.get(ws_idx) {
+            let focused = workspace.active_tab().map(|tab| tab.layout.focused());
+            let root = workspace.tabs.first().map(|tab| tab.root_pane);
+            for pane_id in focused.into_iter().chain(root) {
+                let terminal_id = workspace.terminal_id(pane_id);
+                if let Some(runtime) = terminal_id.and_then(|id| self.terminal_runtimes.get(id)) {
+                    runtime.refresh_cwd();
+                }
+            }
+        }
         let tab_idx = self
             .state
             .workspaces
@@ -84,6 +110,7 @@ impl App {
         self.resolved_new_workspace_cwd_from_tab(ws_idx, tab_idx)
     }
 
+    /// The same from what the panes know, for a redraw.
     pub(crate) fn resolved_new_workspace_cwd_from_tab(
         &self,
         ws_idx: usize,
@@ -92,7 +119,7 @@ impl App {
         let follow_cwd = tab_idx
             .and_then(|tab_idx| self.state.workspaces.get(ws_idx)?.tabs.get(tab_idx))
             .map(|tab| tab.layout.focused())
-            .and_then(|pane_id| self.launch_cwd_for_pane_in_workspace(ws_idx, pane_id))
+            .and_then(|pane_id| self.known_launch_cwd_for_pane_in_workspace(ws_idx, pane_id))
             .or_else(|| self.seed_cwd_from_workspace(ws_idx));
         self.resolve_new_terminal_cwd(follow_cwd)
     }

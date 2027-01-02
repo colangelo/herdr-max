@@ -77,6 +77,7 @@ mod paced_input;
 pub(crate) use paced_input::{PacedInput, PacedWrite};
 mod runtime_io;
 pub(crate) use runtime_io::{SubmitGate, SUBMIT_GATE_REFUSED};
+mod shell_cwd;
 mod state;
 mod terminal;
 mod xtgettcap;
@@ -862,112 +863,6 @@ fn foreground_member_cwd_different_from_shell(
     None
 }
 
-/// The directory of the shell a pane's user is interacting with.
-///
-/// The pane's own child answers this only when it *is* that shell. A wrapper -
-/// `atuin`, a container shim, an agent runner - re-runs the shell inside a PTY
-/// of its own and then never leaves the directory it was launched in, so the
-/// nested job is consulted first and the direct child is the fallback.
-///
-/// Takes its lookups so the ordering is testable without a real process tree.
-fn resolved_pane_cwd(
-    child_pid: u32,
-    nested_job: impl FnOnce(u32) -> Option<crate::platform::ForegroundJob>,
-    mut cwd_of: impl FnMut(u32) -> Option<std::path::PathBuf>,
-) -> Option<std::path::PathBuf> {
-    if child_pid == 0 {
-        return None;
-    }
-    let Some(job) = nested_job(child_pid) else {
-        return cwd_of(child_pid);
-    };
-    // An agent below the wrapper is the process the user sits in front of. Its
-    // MCP servers, language servers and runtimes share its job and may sit in
-    // other directories, so no member may stand in for it, and neither may the
-    // wrapper's launch directory: when the agent cannot answer (its directory
-    // was removed, say) the pane keeps the last directory it knew.
-    if let Some((_, _, agent_pid)) = crate::detect::identify_agent_process_in_job(&job) {
-        return cwd_of(agent_pid);
-    }
-    foreground_job_cwd(&job, &mut cwd_of).or_else(|| cwd_of(child_pid))
-}
-
-/// `resolved_pane_cwd` against the real process table. `nested_foreground_job`
-/// is a no-op where no wrapper can present a nested PTY, so this degrades to the
-/// direct child's directory rather than needing a platform branch here.
-fn resolved_pane_cwd_now(child_pid: u32) -> Option<std::path::PathBuf> {
-    resolved_pane_cwd(
-        child_pid,
-        crate::platform::nested_foreground_job,
-        usable_process_cwd,
-    )
-}
-
-/// How often a pane re-resolves its working directory.
-///
-/// Deliberately its own cadence rather than the agent probe's: `cd` is a shell
-/// builtin, so it changes no process group and would never trigger a probe. A
-/// pane that is `cd`-ed and then left alone still has to report where it is.
-const RESOLVED_CWD_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// Re-resolve the pane's directory when the interval has elapsed, so `cwd` can
-/// stay a lock-and-clone on the render path.
-///
-/// `resolve` runs before the lock is taken: the process walk must never be held
-/// across it. A resolution that comes back empty leaves the last known
-/// directory in place rather than blanking a pane mid-command.
-fn refresh_resolved_cwd(
-    resolve: impl FnOnce() -> Option<std::path::PathBuf>,
-    resolved_cwd: &Arc<Mutex<Option<std::path::PathBuf>>>,
-    last_refresh: &mut Option<std::time::Instant>,
-    now: std::time::Instant,
-) {
-    if last_refresh
-        .is_some_and(|last| now.saturating_duration_since(last) < RESOLVED_CWD_REFRESH_INTERVAL)
-    {
-        return;
-    }
-    *last_refresh = Some(now);
-
-    let Some(resolved) = resolve() else {
-        return;
-    };
-    if let Ok(mut current) = resolved_cwd.lock() {
-        if current.as_ref() != Some(&resolved) {
-            *current = Some(resolved);
-        }
-    }
-}
-
-/// `refresh_resolved_cwd` against the real process table.
-fn refresh_resolved_cwd_now(
-    child_pid: u32,
-    resolved_cwd: &Arc<Mutex<Option<std::path::PathBuf>>>,
-    last_refresh: &mut Option<std::time::Instant>,
-    now: std::time::Instant,
-) {
-    refresh_resolved_cwd(
-        || resolved_pane_cwd_now(child_pid),
-        resolved_cwd,
-        last_refresh,
-        now,
-    );
-}
-
-/// The job's directory: its leader's, falling back to any member that can
-/// answer. The leader is the process the user is actually sitting in front of,
-/// so a member that merely inherited a different directory must not win.
-fn foreground_job_cwd(
-    job: &crate::platform::ForegroundJob,
-    mut cwd_of: impl FnMut(u32) -> Option<std::path::PathBuf>,
-) -> Option<std::path::PathBuf> {
-    job.processes
-        .iter()
-        .filter(|process| process.pid == job.process_group_id)
-        .chain(job.processes.iter())
-        .find_map(|process| cwd_of(process.pid))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ForegroundShellAgentAction {
     ObserveProbe,
@@ -1698,7 +1593,7 @@ fn spawn_basic_detection_task(
         let mut last_self_reported_shell_check = None;
         let mut agent_job = AgentJobTracker::default();
         let mut last_agent_program = None;
-        let mut last_resolved_cwd_refresh = None;
+        let mut shell_cwd = shell_cwd::ShellCwdWatch::new(pane_id, resolved_cwd);
 
         loop {
             let sleep_duration = if pending_idle.active() {
@@ -1759,7 +1654,7 @@ fn spawn_basic_detection_task(
             }
             release_was_active = suppressed_agent.is_some();
             let pid = child_pid.load(Ordering::Acquire);
-            refresh_resolved_cwd_now(pid, &resolved_cwd, &mut last_resolved_cwd_refresh, now);
+            shell_cwd.look(pid, now);
             let mut agent_changed = false;
             let mut agent = agent_presence.current_agent();
             let authority = detection_authority.load(Ordering::Acquire);
@@ -4047,7 +3942,7 @@ impl PaneRuntime {
                 let mut last_self_reported_shell_check = None;
                 let mut agent_job = AgentJobTracker::default();
                 let mut last_agent_program = None;
-                let mut last_resolved_cwd_refresh = None;
+                let mut shell_cwd = shell_cwd::ShellCwdWatch::new(pane_id, resolved_cwd_for_task);
 
                 tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -4118,12 +4013,7 @@ impl PaneRuntime {
                     }
                     release_was_active = suppressed_agent.is_some();
                     let pid = child_pid.load(Ordering::Acquire);
-                    refresh_resolved_cwd_now(
-                        pid,
-                        &resolved_cwd_for_task,
-                        &mut last_resolved_cwd_refresh,
-                        now,
-                    );
+                    shell_cwd.look(pid, now);
                     let mut agent = agent_presence.current_agent();
                     let authority = detection_authority_for_task.load(Ordering::Acquire);
                     report_self_reported_agent_shell_return(
@@ -5350,6 +5240,15 @@ impl PaneRuntime {
         crate::platform::pane_process_cwd(pid)
     }
 
+    /// Has `cwd` answer with the directory as it is now, for what is about to
+    /// open in it: the one it knows can be seconds old. One process walk.
+    pub fn refresh_cwd(&self) {
+        let reported = self.reported_cwd.lock().is_ok_and(|cwd| cwd.is_some());
+        if !reported {
+            shell_cwd::refresh(self.child_pid.load(Ordering::Acquire), &self.resolved_cwd);
+        }
+    }
+
     /// The directory `cwd` would answer from what the pane already knows (the
     /// shell's own report, or what detection last resolved). Two locks and a
     /// clone: no process lookup, so it is fit for a poll.
@@ -5499,6 +5398,13 @@ impl PaneRuntime {
 
     pub(crate) fn test_with_screen_bytes(cols: u16, rows: u16, bytes: &[u8]) -> Self {
         Self::test_with_scrollback_bytes(cols, rows, 0, bytes)
+    }
+
+    /// The pane's program is `child`, and the pane last saw it in `cwd`.
+    #[cfg(unix)]
+    pub(crate) fn test_last_seen_in(&self, child: u32, cwd: std::path::PathBuf) {
+        self.child_pid.store(child, Ordering::Release);
+        *self.resolved_cwd.lock().unwrap() = Some(cwd);
     }
 
     #[cfg(unix)]
@@ -9273,55 +9179,6 @@ mod tests {
         );
     }
 
-    fn test_foreground_job(process_group_id: u32, pids: &[u32]) -> crate::platform::ForegroundJob {
-        crate::platform::ForegroundJob {
-            process_group_id,
-            processes: pids
-                .iter()
-                .map(|pid| crate::platform::ForegroundProcess {
-                    pid: *pid,
-                    name: format!("p{pid}"),
-                    argv0: None,
-                    argv: None,
-                    cmdline: None,
-                })
-                .collect(),
-        }
-    }
-
-    fn test_cwd(pid: u32) -> Option<std::path::PathBuf> {
-        Some(std::path::PathBuf::from(format!("/p{pid}")))
-    }
-
-    #[test]
-    fn foreground_job_cwd_falls_back_to_a_member_when_the_leader_cannot_answer() {
-        let job = test_foreground_job(20, &[10, 20]);
-
-        let cwd = foreground_job_cwd(&job, |pid| {
-            (pid != 20).then(|| std::path::PathBuf::from(format!("/p{pid}")))
-        });
-
-        assert_eq!(cwd, Some(std::path::PathBuf::from("/p10")));
-    }
-
-    #[test]
-    fn foreground_job_cwd_is_none_when_nothing_can_answer() {
-        let job = test_foreground_job(20, &[10, 20]);
-
-        assert_eq!(foreground_job_cwd(&job, |_| None), None);
-    }
-
-    #[test]
-    fn foreground_job_cwd_prefers_the_leader_over_an_earlier_member() {
-        let job = test_foreground_job(20, &[10, 20]);
-
-        let cwd = foreground_job_cwd(&job, |pid| {
-            Some(std::path::PathBuf::from(format!("/p{pid}")))
-        });
-
-        assert_eq!(cwd, Some(std::path::PathBuf::from("/p20")));
-    }
-
     #[test]
     fn pane_launch_env_removes_stale_pty_proxy_vars() {
         let mut cmd = CommandBuilder::new("shell");
@@ -9392,149 +9249,5 @@ mod tests {
                 "with a stable link, panes forward through it"
             );
         }
-    }
-
-    #[test]
-    fn resolved_cwd_refresh_holds_off_until_the_interval_elapses() {
-        let cell = Arc::new(Mutex::new(None));
-        let mut last = None;
-        let start = std::time::Instant::now();
-
-        refresh_resolved_cwd(
-            || Some(std::path::PathBuf::from("/first")),
-            &cell,
-            &mut last,
-            start,
-        );
-        assert_eq!(
-            cell.lock().unwrap().clone(),
-            Some(std::path::PathBuf::from("/first"))
-        );
-
-        refresh_resolved_cwd(
-            || panic!("a second refresh inside the interval must not resolve"),
-            &cell,
-            &mut last,
-            start + RESOLVED_CWD_REFRESH_INTERVAL / 2,
-        );
-
-        refresh_resolved_cwd(
-            || Some(std::path::PathBuf::from("/second")),
-            &cell,
-            &mut last,
-            start + RESOLVED_CWD_REFRESH_INTERVAL,
-        );
-        assert_eq!(
-            cell.lock().unwrap().clone(),
-            Some(std::path::PathBuf::from("/second")),
-            "the refresh runs on its own clock, not on a foreground group change"
-        );
-    }
-
-    #[test]
-    fn resolved_cwd_refresh_keeps_the_last_directory_when_resolution_fails() {
-        let cell = Arc::new(Mutex::new(Some(std::path::PathBuf::from("/known"))));
-        let mut last = None;
-
-        refresh_resolved_cwd(|| None, &cell, &mut last, std::time::Instant::now());
-
-        assert_eq!(
-            cell.lock().unwrap().clone(),
-            Some(std::path::PathBuf::from("/known")),
-            "a failed resolution must not blank a pane that has a known directory"
-        );
-    }
-
-    #[test]
-    fn resolved_pane_cwd_falls_back_to_the_child_when_the_nested_job_cannot_answer() {
-        let cwd = resolved_pane_cwd(
-            7,
-            |_| Some(test_foreground_job(20, &[20])),
-            |pid| (pid == 7).then(|| std::path::PathBuf::from("/p7")),
-        );
-
-        assert_eq!(cwd, Some(std::path::PathBuf::from("/p7")));
-    }
-
-    #[test]
-    fn resolved_pane_cwd_is_none_when_nothing_can_answer() {
-        assert_eq!(resolved_pane_cwd(7, |_| None, |_| None), None);
-    }
-
-    #[test]
-    fn resolved_pane_cwd_is_none_without_a_child_process() {
-        let cwd = resolved_pane_cwd(
-            0,
-            |_| panic!("a pane with no child must not be probed"),
-            test_cwd,
-        );
-
-        assert_eq!(cwd, None);
-    }
-
-    #[test]
-    fn resolved_pane_cwd_prefers_the_shell_below_a_nested_pty() {
-        let cwd = resolved_pane_cwd(7, |_| Some(test_foreground_job(20, &[20])), test_cwd);
-
-        assert_eq!(
-            cwd,
-            Some(std::path::PathBuf::from("/p20")),
-            "a wrapper's own directory must not outrank the shell it re-runs"
-        );
-    }
-
-    // Fork issue 304: behind atuin the pane reported the directory of a language
-    // server claude had started, and the space lost its branch line.
-    fn wrapped_claude_job() -> crate::platform::ForegroundJob {
-        crate::platform::ForegroundJob {
-            process_group_id: 1905,
-            processes: vec![
-                foreground_process(2460, "python3.13"),
-                foreground_process(2124, "node"),
-                foreground_process(2301, "pyright-langserver"),
-                crate::platform::ForegroundProcess {
-                    argv0: Some("claude".into()),
-                    ..foreground_process(1905, "2.1.330")
-                },
-            ],
-        }
-    }
-
-    #[test]
-    fn resolved_pane_cwd_of_a_wrapped_agent_is_the_agent_s_own() {
-        let cwd = resolved_pane_cwd(
-            7,
-            |_| Some(wrapped_claude_job()),
-            |pid| {
-                Some(std::path::PathBuf::from(match pid {
-                    1905 => "/repo",
-                    7 => "/atuin-launch",
-                    _ => "/pyright/dist",
-                }))
-            },
-        );
-
-        assert_eq!(cwd, Some(std::path::PathBuf::from("/repo")));
-    }
-
-    #[test]
-    fn resolved_pane_cwd_never_falls_to_a_helper_of_a_wrapped_agent() {
-        let cwd = resolved_pane_cwd(
-            7,
-            |_| Some(wrapped_claude_job()),
-            |pid| (pid != 1905).then(|| std::path::PathBuf::from(format!("/p{pid}"))),
-        );
-
-        assert_eq!(
-            cwd, None,
-            "a helper's or the wrapper's directory must not stand in for the agent's"
-        );
-    }
-
-    #[test]
-    fn resolved_pane_cwd_uses_the_direct_child_without_a_nested_pty() {
-        let cwd = resolved_pane_cwd(7, |_| None, test_cwd);
-
-        assert_eq!(cwd, Some(std::path::PathBuf::from("/p7")));
     }
 }

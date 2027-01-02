@@ -41,6 +41,8 @@ mod default_workspace;
 mod git_refresh;
 pub(crate) mod idle_move;
 mod ids;
+#[cfg(all(test, unix))]
+mod opening_cwd_tests;
 mod pane_closes;
 mod pane_resume;
 mod pane_suspension;

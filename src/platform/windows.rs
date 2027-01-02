@@ -1773,11 +1773,6 @@ pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
 /// controlling terminal to differ from the parent's, and process detection
 /// already walks the pane's descendants — so a stub keeps the contract total
 /// rather than pretending to support a nested lookup.
-pub fn nested_foreground_job(_pid: u32) -> Option<ForegroundJob> {
-    None
-}
-
-/// Always `None`, for the same reason as `nested_foreground_job`.
 pub fn nested_foreground_job_with_owner(_pid: u32) -> Option<(u32, ForegroundJob)> {
     None
 }

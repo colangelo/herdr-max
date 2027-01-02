@@ -703,6 +703,19 @@ impl Tab {
             })
     }
 
+    /// `cwd_for_pane` as it is now, for what opens there.
+    pub fn opening_cwd_for_pane(
+        &self,
+        pane_id: PaneId,
+        terminals: &HashMap<TerminalId, TerminalState>,
+        terminal_runtimes: &TerminalRuntimeRegistry,
+    ) -> Option<PathBuf> {
+        if let Some(runtime) = terminal_runtimes.get(self.terminal_id(pane_id)?) {
+            runtime.refresh_cwd();
+        }
+        self.cwd_for_pane(pane_id, terminals, terminal_runtimes)
+    }
+
     pub fn foreground_cwd_for_pane(
         &self,
         pane_id: PaneId,

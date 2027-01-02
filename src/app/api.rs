@@ -844,7 +844,10 @@ impl App {
         let cwd = self
             .terminal_runtimes
             .get(&terminal_id)
-            .and_then(|runtime| runtime.cwd())
+            .and_then(|runtime| {
+                runtime.refresh_cwd();
+                runtime.cwd()
+            })
             .unwrap_or_else(|| terminal.cwd.clone());
         // `None` for a plain shell pane, which is exactly the fallback
         // condition - no extra bookkeeping needed to tell the two apart.

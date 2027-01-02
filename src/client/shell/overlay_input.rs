@@ -1166,8 +1166,10 @@ impl ClientShellState {
                 suggested_name,
             } => Some(crate::api::schema::Method::WorkspaceCreate(
                 crate::api::schema::WorkspaceCreateParams {
+                    // The machine looks where its pane is now; the folder here
+                    // is the one shown when the box opened.
+                    cwd: cwd.filter(|_| source_workspace_id.is_none()),
                     source_workspace_id,
-                    cwd,
                     focus: true,
                     label: (!trimmed.is_empty() && trimmed != suggested_name)
                         .then(|| trimmed.to_owned()),

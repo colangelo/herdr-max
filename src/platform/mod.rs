@@ -1210,7 +1210,7 @@ pub(crate) fn available_pane_shell_behind_wrapper(
 
 /// Pick the child that owns a nested PTY and resolve its foreground job.
 ///
-/// This is the shared half of `nested_foreground_job`: "the foreground job of
+/// This is the shared half of `nested_foreground_job_with_owner`: "the foreground job of
 /// the PTY this process owns". A process that replaces the pane's shell and
 /// re-runs it inside a PTY of its own hides that shell's job from the pane's
 /// own foreground scan, and this reaches across that boundary.

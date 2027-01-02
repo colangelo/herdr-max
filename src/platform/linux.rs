@@ -368,13 +368,8 @@ pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
     foreground_job_for_group(child_pid, process_group_id)
 }
 
-/// The foreground job of the PTY this process owns, or `None` when it owns no
-/// PTY of its own.
-pub fn nested_foreground_job(pid: u32) -> Option<ForegroundJob> {
-    nested_foreground_job_with_owner(pid).map(|(_, job)| job)
-}
-
-/// `nested_foreground_job`, also naming the child that owns the nested PTY.
+/// The foreground job of the PTY this process owns and the child that owns that
+/// PTY, or `None` when it owns no PTY of its own.
 pub fn nested_foreground_job_with_owner(pid: u32) -> Option<(u32, ForegroundJob)> {
     if pid == 0 {
         return None;

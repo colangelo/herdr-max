@@ -1248,7 +1248,8 @@ fn named_workspace_overlay_targets_projected_source_workspace() {
         &request.method,
         crate::api::schema::Method::WorkspaceCreate(params)
             if params.source_workspace_id.as_deref() == Some("ws_1")
-                && params.cwd.as_deref() == Some("/repo")
+                // The machine finds the folder (#671): "/repo" can be old.
+                && params.cwd.is_none()
                 && params.label.is_none()
     ));
 }

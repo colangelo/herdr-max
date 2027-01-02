@@ -202,7 +202,7 @@ impl App {
             Err(error) => return invalid_appearance(id, error),
         };
         let root = ws
-            .resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
+            .opening_cwd_from(&self.state.terminals, &self.terminal_runtimes)
             .and_then(|cwd| crate::workspace::git_space_metadata(&cwd))
             .map(|space| space.repo_root);
         let Some(root) = root else {
