@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use super::health::{EndpointHealth, HealthAction};
 use super::ClientEndpointId;
-use crate::protocol::ClientMessage;
+use crate::protocol::{ClientMessage, ClientPaneInputEvent};
 
 pub(crate) trait EndpointTransport: Send {
     fn send(&mut self, message: &ClientMessage) -> io::Result<()>;
@@ -76,6 +76,8 @@ pub(crate) struct EndpointConnection {
     pub(crate) surface_active: bool,
     pub(crate) negotiation: EndpointNegotiation,
     health: Option<EndpointHealth>,
+    /// Something typed went out, and the machine has sent nothing since.
+    typing_unanswered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +88,8 @@ pub(crate) struct EndpointTransportFailure {
     pub(crate) message: String,
     /// A picture was on its way to the machine, so it may not be there.
     pub(crate) image_on_its_way: bool,
+    /// The machine did not answer what was typed last. It can have it or not.
+    pub(crate) typing_unanswered: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +195,7 @@ impl EndpointRegistry {
                 surface_active,
                 negotiation,
                 health,
+                typing_unanswered: false,
             },
         ) {
             previous.transport.disconnect();
@@ -209,12 +214,12 @@ impl EndpointRegistry {
         generation: u64,
         now: Instant,
     ) {
-        if let Some(health) = self
-            .connections
-            .get_mut(endpoint_id)
-            .filter(|connection| connection.generation == generation)
-            .and_then(|connection| connection.health.as_mut())
-        {
+        let connection = self.connections.get_mut(endpoint_id);
+        let Some(connection) = connection.filter(|known| known.generation == generation) else {
+            return;
+        };
+        connection.typing_unanswered = false;
+        if let Some(health) = &mut connection.health {
             health.received(now);
         }
     }
@@ -343,6 +348,7 @@ impl EndpointRegistry {
                 {
                     health.image_sent(data.len(), Instant::now());
                 }
+                connection.typing_unanswered |= is_typing(message);
                 connection.transport.send(message)
             });
         match result {
@@ -396,6 +402,7 @@ impl EndpointRegistry {
                 .health
                 .as_ref()
                 .is_some_and(EndpointHealth::image_on_its_way),
+            typing_unanswered: connection.typing_unanswered,
         };
         if let Some(mut connection) = self.connections.remove(&endpoint_id) {
             connection.transport.disconnect();
@@ -409,6 +416,17 @@ impl EndpointRegistry {
         } else {
             self.failures.push(failure);
         }
+    }
+}
+
+/// Whether `message` brings a program something that a person typed or pasted.
+pub(crate) fn is_typing(message: &ClientMessage) -> bool {
+    match message {
+        ClientMessage::ClientShellPaneInput { events, .. }
+        | ClientMessage::ClientShellPopupInput { events, .. } => {
+            events.iter().any(ClientPaneInputEvent::is_typing)
+        }
+        _ => false,
     }
 }
 
@@ -459,6 +477,73 @@ mod tests {
 
     fn profile() -> crate::client::endpoint::ProfileId {
         crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap()
+    }
+
+    /// Fork issue 667.
+    #[test]
+    fn a_failure_says_whether_something_typed_got_no_answer() {
+        use crate::protocol::{ClientKeyCode, ClientKeyKind, ClientMouseKind, ClientMousePosition};
+        let key = |kind| ClientPaneInputEvent::Key {
+            code: ClientKeyCode::Char('l'),
+            modifiers: 0,
+            kind,
+            repeat_count: 1,
+            shifted_codepoint: None,
+            generated_text: None,
+            tracks_release: false,
+            physical_key_id: None,
+            windows_record: None,
+        };
+        let moved = ClientPaneInputEvent::Mouse {
+            kind: ClientMouseKind::Moved,
+            position: ClientMousePosition::Cell { column: 1, row: 1 },
+            geometry: None,
+            modifiers: 0,
+            lines: 1,
+        };
+        let pane = |events| ClientMessage::ClientShellPaneInput {
+            pane_id: "pane_1".into(),
+            events,
+        };
+        let popup = |events| ClientMessage::ClientShellPopupInput {
+            terminal_id: "popup".into(),
+            events,
+        };
+        let text = || ClientPaneInputEvent::TextCommit("l".into());
+        for (message, typing) in [
+            (pane(vec![key(ClientKeyKind::Press)]), true),
+            (pane(vec![key(ClientKeyKind::Repeat)]), true),
+            (pane(vec![key(ClientKeyKind::Release)]), false),
+            (pane(vec![moved.clone()]), false),
+            (pane(vec![moved, text()]), true),
+            (popup(vec![ClientPaneInputEvent::Paste("l".into())]), true),
+            (ClientMessage::ClientShellFocus { focused: true }, false),
+        ] {
+            for (answered, broken) in [(false, false), (true, false), (false, true)] {
+                let mut registry = EndpointRegistry::new(
+                    FakeTransport {
+                        sent: Arc::new(Mutex::new(Vec::new())),
+                        error: broken.then_some(io::ErrorKind::BrokenPipe),
+                    },
+                    1,
+                    negotiation(),
+                );
+                registry.send(&message);
+                // What goes out after it is no answer.
+                registry.send(&ClientMessage::ClientShellFocus { focused: false });
+                if answered {
+                    registry.received(&ClientEndpointId::Local, 1, Instant::now());
+                }
+                if !broken {
+                    registry.fail(
+                        &ClientEndpointId::Local,
+                        io::Error::new(io::ErrorKind::UnexpectedEof, "lost"),
+                    );
+                }
+                let failures = registry.take_failures();
+                assert_eq!(failures[0].typing_unanswered, typing && !answered);
+            }
+        }
     }
 
     #[test]

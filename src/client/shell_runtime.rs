@@ -1091,6 +1091,10 @@ pub(super) fn finish_client_shell_input(
             continue;
         }
         if !active_machine_takes_input(state, endpoints) {
+            let shell = state.shell.as_mut();
+            if let Some(shell) = shell.filter(|_| endpoint::is_typing(&request)) {
+                shell.typed_into_a_loss(endpoints.active_id());
+            }
             continue;
         }
         if pending_activation.is_some() {

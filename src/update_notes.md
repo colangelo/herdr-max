@@ -6,6 +6,11 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.11
+When another Mac drops out, the window says so as soon as you type.
+What you typed went nowhere, and the note in the middle of the pane came only after ten seconds. Now the first key
+brings it. If you do not type, a short drop still shows nothing.
+
 ## 0.44.10
 Enter in the sidebar search goes to the best match, also an agent.
 It always took the first space, also when you typed a word from the title of an agent. In Go to you can now mix the name

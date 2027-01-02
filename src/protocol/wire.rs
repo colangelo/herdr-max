@@ -188,6 +188,17 @@ pub enum ClientPaneInputEvent {
     Paste(String),
 }
 
+impl ClientPaneInputEvent {
+    /// Whether a person typed or pasted this. The release of a key is no typing.
+    pub(crate) fn is_typing(&self) -> bool {
+        match self {
+            Self::Key { kind, .. } => *kind != ClientKeyKind::Release,
+            Self::TextCommit(_) | Self::Paste(_) => true,
+            Self::Mouse { .. } => false,
+        }
+    }
+}
+
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientKeySource {

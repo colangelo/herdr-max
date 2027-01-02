@@ -137,6 +137,9 @@ pub(super) fn handle_transport_failures(
         ) {
             clear_endpoint_host_effects(state, host_mouse_capture_active, host_sgr_pixels_active);
         }
+        if let Some(shell) = state.shell.as_mut().filter(|_| failure.typing_unanswered) {
+            shell.typed_into_a_loss(&failure.endpoint_id);
+        }
         if failure.image_on_its_way {
             clipboard_images::present_image_failure(
                 state,

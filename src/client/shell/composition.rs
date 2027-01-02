@@ -802,13 +802,15 @@ impl ClientShellState {
             occlusion.cover(drawn);
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
-        if self.pane_note_shown() {
+        if self.pane_note_drawn() {
             let mut composed = frame.to_ratatui_buffer()?;
+            let mut cursor = frame.cursor.take();
             if let Some(rect) = self.paint_pane_note(&mut composed, layout.pane_surface) {
                 occlusion.cover(rect);
                 self.hits.pane_note = rect;
+                cursor = cursor.filter(|cursor| !contains(rect, (cursor.x, cursor.y)));
             }
-            frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         if !layout.mobile_header.is_empty()
             && self.mode == ClientShellMode::Navigate

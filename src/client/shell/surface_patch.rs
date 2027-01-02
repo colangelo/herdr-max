@@ -54,7 +54,7 @@ fn apply_patch_to_surface(
     true
 }
 
-fn fast_path_blocker(
+pub(super) fn fast_path_blocker(
     state: &ClientShellState,
     patch: &crate::protocol::PaneSurfacePatch,
 ) -> Option<&'static str> {
@@ -66,6 +66,8 @@ fn fast_path_blocker(
         Some("client_surface_patch.fallback.mode")
     } else if state.overlay.is_some() && state.sidebar_search_cursor().is_none() {
         Some("client_surface_patch.fallback.overlay")
+    } else if state.pane_note_drawn() {
+        Some("client_surface_patch.fallback.pane_note")
     } else if state.endpoint_error.is_some() {
         Some("client_surface_patch.fallback.endpoint_error")
     } else if state.config_diagnostic.is_some() {

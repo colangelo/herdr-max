@@ -349,6 +349,10 @@ impl Client {
             .unwrap();
         }
         let outcome = self.state.shell.as_mut().unwrap().handle_raw_events(events);
+        self.finish_input(outcome);
+    }
+
+    fn finish_input(&mut self, outcome: crate::client::shell::ClientShellInput) {
         let mut prefix_input_source = crate::platform::RealPrefixInputSource::default();
         assert!(!finish_client_shell_input(
             &mut self.state,
@@ -658,9 +662,8 @@ fn a_loss_while_not_dormant_still_shows_the_error() {
     assert_eq!(client.far.received(), before);
 }
 
-/// Fork issue 630: with `ui.ghosts` the same loss shows nothing at first. Keys are
-/// dropped at once, as without it, and never come later. After ten seconds the note
-/// says it, and Enter ends the wait.
+/// Fork issue 630: with `ui.ghosts` the same loss shows nothing at first to who does not
+/// type. After ten seconds the note says it, and Enter ends the wait.
 #[test]
 fn a_loss_under_ghosts_is_said_by_the_note_after_ten_seconds() {
     let mut client = Client::showing_a_saved_machine();
@@ -672,17 +675,10 @@ fn a_loss_under_ghosts_is_said_by_the_note_after_ten_seconds() {
     );
     client.timer_turn().unwrap();
     client.state.freeze_presentation();
-    let tick = |client: &mut Client| {
-        let now = client.now();
-        let shell = client.state.shell.as_mut().unwrap();
-        shell.tick_ghosts(now);
-        let supervisors = &client.supervisors;
-        shell.tick_pane_note(now, |id| supervisors.next_try(id));
-        screen_text(&mut client.state)
-    };
+    let tick = Client::note_tick;
     let before = client.far.received();
     for _ in 0..9 {
-        client.type_keys("l");
+        client.move_and_let_go();
         let text = tick(&mut client);
         for said in ["away", "reconnecting", "lost"] {
             assert!(!text.contains(said), "{said:?} on screen:\n{text}");
@@ -718,6 +714,205 @@ fn a_loss_under_ghosts_is_said_by_the_note_after_ten_seconds() {
         .supervisors
         .reconnects_at_for_test(&client.remote, now));
     assert_eq!(client.far.received(), before);
+}
+
+impl Client {
+    /// A machine on screen under `ui.ghosts`, and what reaches this Mac's own server.
+    fn with_ghosts() -> (Self, FarBridge) {
+        let mut client = Self::showing_a_saved_machine();
+        let shell = client.state.shell.as_mut().unwrap();
+        shell.config.ghosts = crate::config::GhostsConfig::Away;
+        // The program in the pane wants the mouse.
+        let mut picture = surface();
+        picture.boot_id = "remote-boot".into();
+        picture.panes[0].mouse_reporting = true;
+        shell.set_pane_surface(picture);
+        screen_text(&mut client.state);
+        let local = FarBridge::new(&client.clock);
+        client.endpoints.insert(
+            ClientEndpointId::Local,
+            local.clone(),
+            1,
+            negotiation(),
+            true,
+        );
+        (client, local)
+    }
+
+    fn lose_link(&mut self) {
+        self.endpoints.fail(
+            &self.remote,
+            io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
+        );
+        self.timer_turn().unwrap();
+        self.state.freeze_presentation();
+    }
+
+    /// The part of a timer turn that writes the note. What is on screen then.
+    fn note_tick(&mut self) -> String {
+        let now = self.now();
+        let shell = self.state.shell.as_mut().unwrap();
+        shell.tick_ghosts(now);
+        let supervisors = &self.supervisors;
+        shell.tick_pane_note(now, |id| supervisors.next_try(id));
+        screen_text(&mut self.state)
+    }
+
+    fn pass(&mut self, time: Duration) {
+        *self.clock.lock().unwrap() += time;
+    }
+
+    /// The pointer over the pane, a turn of the wheel, and a key that comes up.
+    fn move_and_let_go(&mut self) {
+        let shell = self.state.shell.as_ref().unwrap();
+        let hits = &shell.hits.panes;
+        let (column, row) = hits.first().map_or((30, 2), |hit| {
+            let pane = hit.inner_rect;
+            (pane.x + 1, pane.y + 1)
+        });
+        let mouse = |kind| {
+            RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let key = crate::input::TerminalKey::new(KeyCode::Char('l'), KeyModifiers::NONE);
+        self.host_input(vec![
+            mouse(crossterm::event::MouseEventKind::Moved),
+            mouse(crossterm::event::MouseEventKind::ScrollUp),
+            RawInputEvent::Key(key.with_kind(crossterm::event::KeyEventKind::Release)),
+        ]);
+    }
+}
+
+/// Fork issue 667: the first thing that is typed and dropped brings the note. Nothing of
+/// it reaches a machine, not while the note comes and not when it goes.
+#[test]
+fn typing_into_a_loss_brings_the_note_and_reaches_nobody() {
+    let typed: [Vec<RawInputEvent>; 3] = [
+        vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+            KeyCode::Char('a'),
+            KeyModifiers::NONE,
+        ))],
+        vec![RawInputEvent::Paste("a".into())],
+        vec![RawInputEvent::Text(crate::input::TextCommit::new("a"))],
+    ];
+    for typed in typed {
+        let (mut client, local) = Client::with_ghosts();
+        client.type_keys("x");
+        let far = client.far.clone();
+        client
+            .endpoints
+            .received(&client.remote, client.generation, client.now());
+        client.lose_link();
+        client.pass(Duration::from_secs(1));
+        client.move_and_let_go();
+        assert!(!client.note_tick().contains("away"));
+        // The key that was down at the loss comes up.
+        let released = ClientPaneInputEvent::Key {
+            code: ClientKeyCode::Char('x'),
+            modifiers: 0,
+            kind: crate::protocol::ClientKeyKind::Release,
+            repeat_count: 1,
+            shifted_codepoint: None,
+            generated_text: None,
+            tracks_release: false,
+            physical_key_id: None,
+            windows_record: None,
+        };
+        client.finish_input(crate::client::shell::ClientShellInput {
+            requests: vec![ClientMessage::ClientShellPaneInput {
+                pane_id: "pane_1".into(),
+                events: vec![released],
+            }],
+            ..Default::default()
+        });
+        assert!(!client.note_tick().contains("away"));
+
+        client.host_input(typed);
+        let text = client.note_tick();
+        for said in ["Build is away", "what you type goes nowhere"] {
+            assert!(text.contains(said), "{said:?} not on screen:\n{text}");
+        }
+        client.type_keys("b\n");
+        client.pass(Duration::from_millis(100));
+        assert!(client.note_tick().contains("Build is away"));
+
+        // Back, with the old picture for a moment: it types one more.
+        let new = client.reconnected();
+        client.type_keys("c");
+        assert_eq!(typed_text(&new.received()), "");
+        let mut picture = surface();
+        picture.boot_id = "remote-boot".into();
+        let shell = client.state.shell.as_mut().unwrap();
+        shell.set_endpoint_status(&client.remote, ClientEndpointStatus::Online);
+        shell.set_pane_surface(picture);
+        client.type_keys("d");
+        assert_eq!(typed_text(&new.received()), "d", "from here on");
+        assert_eq!(typed_text(&far.received()), "x");
+        assert_eq!(typed_text(&local.received()), "");
+    }
+}
+
+/// What was typed last and got no answer may not have arrived. The note comes with the
+/// loss, and does not say that it is lost.
+#[test]
+fn typing_that_got_no_answer_before_a_loss_brings_the_note_with_it() {
+    for answered in [false, true] {
+        let (mut client, local) = Client::with_ghosts();
+        client.type_keys("x");
+        let before = client.far.received().len();
+        client.move_and_let_go();
+        assert!(client.far.received().len() > before, "the mouse gets there");
+        if answered {
+            client
+                .endpoints
+                .received(&client.remote, client.generation, client.now());
+            client.move_and_let_go();
+        }
+        client.lose_link();
+        let text = client.note_tick();
+        assert_eq!(text.contains("Build is away"), !answered, "{text}");
+        assert!(
+            !text.contains("lost") && !text.contains("not sent"),
+            "{text}"
+        );
+        client.pass(Duration::from_secs(1));
+        let new = client.reconnected();
+        assert_eq!(typed_text(&new.received()), "", "nothing is sent again");
+        assert_eq!(typed_text(&local.received()), "");
+    }
+}
+
+/// The next loss is another one, and so is that of another machine.
+#[test]
+fn typing_into_one_loss_says_nothing_about_the_next() {
+    let (mut client, _) = Client::with_ghosts();
+    client.lose_link();
+    client.type_keys("a");
+    assert!(client.note_tick().contains("Build is away"));
+    client.pass(Duration::from_secs(1));
+    client.reconnected();
+    let mut picture = surface();
+    picture.boot_id = "remote-boot".into();
+    let shell = client.state.shell.as_mut().unwrap();
+    shell.set_endpoint_status(&client.remote, ClientEndpointStatus::Online);
+    shell.set_pane_surface(picture);
+    client.pass(Duration::from_secs(2));
+    assert!(!client.note_tick().contains("Build is"));
+    client.lose_link();
+    assert!(!client.note_tick().contains("Build is away"));
+    let shell = client.state.shell.as_mut().unwrap();
+    shell.typed_into_a_loss(&ClientEndpointId::Local);
+    assert!(!client.note_tick().contains("is away"));
+    // Also when both were lost in the same moment.
+    let shell = client.state.shell.as_mut().unwrap();
+    let lost = shell.endpoints.iter().find_map(|known| known.lost_since());
+    shell.typed_into_loss = lost.map(|since| (ClientEndpointId::Local, since));
+    assert!(shell.typed_into_loss.is_some());
+    assert!(!client.note_tick().contains("is away"));
 }
 
 /// A `herdr --remote` client: its only endpoint is Local, a socket its

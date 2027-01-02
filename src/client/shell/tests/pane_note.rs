@@ -131,6 +131,7 @@ fn the_note_goes_with_a_new_picture_and_not_before() {
 
     window.back(lab("boot-2", &LAB));
     show_picture(&mut window);
+    assert_eq!(note(&mut window), None, "at once");
     wait(&mut window, secs(0), None);
     assert_eq!(note(&mut window), None);
     let frame = window.draw();
@@ -244,12 +245,137 @@ fn the_note_says_when_the_machine_needs_a_person() {
     }
 }
 
+/// Fork issue 667. Most updates of a machine end in a second or two.
+#[test]
+fn a_note_that_typing_brought_does_not_flash_and_holds_no_key_back() {
+    let millis = Duration::from_millis;
+    let mut window = on_lab(&config(PER_HOST, PRIORITY));
+    let live = window.draw();
+    window.lose();
+    window.wait(secs(2));
+    window.state.typed_into_a_loss(&window.lab);
+    assert!(wait(&mut window, secs(0), Some(NextTry::Now)));
+    let text = note(&mut window).expect("note");
+    for said in ["Lab is away", "for 2s", "trying now", "goes nowhere"] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+
+    wait(&mut window, millis(300), Some(NextTry::Now));
+    window.back(lab("boot-2", &LAB));
+    show_picture(&mut window);
+    let box_of_it = "┌──────────────────────────────────────┐\n\
+                     │ Lab is back                          │\n\
+                     │                                      │\n\
+                     │ you can type again                   │\n\
+                     │                                      │\n\
+                     │                                      │\n\
+                     │                                      │\n\
+                     └──────────────────────────────────────┘";
+    for time in [0, 300, 399] {
+        wait(&mut window, millis(time), None);
+        assert_eq!(note(&mut window).as_deref(), Some(box_of_it), "{time}");
+        let input = press(&mut window, KeyCode::Char('l'), KeyModifiers::NONE);
+        assert!(to_the_pane(&input), "{time}");
+        let input = press(&mut window, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(to_the_pane(&input), "{time}");
+    }
+    // The picture is the new one, and a click on the box asks for nothing.
+    let frame = window.draw();
+    let picture = window.state.layout(COLS, ROWS).pane_surface;
+    assert!(!dim(&frame, Rect::new(picture.x, picture.y, 4, 2)));
+    assert!(frame.cursor.is_some());
+    let rect = window.state.hits.pane_note;
+    let mouse = crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x + 3,
+        row: rect.y + 3,
+        modifiers: KeyModifiers::NONE,
+    };
+    let input = window
+        .state
+        .handle_raw_events(vec![crate::raw_input::RawInputEvent::Mouse(mouse)]);
+    assert!(!to_the_pane(&input));
+    assert!(window.state.take_machine_retries().is_empty());
+
+    // A cursor under the box does not shine through it.
+    let (x, y) = (rect.x + 3 - picture.x, rect.y + 3 - picture.y);
+    let mut below = surface();
+    below.boot_id = "boot-2".into();
+    let whole = Buffer::empty(Rect::new(0, 0, picture.width, picture.height));
+    let cursor = below.frame.cursor.take();
+    let cursor = cursor.map(|cursor| crate::protocol::CursorState { x, y, ..cursor });
+    below.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&whole, cursor, &[]);
+    let pane = &mut below.panes[0];
+    for rect in [&mut pane.rect, &mut pane.inner_rect] {
+        (rect.width, rect.height) = (picture.width, picture.height);
+    }
+    window.state.set_pane_surface(below);
+    assert!(note(&mut window).is_some());
+    assert!(window.draw().cursor.is_none());
+
+    assert!(wait(&mut window, millis(1), None));
+    assert_eq!(note(&mut window), None);
+    assert!(window.draw().cursor.is_some());
+    show_picture(&mut window);
+    assert_eq!(note(&mut window), None);
+    assert!(window.draw().cells == live.cells);
+}
+
+/// It is lost again while the box still says that it is back.
+#[test]
+fn a_second_loss_starts_from_the_beginning() {
+    let mut window = on_lab(&config(PER_HOST, PRIORITY));
+    window.lose();
+    window.state.typed_into_a_loss(&window.lab);
+    wait(&mut window, secs(0), Some(NextTry::Now));
+    window.back(lab("boot-2", &LAB));
+    show_picture(&mut window);
+    wait(&mut window, Duration::from_millis(200), None);
+    assert!(note(&mut window).is_some_and(|text| text.contains("Lab is back")));
+    window.lose();
+    wait(&mut window, secs(0), Some(NextTry::Now));
+    assert_eq!(note(&mut window), None, "ten quiet seconds");
+    window.state.typed_into_a_loss(&window.lab);
+    wait(&mut window, secs(0), Some(NextTry::Now));
+    assert!(note(&mut window).is_some_and(|text| text.contains("Lab is away")));
+}
+
+/// Output of the pane does not draw over the box.
+#[test]
+fn the_fast_path_waits_for_the_box_to_go() {
+    let mut window = on_lab(&config(PER_HOST, PRIORITY));
+    window.lose();
+    window.state.typed_into_a_loss(&window.lab);
+    wait(&mut window, secs(0), Some(NextTry::Now));
+    assert!(window.state.pane_note_drawn());
+    window.back(lab("boot-2", &LAB));
+    show_picture(&mut window);
+    for (time, drawn) in [(0, true), (2, false)] {
+        wait(&mut window, secs(time), None);
+        window.draw();
+        assert_eq!(window.state.pane_note_drawn(), drawn);
+        let current = window.state.pane_surface.as_ref().expect("picture");
+        let patch = crate::protocol::PaneSurfacePatch {
+            boot_id: current.boot_id.clone(),
+            projection_revision: current.projection_revision,
+            base_surface_revision: current.surface_revision,
+            surface_revision: current.surface_revision + 1,
+            panes: current.panes.clone(),
+            rows: Vec::new(),
+            cursor: current.frame.cursor.clone(),
+        };
+        let blocker = super::super::surface_patch::fast_path_blocker(&window.state, &patch);
+        assert_eq!(blocker.is_some_and(|why| why.ends_with("pane_note")), drawn);
+    }
+}
+
 #[test]
 fn no_note_with_the_setting_off_or_in_a_narrow_window() {
     let mut off = config(PER_HOST, PRIORITY);
     off.ui.ghosts = GhostsConfig::Off;
     let mut window = on_lab(&off);
     window.lose();
+    window.state.typed_into_a_loss(&window.lab);
     for time in [secs(0), HOLD, SINK] {
         wait(&mut window, time, Some(NextTry::Now));
         assert_eq!(note(&mut window), None);
@@ -278,6 +404,7 @@ fn no_note_with_the_setting_off_or_in_a_narrow_window() {
         config.ui.ghosts = ghosts;
         let mut window = on_lab(&config);
         window.lose();
+        window.state.typed_into_a_loss(&window.lab);
         [secs(0), HOLD, SINK].map(|time| {
             wait(&mut window, time, Some(NextTry::Now));
             window.state.compose(44, 60).expect("frame");

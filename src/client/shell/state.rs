@@ -1290,6 +1290,8 @@ pub(crate) struct ClientShellState {
     /// none is.
     pub(super) ghost_deadline: Option<std::time::Instant>,
     pub(super) pane_note: Option<super::pane_note::PaneNote>,
+    /// Since when the machine was lost into which the person typed.
+    pub(super) typed_into_loss: Option<(ClientEndpointId, std::time::Instant)>,
     pub(super) member_file: super::remembered::MemberFile,
     pub(super) selection_repaint_deadline: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
@@ -1534,6 +1536,7 @@ impl ClientShellState {
             ghost_deadline: None,
             member_file: Default::default(),
             pane_note: None,
+            typed_into_loss: None,
             selection_repaint_deadline: None,
             hits: ShellHitMap::default(),
             endpoints: vec![local_endpoint()],
@@ -2334,7 +2337,7 @@ impl ClientShellState {
         self.popup_pane = popup_pane;
         self.graphics
             .set_scene(std::mem::take(&mut surface.graphics));
-        self.pane_note = None;
+        self.end_pane_note();
         self.pane_surface = Some(surface);
         self.pane_surface_generation = self.active_snapshot_generation;
         self.reconcile_application_scroll_projection();
