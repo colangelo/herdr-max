@@ -6,12 +6,15 @@
 //! [`ClientShellState::tick_sort_motion`]; every reader goes through the pure
 //! [`SortMotion::project`], so all agree on one order between ticks. A tick
 //! never touches the endpoint: it only asks the client to recompose its chrome.
+//!
+//! While the prefix is down every list keeps the rows it had, in motion or not:
+//! the next key can be a number that the user has just read (fork issue 672).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::client::shell::list_motion::{ListMotion, ListMotionEasing, ListMotionTiming};
-use crate::client::shell::ClientShellState;
+use crate::client::shell::{ClientShellMode, ClientShellState};
 use crate::config::Config;
 
 /// One list on the screen.
@@ -31,11 +34,33 @@ pub(super) type RowKey = (String, String);
 /// The rows of a list in sorted order.
 pub(super) type Target = (ListKey, Vec<RowKey>);
 
+/// Where a row was drawn when the prefix went down.
+#[derive(Debug, Default)]
+pub(super) struct Spot {
+    /// More than one when two links lead to its server and it shows twice.
+    at: Vec<usize>,
+    /// Under the line of the idle agents.
+    pub(super) idle: bool,
+}
+
+/// The rows of a list as they are drawn, each with whether it is under the line.
+pub(super) fn spots(rows: impl Iterator<Item = (RowKey, bool)>) -> HashMap<RowKey, Spot> {
+    let mut spots = HashMap::<RowKey, Spot>::new();
+    for (at, (key, idle)) in rows.enumerate() {
+        let spot = spots.entry(key).or_default();
+        spot.at.push(at);
+        spot.idle = idle;
+    }
+    spots
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct SortMotion {
     /// `None` when `ui.sort_motion = "instant"`: lists re-sort at once.
     timing: Option<ListMotionTiming>,
     pub(super) engines: HashMap<ListKey, ListMotion<RowKey>>,
+    /// The rows of each list while the prefix is down, and until the next frame.
+    held: HashMap<ListKey, HashMap<RowKey, Spot>>,
     /// When the next step is due, for the client timer.
     pub(in crate::client::shell) deadline: Option<Instant>,
 }
@@ -78,13 +103,36 @@ impl SortMotion {
         self.timing.is_some()
     }
 
-    /// The sorted `rows` of a list in motion, in the order they are drawn now.
+    /// The rows that `list` holds under the prefix.
+    pub(super) fn held(&self, list: &ListKey) -> Option<&HashMap<RowKey, Spot>> {
+        self.held.get(list)
+    }
+
+    /// The sorted `rows` of a list in the order they are drawn now.
     pub(super) fn project<T>(
         &self,
         list: &ListKey,
         rows: Vec<T>,
         key: impl Fn(&T) -> RowKey,
     ) -> Vec<T> {
+        if let Some(held) = self.held(list) {
+            let mut seen = HashMap::<RowKey, usize>::new();
+            let mut placed = Vec::with_capacity(rows.len());
+            for row in rows {
+                let key = key(&row);
+                // A row that came meanwhile is last, so that it moves no number.
+                let mut at = Some(usize::MAX);
+                if let Some(spot) = held.get(&key) {
+                    // One more of a row that shows already has no place.
+                    let times = seen.entry(key).or_default();
+                    at = spot.at.get(*times).copied();
+                    *times += 1;
+                }
+                placed.extend(at.map(|at| (at, row)));
+            }
+            placed.sort_by_key(|(at, _)| *at);
+            return placed.into_iter().map(|(_, row)| row).collect();
+        }
         let still = ListMotion::default();
         let engine = self.engines.get(list).unwrap_or(&still);
         let target = rows.iter().map(key).collect::<Vec<_>>();
@@ -123,18 +171,48 @@ impl SortMotion {
 }
 
 impl ClientShellState {
+    /// The prefix goes down: the lists keep the rows that are on the screen.
+    pub(in crate::client::shell) fn start_prefix(&mut self) {
+        self.mode = ClientShellMode::Prefix;
+        let lists = self.lists();
+        let mut held = lists.drawn_spaces();
+        held.insert(ListKey::Agents, lists.drawn_agents());
+        self.config.sort_motion.held = held;
+    }
+
+    #[cfg(test)]
+    pub(in crate::client::shell) fn holds_rows(&self) -> bool {
+        !self.config.sort_motion.held.is_empty()
+    }
+
+    /// Lets the rows go once the prefix is up. Not by the key itself: its number
+    /// is for the rows that were held. Returns whether there were any.
+    pub(in crate::client::shell) fn release_rows(&mut self) -> bool {
+        let held = &mut self.config.sort_motion.held;
+        let release = self.mode != ClientShellMode::Prefix && !held.is_empty();
+        if release {
+            held.clear();
+        }
+        release
+    }
+
     /// Advances the lists of the sidebar toward their sorted order. Returns true
     /// when a displayed order moved and the chrome needs recomposing. The client
     /// loop calls this on each timer wake, so a new sort order starts its settle
     /// delay within one wake; the only mutation point for motion.
     pub(crate) fn tick_sort_motion(&mut self, now: Instant) -> bool {
-        let Some(timing) = self.config.sort_motion.timing else {
+        let released = self.release_rows();
+        if !self.config.sort_motion.held.is_empty() {
+            self.config.sort_motion.deadline = None;
             return false;
+        }
+        let Some(timing) = self.config.sort_motion.timing else {
+            return released;
         };
         let lists = self.lists();
         let mut targets = lists.spaces_targets();
         targets.extend(lists.agents_target());
-        self.config.sort_motion.advance(now, timing, &targets)
+        self.config.sort_motion.advance(now, timing, &targets) | released
     }
 }
 

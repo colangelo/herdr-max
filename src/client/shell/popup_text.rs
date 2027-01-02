@@ -93,7 +93,7 @@ impl ClientShellState {
                     return false;
                 }
                 self.popup_prefix = Some(key.clone());
-                self.mode = ClientShellMode::Prefix;
+                self.start_prefix();
                 outcome.repaint = true;
                 true
             }

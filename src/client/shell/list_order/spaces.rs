@@ -3,7 +3,7 @@
 //! machine that is not. A machine that is away can have its spaces in the first
 //! one and its own row without them.
 
-use super::motion::{ListKey, RowKey, Target};
+use super::motion::{spots, ListKey, RowKey, Spot, Target};
 use super::*;
 use crate::protocol::ClientShellWorkspace;
 
@@ -63,8 +63,9 @@ struct Unit<'a> {
 /// A list in sorted order, before its motion and its numbers.
 struct Sorted<'a> {
     units: Vec<Unit<'a>>,
-    /// Set when its re-sorts are in motion.
-    motion: Option<ListKey>,
+    list: ListKey,
+    /// Its re-sorts are in motion.
+    moves: bool,
 }
 
 /// The spaces of one machine as they are drawn in its own list.
@@ -191,12 +192,24 @@ impl<'a> Lists<'a> {
             let sorted = list.sorted();
             // Two links can lead to one server.
             let known = |key: &ListKey| targets.iter().any(|(known, _)| known == key);
-            if let Some(key) = sorted.motion.filter(|key| !known(key)) {
+            if sorted.moves && !known(&sorted.list) {
                 let moving = sorted.units.iter().filter(|unit| !unit.facts.zero);
-                targets.push((key, moving.map(Unit::key).collect()));
+                let moving = moving.map(Unit::key).collect();
+                targets.push((sorted.list, moving));
             }
         }
         targets
+    }
+
+    /// Where the spaces of every list are, a worktree group as one.
+    pub(super) fn drawn_spaces(self) -> HashMap<ListKey, HashMap<RowKey, Spot>> {
+        let lists = self.spaces().map(|list| {
+            let sorted = list.sorted();
+            let list = sorted.list.clone();
+            let units = in_drawn_order(sorted, self.config).into_iter();
+            (list, spots(units.map(|unit| (unit.key(), false))))
+        });
+        lists.collect()
     }
 }
 
@@ -235,7 +248,8 @@ impl<'a> SpaceList<'a> {
             }
             None => Sorted {
                 units: Vec::new(),
-                motion: None,
+                list: ListKey::SpacesOf(String::new()),
+                moves: false,
             },
         }
     }
@@ -283,15 +297,14 @@ fn sorted<'a>(
         unit.facts.own = own as u64;
     }
     super::sort(&mut units, &rule, |unit| &unit.facts);
-    let motion = rule.order.map(|_| list);
-    let motion = motion.filter(|_| config.sort_motion.is_on());
-    if motion.is_some() {
+    let moves = rule.order.is_some() && config.sort_motion.is_on();
+    if moves {
         // Two links can lead to one server. A list in motion shows its rows once,
         // so number 0 has no second row either.
         let zero = units.iter().find(|unit| unit.facts.zero).map(Unit::key);
         units.retain(|unit| unit.facts.zero || Some(unit.key()) != zero);
     }
-    Sorted { units, motion }
+    Sorted { units, list, moves }
 }
 
 /// Number 0 is the space with this name that is pinned and not a child of a
@@ -334,15 +347,21 @@ impl Unit<'_> {
     }
 }
 
-/// The rows of a sorted list in the order they are drawn now, with their numbers.
-fn shown<'a>(sorted: Sorted<'a>, config: &ClientShellConfig) -> Vec<ListedSpace<'a>> {
+fn in_drawn_order<'a>(sorted: Sorted<'a>, config: &ClientShellConfig) -> Vec<Unit<'a>> {
     let mut units = sorted.units;
-    if let Some(list) = &sorted.motion {
+    if sorted.moves || config.sort_motion.held(&sorted.list).is_some() {
         // Number 0 never moves: it is first at once.
         let zeros = units.partition_point(|unit| unit.facts.zero);
         let moving = units.split_off(zeros);
-        units.extend(config.sort_motion.project(list, moving, Unit::key));
+        let moving = config.sort_motion.project(&sorted.list, moving, Unit::key);
+        units.extend(moving);
     }
+    units
+}
+
+/// The rows of a sorted list in the order they are drawn now, with their numbers.
+fn shown<'a>(sorted: Sorted<'a>, config: &ClientShellConfig) -> Vec<ListedSpace<'a>> {
+    let mut units = in_drawn_order(sorted, config);
     mark_pins(&mut units);
     let mut numbers = 0..;
     let mut rows = Vec::new();

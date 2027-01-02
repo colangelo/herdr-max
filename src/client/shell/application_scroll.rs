@@ -435,7 +435,7 @@ impl ClientShellState {
         }
         if self.config.keybinds.matches_prefix(key) {
             self.leave_application_scroll(outcome);
-            self.mode = ClientShellMode::Prefix;
+            self.start_prefix();
             return;
         }
         if self.scroll_to_bottom_key(key, outcome) {

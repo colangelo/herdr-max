@@ -411,6 +411,7 @@ fn legacy_remapped_entry_keeps_fresh_mode_command_semantics() {
 // Fork issue 325: `prefix+shift+u` scrolls to the start of the last answer.
 fn last_answer_key(state: &mut ClientShellState) -> ClientShellInput {
     key(state, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    assert!(state.holds_rows());
     key(state, KeyCode::Char('U'), KeyModifiers::SHIFT)
 }
 
@@ -441,6 +442,8 @@ fn last_answer_key_enters_the_scroll_mode_and_queues_keys_behind_it() {
     assert_eq!(scroll_request(&next).1, Intent::PageDown);
     assert!(finish(&mut state, &next).is_empty());
     assert_eq!(state.mode, ClientShellMode::Scroll);
+    state.tick_sort_motion(std::time::Instant::now());
+    assert!(!state.holds_rows());
     // From inside the mode the key runs again after the prefix.
     let again = last_answer_key(&mut state);
     last_answer_request(&again.actions);

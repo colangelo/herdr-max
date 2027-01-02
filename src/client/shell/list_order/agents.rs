@@ -2,7 +2,7 @@
 
 use super::super::agent_fold::{Fold, FoldLine, Folded, PanelRows};
 use super::super::script_view::{agents_in_view, ViewOrder};
-use super::motion::{ListKey, RowKey, Target};
+use super::motion::{spots, ListKey, RowKey, Spot, Target};
 use super::*;
 use crate::config::AgentPanelSortConfig;
 
@@ -25,12 +25,16 @@ impl<'a> Lists<'a> {
         let mut rows = self.sorted_agents();
         let shown = rows.partition_point(|row| row.facts.folded.is_none());
         let mut folded = rows.split_off(shown);
-        if self.agents_move() {
-            let motion = &self.config.sort_motion;
+        let motion = &self.config.sort_motion;
+        let held = motion.held(&ListKey::Agents).is_some();
+        if held || self.agents_move() {
             rows = motion.project(&ListKey::Agents, rows, ListedAgent::key);
         }
         let idle = folded.partition_point(|row| row.facts.folded == Some(Folded::Idle));
         let stopped = folded.split_off(idle);
+        if held {
+            folded = motion.project(&ListKey::Agents, folded, ListedAgent::key);
+        }
         let mut lines = Vec::new();
         let kinds = [
             (Folded::Idle, self.fold, folded),
@@ -51,6 +55,12 @@ impl<'a> Lists<'a> {
         }
         number(&mut rows);
         PanelRows { rows, lines }
+    }
+
+    /// Where the agents are that show.
+    pub(super) fn drawn_agents(&self) -> HashMap<RowKey, Spot> {
+        let rows = self.agents().rows.into_iter();
+        spots(rows.map(|row| (row.key(), row.facts.folded == Some(Folded::Idle))))
     }
 
     /// The agents that a jump key is for, first number first. The ones of a machine
@@ -99,7 +109,12 @@ impl<'a> Lists<'a> {
                 facts: Facts::of_agent(machine, agent, own),
             })
             .collect::<Vec<_>>();
+        let held = self.config.sort_motion.held(&ListKey::Agents);
         for row in &mut rows {
+            if let Some(spot) = held.and_then(|held| held.get(&row.key())) {
+                row.facts.folded = spot.idle.then_some(Folded::Idle);
+                continue;
+            }
             // An open fold keeps the focused agent too: the step to the next agent
             // would otherwise move the list under itself.
             let folded = match self.fold {

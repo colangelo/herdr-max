@@ -11,6 +11,8 @@ use crate::client::shell::tests::background_order::machine;
 use crate::config::{AgentPanelSortConfig, SpacesGroupingConfig, WorkspaceSortConfig};
 use crate::protocol::ClientShellWorktree;
 
+mod prefix;
+
 use AgentStatus::{Blocked, Idle, Working};
 
 thread_local! {

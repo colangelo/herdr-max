@@ -635,6 +635,7 @@ fn the_prefix_closes_the_field_and_paste_fills_it() {
     keys(&mut state, b"\x02");
     assert!(!open(&state));
     assert_eq!(state.mode, ClientShellMode::Prefix);
+    assert!(state.holds_rows());
 }
 
 #[test]

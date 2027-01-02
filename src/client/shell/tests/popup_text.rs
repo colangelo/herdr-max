@@ -288,6 +288,7 @@ fn copy_mode_works_over_the_popup() {
     let mut state = shell();
     assert_eq!(typed(&prefix(&mut state)), 0);
     assert_eq!(state.mode, ClientShellMode::Prefix);
+    assert!(state.holds_rows());
     assert_eq!(typed(&char(&mut state, '[')), 0);
     assert_eq!(state.mode, ClientShellMode::Copy);
     let copy_mode = state.copy_mode.as_ref().expect("copy mode");

@@ -330,6 +330,8 @@ fn the_zero_space_of_any_machine_leads_and_its_key_goes_there() {
         reached(&state.handle_input_bytes(b"\x020")).is_none(),
         "an unpinned one has no number"
     );
+    // The rows that the key was for go with the next frame.
+    state.compose(100, 30);
     pins(&mut other, &[("P", 1), ("M", 2)]);
     state.set_endpoint_snapshot(&remote, Box::new(other));
     assert_eq!(ids(&state), ["M", "B", "P", "A"]);

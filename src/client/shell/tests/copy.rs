@@ -588,6 +588,7 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_restore() {
         KeyModifiers::CONTROL,
     ))]);
     assert_eq!(state.mode, ClientShellMode::Prefix);
+    assert!(state.holds_rows());
     state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Esc,
         KeyModifiers::empty(),

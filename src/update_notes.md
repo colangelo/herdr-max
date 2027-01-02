@@ -6,6 +6,12 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.9
+After the prefix key the lists stand still until your next key.
+An agent that changed its state could move the rows between the moment you read a number and the moment you pressed it,
+and you went to the wrong one. Now every row keeps its place and its number until you have pressed it, and a new row
+comes last.
+
 ## 0.44.8
 Herdr answers faster when you scroll, or type on a line with a link.
 A step of the wheel, and a key on a line that holds a link, drew the whole screen again. Now only the lines that

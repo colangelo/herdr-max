@@ -873,7 +873,7 @@ impl ClientShellState {
     ) {
         if self.config.keybinds.matches_prefix(key) {
             self.close_sidebar_search(outcome);
-            self.mode = ClientShellMode::Prefix;
+            self.start_prefix();
             return;
         }
         // A key without the prefix that opened the field closes it too.
