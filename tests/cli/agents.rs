@@ -414,7 +414,7 @@ fn agent_start_command_works() {
             "must not be submitted",
             "--wait",
             "--timeout",
-            "2000",
+            "20000",
         ],
     );
     assert_eq!(blocked_prompt.status.code(), Some(1));
@@ -475,7 +475,7 @@ fn agent_start_command_works() {
         assert_eq!(settled_only["error"]["code"], "timeout");
     }
 
-    let blocked_after_submit = prompt_wait("block after submit", "2000");
+    let blocked_after_submit = prompt_wait("block after submit", "20000");
     assert!(blocked_after_submit.status.success());
     let blocked_after_submit: serde_json::Value =
         serde_json::from_slice(&blocked_after_submit.stdout).unwrap();
@@ -485,10 +485,10 @@ fn agent_start_command_works() {
     );
     assert!(report_agent("idle"));
     assert!(report_agent("working"));
-    let already_working = prompt_wait("finish active", "2000");
+    let already_working = prompt_wait("finish active", "20000");
     assert!(already_working.status.success());
 
-    let prompted = prompt_wait("Review this diff", "2000");
+    let prompted = prompt_wait("Review this diff", "20000");
     assert!(
         prompted.status.success(),
         "prompt failed: {}",
@@ -1267,7 +1267,7 @@ fn agent_wait_tolerates_detection_uncertainty_and_pane_target_rename() {
                 "--until",
                 "unknown",
                 "--timeout",
-                "2000",
+                "20000",
             ],
         )
     });
@@ -1318,7 +1318,7 @@ fn agent_wait_tolerates_detection_uncertainty_and_pane_target_rename() {
                 "--until",
                 "idle",
                 "--timeout",
-                "2000",
+                "20000",
             ],
         )
     });

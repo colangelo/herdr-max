@@ -14,6 +14,7 @@ mod popup_owner;
 mod remembered_client_size;
 #[path = "pane_graphics.rs"]
 mod retained_graphics_tests;
+mod retained_links;
 #[cfg(unix)]
 mod scrolled_esc;
 #[path = "surface_delta.rs"]
@@ -27,6 +28,7 @@ mod suspended_panes;
 mod sync_input;
 #[cfg(unix)]
 mod view_policy;
+mod wheel_step;
 
 fn client_shell_projection(
     receiver: &std::sync::mpsc::Receiver<Vec<u8>>,
@@ -2029,16 +2031,16 @@ async fn late_retained_fallback_leaves_all_client_baselines_unchanged() {
     let _ = recv_pane_surface(&first_render, "first baseline");
     let _ = recv_pane_surface(&second_render, "second baseline");
 
-    // Foreground renders last. Its old hyperlink forces a fallback after the first plan.
+    // Foreground renders last. Only the other window knows the link that comes, so the fallback
+    // is asked for after the first plan.
     server.foreground_client_id = Some(8);
     let crate::server::render_stream::ClientRenderState::Semantic { last_surface, .. } =
-        &mut server.clients.get_mut(&8).unwrap().render_state
+        &mut server.clients.get_mut(&7).unwrap().render_state
     else {
         panic!("semantic client");
     };
     let linked = last_surface.as_mut().unwrap();
     linked.frame.hyperlinks.push("https://example.com".into());
-    linked.frame.cells[0].hyperlink = Some(0);
     let before = [7, 8].map(|id| {
         server.clients[&id]
             .render_state
@@ -2047,7 +2049,11 @@ async fn late_retained_fallback_leaves_all_client_baselines_unchanged() {
             .clone()
     });
 
-    write_shared_test_pane(&mut server, pane_id, b"\rNEXT\x1b[?1003h");
+    write_shared_test_pane(
+        &mut server,
+        pane_id,
+        b"\r\x1b]8;;https://example.com\x1b\\NEXT\x1b]8;;\x1b\\\x1b[?1003h",
+    );
     assert!(!server.render_retained_pane_surface_and_stream(&HashSet::from([pane_id])));
     assert!(first_render.try_recv().is_err());
     assert!(second_render.try_recv().is_err());

@@ -112,6 +112,8 @@ pub struct TerminalCursorState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TerminalDirtyPatch {
     pub rows: Vec<(u16, Vec<CellData>)>,
+    /// The link targets that the cells of `rows` point to by index.
+    pub hyperlinks: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3074,6 +3076,7 @@ fn ghostty_collect_dirty_patch(
     let mut grapheme_bytes = Vec::new();
     let mut symbol_scratch = String::new();
     let mut patch_rows = Vec::new();
+    let mut hyperlinks = Vec::new();
     let blank = blank_cell_data(default_fg, default_bg);
     while let Some(y) = rows.next_dirty() {
         if y >= area_height {
@@ -3102,9 +3105,6 @@ fn ghostty_collect_dirty_patch(
             let Ok(basic) = cells.basic_data() else {
                 fallback!("basic_data_error");
             };
-            if basic.has_hyperlink {
-                fallback!("hyperlink_present");
-            }
             let style = ghostty_cell_style(
                 &cells,
                 &basic,
@@ -3124,7 +3124,15 @@ fn ghostty_collect_dirty_patch(
                 Ok(symbol) => symbol.to_owned(),
                 Err(_) => ghostty_blank_symbol_for_width(basic.wide).to_owned(),
             };
-            patch_cells.push(cell_data_from_style(symbol, style));
+            let mut cell = cell_data_from_style(symbol, style);
+            // As in a full frame, the second half of a wide character has no link.
+            if basic.has_hyperlink && basic.wide != crate::ghostty::CellWide::SpacerTail {
+                let Ok(uri) = terminal.viewport_hyperlink_uri(x, y.into()) else {
+                    fallback!("hyperlink_uri_error");
+                };
+                cell.hyperlink = uri.map(|uri| hyperlink_index(&mut hyperlinks, uri));
+            }
+            patch_cells.push(cell);
             x += 1;
         }
         patch_cells.resize(usize::from(area_width), blank.clone());
@@ -3158,8 +3166,19 @@ fn ghostty_collect_dirty_patch(
     }
 
     finish!(TerminalDirtyPatchOutcome::Patch(TerminalDirtyPatch {
-        rows: patch_rows
+        rows: patch_rows,
+        hyperlinks,
     }));
+}
+
+/// Where `uri` is in `hyperlinks`, at the end when it is new. The cells of a
+/// link follow each other, so it is most often the last one.
+fn hyperlink_index(hyperlinks: &mut Vec<String>, uri: String) -> u32 {
+    let known = hyperlinks.iter().rposition(|known| *known == uri);
+    known.unwrap_or_else(|| {
+        hyperlinks.push(uri);
+        hyperlinks.len() - 1
+    }) as u32
 }
 
 fn ghostty_visible_hyperlinks(

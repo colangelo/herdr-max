@@ -292,7 +292,14 @@ impl HeadlessServer {
                 {
                     warn!(client_id, pane_id, err = %err, "targeted client shell mouse input failed");
                 }
-                changed |= runtime.scroll_metrics() != before;
+                // A view that moved shows other lines of this pane and nothing
+                // else: it is drawn like output of the pane, not with every
+                // list and pane around it.
+                if runtime.scroll_metrics() != before
+                    && self.app.render_dirty.request_pty(runtime_pane_id)
+                {
+                    self.app.render_notify.notify_one();
+                }
                 continue;
             }
             // A held Esc keeps its lease, with no recipients: its repeats and

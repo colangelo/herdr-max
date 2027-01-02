@@ -594,18 +594,12 @@ fn patch_row_fits(frame: &FrameData, row: &PaneSurfacePatchRow) -> bool {
     let Ok(len) = u16::try_from(row.cells.len()) else {
         return false;
     };
-    if row.y >= frame.height
-        || row.x.saturating_add(len) > frame.width
-        || row.cells.iter().any(|cell| cell.hyperlink.is_some())
-    {
+    if row.y >= frame.height || row.x.saturating_add(len) > frame.width {
         return false;
     }
     let start = usize::from(row.y) * usize::from(frame.width) + usize::from(row.x);
     let end = start + row.cells.len();
-    frame
-        .cells
-        .get(start..end)
-        .is_some_and(|cells| cells.iter().all(|cell| cell.hyperlink.is_none()))
+    frame.cells.get(start..end).is_some()
 }
 
 fn blit_patch_to(
@@ -1853,6 +1847,61 @@ mod tests {
         assert!(encoder.is_current(&expected));
     }
 
+    // Fork issue 665: a link on the changed row made the whole frame be drawn.
+    #[test]
+    fn retained_patch_with_links_matches_full_diff() {
+        let link = |symbol: &str, index: Option<u32>| {
+            let mut cell = make_cell(symbol, 0, 0, 0);
+            cell.hyperlink = index;
+            cell
+        };
+        let (a, b) = (Some(0), Some(1));
+        let mut previous = make_frame(
+            5,
+            1,
+            vec![
+                link("a", a),
+                link("b", a),
+                link("c", None),
+                link("d", b),
+                link("e", None),
+            ],
+        );
+        previous.hyperlinks = vec!["https://a.example".into(), "https://b.example".into()];
+        for cells in [
+            vec![link("A", a), link("b", a), link("C", None)],
+            vec![link("a", b), link("b", None), link("c", a)],
+            vec![link("a", None), link("b", None), link("c", None)],
+        ] {
+            for host_opens_links in [true, false] {
+                let mut previous = previous.clone();
+                if !host_opens_links {
+                    previous.hyperlinks.clear();
+                }
+                let mut encoder = BlitEncoder::new();
+                let initial = encoder.encode(&previous, false);
+                encoder.commit(previous.clone(), initial);
+                let rows = vec![PaneSurfacePatchRow {
+                    x: 0,
+                    y: 0,
+                    cells: cells.clone(),
+                }];
+                let mut expected = previous;
+                expected.cells[0..3].clone_from_slice(&cells);
+
+                let patch = encoder.encode_patch(&rows, None, false).expect("fits");
+                let text = String::from_utf8(patch.bytes.clone()).unwrap();
+                if host_opens_links {
+                    assert_eq!(patch.bytes, encoder.encode(&expected, false).bytes);
+                } else {
+                    assert!(!text.contains("example"), "{text:?}");
+                }
+                assert!(encoder.commit_patch(&rows, None, patch));
+                assert!(encoder.is_current(&expected));
+            }
+        }
+    }
+
     #[test]
     fn retained_patch_width_transition_matches_full_diff_with_following_cell() {
         let previous = make_frame(
@@ -1881,6 +1930,23 @@ mod tests {
             .encode_patch(&rows, None, false)
             .expect("valid retained patch");
         assert_eq!(patch.bytes, full_diff.bytes);
+    }
+
+    #[test]
+    fn retained_patch_rejects_a_row_that_runs_into_the_next_one() {
+        let frame = make_frame(2, 2, vec![make_cell("a", 0, 0, 0); 4]);
+        let mut encoder = BlitEncoder::new();
+        let initial = encoder.encode(&frame, false);
+        encoder.commit(frame, initial);
+        let row = |x, y| PaneSurfacePatchRow {
+            x,
+            y,
+            cells: vec![make_cell("B", 0, 0, 0); 2],
+        };
+
+        assert!(encoder.encode_patch(&[row(0, 1)], None, false).is_some());
+        assert!(encoder.encode_patch(&[row(1, 0)], None, false).is_none());
+        assert!(encoder.encode_patch(&[row(0, 2)], None, false).is_none());
     }
 
     #[test]

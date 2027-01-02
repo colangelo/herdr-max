@@ -6,6 +6,11 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.8
+Herdr answers faster when you scroll, or type on a line with a link.
+A step of the wheel, and a key on a line that holds a link, drew the whole screen again. Now only the lines that
+changed are drawn. You notice it most with many agents open.
+
 ## 0.44.7
 Herdr uses less power when many agents are open.
 It read the screen and the history of every Claude pane again each time a program asked for the list of agents, and

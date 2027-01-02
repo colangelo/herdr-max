@@ -377,30 +377,44 @@ fn sparse_dirty_patches_preserve_coordinates_and_clipped_rows() {
 }
 
 #[test]
-fn dirty_patch_fallback_keeps_previously_collected_rows_dirty() {
+fn dirty_patch_fallback_keeps_the_changed_rows_for_the_next_one() {
     let mut terminal = Harness::new(8, 6);
     terminal.write(b"\x1b[2;3H");
     terminal.pane.collect_dirty_patch(8, 6);
-    terminal.write(b"\x1b[2;3HX\x1b[5;4H\x1b]8;;https://example.test\x1b\\Y\x1b]8;;\x1b\\");
-    assert!(matches!(
+    terminal.write(b"\x1b[2;3HX\x1b[5;4HY\x1b[?2026h");
+    assert_eq!(
         terminal.pane.collect_dirty_patch(8, 6),
         TerminalDirtyPatchOutcome::Fallback
-    ));
-    let core = terminal.pane.ghostty.core.lock().unwrap();
-    let mut iterator = crate::ghostty::RowIterator::new().unwrap();
-    let mut rows = core
-        .render_state
-        .populate_row_iterator(&mut iterator)
-        .unwrap();
-    let mut dirty = Vec::new();
-    let mut y = 0;
-    while rows.next() {
-        if rows.dirty().unwrap() {
-            dirty.push(y);
-        }
-        y += 1;
-    }
-    assert_eq!(dirty, vec![1, 4]);
+    );
+    terminal.write(b"\x1b[?2026l");
+    let TerminalDirtyPatchOutcome::Patch(patch) = terminal.pane.collect_dirty_patch(8, 6) else {
+        panic!("rows to draw");
+    };
+    let rows: Vec<u16> = patch.rows.iter().map(|(y, _)| *y).collect();
+    assert_eq!(rows, [1, 4]);
+}
+
+// Fork issue 665.
+#[test]
+fn dirty_patch_names_each_link_once_and_numbers_its_cells() {
+    let mut terminal = Harness::new(8, 3);
+    terminal.pane.collect_dirty_patch(8, 3);
+    terminal.write(
+        "\x1b]8;;https://a.test\x1b\\a b\x1b]8;;https://b.test\x1b\\界\x1b]8;;\x1b\\-\r\n\
+         \x1b]8;;https://a.test\x1b\\c\x1b]8;;\x1b\\"
+            .as_bytes(),
+    );
+    let TerminalDirtyPatchOutcome::Patch(patch) = terminal.pane.collect_dirty_patch(8, 3) else {
+        panic!("rows to draw");
+    };
+    assert_eq!(patch.hyperlinks, ["https://a.test", "https://b.test"]);
+    let links = |y: usize| -> Vec<Option<u32>> {
+        let cells = patch.rows[y].1.iter();
+        cells.map(|cell| cell.hyperlink).collect()
+    };
+    let (a, b) = (Some(0), Some(1));
+    assert_eq!(links(0), [a, a, a, b, None, None, None, None]);
+    assert_eq!(links(1)[..2], [a, None]);
 }
 
 #[test]
