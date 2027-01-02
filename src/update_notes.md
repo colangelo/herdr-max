@@ -6,6 +6,12 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.2
+Herdr draws and scrolls faster when many Claude panes are open.
+In a test with 55 Claude panes, drawing the screen took a quarter of the time. The wait showed most when you scrolled.
+Also fixed: a shortcut pressed together with a click on another machine got lost when the two machines have different
+custom shortcuts.
+
 ## 0.44.1
 A shortcut right after a switch now acts on the new place.
 Split, close, next tab and the like wait until the pane, tab or space you switched to is there. Before, they could

@@ -5557,6 +5557,13 @@ impl PaneRuntime {
         .expect("detection task should extract fresh text");
     }
 
+    pub(crate) fn test_detection_text_reads(&self) -> usize {
+        self.terminal
+            .ghostty
+            .detection_text_reads
+            .load(Ordering::Relaxed)
+    }
+
     pub(crate) fn test_scroll_metrics_reads(&self) -> usize {
         self.terminal
             .ghostty

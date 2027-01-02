@@ -112,6 +112,40 @@ fn text_and_enter_go_to_what_was_clicked_there_and_back_here() {
     }
 }
 
+/// The commands of the two machines are not the same, so the keys change on the way (fork
+/// issue 727).
+#[test]
+fn a_shortcut_waits_for_a_machine_with_other_commands() {
+    for after_the_prefix_key in [true, false] {
+        let mut window = two_machines();
+        let endpoint = window.state.endpoints.iter_mut();
+        let mut there = endpoint
+            .filter(|endpoint| endpoint.endpoint_id == far())
+            .find_map(|endpoint| endpoint.snapshot.as_deref().cloned())
+            .unwrap();
+        there.commands.clear();
+        window.state.set_endpoint_snapshot(&far(), Box::new(there));
+
+        clicks_on(&mut window, far(), Some(pane("b"))).expect("the loop goes there");
+        window.prefix();
+        if !after_the_prefix_key {
+            window.press(KeyCode::Char('v'));
+        }
+        shows(&mut window, &far(), "b");
+        if after_the_prefix_key {
+            window.press(KeyCode::Char('v'));
+        }
+        assert!(window.asked.is_empty());
+        assert_eq!(window.settles(), "", "no letter for the shell there");
+        let split = &window.asked[0].1;
+        assert!(
+            matches!(split, Method::PaneSplit(at) if at.target_pane_id.as_deref() == Some("b")),
+            "{split:?}"
+        );
+        assert_eq!(window.notice(), None);
+    }
+}
+
 #[test]
 fn a_machine_that_is_not_reached_gets_nothing_and_neither_does_this_one() {
     let mut window = two_machines();

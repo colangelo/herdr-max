@@ -1433,6 +1433,76 @@ mod tests {
             .all(|runtime| runtime.test_scroll_metrics_reads() == 1));
     }
 
+    /// Fork issue 664: every redraw of every window read the screen of every Claude pane.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_snapshot_of_a_window_reads_no_screen_and_the_api_still_has_the_sessions() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = ["claude", "codex"]
+            .map(crate::workspace::Workspace::test_new)
+            .into();
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+        let agents = [crate::detect::Agent::Claude, crate::detect::Agent::Codex];
+        for (workspace, agent) in app.state.workspaces.iter().zip(agents) {
+            let root = workspace.tabs[0].root_pane;
+            let id = workspace.terminal_id(root).unwrap().clone();
+            let terminal = app.state.terminals.get_mut(&id).unwrap();
+            terminal.set_detected_state(Some(agent), crate::detect::AgentState::Idle);
+            if agent == crate::detect::Agent::Codex {
+                terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+                    source: "herdr:codex".into(),
+                    agent: "codex".into(),
+                    session_ref: crate::agent_resume::AgentSessionRef::id("t1").unwrap(),
+                });
+            }
+            let runtime =
+                crate::terminal::TerminalRuntime::test_with_scrollback_bytes(20, 5, 0, b"ready");
+            app.terminal_runtimes.insert(id, runtime);
+        }
+        let reads = |app: &crate::app::App| -> usize {
+            let runtimes = app.terminal_runtimes.values();
+            runtimes.map(|it| it.test_detection_text_reads()).sum()
+        };
+
+        let (shell, _) = snapshot_with_completions(&app, "boot", 1, None, None);
+        assert_eq!((shell.panes.len(), shell.agents.len()), (2, 2));
+        assert_eq!(reads(&app), 0);
+
+        // What the API answers has the session of each pane and of each agent, as before.
+        let public = app.session_snapshot();
+        let of_panes = public.panes.iter().map(|pane| &pane.agent_session);
+        let of_agents = public.agents.iter().map(|agent| &agent.agent_session);
+        for sessions in [of_panes.collect::<Vec<_>>(), of_agents.collect()] {
+            let ids = sessions.iter().map(|session| {
+                let session = session.as_ref()?;
+                assert!(session.restore_argv.is_some());
+                Some(session.value.as_str())
+            });
+            assert_eq!(ids.collect::<Vec<_>>(), [None, Some("t1")]);
+        }
+        assert!(reads(&app) > 0, "the count is of these screens");
+
+        // The rest is the same.
+        let mut window = app.session_metadata_snapshot();
+        for (pane, public) in window.panes.iter_mut().zip(&public.panes) {
+            assert!(pane.agent_session.is_none() && pane.scroll.is_none());
+            pane.agent_session = public.agent_session.clone();
+            pane.scroll = public.scroll;
+        }
+        for (agent, public) in window.agents.iter_mut().zip(&public.agents) {
+            assert!(agent.agent_session.is_none());
+            agent.agent_session = public.agent_session.clone();
+        }
+        assert_eq!(window, public);
+    }
+
     #[test]
     fn snapshot_projects_cached_release_and_update_facts() {
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();

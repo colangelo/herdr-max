@@ -927,6 +927,10 @@ impl TerminalRuntime {
         self.0.test_wait_for_detection_reads(expected).await;
     }
 
+    pub(crate) fn test_detection_text_reads(&self) -> usize {
+        self.0.test_detection_text_reads()
+    }
+
     pub(crate) fn test_scroll_metrics_reads(&self) -> usize {
         self.0.test_scroll_metrics_reads()
     }

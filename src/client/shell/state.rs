@@ -1907,10 +1907,12 @@ impl ClientShellState {
             ) {
                 self.set_endpoint_error(err);
             } else if active_keymap_changed
-                && matches!(
+                && (matches!(
                     self.mode,
-                    ClientShellMode::Prefix | ClientShellMode::Navigate | ClientShellMode::Resize
-                )
+                    ClientShellMode::Navigate | ClientShellMode::Resize
+                ) || (self.mode == ClientShellMode::Prefix
+                    // The key after it is for the place the switch leads to (fork issue 727).
+                    && !self.switch_under_way()))
             {
                 self.mode = ClientShellMode::Terminal;
             }

@@ -126,7 +126,7 @@ impl Window {
         self.key(code, KeyModifiers::NONE, KeyEventKind::Press)
     }
 
-    fn prefix(&mut self) {
+    pub(super) fn prefix(&mut self) {
         let (b, ctrl) = (KeyCode::Char('b'), KeyModifiers::CONTROL);
         assert_eq!(self.key(b, ctrl, KeyEventKind::Press), "");
     }

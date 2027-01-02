@@ -312,9 +312,36 @@ impl App {
                 alternate_screen: runtime.alternate_screen_active(),
             })
         });
+        pane.agent_session = self.pane_agent_session(ws_idx, pane_id);
         Some(pane)
     }
 
+    /// The agent session of a pane, with the command that restores it. It reads the screen of
+    /// a Claude pane and looks up its transcript: for an answer of the API, not for a redraw.
+    pub(super) fn pane_agent_session(
+        &self,
+        ws_idx: usize,
+        pane_id: crate::layout::PaneId,
+    ) -> Option<crate::api::schema::AgentSessionInfo> {
+        let ws = self.state.workspaces.get(ws_idx)?;
+        let pane = ws.pane_state(pane_id)?;
+        let terminal = self.state.terminals.get(&pane.attached_terminal_id)?;
+        let tab = ws.tabs.get(ws.find_tab_index_for_pane(pane_id)?)?;
+        terminal_agent_session_info(
+            terminal,
+            (terminal.effective_agent_label() == Some("claude"))
+                .then(|| self.terminal_runtimes.get(&terminal.id))
+                .flatten()
+                .map(|runtime| runtime.detection_text())
+                .unwrap_or_default(),
+            &self.codex_app_server,
+            &tab.cwd_for_pane(pane_id, &self.state.terminals, &self.terminal_runtimes)
+                .unwrap_or_else(|| terminal.cwd.clone()),
+        )
+    }
+
+    /// What every redraw of every window asks of every pane: nothing in it reads a screen.
+    /// `scroll` and `agent_session` are left out, `pane_info` has them.
     pub(super) fn pane_metadata(
         &self,
         ws_idx: usize,
@@ -379,18 +406,7 @@ impl App {
             blocked_since: terminal.blocked_since_unix_ms(),
             state_labels: presentation.state_labels,
             tokens: terminal.metadata_tokens.values(),
-            agent_session: terminal_agent_session_info(
-                terminal,
-                (terminal.effective_agent_label() == Some("claude"))
-                    .then(|| self.terminal_runtimes.get(&terminal.id))
-                    .flatten()
-                    .map(|runtime| runtime.detection_text())
-                    .unwrap_or_default(),
-                &self.codex_app_server,
-                &ws.tabs[tab_idx]
-                    .cwd_for_pane(pane_id, &self.state.terminals, &self.terminal_runtimes)
-                    .unwrap_or_else(|| terminal.cwd.clone()),
-            ),
+            agent_session: None,
             last_input_at_unix: crate::terminal::pane_last_input_at_ms(
                 terminal,
                 self.terminal_runtimes.get(&terminal.id),

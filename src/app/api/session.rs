@@ -14,16 +14,18 @@ impl App {
     }
 
     pub(crate) fn session_snapshot(&self) -> SessionSnapshot {
-        self.session_snapshot_with_pane_info(Self::pane_info)
+        self.session_snapshot_with(Self::pane_info, self.collect_agent_infos())
     }
 
+    /// For a window: without what costs a look at each screen and no window is sent.
     pub(crate) fn session_metadata_snapshot(&self) -> SessionSnapshot {
-        self.session_snapshot_with_pane_info(Self::pane_metadata)
+        self.session_snapshot_with(Self::pane_metadata, self.collect_agent_metadata())
     }
 
-    fn session_snapshot_with_pane_info(
+    fn session_snapshot_with(
         &self,
         pane_info: fn(&Self, usize, crate::layout::PaneId) -> Option<PaneInfo>,
+        agents: Vec<crate::api::schema::AgentInfo>,
     ) -> SessionSnapshot {
         let focused_workspace_id = self
             .state
@@ -71,7 +73,7 @@ impl App {
             tabs,
             panes,
             layouts,
-            agents: self.collect_agent_infos(),
+            agents,
         }
     }
 }

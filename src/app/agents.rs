@@ -21,6 +21,23 @@ fn valid_agent_name(name: &str) -> bool {
 
 impl App {
     pub(super) fn collect_agent_infos(&self) -> Vec<crate::api::schema::AgentInfo> {
+        self.collect_agents(Self::agent_info_with_title_names)
+    }
+
+    /// The agents without `agent_session`, as `pane_metadata` has the panes.
+    pub(super) fn collect_agent_metadata(&self) -> Vec<crate::api::schema::AgentInfo> {
+        self.collect_agents(Self::agent_metadata)
+    }
+
+    fn collect_agents(
+        &self,
+        agent_info: fn(
+            &Self,
+            usize,
+            crate::layout::PaneId,
+            &std::collections::HashMap<crate::terminal::TerminalId, String>,
+        ) -> Option<crate::api::schema::AgentInfo>,
+    ) -> Vec<crate::api::schema::AgentInfo> {
         let title_names = self.state.agent_title_names();
         let title_names = &title_names;
         self.state
@@ -32,9 +49,7 @@ impl App {
                     tab.layout
                         .pane_ids()
                         .into_iter()
-                        .filter_map(move |pane_id| {
-                            self.agent_info_with_title_names(ws_idx, pane_id, title_names)
-                        })
+                        .filter_map(move |pane_id| agent_info(self, ws_idx, pane_id, title_names))
                 })
             })
             .collect()
@@ -463,6 +478,17 @@ impl App {
 
     /// `agent_info` with the title fallback names worked out once for a list.
     fn agent_info_with_title_names(
+        &self,
+        ws_idx: usize,
+        pane_id: crate::layout::PaneId,
+        title_names: &std::collections::HashMap<crate::terminal::TerminalId, String>,
+    ) -> Option<crate::api::schema::AgentInfo> {
+        let mut agent = self.agent_metadata(ws_idx, pane_id, title_names)?;
+        agent.agent_session = self.pane_agent_session(ws_idx, pane_id);
+        Some(agent)
+    }
+
+    fn agent_metadata(
         &self,
         ws_idx: usize,
         pane_id: crate::layout::PaneId,
