@@ -64,27 +64,11 @@ impl App {
         }
         let pending = self.pending_agent_resume_candidates();
         let mut changed = false;
-        for PendingAgentResumeCandidate {
-            pane_id,
-            terminal_id,
-            cwd,
-            plan,
-            rows,
-            cols,
-        } in pending
-        {
-            if self.terminal_runtimes.get(&terminal_id).is_some() {
+        for candidate in pending {
+            if self.terminal_runtimes.get(&candidate.terminal_id).is_some() {
                 continue;
             }
-            changed |= self.start_pending_agent_resume(
-                pane_id,
-                terminal_id,
-                cwd,
-                plan,
-                rows,
-                cols,
-                allow_empty_theme,
-            );
+            changed |= self.start_pending_agent_resume(candidate, allow_empty_theme, false);
             if changed && !self.startup_per_agent_delay.is_zero() {
                 self.next_agent_resume_at = Some(now + self.startup_per_agent_delay);
                 self.pending_agent_resume_deadline = self.next_agent_resume_at;
@@ -124,6 +108,7 @@ impl App {
                         .terminal_runtimes
                         .get(&pane.attached_terminal_id)
                         .is_some()
+                        || self.pane_closes.agent_waits(&pane.attached_terminal_id)
                     {
                         continue;
                     }
@@ -192,7 +177,21 @@ impl App {
         cols: u16,
         allow_empty_theme: bool,
     ) -> bool {
-        if self.terminal_runtimes.get(terminal_id).is_some() {
+        self.start_agent_of_terminal(terminal_id, (rows, cols), allow_empty_theme, false)
+    }
+
+    /// `soon`: the main loop waits only a moment for herdr-core
+    /// (`RuntimeChoice::PreferredSoon`).
+    pub(super) fn start_agent_of_terminal(
+        &mut self,
+        terminal_id: &crate::terminal::TerminalId,
+        (rows, cols): (u16, u16),
+        allow_empty_theme: bool,
+        soon: bool,
+    ) -> bool {
+        if self.terminal_runtimes.get(terminal_id).is_some()
+            || self.pane_closes.agent_waits(terminal_id)
+        {
             return false;
         }
         let Some((pane_id, cwd, plan)) = self.state.workspaces.iter().find_map(|ws| {
@@ -214,15 +213,15 @@ impl App {
             return false;
         };
 
-        let changed = self.start_pending_agent_resume(
+        let candidate = PendingAgentResumeCandidate {
             pane_id,
-            terminal_id.clone(),
+            terminal_id: terminal_id.clone(),
             cwd,
             plan,
             rows,
             cols,
-            allow_empty_theme,
-        );
+        };
+        let changed = self.start_pending_agent_resume(candidate, allow_empty_theme, soon);
         if changed {
             self.schedule_session_save();
         }
@@ -234,14 +233,18 @@ impl App {
 
     fn start_pending_agent_resume(
         &mut self,
-        pane_id: crate::layout::PaneId,
-        terminal_id: crate::terminal::TerminalId,
-        cwd: std::path::PathBuf,
-        plan: crate::agent_resume::AgentResumePlan,
-        rows: u16,
-        cols: u16,
+        candidate: PendingAgentResumeCandidate,
         allow_empty_theme: bool,
+        soon: bool,
     ) -> bool {
+        let PendingAgentResumeCandidate {
+            pane_id,
+            terminal_id,
+            cwd,
+            plan,
+            rows,
+            cols,
+        } = candidate;
         let (spawn, finish) = match self.agent_resume_launch(
             pane_id,
             &terminal_id,
@@ -255,6 +258,7 @@ impl App {
             AgentResumeLaunch::Settled => return true,
             AgentResumeLaunch::Spawn(spawn, finish) => (spawn, finish),
         };
+        let spawn = if soon { spawn.soon() } else { *spawn };
         match spawn.run() {
             Ok(runtime) => self.finish_agent_resume(pane_id, terminal_id, finish, runtime),
             Err(err) => {

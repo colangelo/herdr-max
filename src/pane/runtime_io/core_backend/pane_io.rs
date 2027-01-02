@@ -792,12 +792,16 @@ pub(crate) enum StartFailure {
     /// Core may run the program: starting it anywhere else could make a
     /// second copy.
     Unknown(CoreError),
+    /// Core did not answer the run in the time the main loop gives a new pane
+    /// (`soon.rs`). What still comes up is ended; the PTY would be a second
+    /// copy.
+    TooSlow(CoreError),
 }
 
 impl StartFailure {
     fn into_error(self) -> CoreError {
         match self {
-            Self::NotStarted(err) | Self::Unknown(err) => err,
+            Self::NotStarted(err) | Self::Unknown(err) | Self::TooSlow(err) => err,
         }
     }
 }
@@ -934,10 +938,14 @@ impl StartedCore {
         policy: ReattachPolicy,
     ) -> Result<Self, StartFailure> {
         let client = connector().map_err(StartFailure::NotStarted)?;
-        let launch = crate::platform::random_token().map_err(|err| {
-            StartFailure::NotStarted(CoreError::Unavailable(format!("no launch id: {err}")))
-        })?;
         let mut labels = spawn.labels.clone();
+        // A caller that may have to end the run itself knows its label.
+        let launch = match labels.get(LAUNCH_LABEL).and_then(Value::as_str) {
+            Some(launch) => launch.to_string(),
+            None => crate::platform::random_token().map_err(|err| {
+                StartFailure::NotStarted(CoreError::Unavailable(format!("no launch id: {err}")))
+            })?,
+        };
         labels.insert(LAUNCH_LABEL.into(), Value::String(launch.clone()));
         if spawn.on.is_some() {
             let core_id = client.core_id().ok_or_else(|| {
@@ -1494,6 +1502,27 @@ fn abandon_setup(shared: &Shared) {
         let _ = kill_terminal(&shared.client(), &shared.address);
     } else if let Some((client, channel)) = shared.take_stream() {
         detach(&client, channel, &shared.sink);
+    }
+}
+
+impl StartedCore {
+    /// Ends the live program of this Mac's core that carries `launch`, and never
+    /// another. Whether there was one; an error when core does not say that it
+    /// ended.
+    pub(super) fn end_launched(connector: &Connector, launch: &str) -> Result<bool, CoreError> {
+        let client = connector()?;
+        let labels = json!({"labels": {LAUNCH_LABEL: launch}});
+        let listed = client.call("terminal.list", labels, CALL_TIMEOUT)?;
+        let ours = launched_on(&listed, launch, None);
+        let live = ours.iter().find(|record| record["state"] == "live");
+        let Some(address) = live.and_then(|record| record["address"].as_str()) else {
+            return Ok(false);
+        };
+        let outcome = kill_terminal(&client, address);
+        if outcome.ended() {
+            return Ok(true);
+        }
+        Err(CoreError::Unavailable(outcome.to_string()))
     }
 }
 

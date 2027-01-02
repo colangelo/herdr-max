@@ -6,6 +6,12 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.12
+A new pane no longer freezes the windows when herdr-core hangs.
+Before, every window could stand still for 20 seconds. Now they wait 3 seconds at most. Then the pane opens without
+herdr-core, or tells you to try again. Starting an agent or a shell again in its pane no longer holds the windows up
+either.
+
 ## 0.44.11
 When another Mac drops out, the window says so as soon as you type.
 What you typed went nowhere, and the note in the middle of the pane came only after ten seconds. Now the first key

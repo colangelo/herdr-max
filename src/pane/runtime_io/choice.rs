@@ -11,6 +11,11 @@ pub(crate) enum RuntimeChoice {
     /// `[experimental] runtime` decides: core when it is `core` and core is
     /// usable, else the PTY.
     Preferred,
+    /// As `Preferred`, but a core that is slow to answer gives an error after
+    /// a moment: for a start that keeps the server's main loop waiting and
+    /// costs nothing to try again (fork issue 669). Never for a pane that
+    /// comes back with the server or after its program was lost.
+    PreferredSoon,
     Pty(PtyReason),
 }
 
@@ -61,6 +66,14 @@ impl RuntimeChoice {
     /// command gives its agent.
     pub(crate) fn for_argv(argv: &[String]) -> Self {
         Self::for_pane(crate::agent_resume::argv_launch_name(argv).as_deref())
+    }
+
+    /// The main loop waits only a moment for it.
+    pub(crate) fn soon(self) -> Self {
+        match self {
+            Self::Preferred => Self::PreferredSoon,
+            other => other,
+        }
     }
 }
 

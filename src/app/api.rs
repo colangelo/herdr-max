@@ -158,6 +158,10 @@ impl App {
                 self.report_unended_core_program(Some(program));
                 return Vec::new();
             }
+            AppEvent::AgentCanStart { terminal_id } => {
+                self.agent_can_start(&terminal_id);
+                return Vec::new();
+            }
             ev => ev,
         };
         if matches!(
@@ -780,7 +784,12 @@ impl App {
         let Some((ws_idx, prepared)) = self.prepare_respawn(pane_id, target) else {
             return false;
         };
-        let runtime = match prepared.spawn.run() {
+        // A pane that runs a program keeps it when the new one does not start.
+        let spawn = match self.terminal_runtimes.get(&prepared.terminal_id) {
+            Some(_) => prepared.spawn.soon(),
+            None => prepared.spawn,
+        };
+        let runtime = match spawn.run() {
             Ok(runtime) => runtime,
             Err(err) => {
                 tracing::warn!(
@@ -799,11 +808,14 @@ impl App {
         true
     }
 
-    /// Whether the resume worker may be starting `pane_id`'s program: a
-    /// respawn then waits, so the pane never runs two (security review M3,
-    /// Sol H8).
+    /// Whether the resume worker may be starting `pane_id`'s program, or its
+    /// agent starts once the old one ended: a respawn then waits, so the pane
+    /// never runs two (security review M3, Sol H8).
     pub(crate) fn pane_resume_launching(&self, pane_id: crate::layout::PaneId) -> bool {
-        let launching = self.resume_queue.launching(pane_id);
+        let launching = self.resume_queue.launching(pane_id)
+            || self
+                .find_pane(pane_id)
+                .is_some_and(|(_, pane)| self.pane_closes.agent_waits(&pane.attached_terminal_id));
         if launching {
             tracing::warn!(
                 pane = pane_id.raw(),
@@ -949,8 +961,7 @@ impl App {
             if replaced.child_pid().is_some() {
                 self.respawn_replaced_runtimes.insert(pane_id);
             }
-            let unended = replaced.shutdown();
-            self.report_unended_core_program(unended);
+            self.end_closed_runtime(replaced);
         }
         if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
             // The pane is genuinely rooted here now, so the recorded cwd
@@ -1093,24 +1104,35 @@ impl App {
                     .map(|t| t.cwd.clone())
             })?;
         let (rows, cols) = self.respawn_size(ws_idx, pane_id, &terminal_id);
+        let agent = plan.agent.clone();
+        let terminal = self.mark_agent_respawned(&terminal_id, cwd, &agent)?;
+        terminal.pending_agent_resume_plan = Some(plan);
         if let Some(replaced) = self.terminal_runtimes.remove(&terminal_id) {
             // Same as a respawn: absorb the exit the stopped process reports.
             if replaced.child_pid().is_some() {
                 self.respawn_replaced_runtimes.insert(pane_id);
             }
-            let unended = replaced.shutdown();
-            self.report_unended_core_program(unended);
+            self.end_before_agent_starts(replaced, terminal_id, (rows, cols));
+        } else {
+            // It runs nothing: it was suspended, moved or never came back. It
+            // has the time of a restore.
+            self.start_respawned_agent(&terminal_id, (rows, cols), false);
         }
-        let agent = plan.agent.clone();
-        let terminal = self.mark_agent_respawned(&terminal_id, cwd, &agent)?;
-        terminal.pending_agent_resume_plan = Some(plan);
-        if !self.start_pending_agent_resume_for_terminal(&terminal_id, rows, cols, true) {
+        self.schedule_session_save();
+        Some(agent)
+    }
+
+    pub(super) fn start_respawned_agent(
+        &mut self,
+        terminal_id: &crate::terminal::TerminalId,
+        size: (u16, u16),
+        soon: bool,
+    ) {
+        if !self.start_agent_of_terminal(terminal_id, size, true, soon) {
             // Not started yet (for example no screen size): the pending-resume
             // loop starts it as it does after a restore.
             self.sync_pending_agent_resume_deadline(std::time::Instant::now());
         }
-        self.schedule_session_save();
-        Some(agent)
     }
 
     /// What an agent respawn records on the pane before its shell types
@@ -3324,6 +3346,119 @@ mod tests {
             "the agent's records stay, so a later restore resumes it too"
         );
 
+        shutdown_test_runtimes(&mut app);
+    }
+
+    #[cfg(unix)]
+    fn runs(pid: u32) -> bool {
+        // One that ended and that nobody waited for yet is a `Z`.
+        let state = std::process::Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps");
+        let state = String::from_utf8_lossy(&state.stdout).trim().to_owned();
+        !state.is_empty() && !state.starts_with('Z')
+    }
+
+    /// A pane whose agent ends only some time after it is told to. Its pid.
+    #[cfg(unix)]
+    fn run_a_slow_old_agent(app: &mut App, pane_id: crate::layout::PaneId) -> u32 {
+        let (_, pane) = app.find_pane(pane_id).expect("pane");
+        let terminal_id = pane.attached_terminal_id.clone();
+        let terminal = app.state.terminals.get_mut(&terminal_id).expect("terminal");
+        let slow = "trap 'sleep 0.1; exit' HUP TERM; echo up; while :; do sleep 0.02; done";
+        terminal.launch_argv = Some(["/bin/sh", "-c", slow].map(String::from).to_vec());
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::LaunchArgv));
+        let runtime = app.terminal_runtimes.get(&terminal_id).expect("runtime");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !runtime.visible_text().contains("up") {
+            assert!(Instant::now() < deadline, "the old agent did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pid = runtime.child_pid().expect("pid");
+        give_pane_a_resumable_agent(app, &terminal_id);
+        pid
+    }
+
+    /// Fork issue 669: two agents would hold one session. The loop goes on
+    /// while the old one ends, and only the answer waits for the new one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_respawned_agent_starts_only_after_its_old_self_ended() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+        app.state.default_shell = "/bin/cat".into();
+        app.state.view.terminal_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let old = run_a_slow_old_agent(&mut app, pane_id);
+        app.pane_closes.all().wait_for_all();
+        let before = app.pane_closes.mark();
+
+        assert_eq!(app.respawn_pane_agent(pane_id).as_deref(), Some("claude"));
+        assert!(runs(old), "the loop did not wait for its end");
+
+        // Nobody starts another one meanwhile.
+        assert_eq!(app.respawn_pane_agent(pane_id), None);
+        assert!(!app.respawn_pane_runtime(pane_id, RespawnTarget::Shell));
+        assert!(respawn_resume(&mut app, pane_id, true).contains("pane_resuming"));
+        app.start_pending_agent_resumes(Instant::now() + Duration::from_secs(60), true);
+        assert!(!app.start_pending_agent_resume_for_terminal(&terminal_id, 24, 80, true));
+        assert!(app.terminal_runtimes.get(&terminal_id).is_none());
+
+        // It is gone: a handoff need not wait, but the answer does.
+        app.pane_closes.all().wait_for_all();
+        assert!(!runs(old));
+        assert_eq!(app.pane_closes.since(&before).wait(Duration::ZERO), 1);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.terminal_runtimes.get(&terminal_id).is_none() {
+            assert!(Instant::now() < deadline, "the agent did not start again");
+            app.drain_internal_events();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(app.pane_closes.since(&before).wait(Duration::ZERO), 0);
+        assert!(app.find_pane(pane_id).is_some());
+        assert!(!app.pane_resume_launching(pane_id));
+        assert!(app.state.terminals[&terminal_id]
+            .pending_agent_resume_plan
+            .is_none());
+        shutdown_test_runtimes(&mut app);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pane_closed_while_its_old_agent_ends_starts_nothing() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+        app.state.default_shell = "/bin/cat".into();
+        let old = run_a_slow_old_agent(&mut app, pane_id);
+        let before = app.pane_closes.mark();
+        assert!(app.respawn_pane_agent(pane_id).is_some());
+        app.state.workspaces.clear();
+        app.state.terminals.remove(&terminal_id);
+        app.pane_closes.all().wait_for_all();
+        assert!(!runs(old));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.pane_closes.since(&before).wait(Duration::ZERO) > 0 {
+            assert!(Instant::now() < deadline, "the call is never answered");
+            app.drain_internal_events();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(app.terminal_runtimes.get(&terminal_id).is_none());
+    }
+
+    /// Fork issue 669: the replaced program of a shell or a command, too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_respawn_ends_the_replaced_program_beside_the_loop() {
+        let (mut app, pane_id, terminal_id) = app_with_single_pane_workspace();
+        app.state.default_shell = "/bin/cat".into();
+        let old = run_a_slow_old_agent(&mut app, pane_id);
+        assert!(app.respawn_pane_runtime(pane_id, RespawnTarget::Shell));
+        assert!(runs(old), "the loop did not wait for its end");
+        let new = app.terminal_runtimes.get(&terminal_id).expect("runtime");
+        assert!(new.child_pid().is_some_and(|new| new != old));
+        app.pane_closes.all().wait_for_all();
+        assert!(!runs(old));
+        app.drain_internal_events();
+        assert!(app.find_pane(pane_id).is_some());
         shutdown_test_runtimes(&mut app);
     }
 

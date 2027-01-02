@@ -2,6 +2,7 @@
 //! (openspec/changes/archive/2026-11-22-core-phase3, D5 and D6).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tracing::warn;
@@ -246,6 +247,15 @@ fn connector(first: FirstStart) -> Connector {
     })
 }
 
+/// Whether the primary core ever answered this server. Until then it may have
+/// to start first, as after a restart of the computer.
+static EVER_CONNECTED: AtomicBool = AtomicBool::new(false);
+
+/// See [`EVER_CONNECTED`]. Never waits for a connect that runs now.
+pub(crate) fn ever_connected() -> bool {
+    EVER_CONNECTED.load(Ordering::Acquire)
+}
+
 impl Primary {
     fn connected(
         &mut self,
@@ -254,6 +264,7 @@ impl Primary {
         status: &serde_json::Value,
     ) -> CoreClient {
         self.rule.connected();
+        EVER_CONNECTED.store(true, Ordering::Release);
         self.client = Some(client.clone());
         let core_pid = status["pid"]
             .as_u64()
@@ -283,8 +294,6 @@ pub(crate) fn primary_stopped_by_person() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
-
     use super::super::client::CoreError;
     use super::super::fake;
     use super::*;

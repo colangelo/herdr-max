@@ -455,12 +455,12 @@ pub(crate) fn set_core_events(events: mpsc::Sender<crate::events::AppEvent>) {
     let _ = events;
 }
 
-/// Whether a program spawned with `runtime` tries core first: `Preferred`
+/// Whether a program spawned with `runtime` tries core first: not `Pty`
 /// (no exclusion, the guard has not given up) and `runtime = "core"`.
 pub(crate) fn starts_on_core(runtime: RuntimeChoice) -> bool {
     #[cfg(unix)]
     {
-        runtime == RuntimeChoice::Preferred && core_backend::preferred()
+        !matches!(runtime, RuntimeChoice::Pty(_)) && core_backend::preferred()
     }
     #[cfg(not(unix))]
     {
@@ -583,11 +583,13 @@ impl PaneIo {
                         )
                     })
                     .and_then(|spawn| {
-                        core_backend::StartedCore::start(
-                            spawn,
-                            child_pid,
-                            core_backend::server_connector(),
-                        )
+                        let connector = core_backend::server_connector();
+                        if runtime == RuntimeChoice::PreferredSoon && core_backend::ever_connected()
+                        {
+                            core_backend::soon::start(spawn, child_pid, connector)
+                        } else {
+                            core_backend::StartedCore::start(spawn, child_pid, connector)
+                        }
                     });
             match started {
                 Ok(started) => {
@@ -611,6 +613,12 @@ impl PaneIo {
                     if core_backend::note_unavailable(&err) {
                         on_unavailable(err.to_string());
                     }
+                }
+                Err(core_backend::StartFailure::TooSlow(err)) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!("{err}, so the pane was given up; try again in a moment"),
+                    ));
                 }
                 // Core may run the program: the PTY would be a second copy
                 // (security review M3, Sol H7).
@@ -653,7 +661,8 @@ impl PaneIo {
                 .map_err(|failure| {
                     let err = match failure {
                         core_backend::StartFailure::NotStarted(err)
-                        | core_backend::StartFailure::Unknown(err) => err,
+                        | core_backend::StartFailure::Unknown(err)
+                        | core_backend::StartFailure::TooSlow(err) => err,
                     };
                     std::io::Error::other(format!(
                         "could not start the pane on {}: {err}",
@@ -815,7 +824,8 @@ impl PaneIo {
         .map_err(|failure| {
             let err = match failure {
                 core_backend::StartFailure::NotStarted(err)
-                | core_backend::StartFailure::Unknown(err) => err,
+                | core_backend::StartFailure::Unknown(err)
+                | core_backend::StartFailure::TooSlow(err) => err,
             };
             std::io::Error::other(format!("could not view {address}: {err}"))
         })?;

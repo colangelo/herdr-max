@@ -12,6 +12,7 @@ pub(crate) mod machines;
 mod pane_io;
 mod primary;
 mod sessions;
+pub(super) mod soon;
 pub(crate) mod spaces_doc;
 mod ssh_start;
 #[cfg(test)]
@@ -33,6 +34,7 @@ pub(crate) use pane_io::{
     ReattachError, StartFailure, StartedCore,
 };
 
+pub(crate) use sessions::ever_connected;
 pub(crate) use sessions::{
     core_session_name, existing_core_connector, existing_session_connector, herdr_session_label,
     known_sessions, note_stopped_by_person, release_secondary, server_connector, view_connector,

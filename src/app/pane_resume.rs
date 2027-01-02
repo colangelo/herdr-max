@@ -63,6 +63,12 @@ impl RuntimeSpawn {
         self.history = history;
     }
 
+    /// The main loop waits only a moment for herdr-core.
+    pub(super) fn soon(mut self) -> Self {
+        self.runtime = self.runtime.soon();
+        self
+    }
+
     /// Starts the program. Needs a tokio runtime entered: the pane's tasks
     /// run there.
     pub(crate) fn run(self) -> std::io::Result<crate::terminal::TerminalRuntime> {
@@ -840,6 +846,180 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         (longest, in_flight_after_first_turn)
+    }
+
+    /// Longer than the main loop waits for a new pane, shorter than core's
+    /// own limit for a call (fork issue 669).
+    const SLOW: Duration = Duration::from_millis(3_500);
+
+    fn slow_core() -> crate::pane::FakeCore {
+        let core = crate::pane::FakeCore::start_with(|config| config.distinct_addresses = true);
+        std::env::set_var("HC_SOCKET", &core.socket);
+        core
+    }
+
+    fn give_an_agent(app: &mut App, pane: PaneId) {
+        let terminal = app.state.pane_terminal_mut(pane).expect("terminal");
+        terminal.cwd = std::env::temp_dir();
+        terminal.restore_reported_resume(crate::agent_resume::ReportedAgentResume {
+            source: "herdr-test".into(),
+            agent: "claude".into(),
+            argv: ["herdr-resume-669", "--resume", "sid-669"]
+                .map(String::from)
+                .to_vec(),
+        });
+    }
+
+    fn address(app: &App, pane: PaneId) -> Option<String> {
+        let (_, pane) = app.find_pane(pane).expect("pane");
+        let runtime = app.terminal_runtimes.get(&pane.attached_terminal_id);
+        runtime.and_then(|runtime| Some(runtime.core_terminal()?.address))
+    }
+
+    fn end_all(mut app: App) {
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
+    // Fork issue 669: nothing opens, and the person can try again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_pane_is_given_up_when_core_is_too_slow() {
+        let core = slow_core();
+        let (mut app, panes) = app_with_panes(1, true);
+        assert!(app.respawn_pane_runtime(panes[0], RespawnTarget::Shell));
+        core.slow_down(vec!["terminal.run"], SLOW);
+        let err = app.create_workspace_with_options(std::env::temp_dir(), false);
+        let err = err.expect_err("given up").to_string();
+        assert!(err.contains("try again"), "{err}");
+        assert_eq!(app.state.workspaces.len(), 1);
+        end_all(app);
+    }
+
+    // Fork issue 669: a respawn that is given up keeps the program that runs.
+    // Nothing is left running without a pane.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_core_holds_the_loop_once_and_what_runs_goes_on() {
+        let core = slow_core();
+        let (mut app, panes) = app_with_panes(1, true);
+        assert!(app.respawn_pane_runtime(panes[0], RespawnTarget::Shell));
+        let running = address(&app, panes[0]).expect("on core");
+
+        core.slow_down(vec!["terminal.run"], SLOW);
+        let folder = std::env::temp_dir();
+        assert!(!app.respawn_pane_runtime(panes[0], RespawnTarget::Shell));
+        assert_eq!(address(&app, panes[0]), Some(running.clone()));
+        // While that start hangs, the next pane opens without core, at once.
+        let at_once = Instant::now();
+        app.create_workspace_with_options(folder.clone(), false)
+            .expect("on the PTY");
+        assert!(at_once.elapsed() < Duration::from_secs(1));
+        let root = app.state.workspaces.last().expect("new").tabs[0].root_pane;
+        assert_eq!(address(&app, root), None);
+
+        core.slow_down(Vec::new(), Duration::ZERO);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.create_workspace_with_options(folder.clone(), false)
+                .expect("a pane");
+            let root = app.state.workspaces.last().expect("new").tabs[0].root_pane;
+            if address(&app, root).is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "never on core again");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let killed = |core: &crate::pane::FakeCore| {
+            let requests = core.requests().into_iter();
+            let kills = requests.filter(|request| request["method"] == "terminal.kill");
+            kills
+                .map(|kill| kill["params"]["terminal"].as_str().map(String::from))
+                .collect::<Vec<_>>()
+        };
+        while killed(&core).is_empty() {
+            assert!(Instant::now() < deadline, "the late program still runs");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let killed = killed(&core);
+        assert_eq!(killed.len(), 1, "{killed:?}");
+        assert_ne!(killed[0].as_ref(), Some(&running));
+        assert_eq!(address(&app, panes[0]), Some(running));
+        end_all(app);
+    }
+
+    // Fork issue 669: the very first pane, when core may have to start, and an
+    // agent of a saved session wait as long as before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_pane_and_a_saved_agent_wait_for_a_slow_core() {
+        let core = slow_core();
+        core.slow_down(vec!["terminal.run"], SLOW);
+        let (mut app, panes) = app_with_panes(1, true);
+        app.create_workspace_with_options(std::env::temp_dir(), false)
+            .expect("the first pane");
+
+        give_an_agent(&mut app, panes[0]);
+        let plan = app.pane_agent_resume_plan(panes[0]);
+        let terminal = app.state.pane_terminal_mut(panes[0]).expect("terminal");
+        terminal.pending_agent_resume_plan = plan;
+        app.state.view.terminal_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        assert!(app.start_pending_agent_resumes(Instant::now(), true));
+        assert!(on_core(&app, panes[0]));
+        end_all(app);
+    }
+
+    // Fork issue 669: so do panes that come back after their program was lost.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn suspended_panes_wait_for_a_slow_core() {
+        let core = slow_core();
+        let (mut app, mut panes) = app_with_panes(4, true);
+        let ended = panes.pop().expect("a pane");
+        // Core answered this server before.
+        assert!(app.respawn_pane_runtime(panes[0], RespawnTarget::Shell));
+        core.slow_down(vec!["terminal.run"], SLOW);
+        give_an_agent(&mut app, panes[1]);
+        for pane in &panes[1..] {
+            let mut suspension = Suspension::new(SuspendCause::HolderLost);
+            suspension.program = Some(GONE);
+            assert!(app.state.suspend_pane(*pane, Instant::now(), suspension));
+        }
+        longest_turn_while_resuming(&mut app).await;
+        // One that runs nothing has no program to keep, so it waits too.
+        assert!(app.respawn_pane_runtime(ended, RespawnTarget::Shell));
+        panes.push(ended);
+        for pane in panes {
+            assert!(on_core(&app, pane));
+        }
+        end_all(app);
+    }
+
+    // Fork issue 669: a respawn of an agent that core is too slow for can be
+    // tried again, with its session.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_respawned_agent_keeps_its_session_when_core_is_too_slow() {
+        let core = slow_core();
+        let (mut app, panes) = app_with_panes(1, true);
+        assert!(app.respawn_pane_runtime(panes[0], RespawnTarget::Shell));
+        give_an_agent(&mut app, panes[0]);
+        let plan = app.pane_agent_resume_plan(panes[0]).expect("a session");
+        core.slow_down(vec!["terminal.run"], SLOW);
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert!(app.respawn_pane_agent(panes[0]).is_some());
+        while app.pane_resume_launching(panes[0]) {
+            assert!(Instant::now() < deadline, "the start never came");
+            app.drain_internal_events();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(address(&app, panes[0]), None, "given up");
+        let terminal = app.state.pane_terminal_mut(panes[0]).expect("terminal");
+        let error = terminal.restore_error.clone().expect("it says so");
+        assert!(error.contains("try again"), "{error}");
+        assert_eq!(app.pane_agent_resume_plan(panes[0]), Some(plan));
+
+        core.slow_down(Vec::new(), Duration::ZERO);
+        assert!(app.respawn_pane_agent(panes[0]).is_some());
+        assert!(on_core(&app, panes[0]));
+        end_all(app);
     }
 
     // V43 (core-phase3 D2): with a core that takes 2 s per `terminal.run`,

@@ -1,17 +1,21 @@
-//! Ends the programs of closed panes beside the server's main loop.
+//! Ends the programs of closed and respawned panes beside the server's main loop.
 //!
 //! Ending one takes about 25 ms (list its session, ask herdr-core, signal,
 //! look until all are gone), and 10 s when herdr-core hangs. The pane leaves
 //! the layout at once; its program ends on a thread of its own. Who must know
 //! that the programs are gone waits on [`StartedCloses`], off the main loop:
 //! the answer to an API close, a worktree's removal, and the server's end.
+//!
+//! An agent's respawn starts its new program only after the old one ended, or two
+//! agents would hold one session: [`App::end_before_agent_starts`].
 
+use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::app::App;
 use crate::events::AppEvent;
-use crate::terminal::TerminalRuntime;
+use crate::terminal::{TerminalId, TerminalRuntime};
 
 /// Longer than any close takes: with a hanging herdr-core three calls of 5 s,
 /// then 0.25 s after each of three signals. Nobody waits for one that is
@@ -19,8 +23,10 @@ use crate::terminal::TerminalRuntime;
 /// for good.
 const LONGEST_CLOSE: Duration = Duration::from_secs(20);
 
-/// One pane's program on its way out.
+/// One pane's program on its way out, or the start of an agent after that.
 struct Close {
+    /// The start of a respawned agent: only the answer to its call waits for it.
+    is_start: bool,
     /// Its herdr-core terminal (session, address): no orphan while it ends.
     core_terminal: Option<(String, String)>,
     /// From here on nobody waits for it.
@@ -64,10 +70,32 @@ impl Drop for Ending {
     }
 }
 
+/// Sends its event also when its thread unwinds.
+struct Then {
+    events: tokio::sync::mpsc::Sender<AppEvent>,
+    event: Option<AppEvent>,
+}
+
+impl Drop for Then {
+    fn drop(&mut self) {
+        if let Some(event) = self.event.take() {
+            let _ = self.events.blocking_send(event);
+        }
+    }
+}
+
+/// An agent's pane whose old program still ends.
+struct WaitingAgent {
+    rows: u16,
+    cols: u16,
+    _start: Ending,
+}
+
 /// The closes that run now.
 #[derive(Default)]
 pub(crate) struct PaneCloses {
     running: Vec<Arc<Close>>,
+    waiting_agents: HashMap<TerminalId, WaitingAgent>,
 }
 
 /// A point in time between closes ([`PaneCloses::mark`]).
@@ -126,14 +154,36 @@ impl PaneCloses {
         )
     }
 
+    /// Every program that still ends.
     pub(crate) fn all(&self) -> StartedCloses {
-        StartedCloses(self.running.clone())
+        let programs = self.running.iter().filter(|close| !close.is_start);
+        StartedCloses(programs.cloned().collect())
+    }
+
+    /// Whether the agent of `terminal_id` starts once its old program ended.
+    /// Nothing else may start one there meanwhile.
+    pub(crate) fn agent_waits(&self, terminal_id: &TerminalId) -> bool {
+        self.waiting_agents.contains_key(terminal_id)
+    }
+
+    fn add(&mut self, is_start: bool, core_terminal: Option<(String, String)>) -> Ending {
+        self.forget_ended();
+        let close = Arc::new(Close {
+            is_start,
+            core_terminal,
+            given_up_at: Instant::now() + LONGEST_CLOSE,
+            ended: Mutex::new(false),
+            changed: Condvar::new(),
+        });
+        self.running.push(Arc::clone(&close));
+        Ending(close)
     }
 
     /// Adds a close that never ends and that nobody waits for after `patience`.
     #[cfg(test)]
     pub(crate) fn add_endless(&mut self, patience: Duration) {
         self.running.push(Arc::new(Close {
+            is_start: false,
             core_terminal: None,
             given_up_at: Instant::now() + patience,
             ended: Mutex::new(false),
@@ -159,23 +209,55 @@ impl Drop for PaneCloses {
 }
 
 impl App {
-    /// Ends the program of a pane that is closed, beside the main loop.
+    /// Ends the program of a pane that is closed, or that runs another one now,
+    /// beside the main loop.
     pub(crate) fn end_closed_runtime(&mut self, runtime: TerminalRuntime) {
-        self.pane_closes.forget_ended();
-        let close = Arc::new(Close {
-            core_terminal: runtime
-                .core_terminal()
-                .map(|link| (link.session, link.address)),
-            given_up_at: Instant::now() + LONGEST_CLOSE,
-            ended: Mutex::new(false),
-            changed: Condvar::new(),
-        });
+        self.end_runtime(runtime, None);
+    }
+
+    /// Ends the old program of an agent's pane beside the main loop, and starts
+    /// the agent after that. The answer to the call waits for the start.
+    pub(super) fn end_before_agent_starts(
+        &mut self,
+        runtime: TerminalRuntime,
+        terminal_id: TerminalId,
+        (rows, cols): (u16, u16),
+    ) {
+        let waiting = WaitingAgent {
+            rows,
+            cols,
+            _start: self.pane_closes.add(true, None),
+        };
+        self.pane_closes
+            .waiting_agents
+            .insert(terminal_id.clone(), waiting);
+        self.end_runtime(runtime, Some(AppEvent::AgentCanStart { terminal_id }));
+    }
+
+    /// The old program of an agent's pane ended.
+    pub(super) fn agent_can_start(&mut self, terminal_id: &TerminalId) {
+        // Dropped only after the start: it lets the answer go.
+        let Some(waited) = self.pane_closes.waiting_agents.remove(terminal_id) else {
+            return;
+        };
+        self.start_respawned_agent(terminal_id, (waited.rows, waited.cols), true);
+        self.render_dirty.request_generic();
+        self.render_notify.notify_one();
+    }
+
+    fn end_runtime(&mut self, runtime: TerminalRuntime, then: Option<AppEvent>) {
+        let core_terminal = runtime.core_terminal();
+        let core_terminal = core_terminal.map(|link| (link.session, link.address));
+        let ending = self.pane_closes.add(false, core_terminal);
         let events = self.event_tx.clone();
-        let payload = (runtime, Ending(Arc::clone(&close)));
+        let then = Then {
+            events: events.clone(),
+            event: then,
+        };
         let started = crate::thread_spawn::spawn_named_with(
             "herdr-pane-close",
-            payload,
-            move |(runtime, ending)| {
+            (runtime, ending, then),
+            move |(runtime, ending, then)| {
                 let unended = runtime.shutdown();
                 // First the word that it is over: this thread may wait for
                 // room in the event queue, and nobody waits for that.
@@ -183,14 +265,15 @@ impl App {
                 if let Some(program) = unended {
                     let _ = events.blocking_send(AppEvent::CoreProgramUnended(program));
                 }
+                drop(then);
             },
         );
-        match started {
-            Ok(()) => self.pane_closes.running.push(close),
-            Err(((runtime, _ending), err)) => {
-                tracing::warn!(err = %err, "no thread for a pane's close; the main loop ends its program");
-                let unended = runtime.shutdown();
-                self.report_unended_core_program(unended);
+        if let Err(((runtime, _ending, mut then), err)) = started {
+            tracing::warn!(err = %err, "no thread for a pane's close; the main loop ends its program");
+            let unended = runtime.shutdown();
+            self.report_unended_core_program(unended);
+            if let Some(AppEvent::AgentCanStart { terminal_id }) = then.event.take() {
+                self.agent_can_start(&terminal_id);
             }
         }
     }
