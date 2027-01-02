@@ -3014,6 +3014,17 @@ impl TerminalState {
     }
 
     pub fn restore_plan_preview(&self) -> Option<crate::agent_resume::AgentResumePlan> {
+        self.restore_plan_preview_with(crate::agent_resume::claude_transcript_resume)
+    }
+
+    /// The same with another way to read the transcript of a Claude session.
+    pub fn restore_plan_preview_with(
+        &self,
+        transcript_resume: impl FnOnce(
+            &str,
+            Option<&crate::agent_resume::AgentLaunchFlags>,
+        ) -> Option<Vec<String>>,
+    ) -> Option<crate::agent_resume::AgentResumePlan> {
         let plan = match self
             .reported_resume_for_snapshot()
             .filter(|resume| crate::agent_resume::validate_resume_argv(&resume.argv).is_ok())
@@ -3027,10 +3038,7 @@ impl TerminalState {
                 // No hook report: the transcript shows the model, effort and
                 // mode it runs in now (fork issue 123).
                 if plan.agent == "claude" {
-                    let transcript = crate::agent_resume::claude_transcript_resume(
-                        &value,
-                        self.agent_launch_for_snapshot(),
-                    );
+                    let transcript = transcript_resume(&value, self.agent_launch_for_snapshot());
                     plan.with_claude_transcript(transcript)
                 } else {
                     plan

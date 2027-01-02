@@ -795,6 +795,18 @@ pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Op
         .then_some(stat.pgrp as u32)
 }
 
+/// The mark of `pid` while it runs.
+pub fn process_mark(pid: u32) -> Option<super::ProcessMark> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = process_job_stat_from_stat(&text)?;
+    (!matches!(stat.state, 'Z' | 'X') && stat.pgrp > 0).then_some(())?;
+    Some(super::ProcessMark {
+        started: stat.start_time,
+        group: stat.pgrp as u32,
+        name: text.get(text.find('(')? + 1..text.rfind(')')?)?.to_string(),
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ProcessJobStat {
     state: char,

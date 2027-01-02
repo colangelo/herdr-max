@@ -1090,6 +1090,17 @@ pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Op
         .then_some(process.pbi_pgid)
 }
 
+/// The mark of `pid` while it runs: the system tells nothing about a dead one
+/// that was not waited for yet.
+pub fn process_mark(pid: u32) -> Option<super::ProcessMark> {
+    let info = process_bsdinfo(pid)?;
+    Some(super::ProcessMark {
+        started: bsdinfo_start_token(&info),
+        group: info.pbi_pgid,
+        name: comm_from_bsdinfo(&info)?,
+    })
+}
+
 /// When `pid` started, in unix seconds; `None` when it does not run or the
 /// probe fails.
 pub fn process_started_at(pid: u32) -> Option<f64> {

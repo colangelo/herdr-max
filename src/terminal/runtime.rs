@@ -618,6 +618,10 @@ impl TerminalRuntime {
         self.0.detection_text()
     }
 
+    pub(crate) fn detection_text_after(&self, known: Option<u64>) -> Option<(String, Option<u64>)> {
+        self.0.detection_text_after(known)
+    }
+
     pub fn detection_ansi(&self) -> String {
         self.0.detection_ansi()
     }

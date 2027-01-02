@@ -8,8 +8,8 @@ mod footer;
 mod launch_flags;
 
 pub use claude_registry::{claude_process_config_dir, claude_registry_session};
-pub use claude_transcript::claude_transcript_resume;
-pub use footer::argv_with_live_footer;
+pub use claude_transcript::{claude_transcript_resume, TranscriptMemory};
+pub use footer::{argv_with_live_footer, claude_footer_profile, with_footer_profile};
 pub use launch_flags::{
     argv_launch_name, carried_env_names, compose_resume_argv, with_launch_env,
     without_missing_settings, AgentLaunchArgv, AgentLaunchFlags,

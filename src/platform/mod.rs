@@ -299,6 +299,22 @@ pub struct ProgramIdentity {
     pub started: u64,
 }
 
+/// What tells that a pid is still the same program: the process, by its start
+/// token, its group and its name. A program that replaces itself with another
+/// one keeps the first two.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessMark {
+    pub started: u64,
+    pub group: u32,
+    pub name: String,
+}
+
+/// No mark where one look at the process table cannot give it.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn process_mark(_pid: u32) -> Option<ProcessMark> {
+    None
+}
+
 /// What the process table says about a pid: its start token, that no
 /// process has it, or nothing certain (a refused or failed probe). Only
 /// `NoSuchProcess` proves a program gone (security review M3, Sol H6).

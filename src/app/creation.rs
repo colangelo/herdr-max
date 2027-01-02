@@ -354,13 +354,19 @@ impl App {
         let pane = ws.pane_state(pane_id)?;
         let terminal = self.state.terminals.get(&pane.attached_terminal_id)?;
         let tab = ws.tabs.get(ws.find_tab_index_for_pane(pane_id)?)?;
+        let plan = terminal.restore_plan_preview_with(|session, launch| {
+            let transcripts = &self.resume_previews.transcripts;
+            transcripts.resume(session, launch, std::time::Instant::now())
+        });
+        let claude = terminal.effective_agent_label() == Some("claude");
+        let footer = claude.then(|| {
+            self.resume_previews
+                .footer(&terminal.id, &self.terminal_runtimes)
+        });
         terminal_agent_session_info(
             terminal,
-            (terminal.effective_agent_label() == Some("claude"))
-                .then(|| self.terminal_runtimes.get(&terminal.id))
-                .flatten()
-                .map(|runtime| runtime.detection_text())
-                .unwrap_or_default(),
+            plan,
+            footer.flatten(),
             &self.codex_app_server,
             &tab.cwd_for_pane(pane_id, &self.state.terminals, &self.terminal_runtimes)
                 .unwrap_or_else(|| terminal.cwd.clone()),
@@ -510,15 +516,19 @@ impl App {
 /// path's own function (fork issue 201).
 fn terminal_agent_session_info(
     terminal: &crate::terminal::TerminalState,
-    footer: String,
+    plan: Option<crate::agent_resume::AgentResumePlan>,
+    footer: Option<(String, String)>,
     codex_app_server: &crate::codex_app_server::CodexAppServer,
     cwd: &std::path::Path,
 ) -> Option<crate::api::schema::AgentSessionInfo> {
-    let restore_argv = terminal.restore_plan_preview().map(|plan| {
-        let plan = crate::agent_resume::AgentResumePlan {
-            argv: crate::agent_resume::argv_with_live_footer(&plan.agent, &plan.argv, &footer),
-            ..plan
+    let restore_argv = plan.map(|plan| {
+        let argv = match &footer {
+            Some((model, effort)) if plan.agent == "claude" => {
+                crate::agent_resume::with_footer_profile(&plan.argv, model, effort)
+            }
+            _ => plan.argv,
         };
+        let plan = crate::agent_resume::AgentResumePlan { argv, ..plan };
         super::agent_resume::typed_resume_argv(
             &plan,
             codex_app_server,
@@ -587,7 +597,7 @@ mod tests {
             });
             let plan = terminal.restore_plan_preview().unwrap();
             let typed = super::super::agent_resume::typed_resume_argv(&plan, &on, cwd, None);
-            let dry_run = terminal_agent_session_info(&terminal, String::new(), &on, cwd)
+            let dry_run = terminal_agent_session_info(&terminal, Some(plan), None, &on, cwd)
                 .and_then(|info| info.restore_argv);
             assert_eq!(dry_run.as_ref(), Some(&typed), "{flags:?}");
             assert_eq!(

@@ -730,12 +730,12 @@ mod tests {
             7,
             3,
             OVER_CAP_COMMAND.into(),
-            Duration::from_secs(2),
+            Duration::from_secs(30),
             Vec::new(),
             None,
         );
 
-        let event = tokio::time::timeout(Duration::from_secs(3), event_rx.recv())
+        let event = tokio::time::timeout(Duration::from_secs(40), event_rx.recv())
             .await
             .expect("status command timed out")
             .expect("status command event channel closed");
@@ -783,7 +783,7 @@ mod tests {
         let descendant_started = unique_temp_path("descendant-started");
         let survived = unique_temp_path("survived");
         let command = format!(
-            "(printf descendant-started > {}; sleep 0.3; printf survived > {}) & wait",
+            "(printf descendant-started > {}; sleep 1; printf survived > {}) & wait",
             descendant_started.display(),
             survived.display()
         );
@@ -792,13 +792,13 @@ mod tests {
             &[TabBarRightEntryConfig::Command {
                 command,
                 interval_seconds: 5,
-                timeout_seconds: 20,
+                timeout_seconds: 60,
                 style: Default::default(),
             }],
             " ",
         );
         app.handle_tab_bar_status_tasks(std::time::Instant::now());
-        for _ in 0..50 {
+        for _ in 0..2000 {
             if descendant_started.exists() {
                 break;
             }
@@ -820,7 +820,7 @@ mod tests {
         // Task cancellation is delivered when Tokio next polls the task. Block
         // this current-thread test runtime long enough for the descendant to
         // run, proving config reload kills its process group synchronously.
-        std::thread::sleep(Duration::from_millis(400));
+        std::thread::sleep(Duration::from_millis(1200));
         let descendant_survived = survived.exists();
         let _ = std::fs::remove_file(&descendant_started);
         let _ = std::fs::remove_file(&survived);

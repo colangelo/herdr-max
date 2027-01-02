@@ -6,6 +6,12 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.7
+Herdr uses less power when many agents are open.
+It read the screen and the history of every Claude pane again each time a program asked for the list of agents, and
+it searched for each agent every five seconds. Now it reads only what changed, and looks whether the agent is still
+there.
+
 ## 0.44.6
 Herdr uses less power while your agents work.
 Each turn of a spinner in the sidebar drew the whole window again, five times a second. Now only the spinner moves.

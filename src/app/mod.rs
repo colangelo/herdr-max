@@ -47,6 +47,7 @@ mod pane_closes;
 mod pane_resume;
 mod pane_suspension;
 mod popup;
+mod resume_previews;
 mod runtime;
 pub(crate) mod scrolled_view;
 mod session;
@@ -233,6 +234,7 @@ pub struct App {
     next_agent_resume_at: Option<Instant>,
     /// How Codex panes are launched and named (`[agents.codex]`).
     pub(crate) codex_app_server: crate::codex_app_server::CodexAppServer,
+    resume_previews: resume_previews::ResumePreviews,
     pub(crate) session_save_deadline: Option<Instant>,
     pub(crate) session_save_thread: Option<std::thread::JoinHandle<()>>,
     session_writer: Arc<std::sync::Mutex<crate::persist::SessionWriter>>,
@@ -1018,6 +1020,7 @@ impl App {
                 config.session.startup_per_agent_delay_ms.into(),
             ),
             next_agent_resume_at: None,
+            resume_previews: Default::default(),
             codex_app_server: crate::codex_app_server::CodexAppServer::from_config(
                 &config.agents.codex,
             ),

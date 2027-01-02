@@ -6,9 +6,13 @@
 //! reads the same facts itself, with the hook's rules, from
 //! `<claude config dir>/projects/<any project>/<session id>.jsonl`. Only the tail
 //! is read, and only for a restore or its preview, never per frame.
+//! [`TranscriptMemory`] is for previews that are asked for all the time.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 /// As in the hook: enough for the last turns of a long session.
 const TRANSCRIPT_TAIL_BYTES: u64 = 512 * 1024;
@@ -191,16 +195,96 @@ pub fn claude_transcript_resume(
     session_id: &str,
     launch: Option<&super::AgentLaunchFlags>,
 ) -> Option<Vec<String>> {
+    let (config_dir, since_ms) = place_of(launch)?;
+    let path = find_transcript(&config_dir, session_id)?;
+    Some(resume_argv_from_facts(
+        session_id,
+        &transcript_facts(&path, since_ms),
+    ))
+}
+
+/// The config directory of `launch`, and when its process started.
+fn place_of(launch: Option<&super::AgentLaunchFlags>) -> Option<(PathBuf, Option<i64>)> {
     let launch = launch.filter(|launch| launch.agent == "claude");
     let config_dir = match launch.and_then(super::AgentLaunchFlags::claude_config_dir) {
         Some(dir) => PathBuf::from(dir),
         None => claude_config_dir()?,
     };
-    let path = find_transcript(&config_dir, session_id)?;
-    Some(resume_argv_from_facts(
-        session_id,
-        &transcript_facts(&path, launch.and_then(|launch| launch.started_at_ms)),
-    ))
+    Some((config_dir, launch.and_then(|launch| launch.started_at_ms)))
+}
+
+/// How long a transcript is taken to be where it was. To find one, every
+/// project folder is looked into.
+const FIND_EVERY: Duration = Duration::from_secs(10);
+
+/// [`claude_transcript_resume`] for a caller that asks again and again: a
+/// transcript is read again only when it has changed (fork issue 671).
+#[derive(Default)]
+pub struct TranscriptMemory(Mutex<HashMap<Question, KnownTranscript>>);
+
+/// The config directory, the session, and since when its records count: two
+/// panes can show one session, each with a program of its own.
+type Question = (PathBuf, String, Option<i64>);
+
+struct KnownTranscript {
+    found_at: Instant,
+    path: Option<PathBuf>,
+    /// When it was written last, and its length, before it was read.
+    version: Option<(SystemTime, u64)>,
+    argv: Option<Vec<String>>,
+}
+
+fn version_of(path: &Path) -> Option<(SystemTime, u64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
+
+impl TranscriptMemory {
+    pub fn resume(
+        &self,
+        session_id: &str,
+        launch: Option<&super::AgentLaunchFlags>,
+        now: Instant,
+    ) -> Option<Vec<String>> {
+        let (config_dir, since_ms) = place_of(launch)?;
+        let key = (config_dir, session_id.to_string(), since_ms);
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let fresh =
+            |known: &KnownTranscript| now.saturating_duration_since(known.found_at) < FIND_EVERY;
+        let before = known.remove(&key);
+        let here = before.as_ref().filter(|before| fresh(before));
+        let version = here.and_then(|here| version_of(here.path.as_deref()?));
+        let (found_at, path, version) = match here {
+            Some(here) if version.is_some() || here.path.is_none() => {
+                (here.found_at, here.path.clone(), version)
+            }
+            _ => {
+                // The ones that nobody asks for any more go here.
+                known.retain(|_, known| fresh(known));
+                let path = find_transcript(&key.0, session_id);
+                let version = path.as_deref().and_then(version_of);
+                (now, path, version)
+            }
+        };
+        let same = before.filter(|before| {
+            (&before.path, before.version) == (&path, version)
+                && (version.is_some() || path.is_none())
+        });
+        let argv = match same {
+            Some(before) => before.argv,
+            None => path
+                .as_deref()
+                .map(|path| resume_argv_from_facts(session_id, &transcript_facts(path, since_ms))),
+        };
+        let transcript = KnownTranscript {
+            found_at,
+            path,
+            version,
+            argv: argv.clone(),
+        };
+        known.insert(key, transcript);
+        argv
+    }
 }
 
 #[cfg(test)]
@@ -267,6 +351,164 @@ mod tests {
             claude_transcript_resume("s248", Some(&launch(&empty.0))),
             None
         );
+    }
+
+    /// A session whose transcript can be in two projects, and what a program
+    /// that asks all the time is told about it.
+    struct Asked {
+        scratch: Scratch,
+        memory: TranscriptMemory,
+        now: Instant,
+        launch: super::super::AgentLaunchFlags,
+    }
+
+    impl Asked {
+        fn new(name: &str) -> Self {
+            let scratch = Scratch::new(name);
+            for project in ["one", "two"] {
+                std::fs::create_dir_all(scratch.0.join("projects").join(project)).unwrap();
+            }
+            let env = vec![format!("CLAUDE_CONFIG_DIR={}", scratch.0.display())];
+            Self {
+                scratch,
+                memory: TranscriptMemory::default(),
+                now: Instant::now(),
+                launch: super::super::AgentLaunchFlags {
+                    agent: "claude".into(),
+                    flags: Vec::new(),
+                    started_at_ms: None,
+                    env,
+                },
+            }
+        }
+
+        fn file(&self, project: &str) -> PathBuf {
+            let projects = self.scratch.0.join("projects");
+            projects.join(project).join("s671.jsonl")
+        }
+
+        /// Writes the transcript in `project`, `age` seconds ago.
+        fn write(&self, project: &str, model: &str, age: u64) {
+            write_lines(&self.file(project), &[assistant(model, "low")]);
+            self.date(project, age);
+        }
+
+        fn date(&self, project: &str, age: u64) {
+            let file = std::fs::File::options()
+                .append(true)
+                .open(self.file(project));
+            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - age);
+            file.unwrap().set_modified(at).unwrap();
+        }
+
+        /// The model in the answer `seconds` later, and in one read just now.
+        fn after(&mut self, seconds: u64) -> [Option<String>; 2] {
+            self.now += Duration::from_secs(seconds);
+            [
+                self.memory.resume("s671", Some(&self.launch), self.now),
+                claude_transcript_resume("s671", Some(&self.launch)),
+            ]
+            .map(|argv| {
+                let argv = argv?;
+                let at = argv.iter().position(|arg| arg == "--model");
+                Some(at.map_or_else(String::new, |at| argv[at + 1].clone()))
+            })
+        }
+    }
+
+    fn told(model: &str) -> [Option<String>; 2] {
+        [Some(model.into()), Some(model.into())]
+    }
+
+    // Fork issue 671: the list of agents read every transcript, for each caller.
+    #[test]
+    fn a_transcript_is_read_again_when_it_changed_and_only_then() {
+        let mut asked = Asked::new("memory");
+        asked.write("one", "claude-a", 9);
+        assert_eq!(asked.after(0), told("claude-a"));
+
+        // Nobody writes like this: it shows that the file is not read.
+        asked.write("one", "claude-b", 9);
+        assert_eq!(
+            asked.after(1),
+            [Some("claude-a".into()), Some("claude-b".into())]
+        );
+        assert_eq!(
+            asked.after(30),
+            [Some("claude-a".into()), Some("claude-b".into())]
+        );
+
+        asked.write("one", "claude-c", 8);
+        assert_eq!(asked.after(1), told("claude-c"), "another time");
+        asked.write("one", "claude-long", 8);
+        assert_eq!(asked.after(1), told("claude-long"), "another length");
+
+        // Only what a later run of the agent wrote counts.
+        asked.launch.started_at_ms = Some(5);
+        assert_eq!(asked.after(1), told(""));
+        asked.launch.started_at_ms = None;
+        assert_eq!(asked.after(1), told("claude-long"));
+    }
+
+    #[test]
+    fn two_panes_that_show_one_session_do_not_make_each_other_read_it() {
+        let mut asked = Asked::new("shared");
+        asked.write("one", "claude-a", 9);
+        assert_eq!(asked.after(0), told("claude-a"));
+        asked.launch.started_at_ms = Some(5);
+        assert_eq!(asked.after(0), told(""));
+        asked.launch.started_at_ms = None;
+
+        // Nobody writes like this: it shows that the file is not read.
+        asked.write("one", "claude-b", 9);
+        let kept = [Some("claude-a".into()), Some("claude-b".into())];
+        assert_eq!(asked.after(1), kept);
+    }
+
+    #[test]
+    fn a_transcript_that_moved_is_found_again() {
+        let mut asked = Asked::new("moved");
+        assert_eq!(asked.after(0), [None, None]);
+        asked.write("one", "claude-a", 9);
+        assert_eq!(asked.after(9), [None, Some("claude-a".into())]);
+        assert_eq!(asked.after(1), told("claude-a"), "within ten seconds");
+
+        // The copy written last is the live one.
+        asked.write("two", "claude-b", 5);
+        assert_eq!(
+            asked.after(9),
+            [Some("claude-a".into()), Some("claude-b".into())]
+        );
+        assert_eq!(asked.after(1), told("claude-b"));
+
+        // A file that is gone is looked for at once.
+        std::fs::remove_file(asked.file("two")).unwrap();
+        assert_eq!(asked.after(1), told("claude-a"));
+        std::fs::remove_file(asked.file("one")).unwrap();
+        assert_eq!(asked.after(1), [None, None]);
+    }
+
+    #[test]
+    fn another_file_of_the_same_size_and_time_is_another_transcript() {
+        let mut asked = Asked::new("twin");
+        asked.write("one", "claude-a", 9);
+        assert_eq!(asked.after(0), told("claude-a"));
+        std::fs::remove_file(asked.file("one")).unwrap();
+        asked.write("two", "claude-b", 9);
+        assert_eq!(asked.after(1), told("claude-b"));
+    }
+
+    #[test]
+    fn sessions_that_nobody_asks_for_are_forgotten() {
+        let mut asked = Asked::new("forgotten");
+        for session in 0..20 {
+            let session = format!("s{session}");
+            let launch = Some(&asked.launch);
+            asked.memory.resume(&session, launch, asked.now);
+        }
+        assert_eq!(asked.memory.0.lock().unwrap().len(), 20);
+        asked.after(10);
+        assert_eq!(asked.memory.0.lock().unwrap().len(), 1);
     }
 
     #[test]

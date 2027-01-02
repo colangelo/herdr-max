@@ -77,6 +77,7 @@ mod paced_input;
 pub(crate) use paced_input::{PacedInput, PacedWrite};
 mod runtime_io;
 pub(crate) use runtime_io::{SubmitGate, SUBMIT_GATE_REFUSED};
+mod same_agent;
 mod shell_cwd;
 mod state;
 mod terminal;
@@ -100,6 +101,7 @@ use self::agent_detection::{
 #[cfg(unix)]
 use self::agent_detection::{should_hold_seeded_detection, BasicDetectionSeedInit};
 use self::background_agent::{AgentJobStatus, AgentJobTracker};
+use self::same_agent::SameAgent;
 #[cfg(test)]
 pub(crate) use self::terminal::test_encode_key_for_app;
 #[cfg(unix)]
@@ -1176,6 +1178,24 @@ fn should_probe_foreground_job(input: ProcessProbeInput) -> bool {
     foreground_group_changed || input.elapsed_since_process_check >= PROCESS_RECHECK_IDENTIFIED
 }
 
+/// A look that is due only because the last one is [`PROCESS_RECHECK_IDENTIFIED`]
+/// old, and nothing suggests another answer: here the short look may stand in.
+fn is_routine_recheck(
+    agent_held_in_background: bool,
+    wrapped_shell_changed: bool,
+    input: ProcessProbeInput,
+) -> bool {
+    !agent_held_in_background
+        && !wrapped_shell_changed
+        && input.foreground_pgid.is_some()
+        && !foreground_group_changed(input.foreground_pgid, input.last_foreground_pgid)
+        && input.has_process_probe
+        && input.suppressed_agent.is_none()
+        && input.acquisition_age.is_none()
+        && !input.pending_foreground_shell_clear
+        && !input.pending_restore_probe
+}
+
 fn sync_content_change_acquisition(
     current_agent: Option<Agent>,
     suppressed_agent: Option<Agent>,
@@ -1492,6 +1512,7 @@ fn probe_foreground_process_from_jobs(
 }
 
 fn probe_foreground_process(pid: u32, foreground_pgid: Option<u32>) -> ProcessProbeResult {
+    crate::render_prof::event("pane.program_look");
     probe_foreground_process_from_jobs(
         pid,
         foreground_pgid,
@@ -1578,6 +1599,7 @@ fn spawn_basic_detection_task(
         let mut launch_read_for: Option<(Agent, Option<(Agent, u32)>)> = None;
         let mut claude_registry_next_read: Option<std::time::Instant> = None;
         let mut wrapped_shell_watch = WrappedShellWatch::default();
+        let mut same_agent = SameAgent::default();
         let mut has_process_probe = false;
         let mut acquisition_started_at = None;
         let mut last_content_change_at = None;
@@ -1643,6 +1665,7 @@ fn spawn_basic_detection_task(
                 agent_startup_grace_until = None;
                 pending_idle.clear();
                 agent_job = AgentJobTracker::default();
+                same_agent = SameAgent::default();
             }
 
             let now = std::time::Instant::now();
@@ -1679,29 +1702,39 @@ fn spawn_basic_detection_task(
             let process_group_changed =
                 foreground_group_changed(foreground_pgid, last_foreground_pgid)
                     || wrapped_shell_changed;
-            let should_check_process = pid > 0 && {
-                let process_probe_input = ProcessProbeInput {
-                    current_agent: agent,
-                    suppressed_agent,
-                    foreground_pgid,
-                    last_foreground_pgid,
-                    has_process_probe,
-                    acquisition_age: probe_acquisition_age(
-                        now,
-                        managed_start_probe_until(&managed_start_probe_window),
-                        acquisition_started_at.map(|started| now.duration_since(started)),
-                    ),
-                    pending_foreground_shell_clear,
-                    pending_restore_probe: false,
-                    elapsed_since_process_check: now.duration_since(last_process_check),
-                };
-                wrapped_shell_changed
+            let process_probe_input = ProcessProbeInput {
+                current_agent: agent,
+                suppressed_agent,
+                foreground_pgid,
+                last_foreground_pgid,
+                has_process_probe,
+                acquisition_age: probe_acquisition_age(
+                    now,
+                    managed_start_probe_until(&managed_start_probe_window),
+                    acquisition_started_at.map(|started| now.duration_since(started)),
+                ),
+                pending_foreground_shell_clear,
+                pending_restore_probe: false,
+                elapsed_since_process_check: now.duration_since(last_process_check),
+            };
+            let mut should_check_process = pid > 0
+                && (wrapped_shell_changed
                     || should_check_foreground_process(
                         lifecycle_authority_active,
                         agent_job.in_background(),
                         process_probe_input,
-                    )
-            };
+                    ));
+            if should_check_process
+                && is_routine_recheck(
+                    agent_job.in_background(),
+                    wrapped_shell_changed,
+                    process_probe_input,
+                )
+                && same_agent.still_there(agent, now, crate::platform::process_mark)
+            {
+                last_process_check = now;
+                should_check_process = false;
+            }
 
             if should_check_process {
                 last_process_check = now;
@@ -1722,6 +1755,12 @@ fn spawn_basic_detection_task(
                         *pending_release = None;
                     }
                 }
+                same_agent.found(
+                    new_agent,
+                    probe.agent_pid,
+                    now,
+                    crate::platform::process_mark,
+                );
                 let previous_agent = agent_presence.current_agent();
                 let (foreground_action, changed) = observe_foreground_agent(
                     &mut agent_presence,
@@ -3921,6 +3960,7 @@ impl PaneRuntime {
                 let mut claude_registry_next_read: Option<std::time::Instant> = None;
                 #[cfg(unix)]
                 let mut wrapped_shell_watch = WrappedShellWatch::default();
+                let mut same_agent = SameAgent::default();
                 let mut has_process_probe = false;
                 let mut acquisition_started_at = None;
                 let mut last_content_change_at = None;
@@ -4002,6 +4042,7 @@ impl PaneRuntime {
                         agent_startup_grace_until = None;
                         pending_idle.clear();
                         agent_job = AgentJobTracker::default();
+                        same_agent = SameAgent::default();
                     }
 
                     let now = Instant::now();
@@ -4085,18 +4126,28 @@ impl PaneRuntime {
                     let process_group_changed =
                         foreground_group_changed(foreground_pgid, last_foreground_pgid)
                             || wrapped_shell_changed;
-                    let should_check_process = pid > 0 && {
-                        let process_probe_input = ProcessProbeInput {
-                            foreground_pgid,
-                            ..process_probe_input
-                        };
-                        wrapped_shell_changed
+                    let process_probe_input = ProcessProbeInput {
+                        foreground_pgid,
+                        ..process_probe_input
+                    };
+                    let mut should_check_process = pid > 0
+                        && (wrapped_shell_changed
                             || should_check_foreground_process(
                                 lifecycle_authority_active,
                                 agent_job.in_background(),
                                 process_probe_input,
-                            )
-                    };
+                            ));
+                    if should_check_process
+                        && is_routine_recheck(
+                            agent_job.in_background(),
+                            wrapped_shell_changed,
+                            process_probe_input,
+                        )
+                        && same_agent.still_there(agent, now, crate::platform::process_mark)
+                    {
+                        last_process_check = now;
+                        should_check_process = false;
+                    }
 
                     let mut agent_changed = false;
                     if should_check_process {
@@ -4132,6 +4183,12 @@ impl PaneRuntime {
                                 }
                             }
 
+                            same_agent.found(
+                                new_agent,
+                                probe.agent_pid,
+                                now,
+                                crate::platform::process_mark,
+                            );
                             let previous_agent = agent_presence.current_agent();
                             let (foreground_action, changed) = observe_foreground_agent(
                                 &mut agent_presence,
@@ -4809,6 +4866,22 @@ impl PaneRuntime {
 
     pub fn detection_text(&self) -> String {
         self.terminal.detection_text()
+    }
+
+    /// The detection text with the revision of the content it shows, or None
+    /// when that is still `known`. No revision when the pane was being written.
+    pub(crate) fn detection_text_after(&self, known: Option<u64>) -> Option<(String, Option<u64>)> {
+        let settled = || {
+            let revision = self.content_seq.load(Ordering::Acquire);
+            revision.is_multiple_of(2).then_some(revision)
+        };
+        let before = settled();
+        if before.is_some() && before == known {
+            return None;
+        }
+        let (text, reusable) = self.terminal.detection_text_for_cache();
+        let revision = before.filter(|_| reusable && settled() == before);
+        Some((text, revision))
     }
 
     pub fn detection_ansi(&self) -> String {
@@ -5661,6 +5734,24 @@ mod tests {
             "a scrollback purge must not reuse text cached before it"
         );
         assert_eq!(cache.text, runtime.detection_text());
+    }
+
+    #[tokio::test]
+    async fn a_screen_that_is_being_written_has_no_revision_to_come_back_to() {
+        let runtime = PaneRuntime::test_with_screen_bytes(20, 3, b"ready");
+        let (text, revision) = runtime.detection_text_after(None).unwrap();
+        assert!(text.contains("ready") && revision.is_some());
+        assert_eq!(runtime.detection_text_after(revision), None);
+
+        runtime.content_seq.fetch_add(1, Ordering::AcqRel);
+        let writing = revision.map(|revision| revision + 1);
+        for known in [None, revision, writing] {
+            let (_, revision) = runtime.detection_text_after(known).unwrap();
+            assert_eq!(revision, None);
+        }
+        runtime.content_seq.fetch_add(1, Ordering::Release);
+        let (_, after) = runtime.detection_text_after(revision).unwrap();
+        assert_eq!(after, writing.map(|revision| revision + 1));
     }
 
     #[tokio::test]
@@ -8735,6 +8826,73 @@ mod tests {
             elapsed_since_process_check: PROCESS_RECHECK_IDENTIFIED,
             ..process_probe_input()
         }));
+    }
+
+    #[test]
+    fn only_a_recheck_that_nothing_called_for_may_take_the_short_look() {
+        let routine = ProcessProbeInput {
+            current_agent: Some(Agent::Claude),
+            elapsed_since_process_check: PROCESS_RECHECK_IDENTIFIED,
+            ..process_probe_input()
+        };
+        assert!(is_routine_recheck(false, false, routine));
+
+        assert!(!is_routine_recheck(true, false, routine), "in background");
+        assert!(!is_routine_recheck(false, true, routine), "wrapped shell");
+        for (why, input) in [
+            (
+                "another group in front",
+                ProcessProbeInput {
+                    foreground_pgid: Some(43),
+                    ..routine
+                },
+            ),
+            (
+                "no group known",
+                ProcessProbeInput {
+                    foreground_pgid: None,
+                    last_foreground_pgid: None,
+                    ..routine
+                },
+            ),
+            (
+                "never looked",
+                ProcessProbeInput {
+                    has_process_probe: false,
+                    ..routine
+                },
+            ),
+            (
+                "an agent was told to let go",
+                ProcessProbeInput {
+                    suppressed_agent: Some(Agent::Claude),
+                    ..routine
+                },
+            ),
+            (
+                "a start settles",
+                ProcessProbeInput {
+                    acquisition_age: Some(std::time::Duration::ZERO),
+                    ..routine
+                },
+            ),
+            (
+                "the shell is back in front",
+                ProcessProbeInput {
+                    pending_foreground_shell_clear: true,
+                    ..routine
+                },
+            ),
+            (
+                "after a restore",
+                ProcessProbeInput {
+                    pending_restore_probe: true,
+                    ..routine
+                },
+            ),
+        ] {
+            assert!(!is_routine_recheck(false, false, input), "{why}");
+        }
     }
 
     #[test]
