@@ -144,7 +144,7 @@ pub(super) enum ClientMobileTarget {
     Menu(usize),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct ShellHitMap {
     pub(super) pin_markers: Vec<(Rect, ClientEndpointId, crate::api::schema::Method)>,
     /// The note over the picture of a machine that is away.
@@ -248,7 +248,7 @@ pub(super) struct ShellHitMap {
     pub(super) release_notes_max_scroll: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct PaneHit {
     pub(super) rect: Rect,
     pub(super) inner_rect: Rect,
@@ -262,7 +262,7 @@ pub(super) struct PaneHit {
     pub(super) pixel_height: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct PaneSplitHit {
     pub(super) direction: crate::protocol::PaneSurfaceSplitDirection,
     pub(super) pos: u16,
@@ -348,6 +348,7 @@ pub(super) enum ClientChromeDrag {
     },
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct WorkspaceHit {
     pub(super) rect: Rect,
     pub(super) endpoint_id: ClientEndpointId,
@@ -1282,6 +1283,8 @@ pub(crate) struct ClientShellState {
     pub(super) last_tab_bar_width: Option<u16>,
     pub(super) last_composed_size: Option<(u16, u16)>,
     pub(super) last_composed_at: Option<std::time::Instant>,
+    /// The chrome in the frame composed last; none when a mode bar covers a part of it.
+    pub(super) drawn_chrome: Option<super::activity::DrawnChrome>,
     pub(super) activity_deadline: Option<std::time::Instant>,
     /// When the row of a machine that is away shows something else. `None` while
     /// none is.
@@ -1521,6 +1524,7 @@ impl ClientShellState {
             last_tab_bar_width: None,
             last_composed_size: None,
             last_composed_at: None,
+            drawn_chrome: None,
             endpoint_versions: HashMap::new(),
             pane_labels_until: None,
             repeat_until: None,

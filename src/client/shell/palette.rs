@@ -385,7 +385,7 @@ fn status_word(status: AgentStatus) -> &'static str {
 
 // -- layout and render ---------------------------------------------------------
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct PaletteLayout {
     pub(super) outer: Rect,
     pub(super) title: Rect,

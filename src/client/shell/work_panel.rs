@@ -1065,7 +1065,7 @@ fn push_issue_groups(rows: &mut Vec<WorkRow>, mut issues: Vec<(usize, &IssueInfo
 
 // -- layout -----------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct WorkPanelLayout {
     pub(super) outer: Rect,
     pub(super) header: Rect,

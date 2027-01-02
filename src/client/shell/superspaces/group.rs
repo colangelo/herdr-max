@@ -91,7 +91,7 @@ pub(in crate::client::shell) struct GroupForm {
 }
 
 /// Where the last draw put it. The buttons are those of every dialog.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct GroupFormHits {
     pub(in crate::client::shell) search: Rect,
     pub(in crate::client::shell) name: Rect,

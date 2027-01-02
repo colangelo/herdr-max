@@ -339,6 +339,21 @@ impl ClientState {
         let _ = stdout.flush();
     }
 
+    /// Moves the spinner on the screen. False when that was not enough and the
+    /// whole frame has to be composed.
+    pub(super) fn present_activity_step(&mut self) -> bool {
+        let shell = self.shell.as_mut().zip(self.blit_encoder.shown());
+        let Some(step) = shell.and_then(|(shell, shown)| shell.activity_step(shown)) else {
+            crate::render_prof::event("client_activity_step.fallback");
+            return false;
+        };
+        self.present_surface_patch(step).unwrap_or_else(|error| {
+            warn!(%error, "failed to move the activity spinner");
+            self.request_repaint();
+            false
+        })
+    }
+
     pub(super) fn present_surface_patch(
         &mut self,
         patch: shell::ClientComposedSurfacePatch,

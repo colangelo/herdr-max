@@ -2791,7 +2791,7 @@ async fn run_client_loop(
                             write_stream.accepts(&expired.endpoint_id, expired.generation)
                         })
                         .collect::<Vec<_>>();
-                    let (effects, outcome, frame) = {
+                    let (effects, mut outcome, activity_step) = {
                         let shell = state.shell.as_mut().expect("checked shell mode");
                         let mut outcome = shell.tick_selection_autoscroll(now);
                         shell.tick_wheel_glide(now, &mut outcome);
@@ -2823,18 +2823,19 @@ async fn run_client_loop(
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
                             | shell.tick_endpoint_error(now)
-                            | shell.tick_activity(now)
                             | shell.tick_ghosts(now)
                             | shell.tick_pane_note(now, |id| supervisors.next_try(id))
                             | shell.tick_sort_motion(now)
                             | shell.tick_pane_labels(now)
                             | shell.tick_repeat_window(now);
-                        let frame = outcome
-                            .repaint
-                            .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
-                            .flatten();
-                        (effects, outcome, frame)
+                        (effects, outcome, shell.tick_activity(now))
                     };
+                    if activity_step && !outcome.repaint {
+                        outcome.repaint = !state.present_activity_step();
+                    }
+                    let (cols, rows) = state.reported_size;
+                    let shell = state.shell.as_mut().filter(|_| outcome.repaint);
+                    let frame = shell.and_then(|shell| shell.compose(cols, rows));
                     handle_shell_notification_effects(
                         effects,
                         &state.sound_config,

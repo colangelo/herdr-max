@@ -386,7 +386,7 @@ pub(super) enum GridLine {
 
 /// The grid as it was last drawn: what the wheel, the scrollbar and the
 /// arrow keys work on.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct AppearanceGridView {
     /// 0 when no grid was drawn.
     pub(super) columns: usize,

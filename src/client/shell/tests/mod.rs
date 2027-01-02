@@ -276,6 +276,7 @@ fn surface_with_popup() -> PaneSurfaceFrame {
     surface
 }
 
+mod activity_step;
 mod add_machine;
 mod agents_worktrees_notifications;
 pub(super) mod background_order;

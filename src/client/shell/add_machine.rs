@@ -98,7 +98,7 @@ impl Drop for Running {
 }
 
 /// Where the last draw put it. The buttons are those of every dialog.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct AddMachineHits {
     pub(super) fields: Vec<(Rect, Field)>,
     pub(super) hosts: Vec<(Rect, String)>,

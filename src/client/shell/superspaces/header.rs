@@ -28,7 +28,7 @@ const NO_SUCH_MACHINE: &str = "no such machine";
 const NAME: u16 = 8;
 
 /// What a click on the header does.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(in crate::client::shell) struct HeaderHits {
     /// All of the header.
     pub(in crate::client::shell) area: Rect,

@@ -137,6 +137,11 @@ impl BlitEncoder {
         self.last_frame = Some(frame);
     }
 
+    /// The frame on the screen.
+    pub(crate) fn shown(&self) -> Option<&FrameData> {
+        self.last_frame.as_ref()
+    }
+
     pub(crate) fn is_current(&self, frame: &FrameData) -> bool {
         self.last_frame.as_ref() == Some(frame)
     }

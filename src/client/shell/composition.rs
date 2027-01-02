@@ -174,35 +174,14 @@ impl ClientShellState {
         FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, cursor, &[])
     }
 
-    pub(crate) fn compose(
+    /// Draws the sidebar and the tab bar, without the panes and without what is
+    /// painted over both, and sets where they take clicks.
+    pub(super) fn draw_chrome(
         &mut self,
+        layout: ClientShellLayout,
         cols: u16,
         rows: u16,
-    ) -> Option<crate::client::frame_output::ComposedFrame> {
-        self.last_composed_at = Some(std::time::Instant::now());
-        self.selection_repaint_deadline = None;
-        if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
-            self.reveal_navigation_workspace = true;
-            self.reveal_mobile_workspace = true;
-        }
-        if self
-            .last_composed_size
-            .is_some_and(|previous| previous != (cols, rows))
-        {
-            self.arm_pane_labels(false, std::time::Instant::now());
-        }
-        if matches!(
-            self.chrome_drag,
-            Some(
-                ClientChromeDrag::PaneSplit { .. }
-                    | ClientChromeDrag::SidebarWidth
-                    | ClientChromeDrag::SidebarSection
-            )
-        ) {
-            self.arm_pane_labels(false, std::time::Instant::now());
-        }
-        self.last_composed_size = Some((cols, rows));
-        self.prepare_sidebar_search(cols, rows);
+    ) -> Option<Buffer> {
         let valid_navigation_target = self.mode == ClientShellMode::Navigate
             && self
                 .navigate_workspace_id
@@ -214,25 +193,10 @@ impl ClientShellState {
                     && pending.target.endpoint_id == self.active_endpoint_id
                     && self.navigation_target_valid(&pending.target)
             });
-        if self.snapshot.is_none() || self.pane_surface.is_none() {
-            return Some(self.compose_unavailable(cols, rows).into());
-        }
         if self.config.follow_workspace && self.mode != ClientShellMode::Navigate {
             self.reveal_focused_workspace = true;
         }
         let snapshot = self.snapshot.as_deref()?;
-        // Do not compose a retained surface while waiting for its matching snapshot or
-        // connection generation.
-        if self.pending_pane_surface.is_some()
-            || self.pane_surface_generation != self.active_snapshot_generation
-        {
-            return None;
-        }
-        let surface = self.pane_surface.as_ref()?;
-        if snapshot.revision != surface.projection_revision {
-            return None;
-        }
-        let layout = self.layout(cols, rows);
         if self.last_tab_bar_width != Some(layout.tab_bar.width) {
             self.last_tab_bar_width = Some(layout.tab_bar.width);
             self.reveal_focused_tab = true;
@@ -314,6 +278,62 @@ impl ClientShellState {
         {
             search.finish_draw(scroll);
         }
+        Some(buffer)
+    }
+
+    pub(crate) fn compose(
+        &mut self,
+        cols: u16,
+        rows: u16,
+    ) -> Option<crate::client::frame_output::ComposedFrame> {
+        self.drawn_chrome = None;
+        self.last_composed_at = Some(std::time::Instant::now());
+        self.selection_repaint_deadline = None;
+        if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
+            self.reveal_navigation_workspace = true;
+            self.reveal_mobile_workspace = true;
+        }
+        if self
+            .last_composed_size
+            .is_some_and(|previous| previous != (cols, rows))
+        {
+            self.arm_pane_labels(false, std::time::Instant::now());
+        }
+        if matches!(
+            self.chrome_drag,
+            Some(
+                ClientChromeDrag::PaneSplit { .. }
+                    | ClientChromeDrag::SidebarWidth
+                    | ClientChromeDrag::SidebarSection
+            )
+        ) {
+            self.arm_pane_labels(false, std::time::Instant::now());
+        }
+        self.last_composed_size = Some((cols, rows));
+        self.prepare_sidebar_search(cols, rows);
+        let valid_navigation_target = self.mode == ClientShellMode::Navigate
+            && self
+                .navigate_workspace_id
+                .as_ref()
+                .is_some_and(|target| self.navigation_target_valid(target));
+        if self.snapshot.is_none() || self.pane_surface.is_none() {
+            return Some(self.compose_unavailable(cols, rows).into());
+        }
+        // Do not compose a retained surface while waiting for its matching snapshot or
+        // connection generation.
+        if self.pending_pane_surface.is_some()
+            || self.pane_surface_generation != self.active_snapshot_generation
+        {
+            return None;
+        }
+        if self.snapshot.as_deref()?.revision != self.pane_surface.as_ref()?.projection_revision {
+            return None;
+        }
+        let layout = self.layout(cols, rows);
+        let mut buffer = self.draw_chrome(layout, cols, rows)?;
+        let chrome_hits = self.hits.clone();
+        let snapshot = self.snapshot.as_deref()?;
+        let surface = self.pane_surface.as_ref()?;
         self.hits.panes = surface
             .panes
             .iter()
@@ -446,6 +466,10 @@ impl ClientShellState {
             self.hits.tab_scroll_right = Rect::default();
         }
         let mut frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+        self.drawn_chrome = mode_bar.is_none().then_some(super::activity::DrawnChrome {
+            buffer,
+            hits: chrome_hits,
+        });
         let mut mode_bar_cells = mode_bar.map(|bar| {
             let start = usize::from(bar.y) * usize::from(frame.width) + usize::from(bar.x);
             frame.cells[start..start + usize::from(bar.width)].to_vec()

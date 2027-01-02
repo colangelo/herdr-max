@@ -1,12 +1,50 @@
 use super::*;
 use crate::api::schema::AgentStatus;
+use crate::protocol::CellData;
 
 /// Whether the pane is listed with background items in `snapshot`'s facts.
 fn has_background(snapshot: &ClientShellSnapshot, pane_id: &str) -> bool {
     super::state_presentation::Background::from_snapshot(snapshot, pane_id).count > 0
 }
 
+/// The chrome as it was drawn last, so that a step of the spinner can send the
+/// few cells it moves, and nothing else has to be drawn.
+pub(super) struct DrawnChrome {
+    pub(super) buffer: Buffer,
+    pub(super) hits: ShellHitMap,
+}
+
 impl ClientShellState {
+    /// What a step of the spinner changes in `shown`, the frame on the screen.
+    /// None when that takes a whole frame: a click target has moved too, or
+    /// something else is painted where the spinner turns.
+    pub(crate) fn activity_step(
+        &mut self,
+        shown: &FrameData,
+    ) -> Option<ClientComposedSurfacePatch> {
+        let (cols, rows) = self.last_composed_size?;
+        let drawn = self.drawn_chrome.take()?;
+        if self.sidebar_search().is_some() {
+            return None;
+        }
+        let hits = self.hits.clone();
+        let layout = self.layout(cols, rows);
+        let buffer = self.draw_chrome(layout, cols, rows)?;
+        let chrome = DrawnChrome {
+            buffer,
+            hits: std::mem::replace(&mut self.hits, hits),
+        };
+        if chrome.hits != drawn.hits {
+            return None;
+        }
+        let rows = changed_rows(&drawn.buffer, &chrome.buffer, shown)?;
+        self.drawn_chrome = Some(chrome);
+        Some(ClientComposedSurfacePatch {
+            rows,
+            cursor: shown.cursor.clone(),
+        })
+    }
+
     /// Steps the shared working spinner. The client loop calls this on every
     /// wake, so an armed tick that is not yet due returns before scanning the
     /// visible rows; a row that disappears disarms the tick at its deadline.
@@ -76,6 +114,46 @@ impl ClientShellState {
     }
 }
 
+/// The cells that differ between two drawings of the chrome, one span a row.
+fn changed_rows(
+    old: &Buffer,
+    new: &Buffer,
+    shown: &FrameData,
+) -> Option<Vec<crate::protocol::PaneSurfacePatchRow>> {
+    let area = Rect::new(0, 0, shown.width, shown.height);
+    if area.is_empty() || old.area != area || new.area != area {
+        return None;
+    }
+    let width = usize::from(shown.width);
+    let caret = shown.cursor.as_ref().filter(|cursor| cursor.visible);
+    let mut patch = Vec::new();
+    let rows = old.content.chunks(width).zip(new.content.chunks(width));
+    for (y, ((old, new), shown)) in (0..).zip(rows.zip(shown.cells.chunks(width))) {
+        let changed = |x: &usize| old[*x] != new[*x];
+        let Some(first) = (0..width).find(changed) else {
+            continue;
+        };
+        let last = (first..width).rfind(changed)?;
+        // One cell more on both sides: a wide character covers its neighbour.
+        let span = first.saturating_sub(1)..(last + 2).min(width);
+        // A caret that herdr draws itself is a part of the cell below it.
+        if caret.is_some_and(|caret| caret.y == y && span.contains(&usize::from(caret.x))) {
+            return None;
+        }
+        let x = span.start as u16;
+        let cells = span.map(|x| {
+            if old[x] == new[x] {
+                return Some(shown[x].clone());
+            }
+            (shown[x] == CellData::from_ratatui_cell(&old[x]))
+                .then(|| CellData::from_ratatui_cell(&new[x]))
+        });
+        let cells = cells.collect::<Option<Vec<_>>>()?;
+        patch.push(crate::protocol::PaneSurfacePatchRow { x, y, cells });
+    }
+    Some(patch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +166,29 @@ mod tests {
         state.config.status_spinner = crate::config::StatusSpinnerConfig::Off;
         assert!(!state.tick_activity(now + std::time::Duration::from_secs(1)));
         assert_eq!(state.config.spinner_frame, 0);
+    }
+    // Written alone, half of a wide character would stay or go with it.
+    #[test]
+    fn a_changed_cell_takes_its_neighbours_along() {
+        let old = Buffer::with_lines(["abcdef", "abcdef", "abcdef", "abcdef"]);
+        let new = Buffer::with_lines(["abcdef", "Xbcdef", "abXdXf", "abcdeX"]);
+        let mut shown = FrameData::from_ratatui_buffer(&old, None);
+        // Something else is painted beside the first change.
+        shown.cells[7].symbol = "#".into();
+        let rows = changed_rows(&old, &new, &shown).expect("rows");
+        let text = |row: &crate::protocol::PaneSurfacePatchRow| {
+            row.cells.iter().map(|cell| &*cell.symbol).collect()
+        };
+        let rows: Vec<(u16, u16, String)> =
+            rows.iter().map(|row| (row.y, row.x, text(row))).collect();
+        assert_eq!(
+            rows,
+            [
+                (1, 0, "X#".into()),
+                (2, 1, "bXdXf".into()),
+                (3, 4, "eX".into())
+            ]
+        );
     }
     fn state_with_visible_working_row(config: &Config) -> ClientShellState {
         let mut state = ClientShellState::new(ClientShellConfig::from_config(config));

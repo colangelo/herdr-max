@@ -35,6 +35,7 @@ pub(crate) struct ClientShellEndpoint {
     pub(super) stopped_members: super::superspaces::Members,
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct MachineHit {
     pub(super) rect: Rect,
     pub(super) status_badge: Rect,

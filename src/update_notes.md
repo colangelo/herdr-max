@@ -6,6 +6,10 @@ lines after it explain. Plain words: what the person sees, not how it is built. 
 goes under "## next"; the release gives it its number.
 -->
 
+## 0.44.6
+Herdr uses less power while your agents work.
+Each turn of a spinner in the sidebar drew the whole window again, five times a second. Now only the spinner moves.
+
 ## 0.44.5
 Herdr uses less power when your panes are quiet.
 Once a second it searched through the programs of every pane to learn its folder. Now it does that every ten seconds,

@@ -8,7 +8,11 @@ use super::*;
 use crate::client::endpoint::{ProfileId, SavedSshEndpoint};
 use crate::config::{AgentPanelSortConfig, SpacesGroupingConfig, WorkspaceSortConfig};
 
-fn window(grouping: SpacesGroupingConfig, agents: usize, superspaces: bool) -> ClientShellState {
+pub(super) fn window(
+    grouping: SpacesGroupingConfig,
+    agents: usize,
+    superspaces: bool,
+) -> ClientShellState {
     let tables = (0..6).map(|at| {
         format!("[[superspaces]]\nname = \"{at}\"\nfolder = [\"~/a/{at}\", \"~/b/{at}\"]\n")
     });

@@ -50,7 +50,7 @@ pub(in crate::client::shell) struct SuperspacePicker {
 }
 
 /// Where the last draw put it.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(in crate::client::shell) struct PickerHits {
     pub(in crate::client::shell) outer: Rect,
     pub(in crate::client::shell) rows: Vec<(Rect, PickerRow)>,
